@@ -144,6 +144,9 @@ def cleaned(data, limit, declared=None):
 class Place(images.Folder):
     """A private folder of pictures. Writing is that of the room's images; `read` is the one way to open a file."""
 
+    # The only names that `read` opens. The list of the files (`files.py`) has another.
+    names_read = FILE_NAME
+
     @staticmethod
     def private(info, is_kind):
         if not is_kind(info.st_mode):
@@ -169,7 +172,7 @@ class Place(images.Folder):
         """The bytes of one file, or None. Only a plain file of this account with one name, not open to others and not
         over the limit, is read; with `after`, only one that was written later than that time. The checks are made on the
         open file, so nothing can change places after them."""
-        if not FILE_NAME.fullmatch(name):
+        if not self.names_read.fullmatch(name):
             return None
         try:
             with self.opened() as folder:
@@ -230,15 +233,35 @@ class Submission:
 
 
 class Pictures:
-    """The list of one server. `of` gives the one object that all requests share."""
+    """The list of one server. `of` gives the one object that all requests share.
+
+    `files.Files` is this list for other files: what differs there is in the attributes and small methods below."""
+
+    database_name = DATABASE_NAME
+    schema = SCHEMA
+    place_class = Place
+    most = MAX_PICTURES  # of one submission
+    noun = "picture"  # in the words of a refusal
+    repeatable = ("unsure",)  # the states of a submission that a person may send once more
 
     def __init__(self, folder, clock=time.time):
-        self.database = ListDatabase(SimpleNamespace(id="", database=str(Path(folder) / DATABASE_NAME)))
-        self.place = Place(self.database)
+        self.database = ListDatabase(SimpleNamespace(id="", database=str(Path(folder) / self.database_name)))
+        self.place = self.place_class(self.database)
         self.clock = clock
         # One transaction at a time in this process, so that `ready` and the database agree.
         self.lock = threading.RLock()
         self.ready = False
+
+    def total(self):
+        """The limit of all files of the list together, in bytes."""
+        return TOTAL_BYTES
+
+    def missing(self):
+        """The one answer for what is not there, is not the caller's, or has a file that cannot be trusted."""
+        return Refusal(404, f"no_{self.noun}")
+
+    def unavailable(self):
+        return Refusal(503, f"{self.noun}s_unavailable")
 
     def exists(self):
         """Whether there ever was a picture. Until then no call makes a file."""
@@ -259,14 +282,14 @@ class Pictures:
         try:
             connection = self.database.connect()
         except store.DATABASE_ERRORS as error:
-            raise Refusal(503, "pictures_unavailable") from error
+            raise self.unavailable() from error
         with closing(connection):
             work = Work(connection.execute, 0)
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 work.now = self.clock()
                 if not self.ready:
-                    for statement in SCHEMA:
+                    for statement in self.schema:
                         connection.execute(statement)
                     add_strip_hash(connection)
                 self.expire(work)
@@ -277,7 +300,7 @@ class Pictures:
                 for name in work.written:
                     self.place.delete(name)
                 if isinstance(error, store.DATABASE_ERRORS):
-                    raise Refusal(503, "pictures_unavailable") from error
+                    raise self.unavailable() from error
                 raise
         for name in work.gone:
             self.place.delete(name)
@@ -316,7 +339,7 @@ class Pictures:
     def make_room(self, work, size):
         """Remove the oldest pictures of messages until `size` more bytes fit. One of the last day stays."""
         used = work.execute("SELECT COALESCE(SUM(size), 0) FROM pictures WHERE removed_at IS NULL").fetchone()[0]
-        over, going = used + size - TOTAL_BYTES, []
+        over, going = used + size - self.total(), []
         for row in work.execute("SELECT id, type, size FROM pictures WHERE removed_at IS NULL AND created_at < ?"
                                 " ORDER BY created_at, rowid", (work.now - ROOM_SECONDS,)).fetchall():
             if over <= 0:
@@ -324,7 +347,7 @@ class Pictures:
             going.append(row)
             over -= row["size"]
         if over > 0:
-            raise Refusal(507, "pictures_full")
+            raise Refusal(507, f"{self.noun}s_full")
         self.remove(work, going)
 
     # Rows.
@@ -339,9 +362,9 @@ class Pictures:
         return {**{key: row[key] for key in ("id", "origin", "type", "size", "width", "height", "sha256", "caption")},
                 "removed": row["removed_at"] is not None}
 
-    def add(self, work, data, kind, width, height, **fields):
+    def add(self, work, data, media_type, width, height, **fields):
         """Write one new file and its row."""
-        row = {"id": secrets.token_hex(16), "type": kind, "size": len(data), "width": width, "height": height,
+        row = {"id": secrets.token_hex(16), "type": media_type, "size": len(data), "width": width, "height": height,
                "sha256": hashlib.sha256(data).hexdigest(), "caption": "", "created_at": work.now, **fields}
         name = self.file_name(row)
         work.written.append(name)
@@ -352,12 +375,24 @@ class Pictures:
     def repeated(self, row, **expected):
         """The record of an upload that is here already; other bytes or another owner under its ID are refused."""
         if any(row[key] != value for key, value in expected.items()):
-            raise Refusal(409, "picture_conflict")
+            raise Refusal(409, f"{self.noun}_conflict")
         if row["removed_at"] is not None:
-            raise Refusal(410, "picture_gone")
+            raise Refusal(410, f"{self.noun}_gone")
         return self.record(row)
 
     # The calls.
+
+    def check_limits(self, work, device):
+        """Refuse a device that has too many uploads that wait, or has made too many in a short time."""
+        for limit, seconds, which in (
+                (MAX_WAITING, WAITING_SECONDS, "submission IS NULL AND message_id IS NULL AND removed_at IS NULL"),
+                # The copies of a second send have no `client_id`: they are no uploads.
+                (UPLOAD_LIMIT, UPLOAD_WINDOW, "client_id IS NOT NULL")):
+            count, oldest = work.execute(
+                f"SELECT COUNT(*), MIN(created_at) FROM pictures WHERE origin = 'person' AND device = ? AND {which}"
+                " AND created_at > ?", (device, work.now - seconds)).fetchone()
+            if count >= limit:
+                raise Refusal(429, "rate_limited", max(1, int(oldest + seconds - work.now) + 1))
 
     def save(self, session, device, client_id, data, declared):
         """Keep one upload of a page; it waits until a submission takes it. A repeat gets the first record again."""
@@ -369,15 +404,7 @@ class Pictures:
                                (session, device, client_id)).fetchone()
             if row is not None:
                 return self.repeated(row, sha256=hashlib.sha256(clean).hexdigest())
-            for limit, seconds, which in (
-                    (MAX_WAITING, WAITING_SECONDS, "submission IS NULL AND message_id IS NULL AND removed_at IS NULL"),
-                    # The copies of a second send have no `client_id`: they are no uploads.
-                    (UPLOAD_LIMIT, UPLOAD_WINDOW, "client_id IS NOT NULL")):
-                count, oldest = work.execute(
-                    f"SELECT COUNT(*), MIN(created_at) FROM pictures WHERE origin = 'person' AND device = ? AND {which}"
-                    " AND created_at > ?", (device, work.now - seconds)).fetchone()
-                if count >= limit:
-                    raise Refusal(429, "rate_limited", max(1, int(oldest + seconds - work.now) + 1))
+            self.check_limits(work, device)
             self.make_room(work, len(clean))
             return self.record(self.add(work, clean, image.type, image.width, image.height, session=session,
                                         origin="person", device=device, client_id=client_id))
@@ -417,7 +444,7 @@ class Pictures:
         """The bytes of a row, which must be those that were kept."""
         data = self.place.read(self.file_name(row), row["size"])
         if data is None or len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
-            raise no_picture()
+            raise self.missing()
         return data
 
     def describe(self, session, message_id):
@@ -464,9 +491,10 @@ class Pictures:
             return [], {}
         with self.transaction() as work:
             recent = [dict(row) for row in work.execute(
-                "SELECT id, state, message_id FROM submissions WHERE session = ? ORDER BY rowid DESC LIMIT 256", (session,))]
+                "SELECT id, state, message_id, created_at FROM submissions"
+                " WHERE session = ? ORDER BY rowid DESC LIMIT 256", (session,))]
             for row in recent:
-                if row["state"] == "unsure":
+                if row["state"] in self.repeatable:
                     row["picture_ids"] = self.bound(work, row["id"])
             attached = {}
             for message in messages:
@@ -491,20 +519,24 @@ class Pictures:
 
     # The submissions.
 
+    @staticmethod
+    def receipt_text(text):
+        return text.strip()
+
     def begin(self, submission_id, session, device, picture_ids, text, again=None):
         """Write one submission before a byte leaves, and bind its pictures. Only an answer with `started` may be sent:
         an ID that is known gives its state and starts nothing.
 
-        `again` names the `unsure` submission that the person sends a second time. `picture_ids` are then the pictures
-        of that one; they stay with it, and the new submission gets copies."""
+        `again` names the uncertain submission (`repeatable`) that the person sends a second time. `picture_ids` are then
+        the pictures of that one; they stay with it, and the new submission gets copies."""
         if (not is_id(submission_id) or not is_name(session) or not is_name(device) or not isinstance(text, str)
                 or not isinstance(picture_ids, (list, tuple)) or not all(map(is_id, picture_ids))
                 or not (again is None or is_id(again))):
             raise Refusal(422, "invalid_message")
-        if not 0 < len(picture_ids) <= MAX_PICTURES or len(set(picture_ids)) != len(picture_ids):
-            raise Refusal(422, "picture_count")
+        if not 0 < len(picture_ids) <= self.most or len(set(picture_ids)) != len(picture_ids):
+            raise Refusal(422, f"{self.noun}_count")
         if not self.exists():
-            raise Refusal(409, "picture_unavailable")
+            raise Refusal(409, f"{self.noun}_unavailable")
         request = {"session": session, "device": device, "pictures": " ".join(picture_ids), "again": again,
                    "text_hash": digest(text)}
         with self.transaction() as work:
@@ -520,7 +552,7 @@ class Pictures:
             # Both hashes go in: a provider can keep the text without the space or the line end around it. `request`
             # stays without the second one, so that a repeat of a row of an earlier file still compares.
             row = {"id": submission_id, "direction": "person", "state": "asked", "created_at": work.now,
-                   "strip_hash": digest(text.strip()), **request}
+                   "strip_hash": digest(self.receipt_text(text)), **request}
             work.execute(f"INSERT INTO submissions ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                          tuple(row.values()))
             return Submission(submission_id, "asked", True, self.bound(work, submission_id))
@@ -530,29 +562,32 @@ class Pictures:
         return tuple(row["id"] for row in work.execute("SELECT id FROM pictures WHERE submission = ? ORDER BY place",
                                                        (submission_id,)))
 
-    @staticmethod
-    def bind(work, submission_id, session, device, picture_ids):
+    def bind(self, work, submission_id, session, device, picture_ids):
         for place, picture_id in enumerate(picture_ids):
             changed = work.execute("UPDATE pictures SET submission = ?, place = ? WHERE id = ? AND session = ? AND device = ?"
                                    " AND origin = 'person' AND submission IS NULL AND message_id IS NULL"
                                    " AND removed_at IS NULL", (submission_id, place, picture_id, session, device))
             if changed.rowcount != 1:
-                raise Refusal(409, "picture_unavailable")
+                raise Refusal(409, f"{self.noun}_unavailable")
+
+    def copied(self, row):
+        """What a copy takes from its row, beside the bytes, the type and the sizes."""
+        return {"caption": row["caption"]}
 
     def copy(self, work, submission_id, session, device, picture_ids, again):
-        first = work.execute("SELECT 1 FROM submissions WHERE id = ? AND session = ? AND device = ? AND state = 'unsure'",
+        first = work.execute("SELECT state FROM submissions WHERE id = ? AND session = ? AND device = ?",
                              (again, session, device)).fetchone()
-        if first is None or self.bound(work, again) != tuple(picture_ids):
+        if first is None or first["state"] not in self.repeatable or self.bound(work, again) != tuple(picture_ids):
             raise Refusal(409, "not_unsure")
         rows = work.execute("SELECT * FROM pictures WHERE submission = ? ORDER BY place", (again,)).fetchall()
         if any(row["removed_at"] is not None for row in rows):
-            raise Refusal(410, "picture_gone")
+            raise Refusal(410, f"{self.noun}_gone")
         # Read before room is made: that can remove the very pictures that are copied.
         copies = [(row, self.stored(row)) for row in rows]
         self.make_room(work, sum(len(data) for _, data in copies))
         for place, (row, data) in enumerate(copies):
             self.add(work, data, row["type"], row["width"], row["height"], session=session, origin="person",
-                     device=device, submission=submission_id, place=place, caption=row["caption"])
+                     device=device, submission=submission_id, place=place, **self.copied(row))
 
     def end(self, submission_id, state, message_id=None):
         """Write how a submission ended; return its state. `delivered` comes with the ID of the message, which the pictures
@@ -712,6 +747,10 @@ def owner_sweeps():
             # A folder that cannot be used must not end the gate.
             with suppress(OSError, ValueError, RuntimeError):
                 Owner().sweep()
+            # The other files of the same folder, each with a try of its own. `files` imports this module.
+            from . import files
+            with suppress(OSError, ValueError, RuntimeError):
+                files.OwnFiles().sweep()
     return step
 
 

@@ -4,7 +4,7 @@ import json
 import time
 from collections import deque
 
-from .. import transcript
+from .. import files, transcript
 from ..transcript import recorded_time
 from ..transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .match import Hit, MAX_HITS
@@ -91,7 +91,9 @@ def _hits(query, rows, info, step, at, recorded, room, seen):
         row = rows[index]
         if row.kind != "message" or not row.text:
             continue
-        preview = query.find(row.text)
+        # The line that names a file, with its path, is no text to find.
+        named = row.role == "user" and files.shown(row.text)
+        preview = query.find(named[0] if named else row.text)
         if preview is None:
             continue
         identifier = event_id(info, step, index)

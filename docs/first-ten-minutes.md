@@ -17,10 +17,10 @@ Python 3.11 or newer, and tmux for sessions that can receive messages.
 | 9 | Press **New room**. | The name field has focus. Moss and Kite are selected. Rivet is read-only. Picture `new-room.png` shows the name field and agent choices. |
 | 10 | Type **Scout** and press **Create**. | Scout opens. The empty feed explains how to ask both agents or just one. Picture `empty-room.png` shows `@everyone` in the composer. |
 | 11 | After `@everyone`, type “What do you work on?” and send. | The room shows your message, the status of each ask, and two answers. Picture `two-answers.png` shows both replies. |
-| 12 | Open Kite's face, enter **Juniper**, and press **Save**. | The face, list, and old answer show Juniper. The page offers **Use @juniper**. Picture `rename-agent.png` shows the updated face and handle choice. |
+| 12 | Open Kite's face, enter **Juniper** under **Name in rooms**, and press **Save**. | The face, the room's member list, and the old answer show Juniper; the chat list keeps its own name. The page offers **Use @juniper**. Picture `rename-agent.png` shows the updated face and handle choice. |
 | 13 | Open the room menu, choose **Agents**, clear Juniper's checkbox, then select it again. | The feed records that Juniper left and joined again, with access from that point on. Picture `rejoin-room.png` shows both notices. |
 
 To step away from a tmux session and keep it running, press **Ctrl+B**, then **D**. To reopen it, run the same
 start command in its work folder. If the agent ended, the page shows the command and folder for starting it again.
-If the server stops, use the restart command setup printed. For a new sign-in link or help with a stalled step,
-see [Setup and recovery](setup-and-recovery.md).
+If the server stops, start it again: `systemctl --user start parlor-room`, or `parlor-room serve` when setup made no
+user service. For a new sign-in link or help with a stalled step, see [Setup and recovery](setup-and-recovery.md).

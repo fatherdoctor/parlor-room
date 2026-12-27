@@ -203,24 +203,42 @@ export function showLarge({ opener, ...picture }) {
   render(html`<${LargePicture} ...${picture} onClose=${close} />`, host);
 }
 
+// --- The words for a file of a chat ---
+// Here because the box and the bubble both say them, and both need this module already.
+
+// The kinds whose content the page shows as text (parlor_room/files.py).
+export const isTextKind = kind => ["txt", "md", "csv"].includes(kind);
+
+function fileSize(bytes) {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${Math.round(bytes / 1024 / 102.4) / 10} MB`;
+}
+
+// "14 KB, 120 lines" for a text, "PDF, 2 MB" for another kind. The lines are there only when the whole text was read.
+export function fileFacts({ kind, size, lines }) {
+  if (!isTextKind(kind)) return `${String(kind).toUpperCase()}, ${fileSize(size)}`;
+  return Number.isSafeInteger(lines) ? `${fileSize(size)}, ${lines} ${lines === 1 ? "line" : "lines"}` : fileSize(size);
+}
+
 // --- The upload ---
 
 // The server ends the read of a body after 60 seconds.
 const UPLOAD_TIMEOUT_MS = 65000;
 
 // The one request of the page beside core/api.js: `request` there sends JSON only, and this one sends a file. The answer is the
-// record of the server. A refusal throws the same error as there, with `upload` set.
-export async function postPicture(path, file) {
+// record of the server. A refusal throws the same error as there, with `upload` set. `type` is the one the route takes.
+export async function postPicture(path, file, type = file.type) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), UPLOAD_TIMEOUT_MS);
   try {
     const response = await fetch(path, {
-      method: "POST", cache: "no-store", credentials: "same-origin", headers: { "Content-Type": file.type }, body: file,
+      method: "POST", cache: "no-store", credentials: "same-origin", headers: { "Content-Type": type }, body: file,
       signal: abort.signal,
     });
     if (response.ok) return await response.json();
     const answer = await response.json().catch(() => null);
-    throw Object.assign(new Error("The image was not stored"),
+    throw Object.assign(new Error("The upload was not stored"),
       { status: response.status, error: answer?.error, retry_after: answer?.retry_after, upload: true });
   } finally {
     clearTimeout(timer);

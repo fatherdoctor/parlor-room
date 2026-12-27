@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -89,6 +90,32 @@ class ConfiguredTests(RoomsCase):
                 listener = members.Listener.serving[members.Listener.SITE]
                 rooms = listener.rooms_of(pipeline.real_gates(), "kite")
             self.assertEqual([room.id for room, _ in rooms], ["desk"])
+
+    def test_a_member_socket_that_ends_by_an_error_opens_again_after_the_wait(self):
+        self.assertEqual(service.AGAIN_SECONDS, 5)
+        serve, starts, failures = service.Door.serve, [], []
+
+        def fails_once(door):
+            starts.append(time.monotonic())
+            serve(door)
+            if len(starts) == 1:
+                failures.append(time.monotonic())
+                raise OSError("invented")
+
+        with (patch.object(service.Door, "serve", fails_once), patch.object(service, "AGAIN_SECONDS", 0.3),
+              service.running(self.settings)):
+            first = members.Listener.serving[members.Listener.SITE]
+            first.stop()  # the first `serve` ends here, after the start, and raises
+            deadline = time.monotonic() + 10
+            while members.Listener.serving.get(members.Listener.SITE) in (None, first) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIn(members.Listener.SITE, members.Listener.serving, "the socket did not open again")
+            self.assertIsNot(members.Listener.serving[members.Listener.SITE], first)
+            self.assertTrue((self.folder / "agents.sock").exists())
+        self.assertEqual((len(starts), len(failures)), (2, 1))
+        self.assertGreater(starts[1] - failures[0], 0.2, "it waits before it opens the socket again")
+        records = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        self.assertEqual([record["result"] for record in records if record["action"] == "room_socket"], ["failed"])
 
     def test_a_deleted_configured_room_stays_away_and_the_socket_of_the_site_opens(self):
         with service.running(self.settings):

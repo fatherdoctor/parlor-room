@@ -458,6 +458,19 @@ class WebTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_every_kind_of_answer_has_the_whole_content_policy(self):
+        policy = ("default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+                  "form-action 'self'; manifest-src 'self'")
+        for url, status in (("/", 200), ("/theme.js", 200), ("/api/sessions", 401)):
+            with self.subTest(url=url):
+                connection, response = self.request("GET", url, origin=None)
+                try:
+                    response.read()
+                    self.assertEqual(response.status, status)
+                    self.assertEqual(response.headers.get_all("Content-Security-Policy"), [policy])
+                finally:
+                    connection.close()
+
     def test_turn_control_checks_origin_and_authentication(self):
         payload = {"session": "demo", "action": "stop", "token": "a" * 32, "generation": "b" * 32}
         self.check(401, "POST", "/api/control", data=payload)

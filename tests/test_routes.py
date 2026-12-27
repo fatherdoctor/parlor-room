@@ -88,6 +88,7 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/agents/not-now"): "agent_not_now", ("POST", "/api/agents/powers"): "agent_powers",
             ("POST", "/api/agents/take-back"): "agent_take_back",
             ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture",
+            ("POST", "/api/file"): "file",
             # The mail of the people it was granted to: tests/test_mail_api.py has what they answer.
             ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None,
             # The two passkey ceremonies: tests/test_signin_api.py has what they answer.

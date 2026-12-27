@@ -3,9 +3,10 @@
 import json
 import re
 
-from . import pictures
+from . import files, pictures
 from .sessions import remote_views
 from .room.api import refusing
+from .room.pipeline import Refusal
 from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
@@ -219,6 +220,11 @@ def send(request):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
+        if "file" in request.body:
+            if set(request.body) - {"again"} != {"session", "text", "generation", "submission", "file"}:
+                raise Refusal(422, "invalid_message")
+            return session.send_file(files.of(request.settings.access), request.device.id, message, generation,
+                                     request.body["submission"], request.body["file"], request.body.get("again"))
         if "pictures" in request.body:
             return session.send_pictures(pictures.of(request.settings.access), request.device.id,
                                          message, generation, request.body.get("submission"),
