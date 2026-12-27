@@ -62,6 +62,8 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 On a wide page, select **Settings** at the bottom of the chat list. On a phone, open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
+A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there.
+
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
 Text stays readable, at least 4.5:1. When your own color is too pale or too dark for that, the page adjusts it and says so. The colors of the agents, their faces and the status dots do not change.
@@ -144,6 +146,9 @@ is wide enough they always stand beside the bubble.
 A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when
 there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
 long the turn took, when Codex records its start and end; for Claude, at the last reply of a turn whose record has it.
+
+On a wide page an agent's message is plain text without a bubble. Your own message stands at the right on a gray ground.
+The time there shows under the pointer, with the keyboard or after a tap.
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
 on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
@@ -229,6 +234,9 @@ one has its handle and provider there. A message is sent and stands there; an ag
 with a message of its own. A message can carry a reference to a record outside the room. It is a link when the site
 has an address for that kind, and text when it has none.
 
+On a wide page a room's messages are plain text too. A message that follows one of the same author has no face or name.
+A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
+
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
 feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows up to four faces beside the title, or
@@ -246,7 +254,8 @@ shows only what this Parlor Room can do now:
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
-Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
+On a phone your own messages are filled with the main color of the page, with your face at the right. On a wide page
+they stand at the right on a gray ground, without your face or name. Select your face or name where it shows, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
@@ -303,9 +312,9 @@ permission mode, and it knows only the branch from the start of the thread, so n
 session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
 and a row that is cut or covered by a menu gives none of them.
 
-A Codex session that may take messages offers its models. Press **Model** in the row under the composer: a small list
+A Codex session that may take messages offers its models. Press the model in the row under the composer: a small list
 stands right above it, and the model of now is marked. Choose another and the page asks the session. The old value stays until the
-session reports the new one; then the line says "Now: " with that model. A press while the session works says "Wait
+session reports the new one; then the list closes and the row shows it. A press while the session works says "Wait
 until the agent finishes." and asks nothing. After a press the line says "Asked the session. Waiting for its answer.",
 and then "The change was not made.", "No answer. Look at the value here or in the terminal.", or, when no report ever
 comes, after 15 seconds "The session did not report a change. Look in the terminal.". A viewer sees no such list, and
@@ -313,5 +322,6 @@ no other value changes on the page: the effort, the mode and the branch stay as 
 
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
-to open **Connection details**, which lists every value in full. There the **Model** row opens the same choices under
-the value, and gives the same lines.
+to open **Connection details**, which lists every value in full; the **⋮** menu in the header opens it too. There the
+value in the **Model** row opens the same choices below it, and gives the same lines. After the change it says "Now: "
+with the new model.
