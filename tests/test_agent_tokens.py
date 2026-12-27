@@ -354,6 +354,35 @@ class StateTests(TapCase):
             self.link(name)
         self.assertEqual((self.state("rivet"), self.state("moss")), ("allowed", "not_now"))
 
+    def test_an_answered_id_with_another_hash_and_no_question_is_not_allowed(self):
+        cases = (("rivet", "allowed", ("allow",)), ("moss", "taken_back", ("allow", "take-back")),
+                 ("scout", "not_now", ("not-now",)))
+        for name, answer, words in cases:
+            with self.subTest(answer=answer):
+                self.link(name)
+                for word in words:
+                    if word == "allow":
+                        self.allow(name)
+                    else:
+                        self.assertEqual(self.tap(word, name)[0], 200)
+                self.assertEqual(self.state(name), answer)
+                self.link(name, turn=1, asks=None)
+                # Each look, and also a new start of the server, gives the same.
+                for again in (False, True):
+                    if again:
+                        self.start()
+                    for _ in range(2):
+                        self.assertEqual((self.state(name), name in self.settings.sessions, name in agents.linked()),
+                                         ("asks", False, False))
+                # The answer is still that of the agent with the hash of before.
+                self.link(name)
+                self.assertEqual(self.state(name), answer)
+                # A new agent that asks gets a card, and the person can allow it.
+                self.link(name, turn=1)
+                self.assertEqual(self.state(name), "asks")
+                self.allow(name)
+                self.assertIn(name, self.settings.sessions)
+
     def test_a_write_that_failed_allows_nobody_until_the_store_works(self):
         for name in ("rivet", "moss"):
             self.link(name)
