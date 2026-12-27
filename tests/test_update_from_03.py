@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from parlor_room.access import SESSION_SECONDS, Access, digest
 from parlor_room.sessions import Settings
@@ -86,6 +87,24 @@ class UpdateFrom03Tests(unittest.TestCase):
         self.assertEqual(self.stored()["passkeys"], [])
         self.assertEqual({row["account"] for row in self.stored()["devices"]}, {owner["id"]})
         self.assertEqual(access.principal(first).account_id, owner["id"])
+
+    def test_the_owner_is_the_same_at_each_read(self):
+        now, day = time.time(), 24 * 60 * 60
+        value, short = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.path.write_text(json.dumps({"sessions": [session(value, now + 9 * day), session(short, now + 3600)]}))
+        self.path.chmod(0o600)
+        before = self.path.read_bytes()
+        access = Access(self.path)
+        first = access.principal(value)
+        # The next day the cached day is old, so each look reads the file anew; one session has expired by then.
+        with mock.patch("parlor_room.access.time.time", return_value=now + day):
+            self.assertEqual([access.principal(value) for _ in range(2)], [first, first])
+            self.assertIsNone(access.principal(short))
+        self.assertEqual(self.path.read_bytes(), before)
+        # `parlor-room passkeys on` takes the owner of one read to the next one.
+        self.assertTrue(access.mode_change_link(access.try_way_back()))
+        self.assertEqual(self.stored()["accounts"][0]["id"], first.account_id)
+        self.assertTrue(access.allows(value))
 
     def test_a_signed_out_session_stays_out(self):
         now = time.time()

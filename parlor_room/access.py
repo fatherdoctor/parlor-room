@@ -94,7 +94,9 @@ def _from_03(record):
                   key=lambda row: row["expires"], reverse=True)[:MAX_DEVICES]
     if not live:
         return record
-    owner = {"id": secrets.token_hex(6), "label": "Owner", "role": "owner",
+    # Reading writes nothing, so the id must be the same at each read: a request compares two looks at its cookie. It
+    # comes from all the rows, not from the live ones, so it also stays when one of them expires.
+    owner = {"id": digest(json.dumps(record["sessions"]))[:12], "label": "Owner", "role": "owner",
              "enabled": True, "revision": 1, "mail": []}
     devices = []
     for row in live:
