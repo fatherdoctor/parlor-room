@@ -10,6 +10,8 @@ import os
 import socket
 import ssl
 import sys
+import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -38,8 +40,13 @@ VECTOR_SIGNATURE = bytes.fromhex(
     "3046"
     "022100" "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716"  # guard: allow the public signature of RFC 6979
     "022100" "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")  # guard: allow the public signature of RFC 6979
-# The programs that `readiness` has seen pass, so that a page which asks again starts no process.
+# The programs that `readiness` has seen pass. It proves the signatures of each only once.
 _proved = set()
+# How long `readiness` keeps an answer, good or bad, so that a page which asks again soon starts no process.
+ANSWER_SECONDS = 10
+# The block sign_in, which holds the path of the program and the name: when it was answered, and the answer.
+_answers = {}
+_answers_lock = threading.Lock()
 
 
 class Stopped(Exception):
@@ -66,7 +73,21 @@ def openssl_proves(path):
 
 def readiness(settings):
     """For the one line of Settings and of `doctor` in link mode: "ready", "name_needed" or "openssl_needed", and the
-    sentence that says what is missing (None when ready). It only reads, so it asks for no person at a terminal."""
+    sentence that says what is missing (None when ready). It only reads, so it asks for no person at a terminal.
+
+    The answer is kept for ANSWER_SECONDS. Requests that come together wait for one look and share its answer."""
+    sign_in = settings.site.sign_in
+    with _answers_lock:
+        kept = _answers.get(sign_in)
+        if kept is not None and time.monotonic() - kept[0] < ANSWER_SECONDS:
+            return kept[1]
+        answer = _look(settings)
+        _answers[sign_in] = time.monotonic(), answer
+        return answer
+
+
+def _look(settings):
+    """The answer of `readiness`, made anew. It starts `openssl`."""
     missing = passkeys_missing(settings.site)
     if missing:
         return ("name_needed" if missing == NO_PASSKEY_NAME else "openssl_needed"), missing
