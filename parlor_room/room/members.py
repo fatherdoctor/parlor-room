@@ -38,6 +38,7 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -74,7 +75,8 @@ SITE_CONNECTIONS = 8
 TRANSFERS = 2
 TRANSFER_SECONDS = 10
 TRANSFER_PIECE = 64 * 1024
-# Requests of one member, counted before the verb runs.
+# Requests of one member, counted before the verb runs. On the socket of the site, those that no room counted have the
+# same limit in memory.
 REQUEST_LIMIT, REQUEST_WINDOW = 30, 60
 # The first answers of declines that this socket keeps, so that a repeat changes nothing.
 DECLINES_KEPT = 512
@@ -133,13 +135,16 @@ class Connection:
     """One accepted connection: what the kernel says of the caller, and the two fields of its request that the
     identity needs. `token` and `verb` stay None until the request line was read."""
 
-    def __init__(self, channel, room, known=None, asking=()):
+    def __init__(self, channel, room, known=None, asking=(), taken=(), waiting=()):
         self.channel = channel
         self.room = room  # None on the socket of the site
         # Who can call here: the members of the room, or on the socket of the site every linked agent.
         self.known = Roster.of(room) if known is None else tuple(known)
         # The IDs of the known agents whose link asks to join. Each can ask for its own answer, also before it is allowed.
         self.asking = frozenset(asking)
+        # The IDs of the known agents that get no further on the socket of the site: the handle belongs to another agent,
+        # or the link asks and is not allowed.
+        self.taken, self.waiting = frozenset(taken), frozenset(waiting)
         self.token = None
         self.verb = None
         self.member = None  # the field `member` of an `idle` note, and of no other request
@@ -594,7 +599,7 @@ class Listener:
             verb = Request.check(fields, self.room)
             action = f"member_{verb}"
             gates = pipeline.real_gates()
-            room = self.for_room(gates, caller, verb, fields)
+            room = self.for_room(gates, connection, caller, verb, fields)
             room.charge(gates, member_id, verb)
             result, correlation_id = getattr(room, verb)(gates, caller, fields)
             # The transfer of an image is for the handler and no field of the answer.
@@ -628,7 +633,7 @@ class Listener:
             raise Refusal(503, "agents_off")
         return {"answer": tap.state, "write": tap.write, "wake": tap.wake}
 
-    def for_room(self, gates, caller, verb, fields):
+    def for_room(self, gates, connection, caller, verb, fields):
         """The listener that does the work of one request: this one, which has one room."""
         return self
 
@@ -840,20 +845,20 @@ class SiteListener(Listener):
         self.declined = {}
         self.transfers = set()
         self.others = ()
-        self.taken = {}
-        self.waiting = frozenset()
+        self.uncounted = {}  # (member ID, is it a note) -> the times of its requests that no room has counted
+        self.held = None  # on the listener of one request: its time in `uncounted`
 
     def connection(self, channel):
         from . import agents
         linked = agents.linked()
         # An agent whose handle is taken is known, so that it can be told. It gets no further.
-        self.taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
+        taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
         # An agent that asks to join is known too, whatever the answer is: it can ask for that answer. Until it is
         # allowed it is in no room, and every other verb says so.
         asking = agents.asking()
-        self.waiting = frozenset(member_id for member_id in asking if member_id not in linked)
-        known = {**asking, **self.taken, **linked}
-        return Connection(channel, None, known.values(), asking)
+        waiting = [member_id for member_id in asking if member_id not in linked]
+        known = {**asking, **taken, **linked}
+        return Connection(channel, None, known.values(), asking, taken, waiting)
 
     @staticmethod
     def rooms_of(gates, member_id):
@@ -882,17 +887,38 @@ class SiteListener(Listener):
         return rooms[0][0]
 
     def bound(self, room, others=()):
-        """This listener for one request in one room. The limits of connections and transfers, and the kept declines, stay
-        the shared ones."""
+        """This listener for one request in one room. The limits of connections and transfers, the kept declines
+        and the count in memory stay the shared ones."""
         listener = copy.copy(self)
         listener.room, listener.others = room, others
         return listener
 
-    def for_room(self, gates, caller, verb, fields):
-        if caller.member_id in self.taken:
+    def hold(self, member_id, verb):
+        """Count one request in memory before a room is opened for it, and return its time. `charge` takes it out again
+        when the count of the room has it, so what stays are the requests that were refused before that count or by it."""
+        key = (member_id, verb == "note")
+        with self.lock:
+            now = MONOTONIC()
+            times = self.uncounted[key] = [at for at in self.uncounted.get(key, ()) if at > now - REQUEST_WINDOW]
+            if len(times) >= REQUEST_LIMIT:
+                raise Refusal(429, "rate_limited", max(1, math.ceil(times[0] + REQUEST_WINDOW - now)))
+            times.append(now)
+        return now
+
+    def charge(self, gates, member_id, verb):
+        super().charge(gates, member_id, verb)
+        with self.lock:
+            times = self.uncounted[member_id, verb == "note"]
+            # A request that took longer than the window is out already.
+            if self.held in times:
+                times.remove(self.held)
+
+    def for_room(self, gates, connection, caller, verb, fields):
+        held = self.hold(caller.member_id, verb)
+        if caller.member_id in connection.taken:
             raise Refusal(409, "handle_taken")
         rooms = self.rooms_of(gates, caller.member_id)
-        if caller.member_id in self.waiting:
+        if caller.member_id in connection.waiting:
             # Not allowed, or not any more: as an agent in no room, also where it still has its place. Its rooms were
             # read all the same, so the work says nothing either.
             raise Refusal(403, "member_not_active")
@@ -909,7 +935,9 @@ class SiteListener(Listener):
             raise Refusal(422, "invalid_message")
         # An `idle` note that names no room goes to all of them.
         others = [(room, waiting) for room, waiting in rooms if room.id != chosen.id]
-        return self.bound(chosen, others)
+        listener = self.bound(chosen, others)
+        listener.held = held
+        return listener
 
     def read(self, gates, caller, fields):
         answer, correlation_id = super().read(gates, caller, fields)
