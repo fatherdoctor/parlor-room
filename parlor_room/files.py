@@ -22,6 +22,7 @@ from pathlib import Path
 from weakref import WeakKeyDictionary
 
 from . import pictures
+from .messages import display_text
 from .room.pipeline import Refusal
 
 
@@ -81,6 +82,8 @@ def office(kind, data):
             if len(names) > MAX_ENTRIES:
                 return False
             if kind in OPEN_TYPES:
+                if "content.xml" not in names or not archive.getinfo("content.xml").file_size:
+                    return False
                 # The format demands this entry without compression. A compressed one can unpack to gigabytes at the
                 # first read, so it is refused by the directory alone.
                 info = archive.getinfo("mimetype")
@@ -148,6 +151,10 @@ class Files(pictures.Pictures):
     # No method gives the bytes to a page, and no agent puts a file here.
     open = save_shown = None
 
+    @staticmethod
+    def receipt_text(text):
+        return display_text(text).strip()
+
     def total(self):
         return TOTAL_BYTES
 
@@ -200,16 +207,19 @@ class Files(pictures.Pictures):
         return self.record(row), self.stored(row)
 
     def seen(self, session, events):
-        """`{event_id: record}` for the events `{event_id: file_id}` of a transcript that name a sent file of this
-        session. An event with the reference proves that its open send arrived."""
+        """Attachment records for transcript events with a matching question and file reference."""
         if not events or not self.exists():
             return {}
         found, open_sends = {}, []
         with self.transaction() as work:
-            for event, file_id in events.items():
-                row = work.execute("SELECT p.*, s.state FROM pictures p JOIN submissions s ON s.id = p.submission"
+            for event, (question, file_id, name) in events.items():
+                row = work.execute("SELECT p.*, s.state, s.strip_hash, s.text_hash FROM pictures p"
+                                   " JOIN submissions s ON s.id = p.submission"
                                    " WHERE p.id = ? AND p.session = ?", (file_id, session)).fetchone()
-                if row is None:
+                if row is None or name != display_text(row["name"]):
+                    continue
+                if event != row["message_id"] and pictures.digest(self.receipt_text(question)) not in (
+                        row["strip_hash"], row["text_hash"]):
                     continue
                 found[event] = self.record(row)
                 if row["state"] in pictures.MOVES and pictures.is_name(event):

@@ -519,6 +519,10 @@ class Pictures:
 
     # The submissions.
 
+    @staticmethod
+    def receipt_text(text):
+        return text.strip()
+
     def begin(self, submission_id, session, device, picture_ids, text, again=None):
         """Write one submission before a byte leaves, and bind its pictures. Only an answer with `started` may be sent:
         an ID that is known gives its state and starts nothing.
@@ -548,7 +552,7 @@ class Pictures:
             # Both hashes go in: a provider can keep the text without the space or the line end around it. `request`
             # stays without the second one, so that a repeat of a row of an earlier file still compares.
             row = {"id": submission_id, "direction": "person", "state": "asked", "created_at": work.now,
-                   "strip_hash": digest(text.strip()), **request}
+                   "strip_hash": digest(self.receipt_text(text)), **request}
             work.execute(f"INSERT INTO submissions ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                          tuple(row.values()))
             return Submission(submission_id, "asked", True, self.bound(work, submission_id))

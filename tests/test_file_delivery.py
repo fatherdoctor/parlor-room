@@ -290,7 +290,7 @@ class Claude(Case):
         # The transcript shows a text only up to a limit. A line that this cuts would show a part of the path.
         fixture, _ = self.gate()
         session, record, question = self.session(fixture), self.save(), "a word " * (files.MAX_QUESTION // 7)
-        self.store.begin(value(), "rivet", "kite", [record["id"]], "question")
+        self.store.begin(value(), "rivet", "kite", [record["id"]], question)
         path = "/x/" + "y" * (files.MAX_REFERENCE - 120) + f"/files/{record['id']}/{NAME}"
         with fixture.transcript.open("a") as out:
             out.write(json.dumps(pasted(f"{question}\n\n{files.reference(path, 'claude')}")) + "\n")

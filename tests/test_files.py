@@ -36,15 +36,17 @@ def office(main, **more):
 
 
 def opened(kind):
-    return zipped({"mimetype": f"application/vnd.oasis.opendocument.{kind}"})
+    return zipped({"mimetype": f"application/vnd.oasis.opendocument.{kind}", "content.xml": "<x/>"})
 
 
 def compressed(method, size=40):
     """An odt whose type entry unpacks to `size` MiB, from a few KB."""
     target = io.BytesIO()
-    with zipfile.ZipFile(target, "w", compression=method) as archive, archive.open("mimetype", "w") as entry:
-        for _ in range(size):
-            entry.write(bytes(1024 * 1024))
+    with zipfile.ZipFile(target, "w", compression=method) as archive:
+        archive.writestr("content.xml", "<x/>")
+        with archive.open("mimetype", "w") as entry:
+            for _ in range(size):
+                entry.write(bytes(1024 * 1024))
     return target.getvalue()
 
 
@@ -105,6 +107,7 @@ class CheckTests(Case):
                 ("macros", "docx", office("word/document.xml", **{"word/VBAProject.bin": "m"})),
                 ("too many entries", "docx", office("word/document.xml", **many)),
                 ("another type", "odt", opened("spreadsheet")), ("a longer type", "odt", opened("text-template")),
+                ("no document", "odt", zipped({"mimetype": "application/vnd.oasis.opendocument.text"})),
                 ("no type", "ods", zipped({"content.xml": "<x/>"})), ("cut", "odp", opened("presentation")[:40])):
             with self.subTest(name):
                 self.refused(415, "file_content", files.checked_content, kind, data)
@@ -208,7 +211,7 @@ class ListTests(Case):
         self.now += 30 * DAY
         self.list.sweep()
         self.assertFalse(self.path(record).exists())
-        self.assertEqual(self.list.seen("rivet", {"event-1": record["id"]}),
+        self.assertEqual(self.list.seen("rivet", {"event-1": ("Look", record["id"], record["name"])}),
                          {"event-1": {**record, "preview": "", "removed": True}})
         self.refused(410, "file_gone", self.list.take, "rivet", record["id"], "phone")
         self.refused(410, "file_gone", self.save)
@@ -239,18 +242,24 @@ class ListTests(Case):
     def test_seen_ends_an_open_send(self):
         for client, submission, state in ((CLIENT, SUBMISSION, None), (OTHER, SECOND, "unsure")):
             record = self.save(client)
-            self.assertEqual(self.list.seen("rivet", {"early": record["id"]}), {})  # no submission yet
+            reference = ("Look", record["id"], record["name"])
+            self.assertEqual(self.list.seen("rivet", {"early": reference}), {})  # no submission yet
             self.begin(record["id"], submission)
             if state:
                 self.list.end(submission, state)
             event = f"event-{client[-1]}"
-            self.assertEqual(self.list.seen("moss", {event: record["id"]}), {})
-            self.assertEqual(self.list.seen("rivet", {event: record["id"], "x": f"{9:032x}"}), {event: record})
+            self.assertEqual(self.list.seen("moss", {event: reference}), {})
+            self.assertEqual(self.list.seen("rivet", {
+                "other-question": ("Another question", record["id"], record["name"]),
+                "other-name": ("Look", record["id"], "other.txt"),
+                "other-id": ("Look", f"{9:032x}", record["name"]),
+            }), {})
+            self.assertEqual(self.list.seen("rivet", {event: reference}), {event: record})
             with self.list.transaction() as work:
                 row = work.execute("SELECT state, message_id FROM submissions WHERE id = ?", (submission,)).fetchone()
             self.assertEqual(tuple(row), ("delivered", event))
             # A second event that quotes the line keeps the first.
-            self.assertEqual(self.list.seen("rivet", {"later": record["id"]}), {"later": record})
+            self.assertEqual(self.list.seen("rivet", {"later": reference}), {"later": record})
 
     def test_one_list_for_an_access_file(self):
         class Access:

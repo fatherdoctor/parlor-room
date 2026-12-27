@@ -490,7 +490,7 @@ class Session:
         known, recent = {}, []
         if self.file_store is not None:
             with contextlib.suppress(pictures.Refusal):
-                known = self.file_store.seen(self.id, {key: found[1] for key, found in named.items()})
+                known = self.file_store.seen(self.id, named)
                 recent = self.file_store.visible(self.id, ())[0]
         for event in result.get("events", []):
             if event.get("id") in named:
