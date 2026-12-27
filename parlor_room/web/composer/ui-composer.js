@@ -583,13 +583,7 @@ async function put(session, state, copy) {
     const refused = error.status >= 400 && error.status < 500;
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
     settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "");
-    if (error.status === 401) {
-      const texts = state.outbox.filter(item => item.delivery !== "delivered").map(item => item.text);
-      state.outbox = [];
-      // Now: accessRequired drops this state, and emptyOutbox saves nothing of a dropped one.
-      saveOutbox(state);
-      accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
-    }
+    if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
   }
 }
 
@@ -686,12 +680,12 @@ function attachedSendFailed(copy, error) {
   settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : sentence);
 }
 
+// The sign-in screen collects the texts of every chat first. Then the refused chat leaves no copy in the browser tab.
 function signInEnded(state) {
-  const texts = (state.outbox ?? []).filter(item => item.delivery !== "delivered").map(item => item.text);
+  accessRequired();
   state.outbox = [];
   state.heldMessages = undefined;
   saveOutbox(state);
-  accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
 }
 
 // A text with a line break or a tab that the server refused with a sentence: nothing of it was typed, and the person

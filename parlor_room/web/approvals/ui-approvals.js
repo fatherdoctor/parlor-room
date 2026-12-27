@@ -182,9 +182,7 @@ async function decide(sessionId, id, decision) {
   // The chat left the list, or the sign-in ended, while the request was open.
   if (states.get(sessionId) !== state) return;
   if (failure?.status === 401) {
-    // The person can have opened another chat since, and the text in the box is the draft of that one.
-    const shown = states.get(active?.id) ?? state;
-    accessRequired(undefined, [...shown.recoveredDrafts, shown.draft].filter(Boolean));
+    accessRequired();
     return;
   }
   const outcome = decisionOutcome(failure);
