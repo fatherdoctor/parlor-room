@@ -238,7 +238,8 @@ test("the view has its fixed parts with a room of two", async () => {
     assert.equal(await own.getAttribute("data-role"), "operator");
     assert.equal(await own.getAttribute("data-kind"), "message");
     assert.equal(await own.getAttribute("data-short"), null, "it has an image");
-    assert.equal(await own.locator(".mention").textContent(), "@claude-a");
+    assert.equal(await own.locator(".mention").textContent(), "Reviewer");
+    assert.equal(await own.locator(".mention").getAttribute("title"), "@claude-a");
     assert.equal(await own.locator(".provider").count(), 0, "You says it");
 
     const reply = page.locator('.message[data-seq="414"]');
@@ -354,7 +355,8 @@ test("a short message is marked, and text, names and mentions stay text", async 
     const short = await page.locator(".feed .message").evaluateAll(rows => rows.map(row => row.dataset.short ?? null));
     assert.deepEqual(short, ["true", null, null, null, null, "true"]);
     assert.equal(await page.locator(".feed img").count(), 0);
-    assert.deepEqual(await page.locator(".mention").allTextContents(), ["@planner-b"]);
+    assert.deepEqual(await page.locator(".mention").allTextContents(), ["Planner"]);
+    assert.equal(await page.locator(".mention").getAttribute("title"), "@planner-b");
     const reference = page.locator('.message[data-seq="5"] .reference');
     assert.equal(await reference.textContent(), "ticket: 9");
     assert.equal(await reference.locator("a").count(), 0);
@@ -426,16 +428,17 @@ test("the label that an older page brings stays when the next snapshot does not 
 const renamed = [{ ...fixture.members[0], handle: "juniper", handles: ["juniper", "claude-a"] },
   { ...fixture.members[1], handle: "scout", handles: ["scout", "planner-b"] }];
 
-test("an old handle is marked as it was written, and only for a member that the message names",
+test("an old handle shows the chat name of today, and only for a member that the message names",
   async () => {
   const cases = [
-    ["@Claude-A, then @juniper", ["claude-a"], ["@Claude-A", "@juniper"]],
-    ["@scout, not @claude-a or @juniper", ["planner-b"], ["@scout"]],
-    ["@claude-a and @planner-b", ["claude-a", "planner-b"], ["@claude-a", "@planner-b"]],
+    ["@Claude-A, then @juniper", ["claude-a"], [["Reviewer", "@juniper"], ["Reviewer", "@juniper"]]],
+    ["@scout, not @claude-a or @juniper", ["planner-b"], [["Planner", "@scout"]]],
+    ["@claude-a and @planner-b", ["claude-a", "planner-b"], [["Reviewer", "@juniper"], ["Planner", "@scout"]]],
     ["@claude-a", [], []],
   ];
   await withRoom(async ({ page, emit }) => {
-    const marked = seq => page.locator(`.feed [data-seq="${seq}"] .mention`).allTextContents();
+    const marked = seq => page.locator(`.feed [data-seq="${seq}"] .mention`)
+      .evaluateAll(nodes => nodes.map(node => [node.textContent, node.title]));
     await emit(snapshotOf(cases.map(([words, mentions], index) => message(index + 1, { text: words, mentions })),
       { members: renamed }));
     await waitForSeq(page, cases.length);
@@ -445,7 +448,56 @@ test("an old handle is marked as it was written, and only for a member that the 
     await emit(snapshotOf([message(9, { text: "@claude-a", mentions: ["planner-b"] })], { members: [
       { ...renamed[0], handles: ["juniper"] }, { ...renamed[1], handle: "claude-a", handles: ["claude-a", "scout"] }] }));
     await waitForSeq(page, 9);
-    assert.deepEqual(await marked(9), ["@claude-a"]);
+    assert.deepEqual(await marked(9), [["Planner", "@claude-a"]]);
+  });
+});
+
+test("mentions show chat names without @, keep tooltips and copy what is shown", async () => {
+  const pair = (scoutName = "Scout") => [
+    { ...fixture.members[0], id: "scout", handle: "scout", handles: ["scout"], label: "Scout desk",
+      profile: { name: scoutName, look: "teal" } },
+    { ...fixture.members[1], id: "scout-2", handle: "scout-2", handles: ["scout-2"], label: "Scout two",
+      profile: { name: "Pebble", look: "amber" } },
+  ];
+  const cases = [
+    ["at the start", { role: "user", sender_id: "operator", text: "@scout check the plan", mentions: ["scout"] },
+      "Scout check the plan", [["Scout", "@scout"]]],
+    ["in the middle", { text: "Ask @scout about the plan", mentions: ["scout"] },
+      "Ask Scout about the plan", [["Scout", "@scout"]]],
+    ["with a comma", { text: "@scout, check the plan", mentions: ["scout"] },
+      "Scout, check the plan", [["Scout", "@scout"]]],
+    ["prefix and longer handle", { text: "@scout and @scout-2, plus @scout-20", mentions: ["scout", "scout-2"] },
+      "Scout and Pebble, plus @scout-20", [["Scout", "@scout"], ["Pebble", "@scout-2"]]],
+    ["everyone and unknown handle", { role: "user", sender_id: "operator", text: "@everyone ask @nobody", mentions: [] },
+      "@everyone ask @nobody", [["@everyone", ""]]],
+    ["code and links stay as typed", { text: "`@scout` [@scout](https://example.org) https://example.org/@scout", mentions: ["scout"] },
+      "@scout @scout https://example.org/@scout", []],
+  ];
+  await withRoom(async ({ page, emit }) => {
+    const rows = cases.map(([, fields], index) => message(index + 1, fields));
+    await emit(snapshotOf(rows, { members: pair() }));
+    await waitForSeq(page, cases.length);
+    for (const [index, [name, , shown, marks]] of cases.entries()) {
+      const copy = page.locator(`.feed [data-seq="${index + 1}"] .copy`);
+      assert.equal(await copy.innerText(), shown, name);
+      const found = await copy.locator(".mention").evaluateAll(nodes => nodes.map(node => [node.textContent, node.title]));
+      assert.deepEqual(found, marks, name);
+    }
+    // Selecting a message copies what is shown, without the @ handle.
+    const copied = await page.locator('.feed [data-seq="3"] .copy').evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return String(getSelection());
+    });
+    assert.equal(copied, "Scout, check the plan");
+    // A changed chat name updates old messages too, and keeps the @ name in the tooltip.
+    await emit(snapshotOf(rows, { members: pair("Kite") }));
+    await page.locator('.feed [data-seq="1"] .mention', { hasText: "Kite" }).waitFor();
+    assert.equal(await page.locator('.feed [data-seq="3"] .copy').innerText(), "Kite, check the plan");
+    assert.equal(await page.locator('.feed [data-seq="3"] .mention').getAttribute("title"), "@scout");
+    assert.equal(await page.locator('.feed [data-seq="4"] .copy').innerText(), "Kite and Pebble, plus @scout-20");
   });
 });
 

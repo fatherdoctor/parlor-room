@@ -28,30 +28,35 @@ export function Time({ stamp }) {
 
 const HANDLES = /(^|[^\w.@/-])(@([a-z0-9-]{2,24}))(?![\w-])/gi;
 const AT_PERSON = "mention at-person";
-// The person's name of today, and the word that agents know the person by.
-const personWords = name => [name, "operator"].map(word => word.toLowerCase());
+// The person's name of today, and the word that agents know the person by. Longest first so a shorter prefix does not
+// shadow a longer name.
+const personWords = name => [...new Set([name, "operator"].map(word => word.toLowerCase()))]
+  .sort((a, b) => b.length - a.length);
 const personPattern = name => new RegExp(`(^|[^\\p{L}\\p{N}_.@/-])(@(${
   personWords(name).map(word => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|")}))(?![\\p{L}\\p{N}_-])`, "giu");
-// What stands there: the person's name for that word, else the name as it was typed.
-const personShown = name => typed => typed.toLowerCase() === "@operator" ? `@${name}` : typed;
+// What stands there: the person's name, without the "@".
+const personShown = name => () => name;
 
-function markMentions(node, words, pattern = HANDLES, mark = "mention", shown = typed => typed) {
+function markMentions(node, words, pattern = HANDLES, mark = "mention", shown = typed => typed, title = () => "") {
   for (const child of [...node.childNodes]) {
     if (child.nodeType !== 3) {
       // Text in code, in a link or in a quote names nobody, and a name that is marked is done.
       if (!["CODE", "PRE", "A", "BLOCKQUOTE"].includes(child.nodeName) && !child.classList.contains("mention")) {
-        markMentions(child, words, pattern, mark, shown);
+        markMentions(child, words, pattern, mark, shown, title);
       }
       continue;
     }
     const parts = [];
     let from = 0;
     for (const match of child.data.matchAll(pattern)) {
-      if (!words.includes(match[3].toLowerCase())) continue;
+      const word = match[3].toLowerCase();
+      if (!words.includes(word)) continue;
       const at = match.index + match[1].length;
       const mention = document.createElement("span");
       mention.className = mark;
-      mention.textContent = shown(match[2]);
+      mention.textContent = shown(match[2], word);
+      const tip = title(match[2], word);
+      if (tip) mention.title = tip;
       parts.push(child.data.slice(from, at), mention);
       from = at + match[2].length;
     }
@@ -61,15 +66,18 @@ function markMentions(node, words, pattern = HANDLES, mark = "mention", shown = 
 
 // Puts the name that a message goes to before its text. This is display only: the stored text never has it. A text that
 // begins with the same name keeps its own.
-function addressTo(box, name, mark) {
+function addressTo(box, { name, mark, title, prefixes = [] }) {
   const start = document.createTreeWalker(box, NodeFilter.SHOW_TEXT).nextNode();
-  const own = start?.data.slice(0, name.length).toLowerCase() === name.toLowerCase() && !/^[\p{L}\p{N}_-]/u.test(start.data.slice(name.length));
-  if (own && start.parentNode.className === mark) return;
+  if (start && mark && start.parentElement?.className === mark) return;
+  const plain = start && !start.parentElement?.closest("code, pre, a, blockquote");
+  const matched = plain && prefixes.find(word =>
+    start.data.slice(0, word.length).toLowerCase() === word.toLowerCase() && !/^[\p{L}\p{N}_-]/u.test(start.data.slice(word.length)));
   const mention = document.createElement("span");
   if (mark) mention.className = mark;
-  mention.textContent = own ? start.data.slice(0, name.length) : name;
-  if (own) {
-    start.data = start.data.slice(name.length);
+  if (title) mention.title = title;
+  mention.textContent = mark ? name : matched ? start.data.slice(0, matched.length) : name;
+  if (matched) {
+    start.data = start.data.slice(matched.length);
     start.before(mention);
   } else if (box.firstElementChild?.localName === "p") {
     box.firstElementChild.prepend(mention, " ");
@@ -81,11 +89,16 @@ function addressTo(box, name, mark) {
 }
 
 // `person` is the person's name in a message of an agent, else null: each "@name" there is one to the person.
-function drawText(source, handles, to, person) {
+// `mentions` maps each handle in lower case to `{ name, title }` for a member, or null to keep the typed text.
+function drawText(source, mentions, to, person) {
   const box = renderMarkdown(source);
-  if (person) markMentions(box, personWords(person), personPattern(person), AT_PERSON, personShown(person));
-  if (to) addressTo(box, to.name, to.mark);
-  if (handles.length) markMentions(box, handles);
+  if (person) markMentions(box, personWords(person), personPattern(person), AT_PERSON, personShown(person), typed => typed);
+  if (to) addressTo(box, to);
+  if (mentions.size) {
+    markMentions(box, [...mentions.keys()], HANDLES, "mention",
+      (typed, word) => mentions.get(word)?.name ?? typed,
+      (_typed, word) => mentions.get(word)?.title ?? "");
+  }
   for (const table of box.querySelectorAll(".markdown-table")) table.classList.add("table-scroll");
   const short = box.children.length === 1 && box.firstElementChild.localName === "p"
     && !box.querySelector("code, a, img") && [...box.textContent.trim()].length <= 40;
@@ -127,11 +140,34 @@ export const isNote = item => item.kind === "note";
 // Who a message goes to, with the name of today, or null: the person, for an answer to a message of the person; or the
 // member of a note. A member without a seat here has its ID as plain text.
 function addressee(item, members, person) {
-  if (item.to_person === true) return person && { name: `@${person.name}`, mark: AT_PERSON };
+  if (item.to_person === true) return person && { name: person.name, mark: AT_PERSON, title: `@${person.name}` };
   const id = isNote(item) && Array.isArray(item.mentions) ? item.mentions[0] : null;
   if (typeof id !== "string") return null;
-  const handle = text(members.find(member => member.id === id)?.handle);
-  return { name: `@${handle ?? id}`, mark: handle !== null ? "mention" : "" };
+  const member = members.find(one => one.id === id);
+  const handle = text(member?.handle);
+  if (handle === null) return { name: `@${id}`, mark: "", title: "", prefixes: [`@${id}`] };
+  const handles = [handle, ...(Array.isArray(member.handles) ? member.handles : [])].filter(text);
+  return { name: memberName(member), mark: "mention", title: `@${handle}`,
+    prefixes: [...new Set(handles.map(word => `@${word.toLowerCase()}`))].sort((a, b) => b.length - a.length) };
+}
+
+// Maps each handle in lower case to `{ name, title }` for a mentioned member, or null for whole-room words (`@everyone`,
+// `@all`), which stay as typed. Current handles win over old ones when two members have shared a handle.
+function memberMentions(members, named, wholeRoom) {
+  const map = new Map();
+  const mentioned = members.filter(member => named.includes(member.id));
+  const hold = (handle, member) => {
+    const word = text(handle);
+    if (word) map.set(word.toLowerCase(), { name: memberName(member), title: `@${text(member.handle) ?? word}` });
+  };
+  for (const member of mentioned) if (Array.isArray(member.handles)) for (const handle of member.handles) hold(handle, member);
+  for (const member of mentioned) if (Array.isArray(member.reserved)) for (const entry of member.reserved) hold(entry?.handle, member);
+  for (const member of mentioned) hold(member.handle, member);
+  if (wholeRoom) {
+    map.set("everyone", null);
+    map.set("all", null);
+  }
+  return map;
 }
 
 // The name of another person. `people` has the label of each account by its ID. "operator" is the sender of every post
@@ -178,13 +214,11 @@ export function Message({ item, post, feed, members, snapshot, roomId, direct, o
   const personName = sender.role === "agent" && onlyOne ? person.name : null;
   // An @ in the text of a note names nobody.
   const named = Array.isArray(item.mentions) && !isNote(item) ? item.mentions : [];
-  // `handles` also holds the old handles that still work. A server from before has only `handle`.
-  const handles = members.filter(member => named.includes(member.id))
-    .flatMap(member => [member.handle, ...(Array.isArray(member.handles) ? member.handles : [])])
-    .filter(text).map(handle => handle.toLowerCase());
   // Both words ask the whole room, in a message of a person only.
-  if (sender.role === "operator") handles.push("everyone", "all");
-  const drawn = useMemo(() => drawText(source, handles, to, personName), [source, handles.join(" "), to?.name, to?.mark, personName]);
+  const mentions = memberMentions(members, named, sender.role === "operator");
+  const mentionKey = JSON.stringify([...mentions]);
+  const drawn = useMemo(() => drawText(source, mentions, to, personName),
+    [source, mentionKey, to?.name, to?.mark, to?.title, to?.prefixes?.join(" "), personName]);
   const [folded, setFolded] = useState(false);
   // Only a sender that is in the room now has a member, and a person never has one. The card renames the agent.
   const pitched = Boolean(sender.member) && renames && !isNote(item);
