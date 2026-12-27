@@ -9,8 +9,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import link_health, pictures, room
-from .messages import typed_text, validate_message
+from . import files, link_health, pictures, room
+from .messages import MessageError, typed_text, validate_message
 from .access import Access
 from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
@@ -160,14 +160,15 @@ class AwaySession:
     def refuse(self, *_, **__):
         raise ValueError("The session is away")
 
-    earlier_page = send = send_pictures = control = decide = refuse
+    earlier_page = send = send_pictures = send_file = control = decide = refuse
 
 
 class Session:
     away = False
 
-    def __init__(self, config, picture_store=None, health=None):
+    def __init__(self, config, picture_store=None, health=None, file_store=None):
         self.picture_store = picture_store
+        self.file_store = file_store
         # The looks of the server at the helpers of the linked sessions (`link_health.Health`), or None.
         self.health = health
         self.failed_pictures = set()
@@ -269,7 +270,7 @@ class Session:
         moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
         the box keeps its text; send is off. What the read says of the messages of the page still counts."""
         last = json.loads(self.shown)
-        for key in ("controls", "pictures", "phase", "turn_started_at", "taken_back", "sent_as", "delivery_id"):
+        for key in ("controls", "pictures", "files", "phase", "turn_started_at", "taken_back", "sent_as", "delivery_id"):
             last.pop(key, None)
         last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
                     **{key: result[key] for key in ("taken_back", "sent_as") if key in result})
@@ -297,6 +298,7 @@ class Session:
         if not result["send"]:
             result.pop("controls", None)
             result.pop("pictures", None)
+            result.pop("files", None)
         elif "controls" in result:
             controls = result["controls"]
             result["controls"] = {key: controls[key] for key in ("active", "stop") if key in controls}
@@ -364,6 +366,7 @@ class Session:
             # As in read(): a snapshot that cannot send offers no stop.
             result.pop("controls", None)
             result.pop("pictures", None)
+            result.pop("files", None)
         else:
             result = {**self.unavailable(), "last_activity": None}
         return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
@@ -408,6 +411,50 @@ class Session:
         store.end(submission, answer["state"])
         return answer
 
+    def send_file(self, store, device, message, generation, submission, file_id, again=None):
+        """Give the helper the file, then send one ordinary message whose last line names it. As with pictures, only the
+        caller that committed a new claim sends; the message never goes without the file."""
+        if not self.send_enabled or not self.adapter.multiline:
+            raise ValueError("Send from the terminal")
+        with self.lock:
+            self.check_send_health()
+            if self.provider in ("claude", "gemini"):
+                message = typed_text(message)
+            validate_message(message, multiline=True)
+            if len(message) > files.MAX_QUESTION:
+                raise MessageError(f"Enter at most {files.MAX_QUESTION:,} characters with a file.")
+            claim = store.begin(submission, self.id, device, [file_id], message, again)
+            if not claim.started:
+                # "asked" is a send that did not end here: nobody knows yet whether it arrived.
+                return {"state": "unsure" if claim.state == "asked" else claim.state}
+            return self.cross_file(store, device, message, generation, submission, claim.pictures[0])
+
+    def cross_file(self, store, device, message, generation, submission, file_id):
+        # Until the adapter is asked to send, nothing can have reached the prompt of the agent.
+        state = "unsent"
+        self.refreshed = 0
+        self.file_store = store
+        try:
+            if getattr(self.adapter, "files", False) is True:
+                record, data = store.take(self.id, file_id, device)
+                self.check_send_health()
+                path = self.adapter.put_file(generation, record, data)
+                # The path comes from the helper: it goes into the message only in the one form that reads back.
+                if isinstance(path, str):
+                    text = f"{message}\n\n{files.reference(path, self.provider)}"
+                    if files.split(text) == (message, record["id"], record["name"]):
+                        state = "unsure"
+                        word = self.adapter.send(text, generation, message_id=submission)
+                        self.sent_id = submission
+                        # The row stays open until the transcript shows the line (`Files.seen`).
+                        return {"state": "sent", **({"queued": True} if word == "queue" else {})}
+        except ValueError:
+            state = "unsent"
+        except (pictures.Refusal, OSError, RuntimeError):
+            pass
+        store.end(submission, state)
+        return {"state": state}
+
     def keep_generated(self, item, data):
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]
         return self.picture_store.save_shown(self.id, item, receipt, data, "")
@@ -423,6 +470,40 @@ class Session:
 
     def decorate(self, result, history=False):
         """Attach only server records, keeping the adapter's receipt evidence off the page."""
+        self.decorate_pictures(result, history)
+        self.decorate_files(result, history)
+        # The time only puts the rows of the two lists in one order.
+        if rows := result.get("submissions"):
+            rows.sort(key=lambda row: row.get("created_at", 0), reverse=True)
+            for row in rows:
+                row.pop("created_at", None)
+
+    def decorate_files(self, result, history):
+        """Show a message that names a file as its question and the file. The path never stands in that message, also when
+        the list of the files cannot say what it was. (A tool step of the agent shows its own input, with the path.)"""
+        named = {}
+        for event in result.get("events", []):
+            event.pop("file", None)
+            # Only what the person wrote: a line of this form from a peer or an agent is text like any other.
+            if event.get("role") == "user" and event.get("kind") == "message" and (found := files.shown(event["text"])):
+                named[event["id"]] = found
+        known, recent = {}, []
+        if self.file_store is not None:
+            with contextlib.suppress(pictures.Refusal):
+                known = self.file_store.seen(self.id, {key: found[1] for key, found in named.items()})
+                recent = self.file_store.visible(self.id, ())[0]
+        for event in result.get("events", []):
+            if event.get("id") in named:
+                question, _, name = named[event["id"]]
+                event.update(text=question, message_id=event["id"], file=known.get(event["id"]) or {
+                    "name": name, "kind": files.checked_name(name), "unknown": True})
+        if recent and not history:
+            for row in recent:
+                if "picture_ids" in row:
+                    row["file_ids"] = list(row.pop("picture_ids"))
+            result["submissions"] = [*result.get("submissions", []), *recent]
+
+    def decorate_pictures(self, result, history):
         store = self.picture_store
         if store is None:
             return
@@ -567,7 +648,7 @@ class Settings:
         if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)
                                                 and "\0" not in self.usage_file):
             raise ValueError("The usage file is an absolute path")
-        picture_store = pictures.of(self.access)
+        picture_store, file_store = pictures.of(self.access), files.of(self.access)
 
         # The words of the looks at the helpers. The server starts the thread that looks (`link_health.start`).
         self.health = link_health.Health(self)
@@ -575,7 +656,7 @@ class Settings:
         def make_session(row):
             if row.get("away") is True:
                 return AwaySession(row, self.health)
-            return Session(row, picture_store, self.health)
+            return Session(row, picture_store, self.health, file_store)
 
         self.static_sessions = {}
         for row in config["sessions"]:

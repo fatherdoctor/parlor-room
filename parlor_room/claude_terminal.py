@@ -27,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import pictures
+from . import files, pictures
 from .audit import audit
 from .local_socket import clear_socket, peer_identity, unix_server
 from .messages import MAX_JSON, typed_text, validate_message
@@ -286,9 +286,9 @@ class ClaudeGate(RegisteredGate):
         if self.picturing:
             return {"ready": False, "reason": "busy", "available": True, "generation": self.generation,
                     "owner_process": {"pid": self.owner_pid, "start_ticks": self.owner_ticks},
-                    "pictures": True, "controls": dict.fromkeys(self.controls(), False)}
+                    "pictures": True, "files": True, "controls": dict.fromkeys(self.controls(), False)}
         result = super().status()
-        result["pictures"] = True
+        result["pictures"] = result["files"] = True
         result["controls"] = self.controls()
         result["turn"] = None
         # A question that Stop can answer with no is open (`at_question`). The look gives it no phase when its
@@ -420,6 +420,19 @@ class ClaudeGate(RegisteredGate):
                         delivery.receipt(request, start, sent_at, message)
 
         return pictures.attempt(request.get("submission"), records, submit)
+
+    def put_file(self, request, uid, data):
+        """Keep one file for the agent to read. It types nothing and holds no input lock: the message that names the file
+        is an ordinary send that follows."""
+        if uid != self.caller_uid:
+            return {"accepted": False}
+        if hasattr(self, "helper"):
+            with getattr(self, "turnstile", None) or contextlib.nullcontext():
+                self.helper.keep_up()
+        if not self.enabled() or not self.owner_current() or request.get("owner_generation") != self.generation:
+            return {"accepted": False}
+        header = request["file"]
+        return {"accepted": True, "path": files.OwnFiles().keep(header["id"], header["name"], data)}
 
     # Stop
 
@@ -837,6 +850,10 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                         raise
                     reply = gate.send_pictures(request, uid, records)
                     outcome = reply["state"]
+                elif kind == "put_file":
+                    action = "gate_file"
+                    reply = gate.put_file(request, uid, files.receive(stream, request.get("file")))
+                    outcome = "accepted" if reply["accepted"] else "refused"
                 elif kind == "status":
                     action = None
                     with turn:

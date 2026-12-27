@@ -127,6 +127,7 @@ with a route that has no row there.
 | `POST /api/control` | operator | No | Stops the turn that the page shows |
 | `POST /api/decision` | operator | No | Accepts or declines one approval request of a session |
 | `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
+| `POST /api/file` | operator | No | Uploads one file that waits for a send to a session; no route gives it back |
 | `POST /api/room/send` | operator | No | Posts one message in a room as the operator |
 | `POST /api/room/image` | operator | No | Uploads one image for a message in a room |
 | `POST /api/room/nudge` | operator | No | Asks for one more wake of a member that has an unread ask |
@@ -419,7 +420,7 @@ no stored file; of a photo only the way it is turned stays.
 | Where | What | Who can read it | How long |
 |---|---|---|---|
 | `pictures.sqlite` beside the access file, and `images/pictures.sqlite/` for the files | The pictures of all chats, from the page (at most 1 MiB) and from agents (at most 5 MiB), and what became of each send with pictures | The account of the server; a signed-in page, through `GET /api/picture` | 30 days. All together 1 GiB: the oldest over a day go first. A row with the caption stays |
-| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate of the account removes it at its start and then once an hour |
+| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate or Codex bridge of the account, or the server when it runs under that account, removes it at its start and then once an hour |
 
 Folders have the mode `0700` and files `0600`. No file is made before the first picture. A device has at most 8 pictures
 that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
