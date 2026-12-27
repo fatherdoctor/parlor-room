@@ -41,6 +41,7 @@ from ..site_config import handle_from
 from ..terminal_owner import RegisteredGate
 from ..transcript import new_place
 from . import find, member_files, permission_rule, units
+from .claude_permissions import MARK as PERMISSIONS_MARK
 from .member_files import POWERS, Record, as_text, make_once, process_of, processes_above, put, records
 from .paths import own_folder, owner_folder, socket_folder
 from .person import NoPerson, agent_above, need_person
@@ -861,7 +862,7 @@ def run_leave(args):
         take_back_rule(record)
         take_back_tag(record)
         # `helper.json` last: it knows the path of the link, for a run after one that broke off.
-        for name in (*(f"{power}.enabled" for power in POWERS), "session.json", "helper.json"):
+        for name in (*(f"{power}.enabled" for power in POWERS), "session.json", PERMISSIONS_MARK, "helper.json"):
             record.path(name).unlink(missing_ok=True)
         # A unit can have started the helper again in between. Without `helper.json` the next one does not start.
         end_running(record.id)

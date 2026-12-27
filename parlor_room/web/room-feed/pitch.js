@@ -1,11 +1,9 @@
-// An agent may propose its own name. A reply that ends with the form below gets a card with "Use NAME", and an empty room
-// with no names offers to ask for one. The pitch is plain text of an agent: only the person's press changes anything, and
-// only for the agent that sent the message.
+// An agent may propose its own name. A reply that ends with the form below gets a card with "Use NAME", in a room and in the
+// agent's own chat, which asks a new agent for one (onboard/join-card.js). The pitch is plain text of an agent: only the
+// person's press changes anything, and only for the agent that sent the message.
 import { request } from "../core/api.js";
-import { createSlice, useStore } from "../core/store.js";
-import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, text } from "./members.js";
-import { loadRenameStyle } from "./rename.js";
 
 // The words of LOOKS in site_config.py, as in rename.js.
 const COLORS = ["teal", "blue", "violet", "rose", "amber", "green", "slate", "brown"];
@@ -40,8 +38,8 @@ export function parse(source) {
   return { name, look, voice };
 }
 
-// What "Ask them to pitch" puts into the message box. The person can change it, and sends it.
-const REQUEST = `@everyone Please pitch a chat name for yourself. End your reply with lines in this form, and nothing after them:
+// What "Ask for a pitch" puts into the message box. The person can change it, and sends it.
+const REQUEST = `Please pitch a chat name for yourself. End your reply with lines in this form, and nothing after them:
 ${MARK}
 name: Gruff
 look: rose
@@ -57,7 +55,7 @@ export function withRequest(draft) {
 
 // --- The style ---
 
-// room-feed.css does not import it, so the view of a room asks for it when it opens: before a card or the first page.
+// room-feed.css does not import it, so each place that can show a card asks for it before the first one.
 const STYLE = "/room-feed/pitch.css";
 export function loadPitchStyle() {
   if (document.querySelector(`link[href="${STYLE}"]`)) return;
@@ -71,6 +69,7 @@ export function loadPitchStyle() {
 
 const REFUSED = {
   invalid_name: "The room cannot use this name.",
+  invalid_room_name: "The rooms cannot use this name.",
   name_taken: "Another member has this name.",
 };
 
@@ -79,8 +78,8 @@ function refusal(error) {
 }
 
 // `member` is the sender of the message, from the roster. Its label and its handle stay on the card whatever the pitch
-// says, so that an agent cannot pass for another one.
-export function PitchCard({ roomId, member, pitch }) {
+// says, so that an agent cannot pass for another one. `save({ name, look })` stores the choice where no room is open.
+export function PitchCard({ roomId, member, pitch, save }) {
   const [done, setDone] = useState(false);
   const [note, setNote] = useState("");
   const sending = useRef(false);
@@ -95,8 +94,9 @@ export function PitchCard({ roomId, member, pitch }) {
     sending.current = true;
     setNote("");
     try {
+      const { name, look } = pitch;
       // Only the name and the color. The server keeps a value that is not sent, so the face stays as it is stored there.
-      await request("/api/room/profile", { room: roomId, member: member.id, name: pitch.name, look: pitch.look });
+      await (save ? save({ name, look }) : request("/api/room/profile", { room: roomId, member: member.id, name, look }));
       setDone(true);
     } catch (error) {
       setNote(refusal(error));
@@ -118,61 +118,6 @@ export function PitchCard({ roomId, member, pitch }) {
       </div>
       <button type="button" class="secondary" aria-disabled=${used ? "true" : undefined} onClick=${use}>Use ${pitch.name}</button>
       <p class="pitch-note" role="status">${used ? `${pitch.name} is now used.` : note}</p>
-    </div>
-  `;
-}
-
-// --- The first page of an empty room ---
-
-// For each room ID true after Skip. Local storage keeps it for this browser.
-const slice = createSlice("ui.room-feed-pitch", {});
-const skipKey = roomId => `parlor-room:room-names-skipped:${roomId}`;
-
-function storedSkip(roomId) {
-  try {
-    return localStorage.getItem(skipKey(roomId)) !== null;
-  } catch {
-    return false; // Storage can be turned off. Skip then holds as long as the page.
-  }
-}
-
-function skip(roomId) {
-  try {
-    localStorage.setItem(skipKey(roomId), "1");
-  } catch {
-    // As above.
-  }
-  slice.update(skipped => ({ ...skipped, [roomId]: true }));
-}
-
-// True while no agent of the room has a chat name and the person did not skip the question. A server that keeps names says
-// so with the key `face` (index.js): without it nothing here would work. The caller knows whether the room is empty.
-export function useNameless(roomId, members) {
-  const skipped = useStore(state => state["ui.room-feed-pitch"][roomId]) ?? storedSkip(roomId);
-  return !skipped && members.length > 0
-    && members.every(({ profile }) => profile?.face !== undefined && !text(profile.name));
-}
-
-export function FirstPage({ roomId, members, about, onAsk, onName }) {
-  const root = useRef(null);
-  useLayoutEffect(() => {
-    // The dialog "Name and icon" is one press away.
-    loadRenameStyle();
-    const node = root.current;
-    const feed = node.closest(".feed");
-    // The page can go with the button that has the focus.
-    return () => { if (node.contains(document.activeElement)) feed.focus({ preventScroll: true }); };
-  }, []);
-  return html`
-    <div class="empty-room first-page" ref=${root}>
-      <div class="faces" aria-hidden="true">${members.map(member => html`<${Face} key=${member.id} member=${member} />`)}</div>
-      <h2>Give the agents names</h2>
-      ${about && html`<p class="room-line">${about}</p>`}
-      <div class="choices">
-        <button type="button" class="secondary" onClick=${onAsk}>Ask them to pitch</button>
-        <button type="button" class="secondary" aria-haspopup="dialog" onClick=${() => onName(members[0])}>Name them yourself</button>
-      </div>
-      <button type="button" class="quiet" onClick=${() => skip(roomId)}>Skip</button>
     </div>
   `;
 }

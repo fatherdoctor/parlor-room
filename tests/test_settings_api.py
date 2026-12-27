@@ -2,7 +2,9 @@
 
 import http.client
 import json
+import sqlite3
 import stat
+from contextlib import closing
 from copy import copy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -14,6 +16,7 @@ from parlor_room.routes import Device
 from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
 from parlor_room.site_config import MAX_LINK_LABEL, MAX_LINK_URL, SiteLink
+from test_agent_tokens import TapCase
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
 from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
@@ -535,6 +538,111 @@ class RoomChatTests(RoomCase):
         # Where its icon belongs is not known now, so nothing is stored in the wrong place.
         self.assertEqual(self.give("claude-a", name="Day desk", face="owl")[0], 503)
         self.assertNotIn("given", self.rows()["claude-a"])
+
+
+class NameQuestionTests(TapCase):
+    """The question for a chat name of a new agent, on a real server that starts with nothing."""
+
+    def given(self, name, device=None):
+        """What a device gets of this agent in the chat list."""
+        status, answer = self.call("/api/sessions", device=device)
+        self.assertEqual(status, 200, answer)
+        return next(row for row in answer["sessions"] if row["id"] == name).get("given", {})
+
+    def asks(self, name):
+        """Whether the chat asks, which must be the same on two devices. The second one signs out again: an account has
+        four devices at most, and each start of the server here adds one."""
+        access = self.settings.access
+        second = access.redeem(access.issue())
+        self.assertIsNotNone(second, "a second device")
+        found = {self.given(name, device).get("ask_name", False) for device in (self.device, second)}
+        access.sign_out(digest(second))
+        self.assertEqual(len(found), 1, "two devices")
+        return found.pop()
+
+    def choose(self, name, /, **values):
+        return self.call("/api/settings/chat", {"chat": name, **values})
+
+    def make(self, label, *names):
+        status, answer = self.call("/api/rooms", {"label": label, "agents": list(names)})
+        self.assertEqual(status, 201, answer)
+        return answer["id"]
+
+    def name_in(self, room_id, name):
+        shown = json.loads(api.snapshot(pipeline.real_gates(), room_id))
+        return next(member["profile"]["name"] for member in shown["members"] if member["id"] == name)
+
+    def test_a_new_agent_is_asked_about_until_it_has_a_name_which_every_room_shows(self):
+        self.link("rivet")
+        self.allow("rivet")
+        self.assertIs(self.asks("rivet"), True)
+        self.start()
+        self.assertIs(self.asks("rivet"), True, "a restart is no answer")
+        self.assertEqual(self.call("/api/send", {"session": "rivet", "text": "Please pitch a name.", "generation": "a" * 32})[0], 200)
+        garden = self.make("Garden", "rivet")
+        self.assertIs(self.asks("rivet"), True, "a new room answers nothing")
+        self.assertIs(self.choose("rivet", face="owl")[1]["given"].get("ask_name"), True, "an icon is no name")
+
+        status, answer = self.choose("rivet", room_name="Pebble", look="rose")
+        self.assertEqual((status, "ask_name" in answer["given"]), (200, False), answer)
+        orchard = self.make("Orchard", "rivet")
+        self.assertEqual([self.name_in(room, "rivet") for room in (garden, orchard)], ["Pebble", "Pebble"])
+        self.assertIs(self.asks("rivet"), False)
+        # The question comes once: also a name that goes again does not bring it back.
+        self.assertEqual(self.choose("rivet", room_name=None)[0], 200)
+        self.start()
+        self.assertIs(self.asks("rivet"), False)
+
+    def test_skip_holds_on_each_device_and_after_a_restart(self):
+        for name in ("rivet", "moss"):
+            self.link(name)
+            self.allow(name)
+        self.assertEqual(self.choose("rivet", name="Night desk")[0], 200)
+        self.assertEqual(self.choose("rivet", skip_name=True),
+                         (200, {"chat": "rivet", "agent": "rivet", "given": {"name": "Night desk"}}))
+        for turn in ("now", "after a restart"):
+            with self.subTest(turn):
+                self.assertEqual((self.asks("rivet"), self.asks("moss")), (False, True))
+                self.assertEqual(self.given("rivet"), {"name": "Night desk"})
+            self.start()
+
+    def test_an_agent_from_before_the_update_is_not_asked_about(self):
+        # What a site of the version before has: the answers of the tap, and a catalog without the new table or no catalog.
+        for rooms in (True, False):
+            with self.subTest(rooms=rooms):
+                name, later = ("rivet", "moss") if rooms else ("kite", "scout")
+                self.link(name)
+                self.allow(name)
+                if rooms:
+                    self.make("Garden", name)
+                self.stop()
+                path = self.folder / "catalog.sqlite"
+                if rooms:
+                    with closing(sqlite3.connect(path)) as connection, connection:
+                        connection.execute("DROP TABLE agent_name_answers")
+                else:
+                    path.unlink(missing_ok=True)
+                self.start()
+                self.assertIs(self.asks(name), False)
+                self.link(later)
+                self.allow(later)
+                self.assertEqual((self.asks(name), self.asks(later)), (False, True), "one that comes later is new")
+
+    def test_only_an_owner_skips_and_only_with_the_exact_request(self):
+        self.link("rivet")
+        self.allow("rivet")
+        garden = self.make("Garden", "rivet")
+        for chat, values in (("rivet", {"skip_name": False}), ("rivet", {"skip_name": 1}), ("rivet", {"skip_name": None}),
+                             ("rivet", {"skip_name": True, "room_name": "Pebble"}), (garden, {"skip_name": True})):
+            with self.subTest(chat=chat, values=values):
+                self.assertEqual(self.choose(chat, **values), (422, {"error": "invalid_skip_name"}))
+        self.assertEqual(self.choose("nobody", skip_name=True)[0], 404)
+        principal = self.settings.access.principal
+        for role in ("viewer", "operator"):
+            with self.subTest(role=role), patch.object(self.settings.access, "principal",
+                                                       lambda token: replace(principal(token), role=role)):
+                self.assertEqual(self.choose("rivet", skip_name=True)[0], 403)
+        self.assertIs(self.asks("rivet"), True)
 
 
 class RoomProfileTests(RoutesCase):

@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import sessions_api, windows_codex
-from parlor_room.codex_adapter import UnixWebSocket
+from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME, TOO_LARGE_TEXT, UnixWebSocket
 from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
 from parlor_room.masking import MASKED
@@ -223,6 +223,37 @@ class CodexBridgeTests(unittest.TestCase):
                 with self.subTest(name, entry=entry), patch.object(session.adapter, "exchange", return_value=reply):
                     self.assertEqual(read()["events"], [good])
 
+    def test_a_history_with_large_pictures_stays_live_through_the_bridge(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        provider = ScriptedWebSocket("/unused")
+        provider.opaque = True
+        provider.turns = [{"id": "turn-1", "startedAt": int(time.time())}]
+        # The picture is made at run time: over the frame limit on its own.
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        provider.history = [
+            {"turnId": "turn-1", "item": {"id": "before", "type": "agentMessage", "text": "Newer line"}},
+            {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
+            {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}},
+        ]
+        adapter = CodexAdapter("/unused", THREAD, allow_send=True)
+        self.addCleanup(adapter.close)
+        self.server.adapter = adapter
+        with patch("parlor_room.codex_adapter.UnixWebSocket", return_value=provider):
+            result = self.client.snapshot()
+            self.assertEqual(result["status"], "Working")
+            self.assertTrue(result["send"])
+            self.assertEqual([(row["id"], row["text"]) for row in result["events"]],
+                             [("after", "Older line"), ("huge", TOO_LARGE_TEXT), ("before", "Newer line")])
+            page = self.client.earlier_page(result["generation"], "huge")
+            self.assertEqual(page["events"], result["events"][:1])
+            # A failed history never turns the live thread into "Codex unavailable" through the bridge.
+            provider.outcomes["thread/items/list"] = "lost"
+            before, result = result, self.client.snapshot()
+            self.assertEqual(result["status"], "Working")
+            self.assertTrue(result["send"])
+            self.assertEqual((result["generation"], result["events"]), (before["generation"], before["events"]))
+
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(1)
@@ -272,6 +303,23 @@ class CodexBridgeTests(unittest.TestCase):
                         sessions_api.send(request)
                 else:
                     self.assertEqual(sessions_api.send(request).data, answer)
+
+    def test_a_send_that_never_left_is_a_clear_no_through_the_bridge(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        provider = ScriptedWebSocket("/unused")
+        provider.turns = [{"id": "turn-1", "status": "inProgress"}]
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=provider))
+        self.server.adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True)
+        self.addCleanup(self.server.adapter.close)
+        generation = self.client.snapshot()["generation"]
+        for name, used, outcomes in (("an old view", "0" * 32, {}),
+                                     ("a lost connection", generation, {"thread/read": "lost"})):
+            with self.subTest(name):
+                provider.outcomes = outcomes
+                with self.assertRaises(ValueError):
+                    self.client.send("Sample", used)
+        self.assertFalse({"turn/steer", "thread/queue/add"} & {row.get("method") for row in provider.writes})
 
     def test_send_request_cannot_select_thread_or_change_provider_options(self):
         path = self.server.enable_file
@@ -550,7 +598,7 @@ class CodexWakeTests(unittest.TestCase):
             self.client.send("Invented text", generation)
         with self.assertRaises(ValueError):
             self.client.control("stop", "b" * 32, generation)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             adapter.send("Invented text", generation)
         with self.assertRaises(ValueError):
             adapter.control("stop", "b" * 32, generation)

@@ -90,6 +90,7 @@ const WAYS = [
   })],
   ["a decision", [], async ({ page, emit }) => {
     await emit(snapshot({ pending: [{ id: "one", summary: "Run a command" }] }));
+    await page.waitForTimeout(1100); // A press right after a card came does not count.
     await page.getByRole("button", { name: "Approve" }).click();
   }],
   ["a quick link", [], async ({ page }) => {

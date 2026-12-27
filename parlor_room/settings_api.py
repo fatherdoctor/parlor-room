@@ -13,6 +13,10 @@ room keeps it in its choice. A group room is no agent and takes only a `face`, i
 (`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room. A chat of
 another computer keeps all four in its choice and changes no room; its `agent` in the answer is null.
 
+An agent that the person at the page allowed, and that has no chat name yet, has `"ask_name": true` in its `given`: its
+own chat then asks for one. `{"chat": ID, "skip_name": true}`, with no other key, is "Skip". A name or "Skip" ends the
+question for good on every device; the catalog of the rooms keeps that. `ask_name` is never in the stored choice.
+
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
 
@@ -179,9 +183,20 @@ def kept_chats(settings):
     return kept
 
 
+def asked_names(settings):
+    """The IDs of the allowed agents whose own chat asks for a chat name."""
+    owner, held = usable(settings), getattr(settings, "powers", None)
+    if owner is None or held is None:
+        return []
+    return [agent for agent, tap in held.look().taps.items() if tap.state == "allowed" and owner.asks_name(agent)]
+
+
 def described(settings):
     """What `GET /api/sessions` says of the choices: `(color or None, {chat ID: given}, {room ID: members})`."""
-    return (read_color(settings.access), kept_chats(settings),
+    chats = kept_chats(settings)
+    for agent in asked_names(settings):
+        chats[agent] = {**chats.get(agent, {}), "ask_name": True}
+    return (read_color(settings.access), chats,
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
@@ -392,10 +407,23 @@ def set_formal_name(settings, chat, name):
     write_chats(settings.access, chats)
 
 
+def skip_name(settings, chat, agent, body):
+    """"Skip" at the question for a chat name: the stored choice stays as it is."""
+    if agent is None or set(body) != {"chat", "skip_name"} or body["skip_name"] is not True:
+        raise Refusal(422, "invalid_skip_name")
+    owner = usable(settings)
+    if owner is None:
+        raise Refusal(503, "room_unavailable")
+    owner.skip_name(agent)
+    return {"chat": chat, "agent": agent, "given": read_chats(settings.access).get(chat, {})}
+
+
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
     agent = agent_of(settings, chat)
+    if "skip_name" in body:
+        return skip_name(settings, chat, agent, body)
     if wrong := wrong_present(body):
         raise Refusal(422, f"invalid_{wrong}")
     if "room_name" in body:
@@ -444,6 +472,9 @@ def set_chat(request):
         "name": formal,
         **({} if active_rooms else {"room_name": room_name, "look": look, "face": face}),
     })
+    if chat in asked_names(settings):
+        # Only the icon or the name of the list changed, so the question still stands.
+        given = {**given, "ask_name": True}
     return {"chat": chat, "agent": agent, "given": given}
 
 

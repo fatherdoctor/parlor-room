@@ -3,8 +3,10 @@
 // There are two kinds of entry in `pending`. A legacy one (Codex) has an ID and a summary, and the page offers Approve and
 // Deny. A terminal one also has `choices`, the options of the provider's own question in its order: { id, label, scope? }.
 // The page sends the opaque `id` of the choice back as the decision, and shows the other two exactly as they came.
+// A permission request of Claude Code also has `parts`, what the tool will do as { name, text }, and `cut: true` when
+// not all of it is here.
 import { answered, request } from "../core/api.js";
-import { approvals, followSessions, textElement, upcalls } from "../core/legacy-dom.js";
+import { approvals, conversationHistory, followSessions, textElement, upcalls } from "../core/legacy-dom.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -27,13 +29,20 @@ let scopeCount = 0;
 
 // The question of a terminal entry, or null when a part is missing. Then no part is shown: a card with one choice less
 // would be another question.
-function terminalQuestion({ summary, choices }) {
+function terminalQuestion({ summary, choices, parts, cut }) {
   const word = value => typeof value === "string" && value.trim() !== "";
   if (!word(summary) || !Array.isArray(choices) || !choices.length) return null;
   if (!choices.every(choice => word(choice?.id) && word(choice.label)
     && (choice.scope === undefined || choice.scope === null || typeof choice.scope === "string"))) return null;
   if (new Set(choices.map(choice => choice.id)).size !== choices.length) return null;
-  return { summary, choices: choices.map(({ id, label, scope }) => ({ id, label, scope: scope ?? "" })) };
+  if (parts !== undefined && !(Array.isArray(parts) && parts.length
+    && parts.every(part => word(part?.name) && typeof part.text === "string"))) return null;
+  // Nobody can allow what they cannot read as a whole.
+  if (cut && choices.some(choice => choice.id === "allow")) return null;
+  return {
+    summary, choices: choices.map(({ id, label, scope }) => ({ id, label, scope: scope ?? "" })),
+    parts: parts?.map(({ name, text }) => ({ name, text })), cut: Boolean(cut),
+  };
 }
 
 // Whether the person can answer everything that waits on a card of this page. If not, the composer names the terminal.
@@ -41,6 +50,30 @@ export function cardsCover(session, state) {
   const pending = state.pending ?? [];
   return Boolean(session.approvals) && pending.length > 0 && pending.every(item =>
     !heldItems.has(item) && (!Object.hasOwn(item, "choices") || terminalQuestion(item) !== null));
+}
+
+// A card that comes, goes or changes can put another button under the finger. A press that began sooner than this after
+// that was meant for what stood there before.
+const CARD_GUARD_MS = 1000;
+let cardsChangedAt = -Infinity;
+
+// Calls `act` for each press of a card's button that counts. An event's `timeStamp` is on the clock of
+// `performance.now()`, and the start of the press decides, as for Stop (composer/box.js).
+function takePresses(button, act) {
+  let pressedAt = null;
+  button.addEventListener("pointerdown", event => { pressedAt = event.timeStamp; });
+  button.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    // A key that is held can have gone down on another element.
+    if (event.repeat) pressedAt ??= -Infinity;
+    else pressedAt = event.timeStamp;
+  });
+  button.addEventListener("click", event => {
+    // A screen reader can click with no pointer and no key before it. That click is the whole press.
+    const began = pressedAt ?? event.timeStamp;
+    pressedAt = null;
+    if (began >= cardsChangedAt + CARD_GUARD_MS) act();
+  });
 }
 
 function makeApprovalCard(sessionId, item) {
@@ -53,18 +86,89 @@ function makeApprovalCard(sessionId, item) {
     const button = textElement("button", label, decision === "decline" ? "secondary" : "");
     button.type = "button";
     button.dataset.decision = decision;
-    button.addEventListener("click", () => decide(sessionId, card.dataset.id, decision));
+    takePresses(button, () => decide(sessionId, card.dataset.id, decision));
     actions.append(button);
   }
   card.append(textElement("strong", "Permission required"), textElement("p", item.summary, "copy"), actions);
   return card;
 }
 
+// A card takes its room from the chat. Who reads the end stays there, and sees what the question is about: call before a
+// change of the size, and call what it returns after that.
+function holdEnd() {
+  const atEnd = conversationHistory.scrollHeight - conversationHistory.scrollTop - conversationHistory.clientHeight < 4;
+  return () => { if (atEnd) conversationHistory.scrollTop = conversationHistory.scrollHeight; };
+}
+
+// A longer text of a part, or one with line breaks, gets a box of its own.
+const LINE_LENGTH = 80;
+
+// How much a box holds, for the line that says it scrolls. Lines are those of the text, not the rows that the width
+// makes.
+function textSize(text) {
+  const lines = text.replace(/\n$/, "").split("\n").length;
+  if (lines === 1 && text.length > LINE_LENGTH) return `${[...text].length.toLocaleString("en-US")} characters`;
+  return lines === 1 ? "1 line" : `${lines.toLocaleString("en-US")} lines`;
+}
+
+// The last line of a shortened text, which says how much there was (claude_permissions.py).
+const SHORTENED = /\n\[shortened: (\d+ lines?), (\d+ characters) in all\]$/;
+
+function partBox({ name, text }, cut) {
+  const part = document.createElement("div");
+  part.className = "approval-part";
+  const whole = cut && text.match(SHORTENED);
+  const more = textElement("p", whole ? `${whole[whole[1] === "1 line" ? 2 : 1]}. Scroll to read the part that is here.`
+    : `${textSize(text)}. Scroll to read all of it.`, "approval-more");
+  more.hidden = true;
+  const box = textElement("pre", text, "approval-text");
+  // Only the size on the screen says whether the text fits: it changes with the window, the keyboard and the text size.
+  new ResizeObserver(() => {
+    // A card that is not shown has no size, and says nothing about its text.
+    if (!box.clientHeight) return;
+    const scrolls = box.scrollHeight > box.clientHeight + 1;
+    const toEnd = holdEnd();
+    more.hidden = !scrolls;
+    toEnd();
+    // The keyboard stops at a box only while there is something to scroll.
+    for (const [attribute, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", name]]) {
+      if (scrolls) box.setAttribute(attribute, value);
+      else box.removeAttribute(attribute);
+    }
+  }).observe(box);
+  part.append(textElement("p", name, "approval-name"), more, box);
+  return part;
+}
+
+// What the tool will do, for the card and for the line that stays when it is answered (answered.js).
+export function partNodes(parts, cut) {
+  return parts.map((part, index) => index === 0 || part.text.includes("\n") || part.text.length > LINE_LENGTH
+    ? partBox(part, cut) : textElement("p", `${part.name}: ${part.text}`, "approval-detail"));
+}
+
+// The buttons of a permission request stay in sight while its card scrolls, and the one that allows is the main one.
+function permissionNodes(sessionId, id, question) {
+  const nodes = partNodes(question.parts, question.cut);
+  if (question.cut) {
+    // Before the parts, so that it is read first.
+    nodes.unshift(textElement("p",
+      "Not all of it can be shown here, so it cannot be allowed here. Read it in the terminal.", "approval-cut"));
+  }
+  const actions = document.createElement("div");
+  actions.className = "approval-actions approval-foot";
+  for (const choice of question.choices) {
+    const button = textElement("button", choice.label, choice.id === "allow" ? "" : "secondary");
+    button.type = "button";
+    takePresses(button, () => decide(sessionId, id, choice.id));
+    actions.append(button);
+  }
+  // In the row of the buttons, so that nothing hides it.
+  actions.append(textElement("p", "Other choices are in the terminal.", "approval-other"));
+  return [...nodes, actions];
+}
+
 // All choices look the same: the page does not know which one allows and which one refuses.
-function makeTerminalCard(sessionId, id, question) {
-  const card = document.createElement("article");
-  card.className = "approval terminal-question";
-  card.dataset.id = id;
+function choiceList(sessionId, id, question) {
   const list = document.createElement("div");
   list.className = "approval-choices";
   for (const choice of question.choices) {
@@ -72,7 +176,7 @@ function makeTerminalCard(sessionId, id, question) {
     row.className = "approval-choice";
     const button = textElement("button", choice.label);
     button.type = "button";
-    button.addEventListener("click", () => decide(sessionId, id, choice.id));
+    takePresses(button, () => decide(sessionId, id, choice.id));
     row.append(button);
     if (choice.scope.trim()) {
       const scope = textElement("p", choice.scope, "approval-scope");
@@ -82,7 +186,15 @@ function makeTerminalCard(sessionId, id, question) {
     }
     list.append(row);
   }
-  card.append(textElement("strong", "Permission required"), textElement("p", question.summary, "copy"), list);
+  return list;
+}
+
+function makeTerminalCard(sessionId, id, question) {
+  const card = document.createElement("article");
+  card.className = `approval terminal-question${question.parts ? " permission-request" : ""}`;
+  card.dataset.id = id;
+  card.append(textElement("strong", "Permission required"), textElement("p", question.summary, "copy"),
+    ...(question.parts ? permissionNodes(sessionId, id, question) : [choiceList(sessionId, id, question)]));
   return card;
 }
 
@@ -102,7 +214,10 @@ function renderTerminalCard(session, state, item, question, old) {
 
 export function renderApprovals(session, state) {
   const pending = session.approvals ? state.pending : [];
-  const current = new Map(Array.from(approvals.children, card => [card.dataset.id, card]));
+  const toEnd = holdEnd();
+  const before = Array.from(approvals.children);
+  const current = new Map(before.map(card => [card.dataset.id, card]));
+  let changed = false;
   for (const item of pending) {
     const id = String(item.id);
     let card = current.get(id);
@@ -123,7 +238,10 @@ export function renderApprovals(session, state) {
       approvals.append(card);
     }
     const summary = card.querySelector(".copy");
-    if (summary.textContent !== item.summary) summary.textContent = item.summary;
+    if (summary.textContent !== item.summary) {
+      summary.textContent = item.summary;
+      changed = true;
+    }
     const choices = Array.isArray(item.decisions) ? item.decisions : ["accept", "decline"];
     for (const button of card.querySelectorAll("button")) {
       button.hidden = !choices.includes(button.dataset.decision);
@@ -132,7 +250,12 @@ export function renderApprovals(session, state) {
     current.delete(id);
   }
   for (const card of current.values()) card.remove();
+  const after = Array.from(approvals.children);
+  if (changed || after.length !== before.length || after.some((card, index) => card !== before[index])) {
+    cardsChangedAt = performance.now();
+  }
   approvals.hidden = approvals.children.length === 0;
+  toEnd();
 }
 
 // Without an answer in this time nobody knows whether the decision arrived.
@@ -148,7 +271,7 @@ function decisionOutcome(error) {
 
 const DECISION_LINES = {
   taken: { text: "Decision sent.", error: false },
-  closed: { text: "This question closed. Nothing changed.", error: false },
+  closed: { text: "Too late: this question closed before your answer came. Nothing changed.", error: false },
   off: { text: "Answers from this page are off. Nothing was sent. Answer in the terminal.", error: true },
   unsure: { text: "Decision could not be confirmed. Check the terminal.", error: true },
 };

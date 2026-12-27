@@ -30,6 +30,7 @@ from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
 from parlor_room.onboard import allow_api, find, join, member_files, paths, permission_rule, units
+from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
 from parlor_room.room import service, store
@@ -476,7 +477,10 @@ class JoinTests(unittest.TestCase):
                 if noted:
                     # As the helper notes it when it adds the rule.
                     member_files.put(record.path("rule.json"), {"file": str(path), "rule": permission_rule.RULE})
+                # As `permissions on` leaves it: a later link starts with the answers off.
+                record.path(PERMISSIONS_MARK).write_text("on\n")
                 self.assertEqual(self.run_command("leave")[0], 0)
+                self.assertFalse(record.path(PERMISSIONS_MARK).exists())
                 self.assertEqual(json.loads(path.read_text()),
                                  {"permissions": {"allow": others if noted else [*others, permission_rule.RULE]}, "other": 1})
                 self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", join.TAG_OPTION), tag or "")
