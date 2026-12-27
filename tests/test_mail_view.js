@@ -227,6 +227,18 @@ test("an empty, an incomplete and a failed folder have different words", async (
   }
 });
 
+test("a failed Refresh of an empty folder does not say that there is no mail", async () => {
+  let refused = false;
+  await withPage(async ({ button, note, openMail }) => {
+    await openMail();
+    assert.match(await note.textContent(), /No mail/);
+    refused = true;
+    await button("Refresh").click();
+    await note.getByText("This folder could not be read.").waitFor({ timeout: 5000 });
+    assert.doesNotMatch(await note.textContent(), /No mail/);
+  }, { list: () => refused ? { refused: 503, error: "unavailable" } : { rows: [] } });
+});
+
 for (const width of [1280, 360]) {
   test(`at ${width} px Older adds a page, and Back keeps the place in the list`, async () => {
     const long = "Harvest".repeat(30);
