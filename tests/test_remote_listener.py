@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room.remote import hub as hub_module
 from parlor_room.remote import interfaces, listener, pins, protocol
 from parlor_room.remote.config import RemoteConfig
 from parlor_room.remote.hosts import Conflict, Hosts, Untrusted
@@ -645,6 +646,100 @@ class RouteTests(unittest.TestCase):
                 status, headers, body = exchange(harness.port, request(
                     "POST", protocol.REKEY, json.dumps({"new_key": KEY2}).encode(), headers=auth_headers()))
             self.assertEqual((status, body), (503, b'{"error": "console_busy", "retry_after": null}'))
+
+
+class LockTests(unittest.TestCase):
+    """The shape of the store lock on one state request: authentication under the lock, the parse and the
+    preparation of the snapshot outside it, and the binding check and the hub write under the lock taken
+    again. Neither the store lock nor the hub lock is held for the preparation work."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_OPENSSL:
+            raise unittest.SkipTest("the system openssl makes the temporary certificate")
+
+    def test_a_state_request_parses_and_prepares_outside_the_store_lock(self):
+        with Harness() as harness:
+            enroll_via_route(harness)
+            hello_via_route(harness)
+            service = harness.service
+            depth = []
+            real_transaction = Hosts.transaction
+
+            @contextlib.contextmanager
+            def traced_transaction(store):
+                depth.append(True)
+                try:
+                    with real_transaction(store):
+                        yield
+                finally:
+                    depth.pop()
+
+            observed = []
+            real_prepare = hub_module.prepare
+
+            def traced_prepare(snapshot, **options):
+                # No store transaction is open and the hub's lock is free: the work runs without either.
+                self.assertFalse(depth)
+                self.assertTrue(service.hub._lock.acquire(blocking=False))
+                service.hub._lock.release()
+                observed.append("prepare")
+                return real_prepare(snapshot, **options)
+
+            real_checked = listener._checked
+
+            def traced_checked(target, raw):
+                self.assertFalse(depth)  # the parse of the body runs outside the store lock too
+                observed.append("parse")
+                return real_checked(target, raw)
+
+            with (patch.object(Hosts, "transaction", traced_transaction),
+                  patch.object(hub_module, "prepare", traced_prepare),
+                  patch.object(listener, "_checked", traced_checked),
+                  patch.object(protocol, "project_snapshot", wraps=protocol.project_snapshot) as project):
+                status, headers, body = exchange(
+                    harness.port, request("POST", protocol.STATE, state_body("chat-one"),
+                                          headers=auth_headers()))
+            # The binding check and the write still land: the request is accepted under the lock taken again.
+            self.assertEqual((status, json.loads(body)), (200, {"ok": True, "n": 1}))
+            self.assertEqual(observed, ["parse", "prepare"])
+            project.assert_called_once()
+
+    def change_while_parsing(self, harness, route, raw, change):
+        """One authenticated request whose body is parsed just before `change` runs, between the two locks."""
+        real_checked = listener._checked
+
+        def checked(target, data):
+            body = real_checked(target, data)
+            change()
+            return body
+
+        with patch.object(listener, "_checked", checked):
+            return exchange(harness.port, request("POST", route, raw, headers=auth_headers()))
+
+    def test_a_host_removed_between_the_locks_is_refused_and_leaves_no_contact(self):
+        for route, raw in ((protocol.HELLO, hello_body()), (protocol.STATE, state_body("chat-one"))):
+            with self.subTest(route), Harness() as harness:
+                enroll_via_route(harness)
+                hello_via_route(harness)
+                service = harness.service
+
+                def remove():
+                    service.hosts.remove_host(HOST)
+                    service.hub.drop(HOST)
+
+                status, headers, body = self.change_while_parsing(harness, route, raw, remove)
+                self.assertEqual((status, body), (401, AUTH_REFUSED))
+                self.assertEqual(service.hub.contact(HOST, 1).state, "never_connected")
+
+    def test_a_stop_between_the_locks_writes_nothing(self):
+        with Harness() as harness:
+            enroll_via_route(harness)
+            service = harness.service
+            raw = json.dumps({"chat": "chat-one"}).encode()
+            answer = self.change_while_parsing(harness, protocol.LEAVE, raw, service._stopped.set)
+            self.assertIsNone(answer)
+            self.assertIsNotNone(service.hosts.binding("chat-one"))
 
 
 class AuthTests(unittest.TestCase):
