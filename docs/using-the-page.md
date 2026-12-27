@@ -62,6 +62,8 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 On a wide page, select **Settings** at the bottom of the chat list. On a phone, open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
+A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there.
+
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
 Text stays readable, at least 4.5:1. When your own color is too pale or too dark for that, the page adjusts it and says so. The colors of the agents, their faces and the status dots do not change.
@@ -145,6 +147,9 @@ A chat with one agent has the bubbles of a room, without a face and a name. The 
 there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
 long the turn took, when Codex records its start and end; for Claude, at the last reply of a turn whose record has it.
 
+On a wide page an agent's message is plain text without a bubble. Your own message stands at the right on a gray ground.
+The time there shows under the pointer, with the keyboard or after a tap.
+
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
 on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
 means that the message stands in its session, also when it waits in its queue behind a running turn. When the queue is
@@ -192,8 +197,13 @@ at the latest, and its place then says "Picture removed". "Picture not available
 Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
 calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
 line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says
-"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". Click or tap the line to open or close it: it shows every step and its
+"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". While helper calls run the line names them instead of the tool: "Working · 2 helper calls running". A call of a helper under the pointer says "Works with a helper". When no step followed the last reply, the same number stands on the working row under that reply: "Working · 1 helper call running". Only a Claude chat shows the number. A helper that has answered leaves the count, and a turn whose start the page has not seen has no number. Click or tap the line to open or close it: it shows every step and its
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
+
+Below the last reply of a finished turn that changed lines stands one more quiet line: "Diff +140 −12", the lines
+added and removed. Click or tap it to see each file, the last two parts of its path and its own numbers; the whole path
+is its title. A turn that changed no line shows no chip, and neither does a turn that still runs, one with a question
+that waits, or one whose start the history has cut: **Load earlier** brings the last of them back.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
@@ -224,6 +234,9 @@ one has its handle and provider there. A message is sent and stands there; an ag
 with a message of its own. A message can carry a reference to a record outside the room. It is a link when the site
 has an address for that kind, and text when it has none.
 
+On a wide page a room's messages are plain text too. A message that follows one of the same author has no face or name.
+A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
+
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
 feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows up to four faces beside the title, or
@@ -241,7 +254,8 @@ shows only what this Parlor Room can do now:
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
-Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
+On a phone your own messages are filled with the main color of the page, with your face at the right. On a wide page
+they stand at the right on a gray ground, without your face or name. Select your face or name where it shows, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
@@ -281,8 +295,10 @@ removed before the send.
 
 ## Session details
 
-On a wide page, read-only chips under the composer show the project, branch, model, effort, and
-permission mode. The dot at the name shows the connection. The chips come from a `context` object in the
+On a wide page, one quiet row under the composer shows the project, branch, model, effort, and permission mode. Each
+value stands with a small line icon of its own: a folder, a fork, a chip, a dial and a shield. The work of the project
+stands at the left and the session at the right; a value with too little room ends in three dots, and its title holds
+the whole of it. The dot at the name shows the connection. The chips come from a `context` object in the
 session snapshot, or in the session description. Each value must be a string of 120 characters or fewer. The
 page leaves out a missing or other value.
 
@@ -296,6 +312,16 @@ permission mode, and it knows only the branch from the start of the thread, so n
 session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
 and a row that is cut or covered by a menu gives none of them.
 
+A Codex session that may take messages offers its models. Press the model in the row under the composer: a small list
+stands right above it, and the model of now is marked. Choose another and the page asks the session. The old value stays until the
+session reports the new one; then the list closes and the row shows it. A press while the session works says "Wait
+until the agent finishes." and asks nothing. After a press the line says "Asked the session. Waiting for its answer.",
+and then "The change was not made.", "No answer. Look at the value here or in the terminal.", or, when no report ever
+comes, after 15 seconds "The session did not report a change. Look in the terminal.". A viewer sees no such list, and
+no other value changes on the page: the effort, the mode and the branch stay as the session reports them.
+
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
-to open **Connection details**, which lists every value in full.
+to open **Connection details**, which lists every value in full; the **⋮** menu in the header opens it too. There the
+value in the **Model** row opens the same choices below it, and gives the same lines. After the change it says "Now: "
+with the new model.
