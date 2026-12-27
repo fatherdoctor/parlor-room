@@ -9,12 +9,17 @@ Parlor Room).
 
 ## The first passkey
 
-1. `parlor-room setup` prints a link such as `http://parlor.localhost:8447/#passkey=…`. On a site that runs already,
-   `parlor-room passkeys on` prints it.
-2. Open it in the browser, and press **Make a passkey**. The device asks twice: once to make the passkey, and once to
-   try it. Passkeys are on from that moment.
+1. `parlor-room setup` writes the site and prints its address, such as `http://parlor.localhost:8447`, and the line
+   for the hosts file when a browser needs it. It prints no link. Start the server (`parlor-room serve`), and run
+   `parlor-room passkeys on` at its terminal. On a new site it says that there is no owner yet: run `parlor-room key`
+   first, and it makes the owner. Then `parlor-room passkeys on` prints a link such as
+   `http://parlor.localhost:8447/#passkey=…`.
+2. Open the link in the browser, and press **Make a passkey**. The device asks twice: once to make the passkey, and once
+   to try it. Passkeys are on from that moment.
 
-The link works once, for ten minutes. If setup could not offer a passkey, it prints a link as before and says why.
+The link works once, for ten minutes. `parlor-room passkeys on` first proves that passkeys can work here, and when they
+cannot it says why and changes nothing: the site stays with links, and **Settings** and `parlor-room doctor` say what
+is missing.
 
 ## A second device
 
@@ -30,9 +35,11 @@ There are three ways. Use the first that works.
 
 ## A new person
 
-An owner opens **Settings**, **People**, adds the person, sets what they may do, and presses **Make a sign-in link** in
-the person's row. Give the link to this person privately. It works once, for ten minutes, and they make their own
-passkey with it.
+This version keeps one person on a site: the owner that `parlor-room key` made. The page has no way to add another
+person yet. **Settings**, **People** shows the account of the site — its role, its mailboxes and its access. In its
+row, when passkeys are on, **Make a sign-in link** makes a link that works once, for ten minutes, and makes a passkey
+for that account. When passkeys are off, the row shows **New link** with the `parlor-room enroll-device` command for
+an ordinary sign-in link.
 
 ## When Parlor Room asks for a touch
 
@@ -78,7 +85,7 @@ reports of each person the last 16 stay.
 
 ```text
 $ parlor-room key
-This removes Robin's 1 passkey and signs Robin out everywhere. Go on? [y/N] y
+This removes Rivet's 1 passkey and signs Rivet out everywhere. Go on? [y/N] y
 ```
 
 ```text
@@ -112,8 +119,9 @@ The update changes no sign-in: links work as before until you turn passkeys on.
 1. Start the server, and run `parlor-room passkeys on` at its terminal. It first checks that passkeys can work here, and
    changes nothing when they cannot.
 2. Open the link it prints and make your passkey.
-3. Everybody else signs in again once: that one write ends every sign-in that has no passkey, of every person. An owner
-   makes each person a link in **People**, and each makes their own passkey with it.
+3. Every other browser signs in again once: that one write ends every sign-in that has no passkey, of every person.
+   Each of them makes a passkey with a link: **Add a device** on a signed-in device, **Make a sign-in link** in
+   **People**, or `parlor-room enroll-device` at the terminal of the computer of Parlor Room.
 
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
 its role with no touch. The passkeys are kept, and so are the sign-ins that they made.
@@ -149,4 +157,5 @@ A browser gives a passkey only for a name on a secure page. These can have one:
 - A real name with HTTPS and a certificate that the browser trusts, named as `sign_in.name` in the configuration.
 
 A bare IP address, a certificate that the browser does not trust, or plain HTTP under another name cannot. Such a site
-stays with links. It also needs OpenSSL 1.1.1 or newer at `/usr/bin/openssl`. `parlor-room doctor` says what is missing.
+stays with links. A site that can have passkeys also needs OpenSSL 1.1.1 or newer at the program that `sign_in.openssl`
+names in the configuration, `/usr/bin/openssl` by default. `parlor-room doctor` says what is missing.
