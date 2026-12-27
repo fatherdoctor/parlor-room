@@ -18,6 +18,11 @@ For agents in the site's account, `join` grants no powers. When run by an agent,
 This stops a text that talks an agent into running those commands. A determined agent of the same account can
 start its own terminal outside that process ancestry.
 
+`link` does not make this check, because it can run at every start of a session. It writes a link that does not ask
+for **Allow**. For an agent ID with a stored answer, the server keeps the ID under that answer: such a link with
+another token or from another account is not allowed, and `join` makes it ask. For an ID with no stored answer, the
+link works without **Allow**, within the limits of the grant ("Registration grants" below).
+
 Before each write or wake, the helper checks the owner's `write.stopped` or `wake.stopped` file, then asks
 the server's member socket for `powers` when the page decides. It checks the server's account and treats a
 missing answer as a refusal. The first allowed Claude Code wake adds the narrow
@@ -26,7 +31,8 @@ missing answer as a refusal. The first allowed Claude Code wake adds the narrow
 
 **Not now** and **Take back** hold until the person changes the answer for that agent. Repeating `join` or
 restarting the agent does not undo either choice. An answer belongs to one agent ID and one token. An agent
-with a new token asks again. If a refused link stays away for 30 days, its old answer can expire.
+with a new token asks again when its link comes from `join`. If a refused link stays away for 30 days, its old
+answer can expire.
 
 
 ## Sign-in with passkeys
