@@ -277,7 +277,8 @@ class TerminalTests(unittest.TestCase):
         _, out, _, _ = self.run_command("enroll-device")
         row, word = self.link_row(out)
         self.assertEqual((row["purpose"], word), ("session", "key"))
-        self.assertTrue(self.access.allows(self.access.redeem(LINK.match(out)[2])))
+        from_link = self.access.redeem(LINK.match(out)[2])
+        self.assertTrue(self.access.allows(from_link))
 
         code, out, _, _ = self.run_command("passkeys on")
         self.assertEqual((code, self.link_row(out)[0]["purpose"]), (0, "mode-change"), self.errors)
@@ -288,7 +289,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(offer["publicKey"]["excludeCredentials"], [])
         self.assertTrue(self.access.allows(self.make_passkey(out, "cred-9")))
         self.assertEqual(self.stored()["sign_in"]["mode"], "passkey")
-        self.assertFalse(self.access.allows(session), "the owner's old sessions end with the mode")
+        self.assertFalse(self.access.allows(from_link), "a session that has no passkey ends with the mode")
+        self.assertTrue(self.access.allows(session), "a session that a passkey made stays")
 
     def test_the_status_for_a_page_asks_for_no_person(self):
         settings = Settings(json.loads(self.site.read_text()))
