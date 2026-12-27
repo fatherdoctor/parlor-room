@@ -223,7 +223,7 @@ test("live settings from snapshots", async t => {
     answer("refused");
     await settle();
     live.openSettingList("model");
-    assert.equal(note(), "The session refused the change.");
+    assert.equal(note(), "The change was not made.");
     live.closeSettingList("model");
     live.openSettingList("model");
     assert.equal(note(), "", "seen once");
@@ -248,7 +248,7 @@ test("live settings from snapshots", async t => {
     answer("refused");
     await settle();
     live.openSettingList("model");
-    assert.equal(note(), "The session refused the change.", "also without choices");
+    assert.equal(note(), "The change was not made.", "also without choices");
     live.closeSettingList("model");
     assert.equal(live.settingOpens("model"), false);
     await snapshot({ settingOffers: { model: offer } });
@@ -268,7 +268,7 @@ test("live settings from snapshots", async t => {
     live.closeSettingList("model");
     await snapshot({ controls: null });
     live.openSettingList("model");
-    assert.equal(note(), "The session refused the change.");
+    assert.equal(note(), "The change was not made.");
     live.closeSettingList("model");
     live.openSettingList("model");
     assert.equal(note(), "", "seen once");
@@ -279,7 +279,7 @@ test("live settings from snapshots", async t => {
     live.choose("chat", "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
     answer("refused");
     await settle();
-    assert.equal(note(), "The session refused the change.");
+    assert.equal(note(), "The change was not made.");
     await snapshot({ controls: { active: true } });
     assert.equal(note(), "Wait until the agent finishes.");
     live.closeSettingList("model");
@@ -297,7 +297,7 @@ test("live settings from snapshots", async t => {
     assert.equal(status(), "Wait until the agent finishes.");
     await press("Old");
     await snapshot({ controls: null });
-    assert.equal(status(), "The session refused the change.");
+    assert.equal(status(), "The change was not made.");
   });
 
   await t.test("full access needs its own open question", async () => {
@@ -338,7 +338,7 @@ test("live settings from snapshots", async t => {
     await snapshot({ context: { model: "Old" } });
     for (const [answer, expected] of [
       ["busy", "Wait until the agent finishes."],
-      ["refused", "The session refused the change."],
+      ["refused", "The change was not made."],
       ["other", "No answer. Look at the value here or in the terminal."],
       [new Error("offline"), "No answer. Look at the value here or in the terminal."],
       ["sent", "The session did not report a change. Look in the terminal."],

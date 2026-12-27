@@ -32,8 +32,8 @@ class ChallengeTests(unittest.TestCase):
         self.now = 500.0
         self.store = Challenges(clock=lambda: self.now)
 
-    def act(self, session="d1", act="allow:body-hash"):
-        return self.store.for_act(PEER, session=session, passkey="p1", account="a1", revision=4, act=act)
+    def act(self, session="d1", act="allow:body-hash", peer=PEER):
+        return self.store.for_act(peer, session=session, passkey="p1", account="a1", revision=4, act=act)
 
     def test_a_challenge_has_its_owner_and_is_taken_once(self):
         made = self.act()
@@ -88,19 +88,56 @@ class ChallengeTests(unittest.TestCase):
 
     def test_the_limit_of_an_address_and_of_the_site(self):
         mapped = "::ffff:" + PEER
-        first = [self.store.for_sign_in(peer) for peer in (PEER, mapped, PEER, mapped)]
-        with self.assertRaises(Full):
-            self.store.for_sign_in(PEER)
-        # A taken challenge waits no more, and so does one that has ended.
-        self.store.take(first[0].value, "sign-in")
-        self.store.for_sign_in(PEER)
-        self.now += 120
+        makers = {
+            "register": lambda peer: self.store.for_link(peer, link()),
+            "prove": lambda peer: self.store.for_proof(peer, link(), "cred-1", "key"),
+            "authorize": lambda peer: self.act(peer=peer),
+        }
+        for purpose, make in makers.items():
+            with self.subTest(purpose=purpose):
+                self.store = Challenges(clock=lambda: self.now)
+                first = [self.act(peer=peer) for peer in (PEER, mapped, PEER, mapped)]
+                with self.assertRaises(Full):
+                    make(PEER)
+                # A taken challenge waits no more, and so does one that has ended.
+                self.assertIsNotNone(self.store.take(first[0].value, "authorize"))
+                make(PEER)
+                with self.assertRaises(Full):
+                    make(PEER)
+                self.now += 120
+                for number in range(64):
+                    make(f"198.51.100.{number}")
+                with self.assertRaises(Full):
+                    make(PEER)
+                self.now += 120
+                make(PEER)
+
+    def test_a_look_keeps_no_touch_and_no_later_look_out(self):
+        mapped = "::ffff:" + PEER
+        cases = {
+            "address": [PEER, mapped, PEER, mapped],
+            "site": [f"198.51.100.{number}" for number in range(64)],
+        }
+        for name, peers in cases.items():
+            with self.subTest(limit=name):
+                self.store = Challenges(clock=lambda: self.now)
+                other = self.store.for_sign_in("192.0.2.8") if name == "address" else None
+                looks = [self.store.for_sign_in(peer) for peer in peers]
+                acts = [self.act() for _ in range(4)]
+                looks.append(self.store.for_sign_in(PEER))
+                # Only the oldest look of the full address or site gave way. No touch did.
+                self.assertEqual([self.store.take(item.value, "sign-in") for item in looks], [None] + looks[1:])
+                self.assertEqual([self.store.take(item.value, "authorize") for item in acts], acts)
+                if other:
+                    self.assertEqual(self.store.take(other.value, "sign-in"), other)
+
+    def test_touches_keep_no_look_out(self):
         for number in range(64):
-            self.store.for_sign_in(f"198.51.100.{number}")
+            self.act(peer=f"198.51.100.{number // 4}")
         with self.assertRaises(Full):
-            self.store.for_sign_in(PEER)
-        self.now += 120
-        self.store.for_sign_in(PEER)
+            self.act()
+        look = self.store.for_sign_in("198.51.100.0")
+        self.assertEqual(self.store.take(look.value, "sign-in"), look)
 
     def test_a_pending_registration_rides_on_its_proof(self):
         made = self.store.for_proof(PEER, link("mode-change", "terminal", "a1", 4), "cred-1", {"n": "7"})

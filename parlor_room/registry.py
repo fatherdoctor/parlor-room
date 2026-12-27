@@ -4,8 +4,10 @@ The console configuration grants an owner account one registration folder. The o
 to write a small registration file there, and the room adds that session on its next read, with no restart.
 
 A grant is the whole of what an owner can ask for: the providers, the path roots, the session count and whether
-sends may be on. A registration never names a UID, an approval switch or a raw provider socket; the room fills the
-owner UID from the grant, so a file cannot borrow another account's gate or app-server.
+sends may be on. A registration never names a UID or a raw provider socket; the room fills the owner UID from the
+grant, so a file cannot borrow another account's gate or app-server. With sends on, the owner of the account may turn
+the answers to permission requests on (`approvals`) for a Claude Code session of its own, and only the page's operator
+or owner answers.
 """
 
 import hashlib
@@ -36,7 +38,8 @@ LINK_KEYS = ROOM_KEYS[1:]
 ASK_KEYS = ("program", "folder", "wake")
 PROGRAMS = ("claude", "codex", "agy", "gemini")
 MAX_FOLDER = 200
-FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send", "asks", *ROOM_KEYS}
+FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_socket", "read_socket", "send",
+             "approvals", "asks", *ROOM_KEYS}
 # The owner's own files, made once by the first `link --room` of an account.
 FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
 LINK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -186,8 +189,15 @@ def verify(grant, row, check_process=True, away=False):
     send = row.get("send", False)
     if type(send) is not bool or (send and not grant.send):
         raise ValueError("The grant does not allow sends")
+    approvals = row.get("approvals", False)
+    if type(approvals) is not bool:
+        raise ValueError("The approvals word of a registration is true or false")
+    if approvals and not (send and provider == "claude"):
+        raise ValueError("Answers to permission requests need a Claude Code session with sends on")
     # A missing label stays None here; the registry names the row from its family when it adds it.
     session = {"id": identifier, "label": label, "provider": provider, "send": send, **room_fields(grant, row), **asked(row)}
+    if approvals:
+        session["approvals"] = True
     if provider == "codex":
         # Only the owner-filtered read endpoint: a raw app-server socket could carry approvals.
         if "transcript" in row or "owner_process" in row or "input_socket" in row:

@@ -10,6 +10,7 @@ import {
 } from "../core/legacy-dom.js";
 import { createSlice, getState } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
+import { browserSession } from "../lib/device-prefs.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
 import { restoreOutbox } from "../messages/ui-outbox.js";
@@ -115,6 +116,7 @@ function showSignIn(recoveredDrafts, text = "This browser is not signed in yet. 
   if (typeof orderVersion === "number") orderVersion += 1;
   refreshAfterMove = false;
   quickLinks = [];
+  for (const state of states.values()) state.draft = ""; // Takes the copy out of the tab's storage too.
   states.clear();
   if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
@@ -256,13 +258,34 @@ function startSessionId() {
   return sessions.length === 1 ? sessions[0].id : null;
 }
 
+const draftKey = id => `parlor-room:draft:${id}`;
+
+// The tab's storage follows each write of `draft`, whichever module makes it, so the typed text outlives a reload.
 function newSessionState(id) {
+  let draft = "";
+  try {
+    draft = browserSession()?.getItem(draftKey(id)) ?? "";
+  } catch {
+    // Storage can be turned off or full. The text then lives as long as the page.
+  }
   return {
     id,
-    events: [], pending: [], serialized: "[]", draft: "", connection: "connecting",
+    events: [], pending: [], serialized: "[]", connection: "connecting",
     status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
     outbox: [], matchedEventIds: new Set(),
+    get draft() { return draft; },
+    set draft(text) {
+      draft = text;
+      // A late answer can still write to a state that a sign-out dropped. That text must not come back into the storage.
+      if (states.get(id) !== this) return;
+      try {
+        if (text) browserSession()?.setItem(draftKey(id), text);
+        else browserSession()?.removeItem(draftKey(id));
+      } catch {
+        // As above.
+      }
+    },
   };
 }
 
@@ -374,7 +397,9 @@ function mergeSessionList(rows) {
   sessions = validSessions(rows).map(row => {
     const session = known.get(row.id);
     if (session) return Object.assign(session, row);
-    states.set(row.id, { ...newSessionState(row.id), ...leftDrafts.get(row.id) });
+    const state = newSessionState(row.id);
+    states.set(row.id, state);
+    Object.assign(state, leftDrafts.get(row.id)); // In the map first: only then does `draft` reach the tab's storage.
     leftDrafts.delete(row.id);
     return row;
   });
@@ -385,9 +410,11 @@ function mergeSessionList(rows) {
     closeStream();
     active = null;
   }
-  for (const [id, { draft, draftGeneration, recoveredDrafts }] of [...states]) {
+  for (const [id, state] of [...states]) {
     if (listed.has(id)) continue;
+    const { draft, draftGeneration, recoveredDrafts } = state;
     leftDrafts.set(id, { id, draft, draftGeneration, recoveredDrafts });
+    state.draft = ""; // The tab's storage holds no text of a chat that left; the page keeps it until the chat is back.
     states.delete(id);
   }
   if (typeof publishSessions === "function") publishSessions();

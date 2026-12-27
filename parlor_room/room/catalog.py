@@ -92,6 +92,9 @@ SCHEMA = (
         name TEXT,
         look TEXT,
         face TEXT)""",
+    # The agents that the page asks no name for any more: one that got a chat name, one with "Skip", and one that was
+    # there before this table (`Catalog.change`). A name that is cleared later does not ask again.
+    "CREATE TABLE IF NOT EXISTS agent_name_answers (agent_id TEXT PRIMARY KEY)",
 )
 
 
@@ -223,6 +226,7 @@ class Catalog:
         self.finishing = threading.Lock()
         self.rows = {}  # room ID -> Row. A change puts a new dict here, so a reader needs no lock
         self.profiles = {}  # agent ID -> {"name", "look", "face"}: the one chat name and icon of each agent
+        self.answered = None  # the IDs of the agents that are not asked for a name; None until the file has the table
         self.following = False  # `follow` runs, and asks for the linked agents itself
         self.unkept = False  # the last `follow` could not write the catalog
         self.trouble = None  # the line for the page while the catalog cannot be used
@@ -232,28 +236,39 @@ class Catalog:
     # The file.
 
     @contextmanager
-    def change(self):
-        """One transaction of the catalog. The rows are read again before its commit, and count after it."""
+    def change(self, before=None):
+        """One transaction of the catalog. The rows are read again before its commit, and count after it. The start gives
+        `before`, the agents that were allowed until now: in a file without the answers about names, these and all that
+        the catalog knows were there before the update, and are not asked."""
         with self.lock, closing(self.database.connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 if version not in (0, VERSION):
                     raise ValueError("The catalog is from another version of Parlor Room")
+                updated = before is not None and connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_name_answers'").fetchone() is None
                 for statement in SCHEMA:
                     connection.execute(statement)
+                if updated:
+                    known = {row["agent_id"] for table in ("agent_handles", "room_agents", "agent_profiles")
+                             for row in connection.execute(f"SELECT agent_id FROM {table}")}
+                    connection.executemany("INSERT INTO agent_name_answers (agent_id) VALUES (?)",
+                                           [(agent_id,) for agent_id in sorted(known.union(before))])
                 connection.execute(f"PRAGMA user_version = {VERSION}")
                 yield connection
                 rows = self.read(connection)
                 kept = {row["agent_id"]: row["handle"] for row in connection.execute("SELECT agent_id, handle FROM agent_handles")}
                 profiles = {row["agent_id"]: {key: row[key] for key in ("name", "look", "face")}
                             for row in connection.execute("SELECT agent_id, name, look, face FROM agent_profiles")}
+                answered = frozenset(row["agent_id"] for row in connection.execute("SELECT agent_id FROM agent_name_answers"))
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
             self.rows = rows
             self.profiles = profiles
+            self.answered = answered
             registry = self.settings.registry
             if registry.kept != kept:
                 # The registrations are read again with these: one without a handle gets the one that it had.
@@ -401,10 +416,30 @@ class Catalog:
 
     def set_profile(self, agent_id, name, look, face):
         """Keep the one profile of an agent; a cleared row stays with three nulls so the next start clears a room that
-        missed the write."""
+        missed the write. A name also answers the question for one."""
         with self.change() as connection:
             connection.execute("INSERT OR REPLACE INTO agent_profiles (agent_id, name, look, face) VALUES (?, ?, ?, ?)",
                                (agent_id, name, look, face))
+            if name is not None:
+                self.note_answer(connection, agent_id)
+
+    @staticmethod
+    def note_answer(connection, agent_id):
+        connection.execute("INSERT OR IGNORE INTO agent_name_answers (agent_id) VALUES (?)", (agent_id,))
+
+    def skip_name(self, agent_id):
+        """The person wants no name for this agent, so no device asks again."""
+        with self.change() as connection:
+            self.note_answer(connection, agent_id)
+
+    def asks_name(self, agent_id):
+        """Whether the page still asks for a chat name of this agent. The caller knows that the agent is allowed."""
+        if self.answered is None:
+            # The first agent of a site can come before the file. The table must be there before the next start, which
+            # would take the agent for one from before the update. Without it the question still stands now.
+            with suppress(*store.DATABASE_ERRORS, Refusal), self.change():
+                pass
+        return agent_id not in (self.answered or ())
 
     def apply_profile(self, room_id, agent_id):
         """Write the one profile of an agent into one room, or clear what the room stored when there is none. A name
@@ -505,9 +540,9 @@ class Catalog:
         """Read the catalog, take in the configured group rooms that it does not know, and finish the deletions. With
         nothing to read and nothing to take in, no file is made."""
         blocks = [room for room in self.settings.rooms if room.form == "group"]
-        new = set()
-        if blocks or os.path.lexists(self.folder / CATALOG_NAME):
-            with self.change() as connection:
+        new, allowed = set(), self.allowed_before()
+        if blocks or allowed or os.path.lexists(self.folder / CATALOG_NAME):
+            with self.change(before=allowed) as connection:
                 known = {row["id"] for row in connection.execute("SELECT id FROM rooms")}
                 for room in blocks:
                     if room.id not in known:
@@ -517,6 +552,14 @@ class Catalog:
         for room in blocks:
             if room.id not in new:
                 self.tell_ignored(room, self.rows[room.id])
+
+    def allowed_before(self):
+        """The IDs of the agents that the person at the page allowed until now, also when they were taken back later."""
+        held = getattr(self.settings, "powers", None)
+        if held is None:
+            return []
+        held.fresh()
+        return [agent_id for agent_id, row in held.rows.items() if row.state != "not_now"]
 
     @staticmethod
     def tell_ignored(block, row):

@@ -15,10 +15,12 @@ AFTER_LINES = 30              # the records after a hit that its page of history
 
 
 def search_transcript(session, query, deadline):
-    """The newest hits of a session with a transcript, at most MAX_HITS, newest first, and whether all was read."""
+    """The newest hits of a session with a transcript, at most MAX_HITS, newest first, and whether all was read. The
+    walk ends at `deadline`, the share of this chat."""
     adapter = session.adapter
     if adapter.generation is None:
-        session.snapshot()  # The first read of a session takes the lock itself, so it runs outside this one.
+        # The first read of a session takes the lock itself, so it runs outside this one.
+        session.snapshot()
     with session.lock:
         adapter.adopt()
         if not adapter.owner_current() or adapter.generation is None:

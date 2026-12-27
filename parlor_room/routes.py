@@ -90,6 +90,7 @@ PERMISSIONS = {
     ("POST", "/api/send"): "operator",
     ("POST", "/api/control"): "operator",
     ("POST", "/api/decision"): "operator",
+    ("POST", "/api/session-setting"): "operator",
     ("POST", "/api/picture"): "operator",  # a picture waits for a send
     ("POST", "/api/file"): "operator",  # and so does a file; no route gives its bytes back
     ("GET", "/api/usage"): "operator",

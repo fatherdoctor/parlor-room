@@ -164,6 +164,9 @@ On Windows, set `read_pipe` to the name of the read-only bridge's pipe instead. 
 Claude and Gemini sessions take input through an owner-side gate; its settings (`input_socket`, `input_uid`) are in
 [Security model](security-model.md).
 
+`approvals` is valid for a Claude Code session with `send` too: the page shows its permission questions and takes the
+answers, and the session still takes messages.
+
 ## The room
 
 You make a room on the page, and it needs no block here: see "The rooms of the page" below. A block is for a direct

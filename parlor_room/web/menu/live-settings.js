@@ -18,7 +18,8 @@ const CHANGED = "The choices changed. Look again.";
 const TIMEOUT = "The session did not report a change. Look in the terminal.";
 const ANSWERS = new Map([
   ["busy", WAIT],
-  ["refused", "The session refused the change."],
+  ["gone", CHANGED],
+  ["refused", "The change was not made."],
 ]);
 const UNKNOWN = "No answer. Look at the value here or in the terminal.";
 
@@ -65,8 +66,8 @@ export function permissionLabel(mode) {
   return typeof mode === "string" && Object.hasOwn(MODES, mode) ? MODES[mode] : mode;
 }
 
-// `send({ session, field, offer, choice, confirmed })` promises "sent", "busy" or "refused". Anything else
-// is no answer.
+// `send({ session, field, offer, choice, confirmed })` promises "sent", "busy", "gone" or "refused".
+// Anything else is no answer.
 export function connectSettings(send) {
   sender = typeof send === "function" ? send : null;
   followSettings(followedSession, followedState);

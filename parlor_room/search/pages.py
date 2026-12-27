@@ -14,8 +14,9 @@ ENDED = (OSError, RuntimeError, ValueError)
 
 
 def search_pages(session, query, deadline):
-    """The newest hits of a session, at most MAX_HITS, newest first, and whether all was read."""
-    page = json.loads(session.snapshot())  # The read of the newest page takes the lock of the session itself.
+    """The newest hits of a session, at most MAX_HITS, newest first, and whether all was read. No older page is started
+    after `deadline`, the share of this chat."""
+    page = json.loads(session.snapshot())  # This read takes the lock of the session itself.
     generation = page.get("generation")
     if generation is None:
         raise ValueError("The session cannot be read now")

@@ -130,11 +130,11 @@ class RelayTests(unittest.TestCase):
             yield root, gate
 
     @contextlib.contextmanager
-    def world(self, kind):
+    def world(self, kind, wanted=None):
         """One gate with its relay, and its provider registered."""
         self.peer = self.server
         with self.gate_of(kind) as (root, gate):
-            relay = gate.permissions = PermissionRelay(gate)
+            relay = gate.permissions = PermissionRelay(gate, wanted)
             with unix_server(root / "producer.sock", ProducerHandler) as server:
                 server.relay = relay
                 threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
@@ -168,8 +168,14 @@ class RelayTests(unittest.TestCase):
                 line = b""
         return json.loads(line) if line else {}
 
+    def reply(self, world):
+        return self.ask_gate(world.gate, world.handler, "permission_list")
+
     def listed(self, world):
-        return self.ask_gate(world.gate, world.handler, "permission_list").get("permissions")
+        return self.reply(world).get("permissions")
+
+    def closed(self, world):
+        return self.reply(world)["closed"]
 
     def answer(self, world, identifier, choice="yes", generation=None):
         return self.ask_gate(world.gate, world.handler, "permission_answer", permission=identifier, choice=choice,
@@ -283,6 +289,124 @@ class RelayTests(unittest.TestCase):
                     self.assertNotEqual(self.answer(world, before["id"]), "applied")
                     self.assertEqual(world.provider.resolves, [])
 
+    def test_the_list_says_how_each_request_ended(self):
+        def no_word(self, world, identifier):
+            with patch.object(relay_module, "ANSWER_SECONDS", 0.2):
+                self.answer(world, identifier)
+
+        def answered(reply):
+            def happens(self, world, identifier):
+                world.provider.reply = reply
+                self.answer(world, identifier)
+            return happens
+
+        def late(word):
+            def happens(self, world, identifier):
+                no_word(self, world, identifier)
+                self.assertNotIn(identifier, self.closed(world), "a reserved request is not closed")
+                world.provider.result(world.provider.resolves[0], word)
+                self.until(lambda: identifier in self.closed(world), "the late word did not come")
+            return happens
+
+        def leaves_the_answer_open(self, world, identifier):
+            no_word(self, world, identifier)
+            self.leave(world)
+
+        def expires(self, world, identifier):
+            world.relay.entries["r1"].expires = 0
+
+        def changes(self, world, identifier):
+            world.provider.ask(kind="update", choices=CHOICES[::-1])
+
+        def new_generation(self, world, identifier):
+            world.gate.generation = secrets.token_hex(16)
+
+        def leaves(self, world, identifier):
+            self.leave(world)
+
+        cases = {
+            "the page's answer is confirmed": (answered("applied"), "applied"),
+            "the provider's word on the answer is gone": (answered("gone"), "gone"),
+            "the terminal is first": (lambda self, world, identifier: self.terminal_first(world), "gone"),
+            "the time is over": (expires, "expired"),
+            "the answer got no word and the provider left": (leaves_the_answer_open, "uncertain"),
+            "the provider left with the answer": (answered(HANG_UP), "uncertain"),
+            "applied after the wait": (late("applied"), "applied"),
+            "gone after the wait": (late("gone"), "gone"),
+            "the content changed": (changes, "ended"),
+            "another generation": (new_generation, "ended"),
+            "the provider left": (leaves, "ended"),
+        }
+        for kind in KINDS:
+            for name, (happens, word) in cases.items():
+                with self.subTest(name, provider=kind), self.world(kind) as world, \
+                        patch.object(relay_module, "ANSWER_SECONDS", WAIT):
+                    world.provider.ask()
+                    entry, = self.listed(world)
+                    self.assertEqual(self.closed(world), {})
+                    happens(self, world, entry["id"])
+                    self.assertEqual(self.closed(world), {entry["id"]: word})
+
+    def test_the_list_keeps_the_newest_closed_words_without_a_producer(self):
+        for kind in KINDS:
+            with self.subTest(provider=kind), self.world(kind) as world:
+                given = []
+                for number in range(relay_module.MAX_LISTED_CLOSED + 1):
+                    world.provider.ask(f"r{number}")
+                    given.append(self.listed(world)[0]["id"])
+                    world.provider.say(type="close", request=f"r{number}")
+                    world.provider.hear("closed")
+                self.leave(world)
+                self.assertEqual(self.reply(world) | {"id": None},
+                                 {"id": None, "accepted": True, "owner_generation": world.gate.generation,
+                                  "permissions": [], "closed": dict.fromkeys(given[1:], "gone")})
+                (world.root / "enable").unlink()
+                self.assertEqual(self.reply(world).get("reason"), "off")
+
+    def test_a_cut_context_is_marked_and_only_true_says_so(self):
+        for kind in KINDS:
+            with self.subTest(provider=kind), self.world(kind) as world:
+                self.assertIsNone(world.provider.ask())
+                whole, = self.listed(world)
+                self.assertNotIn("cut", whole)
+                self.assertIsNone(world.provider.ask(kind="update", cut=True))
+                cut, = self.listed(world)
+                self.assertEqual((cut["cut"], cut["id"] == whole["id"]), (True, False))
+                for value in (False, 1, "true", None):
+                    with self.subTest(value=value):
+                        self.assertEqual(world.provider.ask("r2", cut=value), "incomplete")
+
+    def test_a_switch_turned_off_drops_the_producer(self):
+        for kind in KINDS:
+            switch = [True]
+            with self.subTest(provider=kind), self.world(kind, wanted=lambda: switch[0]) as world:
+                world.provider.ask()
+                entry, = self.listed(world)
+                switch[0] = False
+                self.assertEqual(self.reply(world).get("reason"), "unavailable")
+                self.assertEqual(world.provider.hear("ended")["type"], "ended")
+                self.assertIsNone(world.relay.producer)
+                self.assertNotIn("permissions", self.ask_gate(world.gate, world.handler, "status"))
+                self.assertEqual(self.answer(world, entry["id"]), "unavailable")
+                switch[0] = True
+                self.assertEqual(self.closed(world), {entry["id"]: "ended"})
+
+    def test_no_producer_registers_while_it_is_not_wanted(self):
+        def broken():
+            raise OSError("invented")
+
+        for kind in KINDS:
+            for name, wanted in (("off", lambda: False), ("broken", broken)):
+                with self.subTest(name, provider=kind):
+                    switch = [lambda: True]
+                    with self.world(kind, wanted=lambda: switch[0]()) as world:
+                        self.leave(world)
+                        switch[0] = wanted
+                        late = Provider(world.root / "producer.sock")
+                        self.assertEqual(late.hear("registered", "ended")["type"], "ended")
+                        late.close()
+                        self.assertEqual(self.reply(world).get("reason"), "unavailable")
+
     def test_the_status_offers_the_list_only_with_a_producer(self):
         for kind in KINDS:
             with self.subTest(provider=kind), self.world(kind) as world:
@@ -314,6 +438,10 @@ class RelayTests(unittest.TestCase):
     def test_the_real_client_reads_the_largest_list(self):
         for kind in KINDS:
             with self.subTest(provider=kind), self.world(kind) as world:
+                for number in range(relay_module.MAX_LISTED_CLOSED):
+                    world.provider.ask("short")
+                    world.provider.say(type="close", request="short")
+                    world.provider.hear("closed")
                 self.assertIsNotNone(world.provider.ask("too large", **self.full(1)))
                 for number in range(MAX_ENTRIES):
                     self.assertIsNone(world.provider.ask(f"r{number}", **self.full()))
@@ -326,6 +454,7 @@ class RelayTests(unittest.TestCase):
                                                    input_uid=self.agent)
                         reply = client.exchange({"type": "permission_list"}, timeout=WAIT)
                         self.assertEqual(reply["owner_generation"], world.gate.generation)
+                        self.assertEqual(len(reply["closed"]), relay_module.MAX_LISTED_CLOSED)
                         self.assertEqual([entry["context"] for entry in reply["permissions"]],
                                          [self.full()["context"]] * MAX_ENTRIES)
                         # The gate checks the size too.

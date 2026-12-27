@@ -14,6 +14,7 @@ BEFORE, AFTER = 40, 120           # characters of a preview on each side of the 
 _WHITESPACE = re.compile(r"\s+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
 _TRICKY = re.compile(r"[kKsSiI]")
+_ESCAPED = re.compile(rb"\\u00[3-7]")   # the JSON escapes that can stand for a plain letter or digit
 
 
 class Preview(NamedTuple):
@@ -83,8 +84,10 @@ class Query:
         """False only when no text inside this JSON line can match: a quick look before the caller parses.
 
         It never says False for a line that holds a matching text, so it looks only for the needle of plain
-        letters and digits, which such a text must carry in some case.
+        letters and digits, which such a text must carry in some case. JSON can write such a character as an
+        escape too, so a line with one of those escapes is left to the caller to decode.
         """
         if self._needle is None:
             return True
-        return re.search(self._needle.encode("ascii"), line, re.IGNORECASE) is not None
+        return (re.search(self._needle.encode("ascii"), line, re.IGNORECASE) is not None
+                or _ESCAPED.search(line) is not None)
