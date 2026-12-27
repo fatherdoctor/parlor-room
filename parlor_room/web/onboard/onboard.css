@@ -88,18 +88,34 @@
 .first-line { text-align: center; overflow-wrap: anywhere; }
 .feed:has(> .first-line) > .empty-room:not(.first-page) > p:not(.room-line) { display: none; }
 
-/* Agent controls in Settings */
-.agents-setting-row { border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
-.agents-setting-row > summary { min-block-size: var(--tap); padding-block: .6rem; cursor: pointer; }
-.agents-setting-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding-block-end: .5rem; }
+/* Agent controls in Settings. One row: the face and the name on the left, the buttons with their words on the right, and
+   on a phone the buttons below the name. */
+.agents-setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: .35rem .75rem;
+  padding-block: .5rem;
+  border-block-end: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.agents-setting-person { display: flex; align-items: center; gap: .6rem; min-inline-size: 0; }
+.agents-setting-names { display: grid; min-inline-size: 0; }
+.agents-setting-name { min-inline-size: 0; }
+.agents-setting-chat { color: var(--muted); font-size: .77rem; }
+.agents-setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.agents-setting-take { grid-column: 1 / -1; }
 .agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
 .agents-setting-hidden > span { flex: 1 1 10rem; min-inline-size: 0; }
+.agents-setting-order { margin-block: .25rem .5rem; }
 
 @media (min-width: 44.0625rem) {
-  .agents-setting .agent-action { font-size: 0; }
-  .agents-setting .agent-action::before { content: attr(data-icon); font-size: .875rem; }
-  .agents-setting .agent-action { min-inline-size: 2.25rem; min-block-size: 2.25rem; padding: .35rem; }
+  .agents-setting-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .agents-setting-actions { justify-content: end; }
+  /* An arrow is one sign, so it keeps the small square of a sign and takes its word from its tool tip. */
+  .agents-setting .agent-move { min-inline-size: 2.25rem; min-block-size: 2.25rem; padding: .35rem; }
 }
+/* A finger keeps its target on a wide page too, as on a tablet on its side. */
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
-  .agents-setting .agent-action { min-inline-size: 44px; min-block-size: 44px; }
+  .agents-setting .agent-move { min-inline-size: 44px; min-block-size: 44px; }
 }

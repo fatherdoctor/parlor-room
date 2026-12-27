@@ -130,7 +130,8 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
   .settings-section :is(.account-own, .account-facts, .account legend, .account-choice small, .device-person h4, .dialog-note) { font-size: .875rem; }
   .settings-section .color-sets { grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); }
   .settings-section .color-name { white-space: nowrap; }
-  .settings-section :is(.agents-setting-row > summary, .account > summary) { min-block-size: 2rem; padding-block: .4rem; }
+  .settings-section .agents-setting-row { min-block-size: 2.75rem; padding-block: .4rem; }
+  .settings-section .account > summary { min-block-size: 2rem; padding-block: .4rem; }
   .settings-section .color-set { min-block-size: 2rem; padding-block: .15rem; }
   .settings-sections > .settings-section[data-selected] { display: block; }
   .settings-section h3 { font-size: 1.125rem; }
@@ -145,8 +146,8 @@ body:not(:has(.settings-section:not(:empty))) #open-settings { display: none; }
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
   dialog.desktop-window.settings-dialog { width: min(53.75rem, calc(100% - 2rem)); height: min(37.5rem, calc(var(--visible-height, 100vh) - 2rem)); }
   .settings-nav button, .device-link-window button { min-height: 44px; min-width: 44px; }
-  .settings-section :is(.agents-setting-row > summary, .account > summary, .color-set) { min-block-size: 44px; }
-  .settings-section :is(.agents-setting-row > summary, .account > summary) { padding-block: .6rem; }
+  .settings-section :is(.agents-setting-row, .account > summary, .color-set) { min-block-size: 44px; }
+  .settings-section :is(.agents-setting-row, .account > summary) { padding-block: .6rem; }
 }
 
 .display-choices { display: none; }
