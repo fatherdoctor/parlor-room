@@ -49,8 +49,8 @@ WORDS = {
                "write to them or wake them, and rooms do not work.",
     "service": "It starts each time you sign in, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
-    "no_linger": "The page ends when you sign out. To keep it, also after a restart of this computer, run:\n"
-                 "loginctl enable-linger",
+    "no_linger": "The page ends when a user signs out of the last session for this account. "
+                 "To keep it, also after a restart of this computer, run:\nloginctl enable-linger",
     "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
     "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run: parlor-room serve{site}",
     "more": "Not asked for: {count} more. To link one, run: parlor-room join",

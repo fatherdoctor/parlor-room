@@ -324,7 +324,9 @@ class SetupTests(unittest.TestCase):
                 made = there and not fails and not foreign
                 self.assertEqual((self.unit.exists(), "systemctl --user disable" in text), (made or foreign, made))
                 self.assertEqual("parlor-room serve" in text, not made)
-                self.assertEqual("loginctl enable-linger" in text, made and lingers == "no", text)
+                warns = made and lingers == "no"
+                self.assertEqual("signs out of the last session" in text, warns)
+                self.assertEqual("loginctl enable-linger" in text, warns)
                 if foreign:
                     self.assertEqual(self.unit.read_text(), "mine")
 
