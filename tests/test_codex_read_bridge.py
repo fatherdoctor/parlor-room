@@ -16,7 +16,7 @@ from unittest.mock import Mock, call, patch
 
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import sessions_api, windows_codex
-from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME, TOO_LARGE_ID, TOO_LARGE_TEXT, UnixWebSocket
+from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME, TOO_LARGE_TEXT, UnixWebSocket
 from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
 from parlor_room.masking import MASKED
@@ -218,9 +218,12 @@ class CodexBridgeTests(unittest.TestCase):
         self.server.enable_file.write_text("enabled\n")
         self.server.enable_file.chmod(0o600)
         provider = ScriptedWebSocket("/unused")
+        provider.opaque = True
+        provider.turns = [{"id": "turn-1", "startedAt": int(time.time())}]
         # The picture is made at run time: over the frame limit on its own.
         huge = "x" * (MAX_FRAME + 1_000_000)
         provider.history = [
+            {"turnId": "turn-1", "item": {"id": "before", "type": "agentMessage", "text": "Newer line"}},
             {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
             {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}},
         ]
@@ -232,7 +235,9 @@ class CodexBridgeTests(unittest.TestCase):
             self.assertEqual(result["status"], "Working")
             self.assertTrue(result["send"])
             self.assertEqual([(row["id"], row["text"]) for row in result["events"]],
-                             [("after", "Older line"), (TOO_LARGE_ID, TOO_LARGE_TEXT)])
+                             [("after", "Older line"), ("huge", TOO_LARGE_TEXT), ("before", "Newer line")])
+            page = self.client.earlier_page(result["generation"], "huge")
+            self.assertEqual(page["events"], result["events"][:1])
             # A failed history never turns the live thread into "Codex unavailable" through the bridge.
             provider.outcomes["thread/items/list"] = "lost"
             before, result = result, self.client.snapshot()
