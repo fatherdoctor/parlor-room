@@ -1,6 +1,7 @@
 """The snapshot-only hub of the enrolled remote family: one epoch and one contact per host revision, and one
 bounded latest projected snapshot per exact binding. Nothing here is persistent, queued or polled: a binding
-holds only its newest accepted projection, and a reader asks for it with `newest`.
+holds only its newest accepted projection; a browser read asks for the artifacts prepared once with
+`prepared`, and `newest` still gives the projection itself.
 
 `hello` moves one host revision to one epoch. A new epoch clears the earlier views of that revision; the same
 epoch is a periodic heartbeat and never becomes a contested connector. More than six distinct epoch starts of
@@ -13,6 +14,10 @@ Freshness of contact is measured on a monotonic clock: a contact is fresh for `P
 time of a hello is only displayed. A wall clock that differs from the local one by over two minutes is shown
 as `clock_differs`, a signed number of seconds, and nothing else is trusted from it. Every record is bounded,
 snapshots are copied in and out so no alias escapes, and one lock guards the whole hub.
+
+A snapshot's text is cleaned once, when it is accepted: `prepare` makes the browser artifacts of one snapshot
+- the projected row, the summary row and the serialized bytes - and the accepted record keeps them beside the
+row. A read asks for them with `prepared` and never prepares again, and no lock is held for that work.
 """
 
 import json
@@ -20,6 +25,7 @@ import math
 import threading
 import time
 
+from ..sessions import replies, seconds
 from . import protocol
 from .interfaces import Contact
 
@@ -38,7 +44,8 @@ class Hub:
         self._wall = wall
         self._lock = threading.Lock()
         self._views = {}      # (host, revision) -> {"epoch": str, "contact": _StoredContact}
-        self._snapshots = {}  # Binding -> {"n": int, "snapshot": dict, "owner_alive": bool, "at": float}
+        self._snapshots = {}  # Binding -> {"n": int, "snapshot": dict, "owner_alive": bool, "at": float,
+                              #             plus the prepared artifacts: "result", "summary", "bytes"}
         self._starts = {}     # host -> the monotonic moments of its distinct epoch starts in the window
         self._incompatible = {}  # host -> (revision, release)
         self._contested = set()  # hosts whose distinct starts crossed the bound: fail closed until `drop`
@@ -78,16 +85,22 @@ class Hub:
                 raise protocol.Refused("remote_auth_refused")
             return self._contact_of(self._views[key])
 
-    def put_state(self, binding, epoch, n, snapshot, owner_alive):
+    def put_state(self, binding, epoch, n, snapshot, owner_alive, prepared=None):
         """One projected snapshot of one exact binding: accepted only for the current epoch of its host
         revision and only while `n` increases, and at most one update per second per binding. Returns the `n`
         the hub holds for the binding: the new one when it was accepted, the held one for a stale repeat. A
         wrong epoch is `stale_epoch`, a second update inside the second is `rate_limited`, and a hub over its
-        bounded chat count is `chat_limit`."""
+        bounded chat count is `chat_limit`.
+
+        The browser artifacts are made once, when the snapshot is accepted, and never again for it: `prepared`
+        is the record the listener made outside its store lock, and one made here is made outside the hub
+        lock. A stale repeat answers with the held `n` and drops the work it did not keep."""
         if type(n) is not int or not 0 <= n <= protocol.MAX_N:
             raise protocol.Refused("invalid_request")
         if not isinstance(snapshot, dict) or type(owner_alive) is not bool:
             raise protocol.Refused("invalid_request")
+        if prepared is None:
+            prepared = prepare(snapshot)  # once per attempt, outside the hub lock
         with self._lock:
             view = self._views.get((binding.host, binding.revision))
             if view is None or view["epoch"] != epoch:
@@ -101,7 +114,7 @@ class Hub:
             if held is None and len(self._snapshots) >= protocol.MAX_SITE_CHATS:
                 raise protocol.Refused("chat_limit")
             self._snapshots[binding] = {"n": n, "snapshot": _copy(snapshot), "owner_alive": owner_alive,
-                                        "at": moment}
+                                        "at": moment, **prepared}
             return n
 
     def newest(self, binding):
@@ -110,6 +123,14 @@ class Hub:
         with self._lock:
             held = self._snapshots.get(binding)
             return None if held is None or not held["owner_alive"] else _copy(held["snapshot"])
+
+    def prepared(self, binding):
+        """The browser artifacts of one exact binding exactly as `prepare` made them when its snapshot was
+        accepted, or None: after a new epoch, after a drop, or when nothing was accepted yet. The record is
+        the hub's own and read-only for the caller: a read answers from it and never prepares it again."""
+        with self._lock:
+            held = self._snapshots.get(binding)
+            return None if held is None or not held["owner_alive"] else held
 
     def has_snapshot(self, binding):
         with self._lock:
@@ -171,6 +192,30 @@ class Hub:
         for binding in [item for item in self._snapshots
                         if item.host == host and (revision is None or item.revision == revision)]:
             del self._snapshots[binding]
+
+
+def prepare(snapshot):
+    """The browser artifacts of one snapshot: the projected row with its activity and last reply, the summary
+    row of the chat list, and the serialized bytes. `put_state` makes them once for a snapshot it accepts and
+    keeps them with its row; the listener may make them ahead of the write, outside its store lock. A read
+    never prepares again. The cleaning of text is the projection alone (`display_text`), and it changes
+    nothing on an already-cleaned projection, so the listener's checked body may be projected again here.
+    The artifacts are built from the projection alone, so they alias nothing of the input."""
+    result = protocol.project_snapshot(snapshot)
+    result.pop("delivery", None)  # the remote row never carries a delivery of its own
+    # The family's rule for a chat served to a remote host, the one `local_chats` applies too: a picture row
+    # never crosses - not in the bytes, the activity, the last reply or the new-reply count.
+    result["events"] = [event for event in result["events"] if event.get("kind") != "picture"]
+    events = result["events"]
+    activity = max(map(seconds, (event.get("timestamp") for event in events)), default=0)
+    result["last_activity"] = activity or None
+    messages = replies(events)
+    result["last_reply"] = ({"id": messages[-1].get("id"), "at": seconds(messages[-1].get("timestamp"))}
+                            if messages else None)
+    summary = {"status": result["status"], "working": result["phase"] == "busy", "pending": 0,
+               "lastActivity": result["last_activity"], "lastReply": result["last_reply"]}
+    data = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
+    return {"result": result, "summary": summary, "bytes": data}
 
 
 def _contact(moment, now, wall, release):

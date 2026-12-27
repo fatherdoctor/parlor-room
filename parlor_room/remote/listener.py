@@ -40,7 +40,7 @@ from http import HTTPStatus
 
 from .. import enroll_limit
 from ..version import version
-from . import hosts, pins, protocol
+from . import hosts, hub, pins, protocol
 from .hub import Hub
 
 
@@ -345,16 +345,30 @@ def _request(service, secure, peer):
         held = []
         try:
             raw = _body(stream, length)
-            # Authenticate and dispatch under one store transaction, without network I/O there.
-            with service.hosts.transaction():
-                if service._stopped.is_set():
-                    return
-                if target == protocol.ENROLL:
+            if target == protocol.ENROLL:
+                # An enrollment authenticates and redeems in one store transaction, without network I/O there.
+                with service.hosts.transaction():
+                    if service._stopped.is_set():
+                        return
                     answer = _enroll(service, peer, pairs, raw, held)
-                else:
+            else:
+                # Authenticate under the lock, then parse and prepare outside it, then take the lock again
+                # to check the binding and write. Nothing of the body is read under the store lock.
+                with service.hosts.transaction():
+                    if service._stopped.is_set():
+                        return
                     auth = _authorize(service, peer, pairs)
                     _reserve_host(service, auth, held)
-                    answer = _HANDLERS[target](service, auth, _checked(target, raw))
+                body = _checked(target, raw)
+                if target == protocol.STATE:
+                    # The browser artifacts of one snapshot are prepared once here, outside any lock, and
+                    # the write below keeps them as they are.
+                    prepared = hub.prepare(body["snapshot"])
+                    with service.hosts.transaction():
+                        answer = _state(service, auth, body, prepared)
+                else:
+                    with service.hosts.transaction():
+                        answer = _HANDLERS[target](service, auth, body)
             _answer(secure, None, answer)
         except protocol.Refused as exc:
             _answer(secure, exc.error, retry_after=exc.retry_after)
@@ -531,14 +545,15 @@ def _hello(service, auth, body):
             "rekey": rekey}
 
 
-def _state(service, auth, body):
+def _state(service, auth, body, prepared):
     """One projected snapshot: the exact binding of this host revision, the current epoch, and the held `n`
-    back. The projection was already made by the protocol validator; the hub write stays inside the store
-    transaction so a revocation cannot land between the scope check and the write."""
+    back. The browser artifacts were prepared once outside the store lock; the binding check and the hub
+    write stay inside one store transaction, so a revocation cannot land between them."""
     binding = service.hosts.binding(body["chat"])
     if binding is None or binding.host != auth.host or binding.revision != auth.revision:
         raise protocol.Refused("chat_not_bound")
-    held = service.hub.put_state(binding, body["epoch"], body["n"], body["snapshot"], body["owner_alive"])
+    held = service.hub.put_state(binding, body["epoch"], body["n"], body["snapshot"], body["owner_alive"],
+                                 prepared=prepared)
     return {"ok": True, "n": held}
 
 
@@ -566,8 +581,9 @@ def _leave(service, auth, body):
     return {"ok": True}
 
 
-# The four authenticated routes and their handlers, bound now that every handler exists.
-_HANDLERS = {protocol.HELLO: _hello, protocol.STATE: _state, protocol.REKEY: _rekey, protocol.LEAVE: _leave}
+# The three authenticated routes and their handlers that need no preparation of their own, bound now that
+# every handler exists. The state route is served apart: its artifacts are prepared outside the store lock.
+_HANDLERS = {protocol.HELLO: _hello, protocol.REKEY: _rekey, protocol.LEAVE: _leave}
 
 
 # The answer: one JSON error object or one JSON answer, one connection per request, and no log anywhere.
