@@ -82,8 +82,8 @@ async function enter() {
 }
 
 // A module below that ends the session comes through here. The empty list of drafts is how the sign-out of
-// settings/dialogs.js calls it: nothing is offered for recovery, and the other tabs must end too. A refused stream with no
-// draft calls it so as well, and is as final for them, because all tabs have one cookie.
+// settings/dialogs.js calls it: nothing is offered for recovery, and the other tabs must end too. A module whose request was
+// refused gives no list: the sign-in screen then collects the texts itself, and the storage and the other tabs stay.
 answerUpcalls({
   // sessions/ui-sessions.js calls this after its words. Before the start the page has its own way to the sign-in.
   signInAgain() {
