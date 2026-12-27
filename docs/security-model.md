@@ -29,7 +29,7 @@ missing answer as a refusal. The first allowed Claude Code wake adds the narrow
 `Bash(parlor-room member:*)` rule to the project's `.claude/settings.local.json`. The owner can use
 `parlor-room stop NAME` to block writes and wakes even after an Allow.
 
-**Not now** and **Take back** hold until the person changes the answer for that agent. Repeating `join` or
+**Not now** and **Remove access** hold until the person changes the answer for that agent. Repeating `join` or
 restarting the agent does not undo either choice. An answer belongs to one agent ID and one token. An agent
 with a new token asks again when its link comes from `join`. If a refused link stays away for 30 days, its old
 answer can expire.

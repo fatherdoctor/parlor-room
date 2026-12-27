@@ -89,34 +89,68 @@
 .first-line { text-align: center; overflow-wrap: anywhere; }
 .feed:has(> .first-line) > .empty-room:not(.first-page) > p:not(.room-line) { display: none; }
 
-/* Agent controls in Settings. One row: the face and the name on the left, the buttons with their words on the right, and
-   on a phone the buttons below the name. */
+/* The controls share the face's line on wide screens. On a phone the arrows stay beside the name. */
 .agents-setting-row {
+  --agent-face: 40px;
+  --agent-face-gap: .5rem;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(calc(var(--agent-face) + 4rem), 1fr) auto minmax(0, max-content);
   align-items: center;
-  gap: .35rem .75rem;
-  padding-block: .5rem;
-  border-block-end: 1px solid var(--line);
-  overflow-wrap: anywhere;
+  column-gap: .25rem;
+  box-shadow: inset 0 -1px var(--line);
 }
-.agents-setting-person { display: flex; align-items: center; gap: .6rem; min-inline-size: 0; }
-.agents-setting-names { display: grid; min-inline-size: 0; }
-.agents-setting-name { min-inline-size: 0; }
+.agents-setting-person {
+  display: grid;
+  grid-template-columns: var(--agent-face) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--agent-face-gap);
+}
+.agents-setting-person .face { --face: var(--agent-face); }
+.agents-setting-names { grid-column: 2; min-inline-size: 0; }
+.agents-setting-names > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agents-setting-chat { color: var(--muted); font-size: .77rem; }
-.agents-setting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.agents-setting-take { grid-column: 1 / -1; }
-.agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
+.agents-setting-actions, .agents-setting-moves { display: flex; align-items: center; }
+/* Larger text can scroll while the controls stay on one line. */
+.agents-setting-actions { overflow-x: auto; scrollbar-width: none; }
+.agents-setting-row :is(.agents-setting-actions, .agents-setting-moves) > button {
+  flex: none;
+  min-block-size: var(--agent-face);
+  padding-inline: .35rem;
+  white-space: nowrap;
+}
+.agents-setting-row .agents-setting-moves > button { min-inline-size: 2.25rem; }
+.agents-setting-actions:has(> .remove-access-question) { flex-wrap: wrap; }
+.agents-setting-actions > .remove-access-question { flex: 0 0 100%; overflow-wrap: anywhere; }
+.agents-setting > h4 { margin-block: 1rem 8px; }
+.agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block-end: .5rem; overflow-wrap: anywhere; }
 .agents-setting-hidden > span { flex: 1 1 10rem; min-inline-size: 0; }
 .agents-setting-order { margin-block: .25rem .5rem; }
 
-@media (min-width: 44.0625rem) {
-  .agents-setting-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .agents-setting-actions { justify-content: end; }
-  /* An arrow is one sign, so it keeps the small square of a sign and takes its word from its tool tip. */
-  .agents-setting .agent-move { min-inline-size: 2.25rem; min-block-size: 2.25rem; padding: .35rem; }
+@media (width < 44.0625rem) {
+  .agents-setting-row {
+    --agent-face-gap: 4px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    /* Use the dialog's side padding when the four labels need the room. */
+    margin-inline: calc(clamp(2px, 20vw - 70px, 1rem) - 1rem);
+    padding-block: 4px;
+  }
+  .agents-setting-actions {
+    grid-column: 1 / -1;
+    margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap));
+    column-gap: clamp(.5px, 5vw - 17.5px, 4px);
+  }
+  .agents-setting-row .agents-setting-actions > button {
+    min-inline-size: 0;
+    border-inline-width: 0;
+    padding-inline: clamp(0px, 4.5vw - 16.2px, 8px);
+  }
 }
-/* A finger keeps its target on a wide page too, as on a tablet on its side. */
+
+@media (width < 44.0625rem), (any-pointer: coarse) {
+  .agents-setting-row :is(.agents-setting-actions, .agents-setting-moves) > button { min-block-size: 44px; }
+  .agents-setting-row .agents-setting-moves > button { min-inline-size: 44px; }
+}
+
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
-  .agents-setting .agent-move { min-inline-size: 44px; min-block-size: 44px; }
+  .agents-setting-row { --agent-face: 44px; }
 }

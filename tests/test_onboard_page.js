@@ -407,19 +407,19 @@ function laterTests() {
     }
   });
 
-  test("Take back asks once: Cancel sends nothing, yes takes the agent out of the list", async () => {
+  test("Remove access asks once: Cancel sends nothing, yes takes the agent out of the list", async () => {
     await withPage(async ({ page, server, list, streamOf, openChat, openDetails, hasFocus }) => {
       await openChat("claude-kite");
       const details = await openDetails();
-      await details.getByRole("button", { name: "Take back" }).click();
+      await details.getByRole("button", { name: "Remove access" }).click();
       const cancel = details.getByRole("button", { name: "Cancel" });
       await until(() => hasFocus(cancel), "the focus is on Cancel");
       await cancel.click();
       await cancel.waitFor({ state: "detached" });
       assert.equal(server.posts.length, 0);
-      await details.getByRole("button", { name: "Take back" }).click();
+      await details.getByRole("button", { name: "Remove access" }).click();
       await cancel.waitFor();
-      await details.getByRole("button", { name: "Take back" }).click();
+      await details.getByRole("button", { name: "Remove access" }).click();
       await page.locator("#events").getByText("Choose a chat").waitFor();
       await streamOf("claude-kite"); // No other chat is opened.
       assert.deepEqual(server.posts, [["take-back", { agent: "claude-kite" }]]);

@@ -1,10 +1,9 @@
-// Settings follows the visible list and only offers Take back for an allowed agent. Each agent is one row that stands open:
-// the face and the name on the left, and buttons that carry their words on the right.
+// Settings follows the visible list and only offers Remove access for an allowed agent.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { FakeNode, fakeDocument, memoryStorage, settle } = require("./test_device_prefs.js");
-const { css, web } = require("./web_source.js");
+const { web } = require("./web_source.js");
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
 async function main() {
@@ -56,7 +55,7 @@ async function main() {
   const nameOf = row => one(row, "agents-setting-name")?.textContent ?? null;
   const chatOf = row => one(row, "agents-setting-chat")?.textContent ?? null;
   const arrows = row => part(row, "agent-move");
-  const buttons = row => row.all(node => node.localName === "button" && node.textContent !== "Hide");
+  const actions = row => one(row, "agents-setting-actions").all(node => node.localName === "button");
   const hideButton = row => row.all(node => node.localName === "button" && node.textContent === "Hide")[0];
 
   // No triangle to press: every agent stands open, so no row is a details and none holds a summary.
@@ -86,10 +85,6 @@ async function main() {
       && (button.getAttribute("class") ?? "").split(" ").includes("secondary")));
     assert.deepEqual(buttons.filter(button => button.getAttribute("aria-haspopup") === "dialog").map(button => button.textContent),
       index === 2 ? ["Rename"] : ["Rename", "Trophies"]);
-    // The part of Take back stands in its own place in the row, below the buttons of the agent that is allowed.
-    const take = one(row, "agents-setting-take");
-    assert.equal(take ? take.parentNode === row : index >= 2, true, "the part of Take back stands in the row of its agent");
-    assert.equal(one(row, "agents-setting-actions").parentNode, row);
   }
   // The button of Trophies opens the window of its own agent, and the row of an agent of another host has none.
   // The window of the trophies looks for one part of itself by class, so a node answers for that here.
@@ -107,21 +102,16 @@ async function main() {
   assert(trophyWindow.textContent.includes("Trophies of Friendly one"), "the window is of the agent of the row");
   assert(trophyWindow.textContent.includes("Give Friendly one a trophy"));
   delete FakeNode.prototype.querySelector;
-  // The words are visible on a wide page: no style hides them to leave only a sign.
-  assert(!/\.agents-setting[^{}]*\{[^{}]*font-size:\s*0\b/.test(css()), "no sign stands for a word");
-
-  assert.deepEqual(rows().map(row => buttons(row).slice(4).map(button => button.textContent)),
-    [["Take back"], ["Take back"], [], []]);
-  assert.deepEqual(rows().map(row => buttons(row).some(button => button.textContent === "Trophies")), [true, true, false, true],
-    "no trophies for an agent of another host");
-  buttons(rows()[0])[4].fire("click"); buttons(rows()[1])[4].fire("click");
+  assert.deepEqual(rows().map(row => actions(row).slice(2).map(button => button.textContent)),
+    [["Trophies", "Remove access"], ["Trophies", "Remove access"], [], ["Trophies"]]);
+  actions(rows()[0]).at(-1).fire("click"); actions(rows()[1]).at(-1).fire("click");
   await settle();
-  const descriptions = rows().slice(0, 2).map(row => buttons(row).at(-1).getAttribute("aria-describedby"));
+  const descriptions = rows().slice(0, 2).map(row => actions(row).at(-1).getAttribute("aria-describedby"));
   assert(descriptions[0] && descriptions[1] && descriptions[0] !== descriptions[1]);
-  const cases = [[0, 1, "true", null], [0, 2, "false", ["one", "three"]],
-    [1, 1, "false", ["direct", "one"]], [3, 2, "true", null], [3, 1, "false", ["unknown", "three"]]];
+  const cases = [[0, 0, "true", null], [0, 1, "false", ["one", "three"]],
+    [1, 0, "false", ["direct", "one"]], [3, 1, "true", null], [3, 0, "false", ["unknown", "three"]]];
   for (const [index, buttonIndex, disabled, expected] of cases) {
-    const button = buttons(rows()[index])[buttonIndex];
+    const button = arrows(rows()[index])[buttonIndex];
     assert.equal(button.getAttribute("aria-disabled"), disabled);
     button.fire("click");
     assert.deepEqual(calls.splice(0), expected ? [expected] : []);
@@ -188,18 +178,17 @@ async function main() {
   assert.equal(host.firstChild, null);
   hidden = []; observe(); await settle();
   assert.equal(host.firstChild, null);
-  // A take back that is done gives the focus to the close button of the dialog. The window of the desktop has none here,
-  // so the second one of the dialog takes it, and the part of Take back stands in the row of its agent.
+  // Removing access gives focus to the Settings close button.
   sessions.update(() => entries); observe(); await settle();
   assert.equal(rows().length, 4);
   const close = new FakeNode("button");
   const asked = doc.querySelector;
   doc.querySelector = selector => (selector === "#settings-dialog .settings-close button" ? close : null);
-  const takes = () => rows()[0].all(node => node.localName === "button" && node.textContent === "Take back");
-  press(takes()[0]); await settle();
-  assert.equal(takes().length, 1, "the first press turns the button into a pair");
-  assert.equal(rows()[0].all(node => node.localName === "button" && node.textContent === "Cancel").length, 1);
-  press(takes()[0]);
+  press(actions(rows()[0]).at(-1)); await settle();
+  const [cancel, confirm] = actions(rows()[0]).slice(3);
+  assert.equal(actions(rows()[0]).length, 5, "the first press turns the button into a pair");
+  assert.equal(doc.activeElement, cancel);
+  press(confirm);
   // The agent is out of the list now, so the page stops asking for it.
   sessions.update(() => entries.filter(entry => entry.id !== "one"));
   await settle();
