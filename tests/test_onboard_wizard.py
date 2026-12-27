@@ -2,22 +2,25 @@
 agents and for `systemctl`, and the real server. Only processes with the home folder of the test are looked at."""
 
 import contextlib
+import io
 import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_start_agent as base
 
 from parlor_room.access import Access, digest
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import browser_place, join, wizard
+from parlor_room.onboard import attend, browser_place, join, wizard
 from parlor_room.onboard.words import say
 from parlor_room.site_config import NO_PASSKEY_NAME
 
@@ -300,10 +303,13 @@ class SetupTests(unittest.TestCase):
                 self.assertIn(f"{self.folder / 'bin' / 'parlor-room'} serve", text)
 
     def test_the_user_service(self):
-        for name, there, fails, foreign in (("there", True, False, False), ("missing", False, False, False),
-                                            ("failing", True, True, False), ("a file of the person", True, False, True)):
+        for name, there, fails, foreign, lingers in (
+                ("there", True, False, False, "no"), ("there, and the account lingers", True, False, False, "yes"),
+                ("missing", False, False, False, "no"), ("failing", True, True, False, "no"),
+                ("a file of the person", True, False, True, "no")):
             with self.subTest(name):
                 self.new_home()
+                base.put_program(self.bin / "loginctl", f"print('Linger={lingers}')\n")
                 if there:
                     base.put_program(self.bin / "systemctl", SYSTEMCTL)
                 if fails:
@@ -318,8 +324,62 @@ class SetupTests(unittest.TestCase):
                 made = there and not fails and not foreign
                 self.assertEqual((self.unit.exists(), "systemctl --user disable" in text), (made or foreign, made))
                 self.assertEqual("parlor-room serve" in text, not made)
+                self.assertEqual("loginctl enable-linger" in text, made and lingers == "no", text)
                 if foreign:
                     self.assertEqual(self.unit.read_text(), "mine")
+
+    def test_a_shell_that_does_not_name_the_runtime_folder(self):
+        """The user manager answers only where its folder is named, and setup names it when it is there."""
+        runtime, isdir = f"/run/user/{os.geteuid()}", os.path.isdir
+        base.put_program(self.bin / "systemctl",
+                         f"import os, sys\nsys.exit(os.environ.get('XDG_RUNTIME_DIR') != {runtime!r})\n")
+        self.assertNotIn("XDG_RUNTIME_DIR", os.environ)
+        for there in (False, True):
+            with (self.subTest(there=there),
+                  patch.object(os.path, "isdir", lambda path: there if path == runtime else isdir(path))):
+                self.assertIs(wizard.Setup.start_service(self.unit, "text"), there)
+                self.assertIs(self.unit.exists(), there)
+
+    def test_the_log_of_a_server_in_the_background(self):
+        for name, before, kept in (("new", b"", True), ("small", b"old\n", True),
+                                   ("too long", b"old\n" * (attend.MAX_LOG // 4 + 1), False)):
+            with self.subTest(name):
+                self.new_home()
+                log = self.folder / "server.log"
+                if before:
+                    self.folder.mkdir(mode=0o700, parents=True)
+                    log.write_bytes(before)
+                code, text = self.script("--yes")
+                self.assertEqual(code, 0, text)
+                self.assertEqual(log.read_bytes().startswith(before), kept)
+                self.assertLessEqual(log.stat().st_size, attend.MAX_LOG)
+                if not before:
+                    self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+
+    def test_a_second_copy_leaves_the_service_and_the_name_alone(self):
+        base.put_program(self.bin / "systemctl", SYSTEMCTL)
+        second = self.home / "second"
+        code, text = self.script("--yes", PARLOR_ROOM_HOME=str(second))
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"parlor-room serve {second / 'site.json'}", text)
+        self.assertTrue((second / "server.log").exists())
+        for path in (self.unit, self.home / "systemctl.log", self.names / "parlor-room", self.site):
+            self.assertFalse(path.exists(), path)
+
+    def test_root_is_refused_before_anything_is_made(self):
+        args = SimpleNamespace(**{**dict.fromkeys(wizard.OPTIONS), "yes": True})
+        errors = io.StringIO()
+        with patch.object(os, "geteuid", return_value=0), contextlib.redirect_stderr(errors):
+            self.assertEqual(wizard.run(args), 1)
+        self.assertIn(wizard.WORDS["root"], errors.getvalue())
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_a_cure_gets_the_full_path_where_the_name_does_not_work(self):
+        setup = wizard.Setup(SimpleNamespace(yes=True))
+        setup.command = "/full/parlor-room"
+        for words in ("passkeys off", "key", "serve"):
+            with self.subTest(words):
+                self.assertEqual(setup.named(f"Run: parlor-room {words}."), f"Run: /full/parlor-room {words}.")
 
     def test_the_lines_at_the_end(self):
         def answer(state):
