@@ -161,6 +161,7 @@ test("a message pressed right after typing opens, and the list for the typed wor
   const cases = [
     ["read", { ...row(1), body: "Hello" }],
     ["refused", { refused: 503, error: "unavailable" }],
+    ["empty", { refused: 503, error: "unavailable" }],
   ];
   for (const [name, answer] of cases) {
     await withPage(async ({ view, button, note, openMail, titles, asked }) => {
@@ -174,12 +175,17 @@ test("a message pressed right after typing opens, and the list for the typed wor
         node.querySelector(".mail-row").click();
       });
       if (name === "read") await button("Back").click();
-      await until(async () => (await titles()).join() === "Kettle", `${name}: the list for the typed words`);
-      assert.equal(/could not be read/.test(await note.textContent()), name === "refused", name);
+      if (name === "empty") {
+        await note.getByText("No mail with this text.").waitFor({ timeout: 5000 });
+        assert.deepEqual(await titles(), []);
+      } else {
+        await until(async () => (await titles()).join() === "Kettle", `${name}: the list for the typed words`);
+      }
+      assert.equal(/could not be read/.test(await note.textContent()), name !== "read", name);
       assert.deepEqual(asked.slice(before).map(([route, { search }]) => [route, search]),
         [["/api/mail/item", undefined], ["/api/mail/list", "kettle"]], name);
     }, {
-      list: ({ search }) => ({ rows: search ? [row(1, { title: "Kettle" })] : rows(1, 3) }),
+      list: ({ search }) => ({ rows: search ? (name === "empty" ? [] : [row(1, { title: "Kettle" })]) : rows(1, 3) }),
       // Slower than the wait of the search.
       item: async () => { await pause(500); return answer; },
     });

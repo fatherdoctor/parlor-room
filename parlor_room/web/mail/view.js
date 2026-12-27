@@ -206,7 +206,9 @@ function listWords({ list, busy, trouble }) {
   if (failed.length) words.push(`This folder could not be read: ${failed.map(name => FILTER_WORDS[name] ?? name).join(", ")}.`);
   if (incomplete) words.push("This list is not complete.");
   if (leftOut) words.push(`Files that cannot be shown: ${leftOut}.`);
-  if (!words.length && !rows.length && !cursor) words.push(query.search ? "No mail with this text." : "No mail.");
+  if (!busy && !failed.length && !incomplete && !leftOut && !rows.length && !cursor) {
+    words.push(query.search ? "No mail with this text." : "No mail.");
+  }
   return words;
 }
 
