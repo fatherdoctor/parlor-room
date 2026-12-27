@@ -5,14 +5,17 @@ loads. The [README](../README.md) has the short version.
 
 ## Start the room
 
-Run `./parlor-room setup` in a terminal as your normal Linux user. Accept the start prompt to run the site on
-loopback. Setup prints a one-use link for your browser, or first gives you an SSH forwarding command if your
-browser is on another computer. Open the link and press **Sign in**. Keep the link out of logs and shell history.
+Run `./parlor-room setup` in a terminal as your normal Linux user. It asks for a site name and whether to start
+the server. A new site uses the first free loopback port from 8447 through 8457. Setup offers to link up to eight
+new agents it finds. Select **Allow** for requests on the page. Use `--yes` to take defaults without setup prompts.
 
-When user services are available, setup arranges to start Parlor Room when you sign in to the computer. Otherwise
-it starts the server in the background and prints the command to run it again. With the user service, setup also says
-when to run `loginctl enable-linger`, so that the page starts after a restart of the computer too. Run `parlor-room doctor` to check
-the site and linked agents. Run `parlor-room key` from your own terminal to replace access if you lose a device.
+Setup can print SSH forwarding instructions if your browser is on another computer. Open the one-use link and
+select **Make a passkey** if offered, or **Sign in** for a browser sign-in link. Keep the link out of logs and
+shell history. If a browser is already signed in, setup prints the address and the command to enroll another device.
+
+When a systemd user service starts successfully, Parlor Room starts at sign-in. If setup suggests
+`loginctl enable-linger`, that also lets the service start at boot and keep running after sign-out. Otherwise,
+setup can start a background process and prints the restart command. Run `parlor-room doctor` to check the site and agents.
 
 On Windows, use WSL 2 for the room. On native Windows the named-pipe modules and read-only Codex link can show
 one Codex conversation. See [Linking agents](linking-agents.md) for that setup.
@@ -21,7 +24,7 @@ one Codex conversation. See [Linking agents](linking-agents.md) for that setup.
 
 From the checkout, run `git pull` if you are on a branch. If you checked out a release tag, `git pull` stops with
 “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
-substituting the release tag you want. Run the new version using your existing site configuration.
+substituting the release tag you want. Stop the old server and start the new version with your existing site configuration.
 
 ### Upgrading from v0.1 or v0.2
 
@@ -30,28 +33,31 @@ After restarting, run `./parlor-room key CONFIG ORIGIN` once in your terminal.
 Open the link to sign in as the first owner. Everyone else needs a new link. With passkeys, see
 [Sign-in with passkeys](sign-in.md), "Coming from 0.3".
 Agent registrations, settings and room history stay. Earlier posts still show “Operator”.
-Restarting clears held sends.
 
 ## Start the room by hand
 
 For an explicit configuration path, first run `./parlor-room setup /path/to/local-config.json`, then
 `./parlor-room serve /path/to/local-config.json`. With the server running, open a second terminal for the
-sign-in command below. Without a path, the commands use the account's own site file, `~/.config/parlor-room/site.json`
-by default.
-
-Keep your configuration and credential state outside this checkout. Use the example configuration as a starting point, and take `registrations`, `rooms`, `wake_ledger` and `//` out of your copy: they name invented accounts. [The room](room.md) says how to add a room later. Create the parent directory of `access_file` with mode `0700`. Start the preview with `./parlor-room serve /path/to/local-config.json`. The Python package also installs the `parlor-room` command.
+sign-in command below. The explicit-path form writes the configuration and exits. Create the configuration's
+parent directory first and keep the configuration and access files outside the checkout. With no path,
+`serve` and `check` use `site.json` in `$XDG_CONFIG_HOME/parlor-room` for an absolute `XDG_CONFIG_HOME`, or
+`~/.config/parlor-room` by default. An isolated copy uses its [own directory](two-copies.md).
 
 ## Browser access
 
 With [passkeys](sign-in.md) on, `key` and `enroll-device` print a link that makes a passkey, and `key` removes the
 owner's passkeys first, after a question. What follows about links and cookies holds in both cases unless said there.
 
-From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop. The session limit below applies when you use the link. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
+From an operator terminal, run `./parlor-room key /path/to/local-config.json` to reset access. In link mode
+this revokes all sign-in links and browser sessions. In passkey mode it resets the selected owner's access.
+Use `enroll-device` to add a phone or desktop. If the configuration has a `sign_in` block, the link uses that
+origin. Otherwise the command defaults to the first configured loopback host. For a site without either, give
+a configured origin after the configuration path. With `enrollment_uid`, that account must run the command.
+It can issue links without a terminal in link mode. Passkey reset still requires terminal confirmation.
 
-Use `--account ID` when more than one enabled account can receive the link.
-For `key`, only enabled owners qualify. It keeps accounts and grants in a valid file, but replaces a damaged
-file with a single owner. For `enroll-device`, any enabled account qualifies. A new link replaces only that
-person's previous link and expires after ten minutes. Share it privately.
+Use `--account ID` when more than one account qualifies. Enabled owners qualify for `key`, and any enabled
+account qualifies for `enroll-device`. A damaged access file is reset to one owner. Each new enrollment link
+replaces that person's previous link and expires after ten minutes. Share it privately.
 
 Each account can have four signed-in browsers, and with passkeys eight passkeys. At four, the way of signing in decides:
 
@@ -69,17 +75,28 @@ the update on a later request. The room reads the access file again whenever it 
 
 With a certificate, the port speaks HTTPS only. A browser that still asks with `http://` gets one plain sentence with the new address, and nothing of its request is read as a request.
 
-The room closes a connection whose request has not fully arrived within 10 seconds, and it accepts at most 12 connections at once from one client address, so a slow client cannot lock out the others.
+The normal request read deadline is 10 seconds, including TLS. Upload bodies get a separate 60 seconds after
+header validation. The web listeners share 16 connection slots, with at most 12 per client address.
 
 ## First setup and recovery
 
-Run `./parlor-room setup /path/to/local-config.json` from the operator terminal to create a site with no sessions. It writes a loopback configuration on port 8447 and creates the `access_file` folder with mode `0700`. Use `--name`, `--time-zone`, `--text-size`, `--density` and `--theme` for the site fields, and `--port` or `--access-file` for a new file. A browser with no sessions sees the heading **Add your first agent** and its three steps.
+Explicit-path setup creates a site with no sessions on loopback port 8447 by default. The access record defaults
+to `access/access.json` beside the configuration, and setup creates a missing access folder with mode `0700`.
+Use `--port` and `--access-file` only when creating a site. To change the site fields of an existing file, run
+setup with the configuration path and `--name`, `--time-zone`, `--text-size`, `--density` or `--theme`.
+Defaults are Parlor Room, UTC, standard text, comfortable spacing and the system theme. A signed-in empty page
+shows **Add your first agent** when browser onboarding is available and **How to link an agent** otherwise.
+Use the displayed command or see [Linking agents](linking-agents.md).
 
-Run `setup` again on an existing file to change site fields only. Sessions, labels, grants and listeners stay as they are. A file that `serve` would refuse is never replaced: setup stops and names the check.
+Setup refuses invalid JSON or settings. It preserves valid previous contents as `<name>.last-good` before
+atomically replacing the configuration.
 
-Every save passes the same validation as `serve`. A refused change writes nothing. A save writes a private temporary file and renames it over the configuration. Before that rename, the file it replaces is kept as `<name>.last-good`, but only if that file is still valid.
-
-Run `./parlor-room check /path/to/local-config.json` to validate a file. The check reports the site, the access folder and the status of each session. It also warns, and still exits 0, when the file or its folder belongs to another account or can be written by one, naming the path and the command that closes it, `chown` back to this account or `chmod go-w`; a file that every account can write (`0666`) is refused instead, as `serve` refuses it. If the file is refused, `check --restore` puts the last good copy back and keeps the refused file as `<name>.failed`.
+Run `./parlor-room check /path/to/local-config.json` to see the site, access folder readiness and session status.
+On Linux it also warns about unexpected ownership or write permissions on the file or its parent directories.
+Warnings alone exit successfully. Both `check` and `serve` refuse a world-writable file. Run `chmod o-w` on it.
+To recover a missing or invalid configuration, run
+`./parlor-room check /path/to/local-config.json --restore`. It requires a valid `<name>.last-good` copy and
+saves the previous file as `<name>.failed` if it exists. Restart the server after restoring.
 
 ## What a restart of a room keeps
 
@@ -114,32 +131,24 @@ again.
 
 ## Try a beta, and go back
 
-A clone of `main` is always the last full release. A beta comes only to somebody who asks for its tag.
-
-1. **Stop Parlor Room and copy its data, before anything else.** Without the copy, start no beta. Stop the page first:
-   `parlor-room setup` runs it in a user service when the system has one (`systemctl --user stop parlor-room`), and the
-   install of [Your first install](first-install.md) runs it in a tmux session (`tmux kill-session -t =parlor-page`).
-   Then copy the data:
+1. Record the current checkout with `git rev-parse HEAD`. Stop Parlor Room before backing it up.
+   For a user service, run `systemctl --user stop parlor-room`. For the tmux install in
+   [Your first install](first-install.md), run `tmux kill-session -t =parlor-page`.
+   Use Ctrl-C for a foreground server. For a background server, stop the process serving your configuration.
+2. Copy the data while the server is stopped. For the default setup, run:
 
    ```
    cp -a ~/.config/parlor-room ~/parlor-room-before-beta-$(date +%Y%m%d-%H%M)
    ```
 
-   It holds the configuration, the sign-ins, the settings, the rooms and their pictures, so keep it to yourself: `ls -ld ~/parlor-room-before-beta-*`
-   must show `drwx------`. If `cp` reports an error, for example a full disk, delete the unfinished copy and do not go on. With another setup, copy the
-   configuration, the folder of the access file, the folder `room_data`, and each room's database with its image folder.
-2. In the clone: `git fetch --tags && git checkout v0.3.0-beta.1`. Start Parlor Room again. `parlor-room --version` says which one runs.
-3. The next beta and the release: the same two commands with their tag. No copy has to go back.
+   Keep the backup private. If the copy fails, start the trial only after making a complete backup.
+   If your configuration uses other paths, also copy the configuration, the access folder, the room catalog
+   directory (`room_data`), each room's database and image folder, and any wake ledger outside those folders.
+3. Run `git fetch --tags` and check out the tag you want to try. Start the server with your configuration and
+   run `./parlor-room --version` from the checkout to confirm the version.
 
-**To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0-beta.1 as it is: the messages of a configured room are all
-there, also the ones from the beta. This is different then:
-
-- Rooms that were made on the page do not show. Their files stay in the folder `rooms`, and the beta shows them again.
-- A room has the name and the agents of the configuration again, and each agent its old `@` name.
-- An agent that was linked with `--room` is refused. Link it again without `--room`.
-- **A configured room that was deleted in the beta is there again, and empty.** What is written into it does not show in a later beta.
-
-To get exactly the state from before, put the copy of step 1 back while Parlor Room stands still. What was written since then is not in it:
+**To go back,** stop the trial server, check out the recorded commit, and restore the matching backup before
+starting the old server. For the default location, substitute the date of your backup below:
 
 ```
 mv ~/.config/parlor-room ~/parlor-room-from-beta
