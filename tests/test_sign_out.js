@@ -104,6 +104,33 @@ async function checkButton() {
   await pressAgain("Sign out this device");
   await pressAgain("Sign out");
   assert.deepEqual(steps, signedOut);
+
+  // The question names what signs in again on this site, on a phone and on a wide page.
+  const { me, setMe } = await load("core/me.js");
+  const { getState } = await load("core/store.js");
+  for (const [mode, wide, named, other] of [
+    [undefined, false, /access link/, /passkey/],
+    ["link", false, /access link/, /passkey/],
+    ["link", true, /access link/, /passkey/],
+    ["passkey", false, /passkey/, /access link/],
+    ["passkey", true, /passkey/, /access link/],
+  ]) {
+    doc.body.replaceChildren();
+    window.matchMedia = () => new FakeNode("media");
+    setMe({ ...me(getState()), mode });
+    mountSettings();
+    await settle();
+    // The page is wide only for the question: the sections of a wide page need a real browser.
+    window.matchMedia = () => Object.assign(new FakeNode("media"), { matches: wide });
+    const asked = doc.getElementById("settings-dialog");
+    const [button] = asked.all(node => node.localName === "button" && node.textContent.trim() === "Sign out this device");
+    for (const callback of button.listeners.click) callback.call(button, { type: "click", target: button, detail: 1 });
+    await settle();
+    const label = `${mode}, ${wide ? "wide" : "phone"}`;
+    assert.equal(asked.all(node => node.localName === "dialog" && node.open).length, wide ? 1 : 0, label);
+    assert.match(asked.textContent, named, label);
+    assert.doesNotMatch(asked.textContent, other, label);
+  }
   console.log("Sign out this device asks once, and drops the page's text only after the server answered.");
 }
 
