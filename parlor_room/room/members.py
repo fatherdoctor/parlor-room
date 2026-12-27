@@ -905,6 +905,10 @@ class SiteListener(Listener):
             times.append(now)
         return now
 
+    def powers(self, caller, fields, request_id):
+        self.hold(caller.member_id, "powers")
+        return super().powers(caller, fields, request_id)
+
     def charge(self, gates, member_id, verb):
         super().charge(gates, member_id, verb)
         with self.lock:
