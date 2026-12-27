@@ -30,9 +30,10 @@ again. When the work takes longer than 8 seconds, the line says that `!` started
 short turns. It starts Claude Code in the mode that asks; Antigravity uses the account's own mode, so with a mode that
 always proceeds the line says "asks: the command ran".
 
-**Codex** has no screen. The check starts an app-server with an empty home folder and no sign-in, and makes the calls
-that Parlor Room uses: `initialize`, `thread/start`, `thread/read`, `thread/queue/list`, and `turn/steer` for a turn that
-does not exist, which must be refused. No turn starts.
+**Codex** has no screen. The check starts an app-server with an empty home folder and no sign-in, and makes these calls
+of an app-server: `initialize`, `thread/start`, `thread/read`, `thread/queue/list`, and `turn/steer` for a turn that
+does not exist, which must be refused. Three of them, `initialize`, `thread/read` and `turn/steer`, are calls that
+Parlor Room uses; the other two only give the check a thread of its own and read that thread's queue. No turn starts.
 
 ## What each line means
 
