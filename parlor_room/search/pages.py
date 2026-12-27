@@ -1,8 +1,12 @@
 """The search over one agent session with no transcript file: the walk from the newest page to the older ones."""
 
+import contextlib
 import json
+import math
+import threading
 import time
 
+from ..sessions import SNAPSHOT_WAIT_SECONDS
 from .match import Hit, MAX_HITS
 
 
@@ -12,9 +16,56 @@ MAX_PAGES = 25   # each page makes the app-server walk from the newest item agai
 ENDED = (OSError, RuntimeError, ValueError)
 
 
-def search_pages(session, query, deadline):
-    """The newest hits of a session, at most MAX_HITS, newest first, and whether all was read."""
-    page = json.loads(session.snapshot())  # The read of the newest page takes the lock of the session itself.
+@contextlib.contextmanager
+def held(session, limit):
+    """The lock of the session. The wait for it ends at `limit`, and never takes longer than any other caller's."""
+    left = min(SNAPSHOT_WAIT_SECONDS, limit - time.monotonic())
+    if left <= 0 or not session.lock.acquire(timeout=left):
+        raise RuntimeError("The provider is slow")
+    try:
+        yield
+    finally:
+        session.lock.release()
+
+
+def within(limit, read):
+    """What `read()` gives or raises, or RuntimeError at `limit`.
+
+    An adapter takes no time limit from its caller, so the read runs on a thread of its own. One that is late ends
+    at the adapter's own limit, and its answer is dropped."""
+    left = limit - time.monotonic()
+    if left <= 0:
+        raise RuntimeError("The provider is slow")
+    answer, done = [], threading.Event()
+
+    def run():
+        try:
+            answer.append((read(), None))
+        except BaseException as error:
+            # For the caller that waits. A traceback of this thread could print a private path.
+            answer.append((None, error))
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if not done.wait(min(left, threading.TIMEOUT_MAX)):
+        raise RuntimeError("The provider is slow")
+    value, error = answer[0]
+    if error is not None:
+        raise error
+    return value
+
+
+def _older(session, generation, before, limit):
+    """The page below `before`, read under the lock of the session."""
+    with held(session, limit):  # one page per hold: the matching runs with the lock of the session free
+        return session.adapter.earlier_page(generation, before)
+
+
+def search_pages(session, query, deadline, limit=math.inf):
+    """The newest hits of a session, at most MAX_HITS, newest first, and whether all was read. No older page is started
+    after `deadline`, the share of this chat, and no read is waited for after `limit`, the end of the whole answer."""
+    page = json.loads(within(limit, session.snapshot))  # This read takes the lock of the session itself.
     generation = page.get("generation")
     if generation is None:
         raise ValueError("The session cannot be read now")
@@ -54,8 +105,7 @@ def search_pages(session, query, deadline):
         # `newer` steps down to it, `above` keeps this page's `before`, and `own` becomes the read of the page below.
         above, newer, own = below, own, str(below)
         try:
-            with session.lock:  # one page per hold: the matching runs with the lock of the session free
-                page = session.adapter.earlier_page(generation, own)
+            page = within(limit, lambda: _older(session, generation, own, limit))
         except ENDED:
             return (hits, False)
         pages += 1
