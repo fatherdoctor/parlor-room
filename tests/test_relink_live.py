@@ -13,7 +13,9 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_room_live as live  # First: it skips where a socket does not name its owner.
+import fcntl  # After it: a system without this module skips there.
 from parlor_room import link_health, registry, terminal_owner
 from parlor_room.access import COOKIE, Access
 from parlor_room.first_setup import new_config
@@ -39,6 +42,7 @@ from test_codex_reconnect import LISTENER
 from test_onboard_attend import OWN_VARIABLES, needs_host
 
 CONNECTED, UID = "Connected", os.geteuid()
+PREFIX, LOCK = "relink-", "house.lock"
 LOOKS = {"LOOK_SECONDS": 0.5, "AWAY_LOOK_SECONDS": 0.2}
 TAG = "@parlor_room_owner"
 # It draws a composer, keeps the record of its session as Claude Code does, and answers a wake with the real member
@@ -138,8 +142,55 @@ def run(words):
     main(words)
 
 
+# The folder of a house. `live.remove_left_houses` deletes each folder with its own prefix whose noted process number does
+# not run. A copy of the tests with a process table of its own and the same temporary folder sees no process of the
+# others, so it deleted the folder of a house in use, and that test ended with a FileNotFoundError for `serve.log`. The
+# houses of this file have another prefix, and a lock that every copy can see. The kernel gives it back at the end of
+# the test, also after a kill.
+def hold(folder):
+    """Mark the house as in use until the descriptor is closed. The lock file gets its name when it is locked already."""
+    descriptor = os.open(folder / f".{LOCK}", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.rename(folder / f".{LOCK}", folder / LOCK)
+    return descriptor
+
+
+def remove_left_houses():
+    """End the tmux server and delete the folder of each house of this file whose test was killed."""
+    for folder in Path(tempfile.gettempdir()).glob(f"{PREFIX}*"):
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID:
+                continue
+            descriptor = os.open(folder / LOCK, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue  # It has no lock yet, or it is gone.
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            live.tmux(folder, "kill-server", check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue  # Its test lives, or its tmux server does not answer: the next house tries again.
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+        finally:
+            os.close(descriptor)
+
+
+def house_folder(test):
+    """A new folder for the house of this test, in use until the test ends, with its home folder."""
+    folder = Path(test.enterContext(tempfile.TemporaryDirectory(prefix=PREFIX, ignore_cleanup_errors=True))).resolve()
+    test.addCleanup(os.close, hold(folder))
+    (folder / "home").mkdir(mode=0o700)
+    return folder
+
+
 class Relinked(live.House):
     """The house with linked agents. An agent has the name of its folder, of its tmux session and of its handle."""
+
+    def __init__(self, folder):
+        # Only the houses of this file are cleared here, by their lock.
+        with patch.object(live, "remove_left_houses", remove_left_houses):
+            super().__init__(folder)
 
     def open(self, *names):
         self.write("agent.py", AGENT)
@@ -219,6 +270,8 @@ class Relinked(live.House):
         """The step, every row and the state of every helper, for the text of a failure. It raises nothing: the
         witness is more to read, and a failure never becomes another one."""
         lines = [f"step: {self.step or 'the test names no step'}"]
+        if not self.folder.is_dir():
+            lines.append("the folder of the house is gone")
         for what, found in (("row", self.statuses), ("helper", self.helpers_kept)):
             try:
                 lines += [f"{what}: {line}" for line in found()] or [f"{what}: none"]
@@ -233,6 +286,17 @@ class Relinked(live.House):
             return super().until(look, what, live.WAIT if seconds is None else seconds)
         except AssertionError as failure:
             raise AssertionError(f"{failure}\n{self.witness()}") from None
+
+    @contextlib.contextmanager
+    def named(self):
+        """Every other error inside gets the witness too: a tmux command or a `join` that took too long, a process that
+        was gone before its kill, and a file that is not there. It stays a failure, whatever it was."""
+        try:
+            yield
+        except Exception as failure:
+            if f"step: {self.step}" in str(failure):
+                raise  # It has its witness.
+            raise AssertionError(f"{type(failure).__name__}: {failure}\n{self.witness()}") from failure
 
     def start(self, name, program="claude", session=None, second=False):
         """The agent in its pane, in a second pane, or in a new tmux session when it has none."""
@@ -354,8 +418,7 @@ class Relinked(live.House):
 @needs_host
 class RelinkLiveTests(unittest.TestCase):
     def setUp(self):
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=live.PREFIX, ignore_cleanup_errors=True))).resolve()
-        (folder / "home").mkdir(mode=0o700)
+        folder = house_folder(self)
         environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
         environ.update(HOME=str(folder / "home"), TMUX_TMPDIR=str(folder), SHELL="/bin/sh", PYTHONDONTWRITEBYTECODE="1",
                        PYTHONPATH=os.pathsep.join((str(live.ROOT), str(live.ROOT / "tests"))))
@@ -366,11 +429,12 @@ class RelinkLiveTests(unittest.TestCase):
         self.addCleanup(self.house.close)
 
     def test_each_restart_comes_back_and_the_room_reaches_the_agent(self):
-        house, everyone = self.house, ("rivet", "moss", "fern")
-        house.open(*everyone)
+        house, everyone = self.house, ("rivet", "moss", "kite")
+        with house.named():
+            house.open(*everyone)
         for what, names in (*((f"{name} alone", (name,)) for name in everyone), ("two together", everyone[:2]),
                             ("all", everyone), ("the tmux server", everyone), ("one helper alone", everyone[:1])):
-            with self.subTest(what):
+            with self.subTest(what), house.named():
                 parents = []
                 if what == "one helper alone":
                     # Its parent is held until the page saw the gap, which is shorter than a look on a fast computer.
@@ -458,32 +522,33 @@ class RelinkLiveTests(unittest.TestCase):
 
     def test_a_session_or_a_helper_that_does_not_come_back_says_why(self):
         house = self.house
-        house.open("rivet", "fern")
-        house.kill("fern")
-        house.shows("claude-fern", RECONNECTING)
-        house.shows("claude-fern", SENTENCES["none"])
-        house.start_again("serve")
-        house.shows("claude-fern", RECONNECTING)
-        house.shows("claude-fern", SENTENCES["none"])
-        house.start("fern")
-        house.back("fern")
+        with house.named():
+            house.open("rivet", "kite")
+            house.kill("kite")
+            house.shows("claude-kite", RECONNECTING)
+            house.shows("claude-kite", SENTENCES["none"])
+            house.start_again("serve")
+            house.shows("claude-kite", RECONNECTING)
+            house.shows("claude-kite", SENTENCES["none"])
+            house.start("kite")
+            house.back("kite")
 
-        ended = 0
-        house.step = "the helper of rivet ends again"
-        while helpers := house.until(lambda: join.helpers("claude-rivet") or not join.parents("claude-rivet") and "given up",
-                                     "no helper and no end of its parent"):
-            if helpers == "given up":
-                break
-            ended += 1
-            house.step = f"the helper of rivet is ended for the {ended}. time, and its parent has not given up"
-            if ended > 6:  # Asked first: the witness probes the sockets, so it is made for a failure alone.
-                self.fail(f"the helper is started without an end\n{house.witness()}")
-            os.kill(helpers[0].pid, signal.SIGKILL)
-            house.until(lambda pid=helpers[0].pid: member_files.read_stat(pid) is None, "the helper did not end")
-        house.shows("claude-rivet", SENTENCES["no_helper"])
-        house.join("rivet")
-        house.back("rivet")
-        house.ask("rivet", "fern")
+            ended = 0
+            house.step = "the helper of rivet ends again"
+            while helpers := house.until(
+                    lambda: join.helpers("claude-rivet") or not join.parents("claude-rivet") and "given up",
+                    "no helper and no end of its parent"):
+                if helpers == "given up":
+                    break
+                ended += 1
+                house.step = f"the helper of rivet is ended for the {ended}. time, and its parent has not given up"
+                self.assertLessEqual(ended, 6, "the helper is started without an end")
+                os.kill(helpers[0].pid, signal.SIGKILL)
+                house.until(lambda pid=helpers[0].pid: member_files.read_stat(pid) is None, "the helper did not end")
+            house.shows("claude-rivet", SENTENCES["no_helper"])
+            house.join("rivet")
+            house.back("rivet")
+            house.ask("rivet", "kite")
 
     def test_codex_says_that_its_thread_is_not_open_and_that_its_old_server_runs(self):
         house, app, state = self.house, self.house.folder / "app.sock", Path.home() / "thread-state"
@@ -517,8 +582,7 @@ class WitnessTests(unittest.TestCase):
     agent is the one of a helper that ended, and no process runs for it."""
 
     def setUp(self):
-        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=live.PREFIX, ignore_cleanup_errors=True))).resolve()
-        (folder / "home").mkdir(mode=0o700)
+        folder = house_folder(self)
         environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
         environ.update(HOME=str(folder / "home"), TMUX_TMPDIR=str(folder), SHELL="/bin/sh", PYTHONDONTWRITEBYTECODE="1",
                        PYTHONPATH=os.pathsep.join((str(live.ROOT), str(live.ROOT / "tests"))))
@@ -638,6 +702,43 @@ class WitnessTests(unittest.TestCase):
             self.assertIn("log helper started", text)
         with self.subTest("what the probe wrote after"):
             self.assertNotIn("gate_request invalid", text)
+
+    def test_an_error_that_is_no_failed_wait_names_the_step_too(self):
+        """The log of a program is gone with the folder of the house: `House.until` then ends with that error, and not
+        with its own words. A failure that has the witness already does not get a second one."""
+        house = self.house
+        house.processes = [("serve", SimpleNamespace(poll=lambda: None))]
+        with self.assertRaises(AssertionError) as raised, house.named():
+            house.step = "the page answers"
+            house.until(lambda: False, "the server does not answer")
+        for part in ("FileNotFoundError", "serve.log", "step: the page answers", "helper: none"):
+            with self.subTest(part):
+                self.assertIn(part, str(raised.exception))
+        house.processes = []
+        with self.assertRaises(AssertionError) as raised, house.named():
+            house.until(lambda: False, "the server does not answer")
+        self.assertEqual(str(raised.exception).count("step: "), 1)
+
+
+@needs_host
+class LeftHouseTests(unittest.TestCase):
+    def test_only_a_house_whose_test_ended_is_removed(self):
+        """The process number in `house.json` says nothing to a copy with a process table of its own, so here it names
+        no process at all, and the lock alone says whether the test lives."""
+        place = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="places-"))).resolve()
+        self.enterContext(patch.object(tempfile, "tempdir", str(place)))
+        houses = {what: place / f"{PREFIX}{what}" for what in ("living", "ended", "unmarked")}
+        for folder in houses.values():
+            folder.mkdir(mode=0o700)
+            record = folder / "house.json"
+            record.touch(0o600)
+            record.write_text(json.dumps({"pid": 2 ** 30, "start_ticks": 1}))
+        self.addCleanup(os.close, hold(houses["living"]))
+        os.close(hold(houses["ended"]))
+        live.remove_left_houses()  # That of the other live tests, which looks at the process number.
+        self.assertEqual([what for what, folder in houses.items() if not folder.exists()], [])
+        remove_left_houses()
+        self.assertEqual([what for what, folder in houses.items() if not folder.exists()], ["ended"])
 
 
 if __name__ == "__main__":
