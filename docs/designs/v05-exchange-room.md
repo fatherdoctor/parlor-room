@@ -376,7 +376,9 @@ remain readable so older external messages in `messages` keep their External chi
 | Table | Owner | Columns |
 |---|---|---|
 | `exchange_outbox` | `exchange/outbox.py` | `pair`, `epoch`, `n` (primary key together), `type`, `seq` (the local message, or null), `line` (the exact bytes of line 1), `mac`, `state` (`queued`, `published`, `taken`, `not_taken`, `unconfirmed`), `why`, `made_at`, `published_at` |
-| `exchange_cursor` | `exchange/outbox.py` | `pair`, `key` (primary key together), `value`: `exported_through` (the highest local `seq` looked at for this pairing), `next_n`, `epoch`, `oldest`, `rewrite`, `rewritten` (the last rewrite that was published) |
+| `exchange_cursor` | `exchange/outbox.py` | `pair`, `key` (primary key together), `value`: `exported_through` (the highest local `seq` looked at for this pairing), `next_n`, `epoch`, `oldest`, `rewrite`, `rewritten` (the last rewrite that was published), `resume` (how often an owner cleared a habit stop, from 0) |
+| `exchange_unsent` | `exchange/outbox.py` | `pair`, `seq` (primary key together), `why` (`secret` or `unsupported`): a local message that stays here and takes no number; written in the transaction that moves `exported_through` |
+| `exchange_partner` | `exchange/roster.py` | `pair` (primary key), `confirmed`, `release`, `formats`, `features`, `takes`: the partner's newest `hello` and `takes`, written in the inbox transaction, so a restart here forgets neither |
 | `exchange_seen` | `exchange/inbox.py` | `pair`, `origin`, `epoch`, `n` (primary key together), `digest` (SHA-256 of line 1), `type`, `sender` (the crossing ID of a `message`, or null), `sender_site` (the partner's `site_slug`), `hop` (integer, `1` for inbound border), `verdict` (`taken` or a reason of section 3.6), `seq` (the stored message, or null), `sent`, `taken_at` |
 | `exchange_streams` | `exchange/inbox.py` | `pair`, `origin`, `epoch` (primary key together), `need` (the next `n` expected), `newest_verified` (highest MAC-verified `n` seen via `tip` or `in`), `state` (`open`, `held`, `closed`), `held_why`, `held_n`, `oldest_offered` |
 | `exchange_counts` | `exchange/border.py` | `reason`, `day`, `count`: what was not taken, by reason, for the page |
@@ -415,7 +417,7 @@ as the member socket does.
 
 | Verb | Request | Answer |
 |---|---|---|
-| `need` | `{"type": "need"}` | `{"api": 1, "state": "confirmed" or "invited" or "accepted" or "cut", "pair", "site", "partner", "repository", "streams": [{"origin", "epoch", "need", "newest_verified", "state"}], "out_after": {"epoch", "n"}, "oldest": {"epoch", "n"}, "rewrite": number or null}`. Holds no key and no message text. |
+| `need` | `{"type": "need"}` | `{"api": 1, "state": "confirmed" or "invited" or "accepted" or "cut", "pair", "site", "partner", "repository", "streams": [{"origin", "epoch", "need", "newest_verified", "state"}], "out_after": {"epoch", "n"}, "oldest": {"epoch", "n"}, "rewrite": number or null, "resume": number}`. Holds no key and no message text. |
 | `out` | `{"type": "out", "after": {"epoch", "n"}, "limit": 50}` | `{"files": [{"epoch", "n", "line", "mac"}], "more": true or false, "through": {"epoch", "n"} or null}`: the envelopes of this site after that number, oldest first. The server stops a page at **200 KiB of serialized JSON** or `limit` (at most 50) envelopes, whichever comes first, always returning at least 1 envelope when one exists. `through` is the last available number at the start of that call. |
 | `published` | `{"type": "published", "through": {"epoch", "n"}, "rewrite": number or null}` | `{"ok": true}`. The carrier says this only after the remote accepted the push. |
 | `tip` | `{"type": "tip", "origin", "epoch", "n", "line", "mac"}` | `{"ok": true, "newest": n}` or `{"ok": false, "verdict": word}`. The carrier hands in the newest envelope on the partner's branch first; the server verifies steps 1, 2, 5 (MAC) and the header fields of step 6 and records `newest_verified = max(newest_verified, n)` without taking the message or moving `need`. |
@@ -679,6 +681,10 @@ there is no single order of the room. A site that numbered for both would stop t
   push and the highest `n` seen on the partner's branch. If a fetch or push finds a commit on its own branch
   that it did not make, or finds message numbers on the partner's branch jumping back (compare the highest authenticated `(epoch, n)`, including after a rewrite), **the carrier stops** (`habit_broken`), makes no further fetch or push for this room, and
   **says so on the page** until the owner inspects and clears or cuts the pairing.
+  The stop is kept in the carrier's journal, so a restart does not end it. **Clearing** (`resume_habit`) raises
+  `resume` and `rewrite` by one in one transaction. A carrier that reads a `resume` above the one in its journal
+  takes the branch tips as they are now as its expected tip and the partner's high mark, drops the pending push,
+  and rebuilds its own branch from the outbox (section 3.5). The server's `need` does not move.
 - **Chunked JSONL layout:** Under `v1/<epoch>/`, each file is named by its first message number:
   `v1/<epoch>/<first_n, ten digits>.jsonl` (for example `v1/1/0000000001.jsonl`, `v1/1/0000000101.jsonl`).
   Each line is `<64 hex mac> <json line>\n` (one line per envelope). The carrier appends new envelopes to the
@@ -695,8 +701,9 @@ there is no single order of the room. A site that numbered for both would stop t
    secret, the `parlor-exchange-1.` invitation prefix, local member/access tokens, configured `secret_files`
    values (using the same extraction rules as the runner, [docs/security-model.md](../security-model.md)), and
    well-known credential/private-key shapes (`BEGIN ... PRIVATE KEY`, `ghp_`, `github_pat_`, `sk-`, etc.). If
-   matched, the message stays local, is never numbered for the outbox, and shows "Not sent: looked like a
-   secret; stayed local".
+   matched, the message stays local, is never numbered for the outbox, gets a row of `exchange_unsent`, and
+   shows "Not sent: looked like a secret; stayed local" (snapshot `outbound`: `{"state": "not_sent", "why":
+   "secret"}`; a message the partner's release does not read is the same with `unsupported`).
 2. In `carrier_git.py`, before running `git push`, the carrier scans the outgoing chunk bytes for the same
    well-known token/private-key shapes and the `parlor-exchange-1.` prefix. If matched, the push does not run,
    the carrier reports `push.result = "secret_blocked"`, and the page says so.
@@ -740,7 +747,10 @@ person already has; a write key that only an owner can add is a choice, never a 
   repository: (1) write a check commit to this site's own branch, (2) read the partner's branch (or confirm the
   remote is reachable if the partner has not pushed yet, reporting partner read as pending), and (3) replace this site's branch once using
   `--force-with-lease`. It prints in plain words what it can read and what it can write. If only step (3) is
-  refused, setup succeeds, chat goes on, and the page says that old messages stay longer.
+  refused, setup succeeds, chat goes on, and the page says that old messages stay longer. The setup try records
+  each tip that it pushes in the carrier's journal, so the first pass knows the commit as its own. Its commits
+  keep the files that the branch already holds (none on a new branch). If the journal holds another tip, it
+  stops as for a break of the habit.
 
 ### 3.11 The cut
 
@@ -983,7 +993,7 @@ records; the key file or any git credential/key.
 | C5.2 Only this room crosses, and only `hop == 0`. | A message of another room, a one-to-one chat, or an external message (`hop == 1`) makes no outbox row. | 8 |
 | C5.3 One connection goes out and none comes in. | C1.1 and C1.3. | 16, 31 |
 | C5.4 Parlor stores no git key, and the carrier holds no pairing key. | Parlor's configuration, database and key file hold no git token or SSH key; the answers of the carrier socket hold no pairing secret; the key file's mode (`0600`) and owner are checked at each read. | 7, 14, 16 |
-| C5.5 Secrets are checked before any push. | A message holding the pairing secret, `parlor-exchange-1.`, a `secret_files` value or a token/private-key shape is kept local by `outbox` and also blocked by `carrier_git` before `git push`. | 8, 16 |
+| C5.5 Secrets are checked before any push. | A message holding the pairing secret, `parlor-exchange-1.`, a `secret_files` value or a token/private-key shape is kept local by `outbox`. `carrier_git`, which holds no secret, also blocks `parlor-exchange-1.` and the token/private-key shapes before `git push`. | 8, 16 |
 
 ---
 
@@ -1052,7 +1062,7 @@ as an outbox row.
 | F36 | A user removes an own message whose envelope was already taken. | "Removed from the room here. South was asked to remove it." | yes | Section 5.4. | 12 |
 | F37 | A repository rule refuses the forced push of the 14-day clean-up rewrite (or a removal rewrite). | "Clean-up rewrite refused by repository rules: chat goes on, and old messages stay longer on your branch." | yes | No repository setting change is required. Fast-forward pushes continue; `rewrite_supported` becomes `false` and the page says so. | 16, 26, 29 |
 | F38 | A fresh clone exceeds the 32 MiB fetch pack limit. | "Link paused: repository fetch exceeded the 32 MiB size limit." | yes | Each pass fails in the same way, so the carrier reports `fetch.result = "too_large"` and the page names that exact reason. | 16, 26 |
-| F39 | A message looks like a secret (token, private key, pairing secret, `secret_files` value). | "Not sent: looked like a secret; stayed local." (or `secret_blocked` if caught at carrier pre-push) | yes | C5.5: checked in `outbox` before numbering and again in `carrier_git` before `git push`. | 8, 16 |
+| F39 | A message looks like a secret (token, private key, pairing secret, `secret_files` value). | "Not sent: looked like a secret; stayed local." (or `secret_blocked` if caught at carrier pre-push) | yes | C5.5: checked in `outbox` before numbering; `carrier_git` checks the shapes and the prefix again before `git push`. | 8, 16 |
 | F40 | A partner removes a message while `paused_outside` is on here. | The message becomes "Removed from the room by South". | yes | `paused_outside` applies to `message` only; `tombstone`, `gone`, `roster`, `receipt`, `hello` and `checkpoint` still pass. | 9, 13 |
 | F42 | A restart interrupts first Confirm before or after the cursor insert. | Confirmation finishes on restart; the room shows Queued for eligible new chat. | yes | Recover the same durable confirm intent and sequence. | 7, 30 |
 | F43 | The repository accepted the candidate before the carrier recorded success, or the bare clone was rebuilt. | Queued until the accepted candidate is verified; an unrelated tip shows Stopped. | yes | Reconcile the durable pending push against the remote before any new push. | 15, 16 |
@@ -1215,7 +1225,7 @@ temporary folder. No test connects to a remote host.
    current `rev`; an image gives `withheld` and no bytes; C5.1 and C5.5 (secrets caught and kept local, F39);
    only `hello` is numbered before `confirmed`, and nothing after a cut; only the first Confirm of a new pairing
    moves `exported_through`, and a `rekey` Confirm never moves it (F12); a removal raises `rewrite`, and an
-   older `published` does not clear it; F32.
+   older `published` does not clear it; F32; a `not_sent` message still shows as such after a restart.
 
 9. **deep: The border.** After: 2. Files: `parlor_room/exchange/border.py`, `tests/test_exchange_border.py`.
    Tests, one table with a row for each line of section 3.9: under, at and over the number; the count rises and
@@ -1232,7 +1242,8 @@ temporary folder. No test connects to a remote host.
     each proposal carries `rev` and `confirmed` names `(id, rev)` so an old confirmation for `rev: 1` never
     activates a renamed `rev: 2` (F22); active only when both confirmed at current `rev`; a withdrawn member's
     later messages are not taken; a crossing ID is not used again; `formats` and `features` of two releases give
-    the common set (F31, F32); `asks` only for a local member.
+    the common set (F31, F32); `asks` only for a local member; after a restart the partner's `confirmed`,
+    `formats`, `features` and `takes` are still in `exchange_partner`.
 
 11. **build: Receipts and the state of an own message.** After: 2. Files:
     `parlor_room/exchange/receipts.py`, `tests/test_exchange_receipts.py`.
@@ -1280,12 +1291,14 @@ temporary folder. No test connects to a remote host.
     Tests (against the stand-in server of task 2): F3, F4 and F43; `gap` offers the missing number first (F14); a
     stopped partner (F15); chunk rollover at 100 messages and at 64 KiB (plus a single 90 KiB message in its own
     file); after a rewrite the branch holds no text of a removed message, also with a stop before `published`;
-    no key in the carrier's config; pass times of section 3.9 with a simulated clock; unknown `api` stops cleanly.
+    no key in the carrier's config; pass times of section 3.9 with a simulated clock; unknown `api` stops cleanly;
+    a habit stop outlasts a restart and ends only on a higher `resume` (F33).
 
 16. **deep: The git carrier.** After: 2. Files: `parlor_room/exchange/carrier_git.py`,
     `tests/test_exchange_carrier_git.py`.
     Every `git` call (orphan branches, fast-forward push, `--force-with-lease=<branch>:<expected_tip>` rewrite,
     `setup-check` one-try probe, pre-push secret check, break-of-habit check on own branch tip).
+    A first pass after `setup-check` does not stop, and a second `setup-check` keeps the branch's files.
     Tests, against local bare repositories in a temporary folder: every argument list equals its table row with
     safe `-c` overrides (C1.3); a hook, a submodule, a link, a path outside `v1/`, a chunk file above 256 KiB
     and a pack above 32 MiB are passed over or end the pass with `too_large` (C3.4, F38); a fetch that stops
