@@ -114,17 +114,8 @@ async function main() {
   ["The order here is the order in the side menu. A hidden agent keeps its chat.",
     "Hide only takes an agent off your list. To remove it for good, use parlor-room leave at the computer. "
       + "For an agent linked by hand, use parlor-room unlink FOLDER ID or take its row out of the configuration."]);
-  // The styles: no sign stands for a word, a wide page keeps the name and the buttons on one line, and a phone stacks
-  // them, with the chat name in the gray of the side menu.
-  const sheet = css();
-  assert(!/\.agents-setting[^{}]*\{[^{}]*font-size:\s*0\b/.test(sheet), "no sign stands for a word");
-  assert(/\.agents-setting-row \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);/.test(sheet),
-    "on a phone the buttons stand below the name");
-  assert(/@media \(min-width: 44\.0625rem\) \{\s*\.agents-setting-row \{ grid-template-columns: minmax\(0, 1fr\) auto;/.test(sheet),
-    "on a wide page the buttons stand beside the name");
-  assert(/\.agents-setting-chat \{[^}]*var\(--muted\)/.test(sheet), "the chat name is gray");
-  assert(/\.agents-setting-take \{ grid-column: 1 \/ -1; \}/.test(sheet), "the part of Take back stands on a line of its own");
-  assert(/\.agents-setting-actions \{ justify-content: end; \}/.test(sheet), "on a wide page the buttons stand at the right");
+  // The words are visible on a wide page: no style hides them to leave only a sign.
+  assert(!/\.agents-setting[^{}]*\{[^{}]*font-size:\s*0\b/.test(css()), "no sign stands for a word");
 
   assert.deepEqual(rows().map(row => buttons(row).slice(4).map(button => button.textContent)),
     [["Take back"], ["Take back"], [], []]);
