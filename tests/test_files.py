@@ -7,6 +7,7 @@ import stat
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 import zipfile
 from pathlib import Path
@@ -21,9 +22,9 @@ SUBMISSION, SECOND = f"{11:032x}", f"{12:032x}"
 PDF = b"%PDF-1.7 invented"
 
 
-def zipped(entries):
+def zipped(entries, method=zipfile.ZIP_STORED):
     target = io.BytesIO()
-    with zipfile.ZipFile(target, "w") as archive:
+    with zipfile.ZipFile(target, "w", compression=method) as archive:
         for name, data in entries.items():
             archive.writestr(name, data)
     return target.getvalue()
@@ -35,6 +36,15 @@ def office(main, **more):
 
 def opened(kind):
     return zipped({"mimetype": f"application/vnd.oasis.opendocument.{kind}"})
+
+
+def compressed(method, size=40):
+    """An odt whose type entry unpacks to `size` MiB, from a few KB."""
+    target = io.BytesIO()
+    with zipfile.ZipFile(target, "w", compression=method) as archive, archive.open("mimetype", "w") as entry:
+        for _ in range(size):
+            entry.write(bytes(1024 * 1024))
+    return target.getvalue()
 
 
 class Case(unittest.TestCase):
@@ -97,6 +107,19 @@ class CheckTests(Case):
                 ("no type", "ods", zipped({"content.xml": "<x/>"})), ("cut", "odp", opened("presentation")[:40])):
             with self.subTest(name):
                 self.refused(415, "file_content", files.checked_content, kind, data)
+
+    def test_a_type_entry_that_is_compressed_is_not_unpacked(self):
+        right = "application/vnd.oasis.opendocument.text"
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA, zipfile.ZIP_DEFLATED):
+            data = compressed(method)
+            with self.subTest(method):
+                tracemalloc.start()
+                try:
+                    self.refused(415, "file_content", files.checked_content, "odt", data)
+                    self.assertLess(tracemalloc.get_traced_memory()[1], 4 * 1024 * 1024)
+                finally:
+                    tracemalloc.stop()
+                self.refused(415, "file_content", files.checked_content, "odt", zipped({"mimetype": right}, method))
 
 
 class ListTests(Case):

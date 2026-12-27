@@ -435,6 +435,9 @@ test("a file needs a question of at most 4,800 characters, and Send stands in th
     await press(page);
     await pause(200);
     assert.equal(count("upload"), 0);
+    // The server makes four spaces of a tab before it counts.
+    await field(page).fill(`${"a".repeat(4797)}\t`);
+    assert.equal(await blocked(page), "With a file the question can have 4,800 characters.");
     await field(page).fill("🌱".repeat(4800));
     assert.equal(await blocked(page), null);
   });
@@ -449,17 +452,18 @@ test("a refused upload keeps the question and says why, and a send that did not 
     [{ upload: refused(422, "file_name") }, "Its name has a character that cannot be sent.", 2],
     [{ upload: refused(507, "files_full") }, "The file did not reach the agent. Nothing was sent.", 2],
     [{ send: route => route.fulfill({ json: { ok: true, state: "unsent" } }) }, "The file did not reach the agent. Nothing was sent.", 1],
+    [{ upload: refused(415, "file_content"), name: "plan.pdf" }, "Its content does not fit its name, or it is protected.", 2],
     [{ send: refused(409, "file_unavailable") }, "The file did not reach the agent. Nothing was sent.", 2],
   ]) {
     await withChat(async ({ page, emit, count, sent }) => {
       await emit(snapshot());
       await field(page).fill("Look at this");
-      await add(page, text("notes.txt"));
+      await add(page, text(handlers.name ?? "notes.txt"));
       await press(page);
       await again(page).waitFor();
       assert.ok((await again(page).textContent()).includes(words), await again(page).textContent());
       assert.equal(await mine(page).locator(".copy").textContent(), "Look at this");
-      assert.equal(await fold(page).count(), 1);
+      assert.equal(await page.locator("#events .file-box").count(), 1);
       const asked = [count("upload"), count("send")];
       await emit(snapshot({ status: "Working" }));
       await pause(200);
@@ -498,6 +502,24 @@ test("a lost answer is uncertain, only two presses send again, and a queued one 
     assert.equal(count("upload"), 1);
     assert.equal(await page.locator('.receipt[data-word="Sent"]').count(), 1);
   }, { send: (route, count) => count === 1 ? route.abort() : queued(route) });
+});
+
+test("a sent file that no transcript shows can be sent once more, and a refusal of that does not say that nothing went", async () => {
+  await withChat(async ({ page, emit, count, sent }) => {
+    await emit(snapshot());
+    await field(page).fill("Look at this");
+    await add(page, text("notes.txt"));
+    await press(page);
+    await again(page).waitFor();
+    const { submission } = sent()[0];
+    await emit(snapshot({ submissions: [{ id: submission, state: "asked", file_ids: [hexId(1)] }] }));
+    await again(page).click();
+    await pause(200);
+    await again(page).click();
+    await page.getByText("Not sent once more. Look whether the first one arrived.").waitFor();
+    assert.deepEqual([sent()[1].again, sent()[1].file, count("upload")], [submission, hexId(1), 1]);
+    assert.equal(await page.getByText("Nothing was sent").count(), 0);
+  }, { send: (route, count) => count === 1 ? route.abort() : route.fulfill({ status: 409, json: { error: "not_unsure" } }) });
 });
 
 test("after a reload the page looks the submission up, and a file that is lost comes back as text", async () => {

@@ -23,6 +23,9 @@ def upload(request):
     session = named_session(request)
     if session is None:
         raise Refusal(404, "unknown_session")
+    name = request.query["name"][0]
+    # Before the lock: every sign-in waits on that, and a big file takes a while to check.
+    found = files.checked(name, request.raw)
     # The device can be revoked while the request waits, and nothing is stored then.
     with request.settings.access.locked():
         if not request.device.allowed():
@@ -32,7 +35,7 @@ def upload(request):
         if not session.send_enabled or (tap is not None and not tap.write):
             raise Refusal(409, "write_off")
         record = files.of(request.settings.access).save(
-            session.id, request.device.id, request.query["client_id"][0], request.query["name"][0], request.raw)
+            session.id, request.device.id, request.query["client_id"][0], name, request.raw, found)
     answer = {key: record[key] for key in ("id", "name", "kind", "size", "lines", "cut")}
     # The ID only: a name or a preview is content.
     return Response(200, answer, audit={"correlation_id": record["id"]})

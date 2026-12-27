@@ -23,6 +23,8 @@ const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it t
 export const PICTURE_LOST = "Not sent. The picture is lost. Tap to get the text back";
 export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
 const FILE_UNSENT = "The file did not reach the agent. Nothing was sent.";
+// The first send of this message is no longer uncertain at the server, so it can have arrived.
+export const NOT_REPEATED = "Not sent once more. Look whether the first one arrived.";
 export const FILE_LOST = "Not sent. The file is lost. Tap to get the text back";
 // A message that left the agent's queue unread was never read, so its text goes back into the box of its chat
 // (unreadReturns). A message that may have arrived never gets these words.

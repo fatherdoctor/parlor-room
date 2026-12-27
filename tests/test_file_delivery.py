@@ -263,6 +263,29 @@ class Claude(Case):
         copy = fixture.terminal.entered[0].rsplit("/files/", 1)[1].split("/", 1)[0]
         self.assertNotEqual(copy, record["id"])
 
+    def test_a_sent_file_that_no_transcript_showed_can_be_sent_once_more(self):
+        fixture, _ = self.gate()
+        session, record, first, second = self.session(fixture), self.save(), value(), value()
+        generation = session.read()["generation"]
+        # The line leaves, and no transcript shows it: the agent is in a long turn, or the Enter was lost.
+        with patch.object(session.adapter, "send", return_value="turn") as typed:
+            self.assertEqual(self.send(session, record, generation=generation, submission=first), {"state": "sent"})
+            session.refreshed = 0
+            row = session.read()["submissions"][0]
+            self.assertEqual((row["id"], row["state"], row["file_ids"]), (first, "asked", [record["id"]]))
+            self.assertEqual(self.send(session, record, generation=generation, submission=second, again=first),
+                             {"state": "sent"})
+        self.assertEqual(self.states(), {first: "asked", second: "asked"})
+        # Both arrive after all: each line ends its own send, and a send that arrived is not repeated.
+        with fixture.transcript.open("a") as out:
+            for call in typed.call_args_list:
+                out.write(json.dumps(pasted(call.args[0])) + "\n")
+        session.refreshed = 0
+        session.read()
+        self.assertEqual(self.states(), {first: "delivered", second: "delivered"})
+        with self.assertRaisesRegex(pictures.Refusal, "not_unsure"):
+            self.send(session, record, submission=value(), again=first)
+
     def test_the_longest_question_keeps_its_file_on_the_page(self):
         # The transcript shows a text only up to a limit. A line that this cuts would show a part of the path.
         fixture, _ = self.gate()

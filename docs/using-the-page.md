@@ -207,13 +207,14 @@ without a file**; until then your question does not go.
 | "It cannot be read here." | The browser could not read the file |
 
 The server checks the whole file again at the send. It can then say under the message "Not sent." with a reason from the
-table, or "Its content does not fit its name.": a PDF or office file is not what its name says, or an office file has
-macros. "The file did not reach the agent. Nothing was sent." covers the other failures, for example too many uploads in
+table, or "Its content does not fit its name, or it is protected.": a PDF or office file is not what its name says, or an
+office file has a password or macros. "The file did not reach the agent. Nothing was sent." covers the other failures, for example too many uploads in
 a short time or no room for the file; one press tries again. "Not sent. The file is lost. Tap to get the text back" means
 that a reload came before the server had the file: add it again.
 
 The marks are those of every message, and an uncertain send is as with pictures: sending it once more takes two presses,
-it uses the file already uploaded, and if both arrive, each has its own bubble. A file that is never sent leaves the
+it uses the file already uploaded, and if both arrive, each has its own bubble. "Not sent once more. Look whether the
+first one arrived." means that the server knows by now what became of the first one. A file that is never sent leaves the
 server after an hour. A sent one leaves after 30 days at the latest: the name stays, and its box says "File removed".
 
 ### Steps between messages

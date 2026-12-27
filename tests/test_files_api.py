@@ -107,6 +107,17 @@ class FileRouteTests(unittest.TestCase):
         self.assertEqual(self.upload()[0], 401)
         self.assertFalse(self.list.exists())
 
+    def test_the_content_is_checked_before_the_lock_of_the_sign_ins(self):
+        held, real = [], files.checked
+
+        def checked(name, data):
+            held.append(getattr(self.access._local, "locked", False))
+            return real(name, data)
+
+        with patch.object(files, "checked", checked):
+            self.assertEqual(self.upload()[0], 200)
+        self.assertEqual(held, [False])
+
     def test_no_route_gives_a_file(self):
         self.upload()
         self.assertEqual(self.upload(None, method="GET")[0], 404)

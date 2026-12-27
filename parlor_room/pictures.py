@@ -242,6 +242,7 @@ class Pictures:
     place_class = Place
     most = MAX_PICTURES  # of one submission
     noun = "picture"  # in the words of a refusal
+    repeatable = ("unsure",)  # the states of a submission that a person may send once more
 
     def __init__(self, folder, clock=time.time):
         self.database = ListDatabase(SimpleNamespace(id="", database=str(Path(folder) / self.database_name)))
@@ -493,7 +494,7 @@ class Pictures:
                 "SELECT id, state, message_id, created_at FROM submissions"
                 " WHERE session = ? ORDER BY rowid DESC LIMIT 256", (session,))]
             for row in recent:
-                if row["state"] == "unsure":
+                if row["state"] in self.repeatable:
                     row["picture_ids"] = self.bound(work, row["id"])
             attached = {}
             for message in messages:
@@ -522,8 +523,8 @@ class Pictures:
         """Write one submission before a byte leaves, and bind its pictures. Only an answer with `started` may be sent:
         an ID that is known gives its state and starts nothing.
 
-        `again` names the `unsure` submission that the person sends a second time. `picture_ids` are then the pictures
-        of that one; they stay with it, and the new submission gets copies."""
+        `again` names the uncertain submission (`repeatable`) that the person sends a second time. `picture_ids` are then
+        the pictures of that one; they stay with it, and the new submission gets copies."""
         if (not is_id(submission_id) or not is_name(session) or not is_name(device) or not isinstance(text, str)
                 or not isinstance(picture_ids, (list, tuple)) or not all(map(is_id, picture_ids))
                 or not (again is None or is_id(again))):
@@ -570,9 +571,9 @@ class Pictures:
         return {"caption": row["caption"]}
 
     def copy(self, work, submission_id, session, device, picture_ids, again):
-        first = work.execute("SELECT 1 FROM submissions WHERE id = ? AND session = ? AND device = ? AND state = 'unsure'",
+        first = work.execute("SELECT state FROM submissions WHERE id = ? AND session = ? AND device = ?",
                              (again, session, device)).fetchone()
-        if first is None or self.bound(work, again) != tuple(picture_ids):
+        if first is None or first["state"] not in self.repeatable or self.bound(work, again) != tuple(picture_ids):
             raise Refusal(409, "not_unsure")
         rows = work.execute("SELECT * FROM pictures WHERE submission = ? ORDER BY place", (again,)).fetchall()
         if any(row["removed_at"] is not None for row in rows):

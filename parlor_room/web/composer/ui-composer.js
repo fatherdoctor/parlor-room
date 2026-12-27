@@ -10,7 +10,7 @@ import { followPictures, madeSmall, newPictureId, pickPictures, postPicture } fr
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
+  NOT_REPEATED, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
   lostLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox, sendOnceMore, settle, unsentLine,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
@@ -64,8 +64,8 @@ export function sendBlockReason(session, state, draft = "") {
     if (!state.files) return "This session takes no files now.";
     if (state.draftFile.reading) return "Reading the file…";
     if (!draft.trim()) return "Type a question about the file.";
-    // The server counts characters, not UTF-16 units (parlor_room/files.py).
-    if ([...draft].length > 4800) return "With a file the question can have 4,800 characters.";
+    // The server counts characters, not UTF-16 units, and a tab as four spaces (parlor_room/files.py, messages.py).
+    if ([...draft.replaceAll("\t", "    ")].length > 4800) return "With a file the question can have 4,800 characters.";
   }
   if (state.draftPictures?.length && !state.pictures) return "This session takes no pictures now.";
   if (state.draftPictures?.some(picture => !picture.file)) return "Preparing the picture…";
@@ -645,7 +645,7 @@ async function putAttached(session, state, copy) {
 function refusedUpload({ kind }, { status, error }) {
   if (status === 413) return "It is too large. A file can be 20 MB at most.";
   if (status === 415) return error === "file_type" ? BAD_KIND
-    : TEXT_KINDS.includes(kind) ? NOT_TEXT : "Its content does not fit its name.";
+    : TEXT_KINDS.includes(kind) ? NOT_TEXT : "Its content does not fit its name, or it is protected.";
   if (status !== 422) return "";
   return { file_empty: "It is empty.", file_name: BAD_NAME }[error] ?? "The server refused the file.";
 }
@@ -681,7 +681,7 @@ function attachedSendFailed(copy, error) {
   const gone = ["picture_unavailable", "picture_gone", "file_unavailable", "file_gone"];
   if (!copy.repeats && gone.includes(error.error)) uploadAfresh(copy);
   const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again`
-    : unsentLine(copy);
+    : copy.file && error.error === "not_unsure" ? NOT_REPEATED : unsentLine(copy);
   settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : sentence);
 }
 

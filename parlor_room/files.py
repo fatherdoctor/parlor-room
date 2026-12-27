@@ -73,15 +73,20 @@ def checked_name(name):
 
 
 def office(kind, data):
-    """Whether the bytes are a zip with the parts of this kind. Only the directory is read, and nothing is unpacked to
-    the disk."""
+    """Whether the bytes are a zip with the parts of this kind. The directory is read, and of an OpenDocument file the
+    entry that names its type. Nothing is unpacked."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             names = archive.namelist()
             if len(names) > MAX_ENTRIES:
                 return False
             if kind in OPEN_TYPES:
-                with archive.open("mimetype") as entry:
+                # The format demands this entry without compression. A compressed one can unpack to gigabytes at the
+                # first read, so it is refused by the directory alone.
+                info = archive.getinfo("mimetype")
+                if info.compress_type != zipfile.ZIP_STORED or info.file_size > 200:
+                    return False
+                with archive.open(info) as entry:
                     return entry.read(200) == f"application/vnd.oasis.opendocument.{OPEN_TYPES[kind]}".encode()
             # A macro project has no place in these kinds.
             return ("[Content_Types].xml" in names and OFFICE_PARTS[kind] in names
@@ -138,6 +143,8 @@ class Files(pictures.Pictures):
     place_class = ListPlace
     most = 1
     noun = "file"
+    # A good send of a file stays "asked" until the transcript shows its line, and that line can stay away.
+    repeatable = ("unsure", "asked")
     # No method gives the bytes to a page, and no agent puts a file here.
     open = save_shown = None
 
@@ -162,11 +169,12 @@ class Files(pictures.Pictures):
         for row in rows:
             work.execute("UPDATE pictures SET preview = '' WHERE id = ?", (row["id"],))
 
-    def save(self, session, device, client_id, name, data):
-        """Keep one upload of a page; it waits until a submission takes it. A repeat gets the first record again."""
+    def save(self, session, device, client_id, name, data, found=None):
+        """Keep one upload of a page; it waits until a submission takes it. A repeat gets the first record again.
+        `found` is the answer of `checked` for this name and these bytes, when the caller has it."""
         if not pictures.is_name(session) or not pictures.is_name(device) or not pictures.is_id(client_id):
             raise Refusal(422, "invalid_message")
-        kind, preview, lines, cut = checked(name, data)
+        kind, preview, lines, cut = found or checked(name, data)
         with self.transaction() as work:
             row = work.execute("SELECT * FROM pictures WHERE session = ? AND device = ? AND client_id = ?",
                                (session, device, client_id)).fetchone()
