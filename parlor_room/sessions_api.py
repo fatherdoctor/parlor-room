@@ -73,6 +73,13 @@ def seen_marks(values):
     return marks
 
 
+def hidden_ids(chats, hidden):
+    """The IDs of `chats` that the chat list hides: a chat that the person hid goes out of the list, and a group room
+    stays whatever the hidden file says. Each chat is `(ID, group)`. The search over the chats of the list runs the
+    same filter over its rooms and its sessions."""
+    return {identifier for identifier, group in chats if identifier in hidden and not group}
+
+
 def list_sessions(request):
     include_summary = request.query.get("summary") == ["1"]
     whole = sees_all(request)
@@ -112,8 +119,9 @@ def list_sessions(request):
     site = request.settings.site.description()
     hidden = read_hidden(request.settings.access)
     if hidden:
-        hidden_rows = {row["id"]: row for row in rows if row["id"] in hidden and not chat_group(row)}
-        rows = [row for row in rows if row["id"] not in hidden_rows]
+        gone = hidden_ids(((row["id"], chat_group(row)) for row in rows), hidden)
+        hidden_rows = {row["id"]: row for row in rows if row["id"] in gone}
+        rows = [row for row in rows if row["id"] not in gone]
         if permitted(getattr(getattr(request, "device", None), "role", None), "owner"):
             names = [{"id": chat, "label": hidden_rows[chat].get("given", {}).get("name", hidden_rows[chat]["label"])}
                      for chat in hidden if chat in hidden_rows]
