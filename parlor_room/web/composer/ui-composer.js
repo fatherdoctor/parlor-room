@@ -49,10 +49,12 @@ export function sendBlockReason(session, state, draft = "") {
     return "Connection lost. Reconnecting…";
   }
   const hasDraft = Boolean(draft.trim() || state.draftPictures?.length || state.draftFile);
-  if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
+  if (hasDraft && state.generation && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
-  if (!state.canSend && state.delivery !== "pending") {
-    if (state.status && state.status !== "Connected") return state.status;
+  // A draft of another conversation does not wait while none is shown.
+  if (!state.canSend && (state.delivery !== "pending"
+    || (hasDraft && !state.generation && state.draftGeneration !== state.generation))) {
+    if (state.status &&state.status !== "Connected") return state.status;
     return !state.lastGeneration ? "Send from the terminal." : "Cannot send right now.";
   }
   // The question never goes alone after a file that was refused, unless the person says so.

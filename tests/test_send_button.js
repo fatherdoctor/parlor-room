@@ -209,7 +209,7 @@ async function test() {
   await noView.env.sendMessage();
   assert.equal(noView.requests.length, 0);
   assert.equal(noView.state.draftGeneration, "old-gen");
-  assert.equal(noView.notice.textContent, staleReason);
+  assert.equal(noView.notice.textContent, "Cannot send right now.");
 
   // 4c. Every reason that stops a typed draft is visible text, not only a title a phone never shows.
   const visibleCases = [

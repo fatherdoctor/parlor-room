@@ -36,7 +36,9 @@ const slice = createSlice("ui.trophies", null);
 export const known = entry => (entry?.trophies?.now ?? []).filter(({ kind }) => Object.hasOwn(TROPHIES, kind));
 const winsOf = (entry, kind) => entry?.trophies?.wins?.[kind]?.count ?? 0;
 const winWords = count => count === 1 ? "1 win" : `${count} wins`;
-const holderOf = (entries, kind) => entries.find(entry => known(entry).some(one => one.kind === kind));
+const agentIdOf = entry => entry?.members?.[0]?.id ?? entry?.id;
+const holderOf = (entries, kind) => entries.find(entry => entry.kind !== "room" && known(entry).some(one => one.kind === kind)) ??
+  entries.find(entry => known(entry).some(one => one.kind === kind));
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const from = one => `${dayOf(one.at)}${one.by ? `, from ${one.by}` : ""}`;
 
@@ -93,7 +95,7 @@ function aboutWords(entries, entry, kind) {
   if (!weekly) return about;
   const holder = holderOf(entries, kind);
   if (!holder) return `${about} It moves on each week.`;
-  if (holder === entry) return `${about} ${entry.label} has it now; giving it again adds a win.`;
+  if (agentIdOf(holder) === agentIdOf(entry)) return `${about} ${entry.label} has it now; giving it again adds a win.`;
   return `${about} It moves from ${holder.label} to ${entry.label}. ${holder.label} keeps ${winWords(winsOf(holder, kind))}.`;
 }
 
@@ -105,7 +107,7 @@ function Give({ entry, entries, act, setNote }) {
     event.preventDefault();
     if (!line) return;
     // The row of an agent and its direct room stand for the same agent.
-    const key = JSON.stringify([entry.members?.[0]?.id ?? entry.id, kind, line]);
+    const key = JSON.stringify([agentIdOf(entry), kind, line]);
     const id = unsettled.get(key) ?? newId();
     unsettled.set(key, id);
     // Not "now has": when this is a repeat, a weekly trophy can have moved on since the first try.

@@ -124,6 +124,27 @@ class AccessFileTest(unittest.TestCase):
                 self.assertFalse(access.allows(TOKEN))
                 self.assertIsNone(access.redeem(KEY))
 
+    def test_reenrollment_replaces_presented_device(self):
+        access = Access(self.path)
+        value = None
+        for _ in range(6):
+            previous = value
+            value = access.redeem(access.issue(), previous)
+            self.assertIsNotNone(value)
+            self.assertTrue(access.allows(value))
+            if previous:
+                self.assertFalse(access.allows(previous))
+            self.assertEqual(len(self.stored()["devices"]), 1)
+        for _ in range(3):
+            self.assertIsNotNone(access.redeem(access.issue()))
+        pending = access.issue()
+        self.assertIsNone(access.redeem(pending))
+        replacement = access.redeem(pending, value)
+        self.assertIsNotNone(replacement)
+        self.assertFalse(access.allows(value))
+        self.assertTrue(access.allows(replacement))
+        self.assertEqual(len(self.stored()["devices"]), 4)
+
     def test_link_at_the_path_is_still_an_error(self):
         target = self.path.with_name("other.json")
         target.write_text(json.dumps({"sessions": [row()]}), encoding="utf-8")
