@@ -96,7 +96,7 @@ only.
 
 ## Settings Agents
 
-Open **Settings** and expand an agent under **Agents**. Choose **Name and icon** to change its appearance, **Trophies** to give it one, **Move up** or **Move down** to change its order, or **Hide from the list** to hide it across the site. It stays in its rooms. Choose **Show in the list** under **Hidden from the list** to restore it. **Take back** withdraws permission; the agent must be allowed again.
+Open **Settings** and find an agent under **Agents**. Each agent is one row with its buttons in sight. Choose **Rename** to change its names, face and color, **Trophies** to give it one, the arrows **↑** (Move up) and **↓** (Move down) to change its place in the side menu, or **Hide** to hide it across the site. A hidden agent keeps its chat and stays in its rooms. Choose **Show** under **Hidden from the list** to restore it. **Take back** withdraws permission; the agent must be allowed again.
 
 ## Name and icon
 

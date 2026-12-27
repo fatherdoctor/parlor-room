@@ -1,9 +1,10 @@
-// Settings follows the visible list and only offers Take back for an allowed agent.
+// Settings follows the visible list and only offers Take back for an allowed agent. Each agent is one row that stands open:
+// the face and the name on the left, and buttons that carry their words on the right.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { FakeNode, fakeDocument, memoryStorage, settle } = require("./test_device_prefs.js");
-const { web } = require("./web_source.js");
+const { css, web } = require("./web_source.js");
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
 async function main() {
@@ -31,13 +32,14 @@ async function main() {
   const AgentsSetting = useSlot("settings")[0];
   FakeNode.prototype.focus = function () { doc.activeElement = this; };
   const oldFire = FakeNode.prototype.fire;
-  FakeNode.prototype.fire = function (type) {
-    const event = { type, target: this, currentTarget: this };
+  FakeNode.prototype.fire = function (type, detail = 1) {
+    const event = { type, detail, target: this, currentTarget: this };
     for (const callback of this.listeners[type] ?? []) callback.call(this, event);
   };
   const entries = [
     { id: "one", label: "Friendly one" },
-    { id: "direct", kind: "room", form: "direct", label: "Friendly two", members: [{ id: "two" }] },
+    { id: "direct", kind: "room", form: "direct", label: "Friendly two", members: [{ id: "two" }],
+      given: { room_name: "Moss at home" } },
     { id: "three", label: "Friendly three", host: { id: "h1", label: "Bench", state: "connected" } },
     { id: "unknown", kind: "room", form: "direct", label: "Unknown", members: [] },
     { id: "group", kind: "room", label: "Group", members: [{ id: "one" }] },
@@ -47,10 +49,67 @@ async function main() {
   await loadAgents();
   const host = new FakeNode("div");
   render(html`<${AgentsSetting} />`, host); await settle();
-  const rows = () => host.all(node => node.localName === "details");
-  const buttons = row => row.all(node => node.localName === "button" && node.textContent !== "Hide from the list");
-  const hideButton = row => row.all(node => node.localName === "button" && node.textContent === "Hide from the list")[0];
-  assert.deepEqual(rows().map(row => row.firstChild.textContent), entries.slice(0, 4).map(row => row.label));
+  // One row of the list holds an agent, and every part of it is read by its class or its words.
+  const rows = () => host.all(node => node.getAttribute("class") === "agents-setting-row");
+  const part = (row, name) => row.all(node => (node.getAttribute("class") ?? "").split(" ").includes(name));
+  const one = (row, name) => part(row, name)[0] ?? null;
+  const nameOf = row => one(row, "agents-setting-name")?.textContent ?? null;
+  const chatOf = row => one(row, "agents-setting-chat")?.textContent ?? null;
+  const arrows = row => part(row, "agent-move");
+  const buttons = row => row.all(node => node.localName === "button" && node.textContent !== "Hide");
+  const hideButton = row => row.all(node => node.localName === "button" && node.textContent === "Hide")[0];
+
+  // No triangle to press: every agent stands open, so no row is a details and none holds a summary.
+  assert.equal(host.all(node => node.localName === "details").length, 0);
+  assert.equal(host.all(node => node.localName === "summary").length, 0);
+  assert.deepEqual(rows().map(nameOf), entries.slice(0, 4).map(row => row.label));
+  // One table of like cases: the face, the name, the chat name under it, and the words on the buttons of each row.
+  for (const [index, name, chat, faces] of [
+    [0, "Friendly one", null, 1],
+    [1, "Friendly two", "Moss at home", 1],
+    [2, "Friendly three", null, 1],
+    [3, "Unknown", null, 0],
+  ]) {
+    const row = rows()[index];
+    assert.equal(nameOf(row), name);
+    assert.equal(chatOf(row), chat, "the chat name stands below, and only when it is another one");
+    assert.equal(part(row, "face").length, faces);
+    // The two arrows keep their signs and take their words from their name and their tool tip.
+    const [up, down] = arrows(row);
+    assert.deepEqual([up.textContent, up.getAttribute("aria-label"), up.getAttribute("title")], ["↑", "Move up", "Move up"]);
+    assert.deepEqual([down.textContent, down.getAttribute("aria-label"), down.getAttribute("title")], ["↓", "Move down", "Move down"]);
+  }
+  // Every button of a row is a plain button of the look, and the two that open a window say so.
+  for (const [index, row] of rows().entries()) {
+    const buttons = row.all(node => node.localName === "button");
+    assert(buttons.length > 0 && buttons.every(button => button.getAttribute("type") === "button"
+      && (button.getAttribute("class") ?? "").split(" ").includes("secondary")));
+    assert.deepEqual(buttons.filter(button => button.getAttribute("aria-haspopup") === "dialog").map(button => button.textContent),
+      index === 2 ? ["Rename"] : ["Rename", "Trophies"]);
+    // The part of Take back stands in its own place in the row, below the buttons of the agent that is allowed.
+    const take = one(row, "agents-setting-take");
+    assert.equal(take ? take.parentNode === row : index >= 2, true, "the part of Take back stands in the row of its agent");
+    assert.equal(one(row, "agents-setting-actions").parentNode, row);
+  }
+  // The button of Trophies opens the window of its own agent, and the row of an agent of another host has none.
+  // The window of the trophies looks for one part of itself by class, so a node answers for that here.
+  FakeNode.prototype.querySelector = function (selector) {
+    return selector.startsWith(".")
+      ? this.all(node => (node.getAttribute("class") ?? "").split(" ").includes(selector.slice(1)))[0] ?? null
+      : null;
+  };
+  const trophies = row => row.all(node => node.localName === "button" && node.textContent === "Trophies")[0] ?? null;
+  assert.equal(trophies(rows()[2]), null, "an agent of another host has no button of its own");
+  assert(trophies(rows()[0]), "the row of an agent of its own host has a button of Trophies");
+  trophies(rows()[0]).focus(); trophies(rows()[0]).fire("click"); await settle();
+  const trophyWindow = doc.body.all(node => node.localName === "dialog"
+    && (node.getAttribute("class") ?? "").split(" ").includes("trophy-window"))[0];
+  assert(trophyWindow.textContent.includes("Trophies of Friendly one"), "the window is of the agent of the row");
+  assert(trophyWindow.textContent.includes("Give Friendly one a trophy"));
+  delete FakeNode.prototype.querySelector;
+  // The words are visible on a wide page: no style hides them to leave only a sign.
+  assert(!/\.agents-setting[^{}]*\{[^{}]*font-size:\s*0\b/.test(css()), "no sign stands for a word");
+
   assert.deepEqual(rows().map(row => buttons(row).slice(4).map(button => button.textContent)),
     [["Take back"], ["Take back"], [], []]);
   assert.deepEqual(rows().map(row => buttons(row).some(button => button.textContent === "Trophies")), [true, true, false, true],
@@ -75,7 +134,7 @@ async function main() {
   }, () => {});
   dialog.open = true; observe(); await settle();
   const press = (node) => { node.focus(); node.fire("click"); };
-  const show = () => host.all(node => node.localName === "button" && node.textContent === "Show in the list")[0];
+  const show = () => host.all(node => node.localName === "button" && node.textContent === "Show")[0];
   const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
   const old = deferred(), pending = deferred(), callsPost = [];
   reads.push(old.promise); observe();
@@ -94,8 +153,11 @@ async function main() {
   post = body => { callsPost.push(body); hidden = []; return reply({}); };
   refreshes = 1; press(show()); await settle();
   assert.deepEqual(callsPost.at(-1), { chat: "one", hidden: false });
-  assert.equal(doc.activeElement.textContent, "Friendly one");
-  // A show that outlasts the summary keeps no invented row; a later refresh restores focus.
+  // The row is back, and the focus stands on the first button of it, because the row itself cannot take the focus.
+  assert(rows().some(row => nameOf(row) === "Friendly one"));
+  assert.equal(doc.activeElement.textContent, "Rename");
+  assert(rows()[0].all(node => node === doc.activeElement).length, "the button of the focus is in the row of its name");
+  // A show that outlasts the row keeps no invented row; a later refresh restores focus.
   hidden = [{ id: "one", label: "Friendly one" }];
   sessions.update(() => entries.filter(row => row.id !== "one")); observe(); await settle();
   connectList(async () => {}, () => {});
@@ -103,10 +165,10 @@ async function main() {
   globalThis.setTimeout = (fn, ms, ...args) => realTimeout(fn, ms === 250 ? 0 : ms, ...args);
   post = () => { hidden = []; return reply({}); };
   press(show()); await new Promise(resolve => realTimeout(resolve, 100)); await settle();
-  assert(!rows().some(row => row.firstChild.textContent === "Friendly one"));
+  assert(!rows().some(row => nameOf(row) === "Friendly one"));
   assert.equal(doc.activeElement, dialog);
   sessions.update(() => entries); await settle();
-  assert.equal(doc.activeElement.textContent, "Friendly one");
+  assert.equal(doc.activeElement.textContent, "Rename");
   globalThis.setTimeout = realTimeout;
   post = () => ({ ok: false, status: 403, json: async () => ({}) });
   press(hideButton(rows()[0])); await settle();
@@ -126,6 +188,23 @@ async function main() {
   assert.equal(host.firstChild, null);
   hidden = []; observe(); await settle();
   assert.equal(host.firstChild, null);
+  // A take back that is done gives the focus to the close button of the dialog. The window of the desktop has none here,
+  // so the second one of the dialog takes it, and the part of Take back stands in the row of its agent.
+  sessions.update(() => entries); observe(); await settle();
+  assert.equal(rows().length, 4);
+  const close = new FakeNode("button");
+  const asked = doc.querySelector;
+  doc.querySelector = selector => (selector === "#settings-dialog .settings-close button" ? close : null);
+  const takes = () => rows()[0].all(node => node.localName === "button" && node.textContent === "Take back");
+  press(takes()[0]); await settle();
+  assert.equal(takes().length, 1, "the first press turns the button into a pair");
+  assert.equal(rows()[0].all(node => node.localName === "button" && node.textContent === "Cancel").length, 1);
+  press(takes()[0]);
+  // The agent is out of the list now, so the page stops asking for it.
+  sessions.update(() => entries.filter(entry => entry.id !== "one"));
+  await settle();
+  assert.equal(doc.activeElement, close);
+  doc.querySelector = asked;
   FakeNode.prototype.fire = oldFire;
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

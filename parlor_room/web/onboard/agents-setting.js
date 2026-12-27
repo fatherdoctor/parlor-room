@@ -1,7 +1,9 @@
-// The agent rows of Settings use the same names and order as the chat list.
+// The agent rows of Settings use the same names and order as the chat list. Each one is a single row that stands open:
+// the face and the name on the left, the buttons with their words on the right, and on a phone the buttons below the name.
 import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
 import { useStore } from "../core/store.js";
+import { Face } from "../room-feed/members.js";
 import { refreshUntil } from "../rooms/new-room.js";
 import { adjacentMove, roomGroup } from "../sessions/arrange.js";
 import { openNames, useAgents } from "../sessions/names.js";
@@ -58,6 +60,9 @@ export function AgentsSetting({ TakeBack }) {
   const rows = entries.filter(entry => !roomGroup(entry) && !hiddenById.has(entry.id));
   const hiddenRows = [...hiddenById.values()];
 
+  // After a save the focus comes back to the row that is left. A row has no part of its own that can take the focus (it
+  // is a plain div, and there is no summary to open any more), so it goes to the first button of the row: Rename, or
+  // Show under "Hidden from the list".
   useLayoutEffect(() => {
     const pending = focus.current;
     if (!pending) return;
@@ -68,7 +73,7 @@ export function AgentsSetting({ TakeBack }) {
       focus.current = null;
       return;
     }
-    const target = targets.current.get(pending.id)?.[pending.hidden ? "show" : "summary"];
+    const target = targets.current.get(pending.id)?.[pending.hidden ? "show" : "row"];
     if (target) { focus.current = null; target.focus(); }
     else if (busy === null) {
       const fallback = document.querySelector("#settings-dialog .desktop-window-close button") ??
@@ -112,43 +117,53 @@ export function AgentsSetting({ TakeBack }) {
     if (Object.keys(parts).length) targets.current.set(id, parts);
     else targets.current.delete(id);
   };
+  // The two arrows keep their signs, and the word of each one stands in the name of the button and in its tool tip.
   const move = (entry, step, label) => {
     const before = adjacentMove(entries, entry.id, step);
-    return html`<button type="button" class="secondary agent-action" data-icon=${step < 0 ? "↑" : "↓"} aria-label=${label} title=${label} aria-disabled=${String(before === undefined)}
-      onClick=${() => before !== undefined && moveChat(entry.id, before)}>${label}</button>`;
+    return html`<button type="button" class="secondary agent-move" aria-label=${label} title=${label} aria-disabled=${String(before === undefined)}
+      onClick=${() => before !== undefined && moveChat(entry.id, before)}>${step < 0 ? "↑" : "↓"}</button>`;
   };
   if (!rows.length && !hiddenRows.length && !message) return null;
   return html`
     <div class="agents-setting" aria-busy=${String(busy !== null)}>
       <h3>Agents</h3>
+      <p class="dialog-note agents-setting-order">The order here is the order in the side menu. A hidden agent keeps its chat.</p>
       ${rows.map(entry => {
-        const agentId = byEntry.get(entry.id)?.id;
-        const agent = agents.find(item => item.id === agentId && item.state === "allowed");
-        return html`<details class="agents-setting-row" key=${entry.id}>
-          <summary ref=${target(entry.id, "summary")}>${entry.label}</summary>
+        const person = byEntry.get(entry.id);
+        const agent = agents.find(item => item.id === person?.id && item.state === "allowed");
+        // The chat name in the rooms stands below the name in small gray letters, and only when it is another one.
+        const chat = person?.profile?.name;
+        return html`<div class="agents-setting-row" key=${entry.id}>
+          <div class="agents-setting-person">
+            ${person && html`<${Face} member=${person} />`}
+            <span class="agents-setting-names">
+              <span class="agents-setting-name">${entry.label}</span>
+              ${chat && chat !== entry.label && html`<small class="agents-setting-chat">${chat}</small>`}
+            </span>
+          </div>
           <div class="agents-setting-actions">
-            <button type="button" class="secondary agent-action" data-icon="✎" aria-label="Name and icon" title="Name and icon" aria-haspopup="dialog" onClick=${event => {
+            <button type="button" class="secondary" aria-haspopup="dialog" ref=${target(entry.id, "row")} onClick=${event => {
               event.currentTarget.focus();
               openNames(entry.id);
-            }}>Name and icon</button>
+            }}>Rename</button>
+            <button type="button" class="secondary" aria-disabled=${String(busy !== null)}
+              onClick=${event => save(entry, true, event.currentTarget)}>Hide</button>
             ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
-            ${!entry.host && html`<button type="button" class="secondary agent-action" data-icon="★" aria-label="Trophies" title="Trophies" aria-haspopup="dialog"
+            ${!entry.host && html`<button type="button" class="secondary" aria-haspopup="dialog"
               onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>`}
-            <button type="button" class="secondary agent-action" data-icon="−" aria-label="Hide from the list" title="Hide from the list" aria-disabled=${String(busy !== null)}
-              onClick=${event => save(entry, true, event.currentTarget)}>Hide from the list</button>
           </div>
-          ${agent && html`<${TakeBack} agent=${agent} onDone=${() =>
+          ${agent && html`<div class="agents-setting-take" key="take"><${TakeBack} agent=${agent} onDone=${() =>
             (document.querySelector("#settings-dialog .desktop-window-close button") ??
-              document.querySelector("#settings-dialog .settings-close button"))?.focus()} />`}
-        </details>`;
+              document.querySelector("#settings-dialog .settings-close button"))?.focus()} /></div>`}
+        </div>`;
       })}
       ${hiddenRows.length > 0 && html`<h4>Hidden from the list</h4>`}
       ${hiddenRows.map(row => html`<div class="agents-setting-hidden" key=${row.id}>
-        <span>${row.label}</span><button type="button" class="secondary agent-action" data-icon="+" aria-label="Show in the list" title="Show in the list" ref=${target(row.id, "show")}
-          aria-disabled=${String(busy !== null)} onClick=${event => save(row, false, event.currentTarget)}>Show in the list</button>
+        <span>${row.label}</span><button type="button" class="secondary" ref=${target(row.id, "show")}
+          aria-disabled=${String(busy !== null)} onClick=${event => save(row, false, event.currentTarget)}>Show</button>
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>
-      <p class="dialog-note">To permanently remove an agent, run parlor-room leave or parlor-room unlink, or edit the host configuration.</p>
+      <p class="dialog-note">Hide only takes an agent off your list. To remove it for good, use <code>parlor-room leave</code> at the computer. For an agent linked by hand, use <code>parlor-room unlink FOLDER ID</code> or take its row out of the configuration.</p>
     </div>`;
 }
