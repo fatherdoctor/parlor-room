@@ -92,7 +92,7 @@ def office(kind, data):
                 with archive.open(info) as entry:
                     return entry.read(200) == f"application/vnd.oasis.opendocument.{OPEN_TYPES[kind]}".encode()
             # A macro project has no place in these kinds.
-            return ("[Content_Types].xml" in names and OFFICE_PARTS[kind] in names
+            return (all(archive.getinfo(part).file_size > 0 for part in ("[Content_Types].xml", OFFICE_PARTS[kind]))
                     and not any(name.rsplit("/", 1)[-1].lower() == "vbaproject.bin" for name in names))
     # A broken zip raises errors of many kinds (the zip, its compression, its encryption); each means the same.
     except Exception:

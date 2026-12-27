@@ -112,6 +112,15 @@ class CheckTests(Case):
             with self.subTest(name):
                 self.refused(415, "file_content", files.checked_content, kind, data)
 
+    def test_empty_required_office_parts(self):
+        for kind, main in (("docx", "word/document.xml"), ("xlsx", "xl/workbook.xml"),
+                           ("pptx", "ppt/presentation.xml")):
+            for empty in ("[Content_Types].xml", main):
+                with self.subTest(kind=kind, empty=empty):
+                    parts = {"[Content_Types].xml": "<x/>", main: "<x/>"}
+                    parts[empty] = ""
+                    self.refused(415, "file_content", files.checked_content, kind, zipped(parts))
+
     def test_a_type_entry_that_is_compressed_is_not_unpacked(self):
         right = "application/vnd.oasis.opendocument.text"
         for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA, zipfile.ZIP_DEFLATED):
