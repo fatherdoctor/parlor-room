@@ -29,7 +29,7 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, find, join, member_files, paths, units
+from parlor_room.onboard import allow_api, find, join, member_files, paths, permission_rule, units
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
 from parlor_room.room import service, store
@@ -416,6 +416,30 @@ class JoinTests(unittest.TestCase):
         self.assertEqual((code, self.record("claude-rivet").path("token").exists()), (0, False), err)
         self.assertEqual(list(self.links.iterdir()), [])
 
+    def test_a_refusal_that_join_noted_stays_after_leave_with_no_answer(self):
+        self.agent("rivet")
+        self.join()
+        name = "claude-rivet"
+        allow = ("allow", {"handle": "rivet", "write": True, "wake": True})
+        cases = [("not_now", [("not-now", {})], "not_now"), ("allowed", [allow], "asks"),
+                 ("taken_back", [allow, ("take-back", {})], "taken_back")]
+        for state, taps, after in cases:
+            for silent in (None, {"answer": join.UNKNOWN}):
+                with self.subTest(state, silent=silent):
+                    for word, fields in taps:
+                        self.tap(word, name, **fields)
+                    _, out, err = self.run_command("join")
+                    self.assertIn(say(f"join_{state}", name="Rivet"), out, err)
+                    with patch.object(join, "ask", return_value=silent):
+                        # Also a join that hears nothing does not forget it.
+                        for command, code in (("leave", 0), ("join", 1), ("leave", 0)):
+                            self.assertEqual(self.run_command(command, "rivet")[0], code)
+                            if command == "leave":
+                                self.assertEqual(self.record(name).path("token").exists(), after != "asks")
+                    code, out, err = self.run_command("join")
+                    self.assertEqual((code, say(f"join_{after}", name="Rivet") in out), (0, True), err)
+                    self.assertEqual(self.powers(name), (after, False, False))
+
     def test_named_leave_with_no_helper_file_takes_the_token(self):
         self.agent("rivet")
         self.join()
@@ -446,15 +470,15 @@ class JoinTests(unittest.TestCase):
             with self.subTest(name):
                 if tag:
                     self.tmux("set-option", "-s", join.TAG_OPTION, tag)
-                path.write_text(json.dumps({"permissions": {"allow": [*others, join.RULE]}, "other": 1}))
+                path.write_text(json.dumps({"permissions": {"allow": [*others, permission_rule.RULE]}, "other": 1}))
                 self.join()
                 record = self.record("claude-rivet")
                 if noted:
                     # As the helper notes it when it adds the rule.
-                    member_files.put(record.path("rule.json"), {"file": str(path), "rule": join.RULE})
+                    member_files.put(record.path("rule.json"), {"file": str(path), "rule": permission_rule.RULE})
                 self.assertEqual(self.run_command("leave")[0], 0)
                 self.assertEqual(json.loads(path.read_text()),
-                                 {"permissions": {"allow": others if noted else [*others, join.RULE]}, "other": 1})
+                                 {"permissions": {"allow": others if noted else [*others, permission_rule.RULE]}, "other": 1})
                 self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", join.TAG_OPTION), tag or "")
                 self.assertEqual([left.name for left in self.links.iterdir()], ["kite.json"])
                 self.assertEqual(join.helpers(record.id), [])
@@ -533,6 +557,92 @@ class JoinTests(unittest.TestCase):
         self.end(agent)
         self.agent("rivet")
         self.assertIn(say("restarted", **rivet), self.run_command("doctor")[1])
+
+
+@unittest.skipUnless(os.name == "posix", "requires POSIX folders")
+class TakeBackRuleTests(unittest.TestCase):
+    """What `leave` does with the settings file of the working folder."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rule-"))).resolve()
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        self.enterContext(patch.dict(os.environ, {**environ, "HOME": str(self.root)}, clear=True))
+
+    def linked(self, identifier, work):
+        """A linked agent of this working folder."""
+        folder, link = member_files.agents_folder() / identifier, self.root / f"{identifier}.json"
+        folder.mkdir(mode=0o700, parents=True)
+        link.write_text("{}")
+        member_files.put(folder / "agent.json", {"id": identifier, "program": "claude", "name": identifier,
+                                                 "folder": str(work)})
+        member_files.put(folder / "helper.json", {"id": identifier, "link": str(link)})
+        return next(record for record in member_files.records() if record.id == identifier)
+
+    def ruled(self, identifier):
+        """An agent alone in its folder, with the rule that the helper added and noted there."""
+        work = self.root / f"work-{identifier}"
+        work.mkdir()
+        record = self.linked(identifier, work)
+        self.assertEqual(permission_rule.add(str(work), record.path("rule.json")), permission_rule.ADDED)
+        return record, work / ".claude" / "settings.local.json"
+
+    def take_back(self, record):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            join.take_back_rule(record)
+        return out.getvalue()
+
+    def test_a_file_that_is_damaged_or_behind_a_link_stays(self):
+        def file_link(path):
+            path.rename(path.with_name("real.json"))
+            path.symlink_to("real.json")
+
+        def folder_link(path):
+            path.parent.rename(path.parent.with_name("real"))
+            path.parent.symlink_to("real")
+
+        cases = {"no-json": lambda path: path.write_text("{"), "a-list": lambda path: path.write_text("[]"),
+                 "other-form": lambda path: path.write_text('{"permissions": {"allow": "all"}}'),
+                 "file-link": file_link, "folder-link": folder_link}
+        for name, change in cases.items():
+            with self.subTest(name):
+                record, path = self.ruled(name)
+                change(path)
+                before = path.read_bytes()
+                self.assertIn(str(path), self.take_back(record))
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual((path.is_symlink(), path.parent.is_symlink()), (name == "file-link", name == "folder-link"))
+                # The note stays for a later run.
+                self.assertTrue(record.path("rule.json").exists())
+
+    def test_what_claude_code_writes_in_between_stays(self):
+        real = permission_rule.read
+        for name, writes, goes in (("once", 1, True), ("each-time", 100, False)):
+            with self.subTest(name):
+                record, path = self.ruled(name)
+                entries = []
+
+                def read(folder):
+                    found = real(folder)
+                    if len(entries) < writes:
+                        entries.append(f"Bash(tool-{len(entries)}:*)")
+                        path.write_text(json.dumps({"permissions": {"allow": [permission_rule.RULE, *entries]}}))
+                    return found
+
+                with patch.object(permission_rule, "read", read):
+                    said = self.take_back(record)
+                self.assertEqual(json.loads(path.read_text())["permissions"]["allow"],
+                                 entries if goes else [permission_rule.RULE, *entries])
+                self.assertEqual((str(path) in said, record.path("rule.json").exists()), (not goes, not goes))
+
+    def test_the_rule_goes_with_the_last_agent_of_the_folder(self):
+        rivet, path = self.ruled("rivet")
+        moss = self.linked("moss", rivet.work)
+        for record, rule_stays in ((rivet, True), (moss, False)):
+            with self.subTest(record.id):
+                record.link.unlink()  # `leave` takes the link away first.
+                self.assertEqual(self.take_back(record), "")
+                self.assertEqual(permission_rule.RULE in json.loads(path.read_text())["permissions"]["allow"], rule_stays)
+                self.assertEqual((record.path("rule.json").exists(), moss.path("rule.json").exists()), (False, rule_stays))
 
 
 if __name__ == "__main__":
