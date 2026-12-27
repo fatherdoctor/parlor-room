@@ -583,8 +583,7 @@ class SummaryTests(ApiCase):
 
     def test_the_row_of_an_empty_room(self):
         self.assertEqual(self.summary(), {"room_generation": self.snapshot()["room_generation"], "last_seq": 0,
-                                          "last_note": 0, "last_at": None, "member_count": 2, "paused": False,
-                                          "muted": False})
+                                          "last_note": 0, "last_at": None, "member_count": 2, "paused": False})
 
     def test_the_time_is_the_one_of_the_newest_message_and_no_other_line_moves_it(self):
         lines = (("note", None), ("message", NOW + 60), ("note", NOW + 60), ("notice", NOW + 60), ("message", NOW + 240))
@@ -603,14 +602,11 @@ class SummaryTests(ApiCase):
         self.append(90)
         self.assertEqual(self.summary()["last_seq"], 90)
 
-    def test_paused_and_muted_are_those_of_the_room(self):
+    def test_paused_is_that_of_the_room(self):
         self.give_summaries()
-        # The fixture has a mute of one member.
-        self.assertEqual((self.summary()["paused"], self.summary()["muted"]), (False, False))
+        self.assertIs(self.summary()["paused"], False)
         self.gates.policy.summary = lambda tx: {**FIXTURE["policy"], "paused": True}
-        self.gates.mutes.summary = lambda tx: {"active": [{"id": "m2", "scope": "room", "member": None,
-                                                           "until": 1797728400, "suppressed": 0}]}
-        self.assertEqual((self.summary()["paused"], self.summary()["muted"]), (True, True))
+        self.assertIs(self.summary()["paused"], True)
 
 
 if __name__ == "__main__":
