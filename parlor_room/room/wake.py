@@ -326,9 +326,16 @@ class Pass:
     def covered(self, record, mine):
         """Those of the member's triggers that one attempt covers. A runner gets its oldest asks, as many as one call
         answers. The others keep no row or stay `deferred`, so the next attempt covers them."""
+        found = self.wakeable(record, mine)
+        if Plan.kind(record) == "live":
+            return found
+        return sorted(found, key=lambda pair: pair[0]["trigger_seq"])[:RUNNER_ASKS]
+
+    def wakeable(self, record, mine):
+        """All of the member's triggers that wait for a wake. The cause of an attempt comes from these: an operator's
+        ask behind the oldest ones of a runner needs their call first."""
         live = Plan.kind(record) == "live"
-        cover = [(trigger, row) for trigger, row in mine if Plan.covers(row, live, self.now)]
-        return cover if live else sorted(cover, key=lambda pair: pair[0]["trigger_seq"])[:RUNNER_ASKS]
+        return [(trigger, row) for trigger, row in mine if Plan.covers(row, live, self.now)]
 
     def missed(self, member_id, mine):
         """A runner says that it is idle, so no call of it will read an ask that is `sent` and still unread: that ask
@@ -428,7 +435,11 @@ class Pass:
             mine = self.missed(member_id, mine)
         mine = self.ends(record, mine)
         cover = self.covered(record, mine)
-        if not any(self.due(member_id, row) for _, row in cover):
+        cause = Plan.cause(self.wakeable(record, mine))
+        # An operator's ask behind the cover does not wait for the time of an automatic look. After one attempt with its
+        # cause the rows hold that cause, and their own times count again.
+        raised = cause != Plan.cause(cover) and any(row is not None and row["cause"] != cause for _, row in cover)
+        if not raised and not any(self.due(member_id, row) for _, row in cover):
             return None
         opened = self.open_wake(member_id, mine)
         if opened is not None:
@@ -439,7 +450,6 @@ class Pass:
                 if row is None:
                     Rows.put(tx, trigger, "sent", attempt_id=opened, borrowed=1, woken=1, at=self.now)
             return None
-        cause = Plan.cause(cover)
         halted = [(trigger, row) for trigger, row in mine
                   if row is not None and row["state"] == "stopped" and row["reason"] is None]
         if cause == "operator":
@@ -788,13 +798,15 @@ def record(tx, ctx, decision):
     The triggers are read here again, in the transaction of the gates. When they are gone, or the operator's
     trigger that gave the attempt its cause is, nothing becomes `sending`, and `ask` then asks nobody.
     """
-    cover = Pass(pipeline.real_gates(), tx).cover(ctx.member_id)
+    room = Pass(pipeline.real_gates(), tx)
+    cover = room.cover(ctx.member_id)
     if not cover:
         return
     repeats = {trigger["trigger_id"]: int(row is not None and (row["state"] == "sent" or bool(row["repeating"])))
                for trigger, row in cover}
     if decision.allowed is True:
-        if ctx.cause == "operator" and Plan.cause(cover) != "operator":
+        waiting = room.wakeable(room.roster[ctx.member_id], room.waiting()[ctx.member_id])
+        if ctx.cause == "operator" and Plan.cause(waiting) != "operator":
             return
         for trigger, _ in cover:
             Rows.put(tx, trigger, "sending", attempt_id=ctx.attempt_id, cause=ctx.cause, borrowed=0,
@@ -803,7 +815,7 @@ def record(tx, ctx, decision):
     earliest = tx.now + Look.delay(decision.earliest, DEFAULT_LOOK)
     for trigger, _ in cover:
         Rows.put(tx, trigger, "deferred", reason=decision.reason, earliest=earliest, attempt_id=None, borrowed=0,
-                 repeating=repeats[trigger["trigger_id"]], looks=0, since=None, at=tx.now)
+                 cause=ctx.cause, repeating=repeats[trigger["trigger_id"]], looks=0, since=None, at=tx.now)
 
 
 def ask(ctx):

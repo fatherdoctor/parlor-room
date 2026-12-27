@@ -791,6 +791,40 @@ class RunnerTests(WakeCase):
                 self.assertEqual((len(self.asked), self.asked[-1]["sending"]), (2, asks[8:]))
                 self.end_asks()
 
+    def test_an_operators_ask_behind_eight_handoffs_is_no_automatic_wake(self):
+        self.handoffs = 5
+        for reason in ("room_cap", "stopped"):
+            with self.subTest(reason):
+                if reason == "room_cap":
+                    self.fill_cap()
+                else:
+                    self.ask("@planner-b please plan", "runner-7")
+                    self.tick()
+                    self.tick(REPEAT)
+                handed = [self.trigger_at("runner-7", self.reply(self.ask(), body="@planner-b what do you think?"))
+                          for _ in range(8)]
+                self.tick()
+                self.assertEqual({self.row(ask)["reason"] for ask in handed}, {reason})
+                self.asked.clear()
+                mention = self.ask("@planner-b are you there?", "runner-7")
+                self.tick()
+                self.assertEqual((self.causes(), sorted(self.asked[0]["sending"])), (["operator"], sorted(handed)))
+                self.read("runner-7")
+                self.tick(20, nudged=("runner-7",))
+                self.assertEqual((self.causes(), self.asked[-1]["sending"]), (["operator"] * 2, [mention]))
+                self.end_asks()
+
+    def test_a_busy_runner_with_an_operators_ask_behind_eight_handoffs_is_asked_at_the_usual_times(self):
+        self.handoffs = 5
+        for _ in range(8):
+            self.reply(self.ask(), body="@planner-b what do you think?")
+        self.answer = BUSY
+        self.tick()
+        self.ask("@planner-b are you there?", "runner-7")
+        for _ in range(4):
+            self.tick(1)
+        self.assertEqual((self.times(), self.causes()), ([0, 1], ["auto", "operator"]))
+
     def test_an_idle_note_brings_one_more_wake_for_a_runners_ask_that_is_unread(self):
         for member_id, handle, read, causes in (("runner-7", "planner-b", False, ["operator", "auto"]),
                                                 ("runner-7", "planner-b", True, ["operator"]),
