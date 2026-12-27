@@ -33,6 +33,7 @@ LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "fai
 DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
 V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
              "devices": DEVICE_FIELDS - {"passkey"}}
+V03_FIELDS = {"sessions", "enroll", "expires"}  # The file of 0.3: the sessions, and with or without the open link.
 PASSKEY_FIELDS = {"id", "account", "revision", "label", "algorithm", "key", "count", "backup_eligible", "backed_up",
                   "made", "last_used_day", "by"}
 KEY_FIELDS = {-7: {"x", "y"}, -257: {"n", "e"}}  # ES256 and RS256, as `passkey.registration` gives them.
@@ -63,9 +64,54 @@ def _of_account(row, accounts):
             and 1 <= row["revision"] <= accounts[who]["revision"])
 
 
+def _session_of_03(row):
+    """One session of the file of 0.3: the digest of its cookie and the time the sign-in ends, and nothing else."""
+    return (isinstance(row, dict) and set(row) == {"session", "expires"}
+            and isinstance(row["session"], str) and re.fullmatch("[0-9a-f]{64}", row["session"])
+            and _number(row["expires"]))
+
+
+def _from_03(record):
+    """The access file of 0.3 in the form of version 3, or it unchanged when it is no such file: no field of it names
+    a version. The sessions are the browsers that are signed in; each one that has not expired becomes one device of
+    the one owner that `parlor-room key` makes for a file without accounts: its digest stays, so the cookie of that
+    browser goes on working, and its id comes from the digest, so it is the same at each read. `issued` is the old
+    `expires` less 30 days, and `expires` is that plus `SESSION_SECONDS`, which `_valid` compares exactly. A row that
+    is wrong or expired is left out; of more than four, the four that end last stay. The open link, `enroll` with its
+    `expires`, is dropped: it lived ten minutes. A file with no session left stays as it is: the page asks for a
+    link."""
+    if not isinstance(record, dict) or "sessions" not in record or not isinstance(record["sessions"], list):
+        return record
+    if set(record) - V03_FIELDS:
+        return record  # Any other field: the file is no record of 0.3.
+    if set(record) != {"sessions"}:
+        # The open link: its digest and its time. A half of it is no such file.
+        if (set(record) != V03_FIELDS or not isinstance(record["enroll"], str)
+                or not re.fullmatch("[0-9a-f]{64}", record["enroll"]) or not _number(record["expires"])):
+            return record
+    now = time.time()
+    live = sorted((row for row in record["sessions"] if _session_of_03(row) and row["expires"] > now),
+                  key=lambda row: row["expires"], reverse=True)[:MAX_DEVICES]
+    if not live:
+        return record
+    # Reading writes nothing, so the id must be the same at each read: a request compares two looks at its cookie. It
+    # comes from all the rows, not from the live ones, so it also stays when one of them expires.
+    owner = {"id": digest(json.dumps(record["sessions"]))[:12], "label": "Owner", "role": "owner",
+             "enabled": True, "revision": 1, "mail": []}
+    devices = []
+    for row in live:
+        issued = row["expires"] - SESSION_SECONDS
+        devices.append({"id": digest(row["session"])[:12], "account": owner["id"], "revision": 1,
+                        "digest": row["session"], "issued": issued, "expires": issued + SESSION_SECONDS,
+                        "last_used_day": _day(now), "passkey": None})
+    return {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL}, "accounts": [owner],
+            "invitations": [], "devices": devices, "passkeys": [], "acts": [], "reports": []}
+
+
 def _upgraded(record):
-    """A version-2 record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
-    terminal. So the update changes no sign-in, and the first write stores version 3."""
+    """An old record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
+    terminal. A version-2 record gains these; a file of 0.3 goes to `_from_03`, which keeps each browser signed in.
+    So the update changes no sign-in, and the first write stores version 3. Any other record stays as it is."""
     # The history and the reports came to version 3 before its release (0.4), so the number stays: a record without
     # one of them has none.
     if (isinstance(record, dict) and RECORD_FIELDS - {"acts", "reports"} <= set(record) < RECORD_FIELDS
@@ -76,7 +122,7 @@ def _upgraded(record):
             or not all(isinstance(record[kind], list)
                        and all(isinstance(row, dict) and set(row) == fields for row in record[kind])
                        for kind, fields in V2_FIELDS.items())):
-        return record
+        return _from_03(record)
     return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
             "acts": [], "reports": [],
             "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],

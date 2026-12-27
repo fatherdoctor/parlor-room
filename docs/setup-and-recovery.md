@@ -24,9 +24,11 @@ substituting the release tag you want. Run the new version using your existing s
 
 ### Upgrading from v0.3
 
-The update signs out each browser once: the old access file is not converted. After the update, restart the server,
-run `parlor-room key` once at the computer and open the link to sign in again. For passkeys, a site from 0.3 also needs
-a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps and the lines to add.
+The update keeps each browser signed in: the new version converts the access file of 0.3 when it reads it, so each
+sign-in that has not expired goes on working. Restart the server; nothing else is needed to sign in. For passkeys, a
+site from 0.3 also needs a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the
+steps and the lines to add. Going back to 0.3.1 still needs a new link, because 0.3.1 cannot read the file of the
+new version.
 
 ### Upgrading from v0.1 or v0.2
 
