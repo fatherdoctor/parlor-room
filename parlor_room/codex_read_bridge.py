@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import pictures
 from .audit import audit
-from .codex_adapter import CodexAdapter, CodexRejected
+from .codex_adapter import TOO_LARGE_ID, CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
 from .masking import mask_text
 from .messages import MAX_JSON, validate_message
@@ -172,10 +172,11 @@ def snapshot_bytes(data, limit, page=False):
             elif budget < 0:
                 notice = []
     trimmed = dict(data, events=notice + kept)
-    # With no older item dropped, the adapter's own cursor is still the right one.
+    # With no older item dropped, the adapter's own cursor is still the right one. The line of an item whose ID is not
+    # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one.
     if rows and rows[0] > 0:
-        first = events[rows[0]]
-        if isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+        first = next((events[i] for i in rows if not str(events[i].get("id")).startswith(TOO_LARGE_ID)), None)
+        if first is not None and isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
             trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 
