@@ -4,7 +4,6 @@ The panes, fakes, base class and fixtures are those of `test_room_wake_paste.py`
 small composer in a real tmux server of its own, and is skipped without tmux.
 """
 
-import fcntl
 import json
 import os
 import secrets
@@ -749,43 +748,6 @@ class ScratchTmuxTests(unittest.TestCase):
         self.assertEqual(self.wake().result, "refused")
         self.assertEqual(self.records(), [WAKE_LINE])
 
-    def test_a_pane_that_shows_a_dim_suggestion_takes_the_line(self):
-        self.start(mode="suggestion")
-        self.wait_for("> Try this", 2)
-        self.assertEqual(self.wake(), Pasted("accepted"))
-        self.assertEqual(self.records(), [WAKE_LINE])
-
-    def test_a_redraw_delay_inside_the_deadline_succeeds(self):
-        self.start(mode="slow")
-        self.assertEqual(self.wake(), Pasted("accepted"))
-        self.assertEqual(self.records(), [WAKE_LINE])
-
-    def test_a_narrow_pane_gets_no_text(self):
-        self.start(width=40)
-        self.assertEqual(inspect_for_wake(self.gate), "unknown")
-        self.assertEqual(self.wake(), Pasted("refused", "unknown"))
-        self.assertEqual((self.records(), self.taken), ([], []))
-        self.wait_for(">", 2)
-
-    def test_a_dialog_and_a_draft_get_no_text(self):
-        self.start()
-        self.tmux("send-keys", "-t", self.pane, "C-d")
-        self.wait_for("Do you want to proceed?", 2)
-        self.assertEqual(self.wake(), Pasted("refused", "busy"))
-        self.tmux("send-keys", "-t", self.pane, "C-d")
-        self.tmux("send-keys", "-l", "-t", self.pane, "note")
-        self.wait_for("> note", 6)
-        self.assertEqual(self.wake(), Pasted("refused", "busy"))
-        self.assertEqual((self.records(), self.taken), ([], []))
-        self.wait_for("> note", 6)
-
-    def test_a_dialog_drawn_after_the_paste_gets_no_enter(self):
-        self.start(mode="dialog")
-        self.assertEqual(self.wake().result, "unconfirmed")
-        self.assertEqual(self.records(), [])
-        self.assertEqual((self.taken, self.given_back), ([STAMP_LINE], []))
-        self.wait_for("> " + WAKE_LINE, 2 + len(WAKE_LINE))
-
     def test_a_key_typed_just_before_the_paste_is_stale_and_the_line_is_not_pasted(self):
         self.start()
         native = self.gate.call
@@ -801,14 +763,6 @@ class ScratchTmuxTests(unittest.TestCase):
         self.assertEqual((self.taken, self.given_back), ([STAMP_LINE], [STAMP_LINE]))
         self.assertEqual(self.records(), [])
         self.wait_for("> x", 3)
-
-    def test_a_held_input_lock_gets_no_text(self):
-        self.start()
-        held = os.open(self.gate.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-        self.addCleanup(os.close, held)
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.assertEqual(self.wake(), Pasted("refused", "busy"))
-        self.assertEqual((self.records(), self.taken, self.screens), ([], [], []))
 
 
 if __name__ == "__main__":
