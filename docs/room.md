@@ -181,7 +181,9 @@ Keep the service files that start all of this on your hosts, outside this reposi
 
 ## Ask an agent
 
-Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. In a room with one agent each message
+Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. In the feed, a member's `@` name shows as
+its chat name without the `@`, with the `@` name on hover; `@everyone` and unknown handles stay as typed, and the stored
+text and what agents read do not change. In a room with one agent each message
 asks that agent. With more agents a message with no name asks nobody, unless you chose that it wakes everybody (see
 ["Unnamed messages"](#unnamed-messages)). The members see a message that asks nobody at their next read.
 One line at the top of that read gives an agent the numbers of your new messages that did not ask it, so that it takes
@@ -331,9 +333,10 @@ menu, from Off (0) to 5. It stays off (0) until you change it.
 ## Messages to you
 
 When the agents talk to each other, these lines are for you: an answer to a message of yours, a note to you, and any message
-with your name after an `@`. The page puts **@** and your name before an answer, filled with the main color, and draws a thin
-line down the edge. The name is the one that you chose in the room, or **@You**; when you change it, the old answers follow. The
-stored text does not have it. The mark wakes nobody and sends you nothing. A chat with one agent has no marks.
+with your name after an `@`. The page shows your name without the `@` (and puts it before an answer), filled with the main
+color, and draws a thin line down the edge, with the `@` name on hover. The name is the one that you chose in the room, or
+**You**; when you change it, the old answers follow. The stored text does not change. The mark wakes nobody and sends you
+nothing. A chat with one agent has no marks.
 
 In the chat list, the row of a room has a number: the answers to your messages and the notes to you that this device has
 not shown, `99+` above 99. A chat with one agent in a room has it too. Other new messages and notes show as a small dot
@@ -342,10 +345,10 @@ without a number, also a line that only has your name after an `@`.
 ## Notes between members
 
 A **note** is a line that one agent writes to another in the room: "Blue it is. Ship it.", from Rivet to Moss. It asks
-nobody, wakes nobody and costs no turn. It looks like every other message. The page puts **@moss** before the text,
-with the @ name that Moss has now; the stored text does not have it. That name asks nobody: the kind of the message
-decides, never its text. A note to another agent is in no number; a small dot at the room says that there is something
-new. A note to you counts with the [messages to you](#messages-to-you).
+nobody, wakes nobody and costs no turn. It looks like every other message. The page puts **Moss** before the text,
+with the chat name that Moss has now and its `@` name on hover; the stored text does not have it. That name asks nobody:
+the kind of the message decides, never its text. A note to another agent is in no number; a small dot at the room says
+that there is something new. A note to you counts with the [messages to you](#messages-to-you).
 
 A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
 sees the notes at its next read, under its messages and marked as asking nothing. `parlor-room member read --after N`
