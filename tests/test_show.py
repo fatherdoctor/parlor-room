@@ -1,5 +1,5 @@
-"""`parlor-room show` as a real process, with a stand-in for the gate of the session. The process of this test plays the
-agent. All pictures and sessions are invented."""
+"""`parlor-room show` as a real process, with a stand-in for the gate of the session, and one picture that an agent
+showed in the chat. The process of this test plays the agent. All pictures and sessions are invented."""
 
 import io
 import json
@@ -18,7 +18,9 @@ from unittest.mock import patch
 from parlor_room import pictures
 from parlor_room.main import main
 from parlor_room.pictures import Owner
+from parlor_room.sessions import Session
 from parlor_room.terminal_owner import process_identity
+from parlor_room.transcript import GateUnreachable
 
 from test_pictures import GIF, JPEG_WITH_PLACE
 from test_room_images import JPEG, chunk, png
@@ -131,6 +133,66 @@ class ShowTests(unittest.TestCase):
             main(["show", str(self.folder / "none")])
         self.assertEqual(ended.exception.code, 2)
         self.assertTrue(said.getvalue().startswith("parlor-room show: "), said.getvalue())
+
+
+class ShownPictureTests(unittest.TestCase):
+    """One picture that an agent showed in the chat, as `Session.decorate_pictures` redeems it from the gate."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.session = Session({"id": "rivet", "label": "Rivet", "provider": "claude",
+                                "transcript": str(self.root / "view")}, pictures.Pictures(self.root))
+        self.asked = []
+
+    def gate(self, failures):
+        """The gate of the session gives `failures` for its first calls and the picture after them. It counts every
+        call, so a later look sees whether the session asked at all."""
+        self.left, self.failures, self.asked = len(failures), failures, []
+
+        def picture(receipt, call):
+            self.asked.append(receipt)
+            if self.left:
+                self.left -= 1
+                raise self.failures[len(self.asked) - 1]
+            return png(), "chart"
+
+        self.session.adapter.picture = picture
+
+    def healthy(self):
+        """The gate gives the picture now, and goes on counting."""
+        self.left = 0
+
+    def look(self, receipt):
+        """One look at the chat of the tool call that showed this receipt: the event of the picture, and how many
+        times the gate was asked."""
+        events = [{"id": "e1", "kind": "tool", "role": "system", "tool_result": True, "call_id": "call-1",
+                   "text": f"Shown in the chat: {receipt} chart"}]
+        self.session.decorate_pictures({"events": events}, False)
+        return events[0], len(self.asked)
+
+    def test_only_a_no_to_the_picture_ends_the_wait_for_it(self):
+        cases = (
+            ("a call that timed out", "a", (TimeoutError(),), True),
+            ("a gate that is gone", "b", (GateUnreachable(),), True),
+            # The gate answers `accepted: false` for a receipt it refuses, and `read_reply` raises ValueError.
+            ("a no of the gate", "c", (ValueError(),), False),
+            ("a refusal of the picture", "d", (pictures.no_picture(),), False),
+        )
+        for name, letter, failures, again in cases:
+            receipt = letter * 32
+            raw = f"Shown in the chat: {receipt} chart"
+            with self.subTest(case=name):
+                # Each case is one session that has not asked about this receipt before.
+                self.session.failed_pictures.clear()
+                self.gate(failures)
+                event, asked = self.look(receipt)
+                self.assertEqual((event.get("kind"), event["text"], asked), ("tool", raw, 1))
+                self.assertEqual(self.session.failed_pictures, set() if again else {("call-1", receipt)})
+                self.healthy()
+                event, asked = self.look(receipt)
+                self.assertEqual((event.get("kind"), event.get("text"), asked),
+                                 (("picture", "chart", 2) if again else ("tool", raw, 1)))
+                self.assertEqual(len(event.get("pictures") or []), 1 if again else 0)
 
 
 if __name__ == "__main__":
