@@ -136,6 +136,21 @@
 .room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
+/* Put the minute in its own column so it can never cover message text or actions. */
+.room .body:has(> .group-time) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: .5rem;
+  align-items: baseline;
+}
+.room .body:has(> .group-time) > * { grid-column: 1 / -1; }
+.room .body > .group-time {
+  grid-area: 1 / 2;
+  font-size: .6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.room .body:has(> .group-time) > .copy { grid-area: 1 / 1; }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
 
@@ -183,22 +198,8 @@
   .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
   .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
 
-  /* Keep the continuation's time in the accessibility tree and show it without moving the text. */
-  .room[data-form="group"] .message[data-follows] > .face,
-  .room[data-form="group"] .message[data-follows] > .body > .by > :not(time) { display: none; }
-  .room[data-form="group"] .message[data-follows] > .body > .by {
-    position: absolute;
-    z-index: 2;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    min-block-size: 0;
-    margin: 0;
-    padding: .1rem .35rem;
-    clip-path: inset(50%);
-    background: var(--panel);
-  }
-  .room[data-form="group"] .message[data-follows]:is(:hover, :focus-within) > .body > .by { clip-path: none; }
-  .room[data-form="group"] .message[data-follows] > .body > .by > time { color: var(--muted); }
+  /* A message break is wider than the paragraph break in a message. */
+  .room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(1rem - var(--feed-gap)); }
   .room[data-form="group"] .message[data-joined][data-role="operator"]:not([data-other]) > .body { inline-size: 75%; }
   .room .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
 

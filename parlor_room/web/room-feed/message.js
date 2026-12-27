@@ -19,11 +19,11 @@ import { PitchCard, parse } from "./pitch.js";
 
 export const record = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-export function Time({ stamp }) {
+export function Time({ stamp, className }) {
   if (!Number.isSafeInteger(stamp) || stamp <= 0) return null;
   const date = new Date(stamp * 1000);
   if (!Number.isFinite(date.getTime())) return null;
-  return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${rowClock.format(date)}</time>`;
+  return html`<time class=${className} dateTime=${date.toISOString()} title=${rowDate.format(date)}>${rowClock.format(date)}</time>`;
 }
 
 const HANDLES = /(^|[^\w.@/-])(@([a-z0-9-]{2,24}))(?![\w-])/gi;
@@ -197,7 +197,7 @@ const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
 // `opens(member)` says whether the menu of a member has anything to offer. `onPerson` is null for a person who changes
 // nothing. A name that opens nothing is no button.
-export function Message({ item, post, feed, follows, joined, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
+export function Message({ item, post, feed, follows, continuation, showMinute, joined, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
   const account = useStore(state => me(state).account);
@@ -227,11 +227,13 @@ export function Message({ item, post, feed, follows, joined, members, snapshot, 
   const mark = markOf(item, post);
   const memberOpens = Boolean(sender.member) && opens(sender.member);
   const personOpens = Boolean(sender.person && onPerson);
-  const face = kind !== "notice" && html`<${Face} member=${sender.person ?? sender.face}
+  const face = kind !== "notice" && !continuation && html`<${Face} member=${sender.person ?? sender.face}
     onClick=${memberOpens || personOpens ? pressName : undefined} />`;
   // The formal name on hover when it differs from the chat name; a tap on the name already opens the menu.
   const title = sender.formal && sender.formal !== sender.name ? sender.formal : undefined;
-  const head = kind !== "notice" && html`<div class="by">
+  const head = continuation ? html`<span class="visually-hidden">${sender.name}</span>${" "}
+    <${Time} stamp=${item.timestamp} className=${showMinute ? "group-time" : "visually-hidden"} />`
+    : kind !== "notice" && html`<div class="by">
       ${memberOpens ? html`<button type="button" class="name" aria-haspopup="menu" title=${title}
         onClick=${event => onMember(sender.member, event.currentTarget)}>${sender.name}</button>`
         : personOpens ? html`<button type="button" class="name" aria-haspopup="dialog" title="Your name and icon"

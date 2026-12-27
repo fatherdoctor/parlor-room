@@ -312,7 +312,10 @@ export function Feed({ roomId, snapshot, members, about, direct, grouped, everyb
       ${feed && !rows.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
         everybody=${everybody} onChoose=${onChoose} />`}
       ${feed && rows.map(({ key, item, post }, index) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
-        follows=${follows[index]} joined=${grouped && (follows[index] || follows[index + 1])}
+        follows=${follows[index]} continuation=${grouped && follows[index]}
+        showMinute=${grouped && follows[index]
+          && Math.floor(item.timestamp / 60) !== Math.floor(rows[index - 1].item.timestamp / 60)}
+        joined=${grouped && (follows[index] || follows[index + 1])}
         members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
         onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">

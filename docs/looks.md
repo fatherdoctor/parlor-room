@@ -72,7 +72,7 @@ From `44.0625rem` (705 px) on, a page has room for more than one panel, and it i
 
 - **Lines** stand only between the panels, round the message box and round code. Only the message box has a shadow.
 - **A message** has no frame and no ground. The person's own message has a quiet ground, stands at the right, is at most 75% wide, and shows a face and name at the start of each group in a room. The message of another person looks like that of an agent.
-- **A group in a room** shows the face, name and time at the start, on every width. A later message shows its time in sight when the minute differs from the time shown last. On a wide page the gap between two messages of a group is larger than a line break inside one. In a one-on-one chat, consecutive messages of one author share a face and name, and the person’s own messages have only the time.
+- **A group in a room** shows the face, name and time at the start, on every width. A later message keeps its own bubble on a phone and shows its time at the right when the minute differs from the time shown last. On a later message, a visible time uses `time.group-time` in place of the sender line. Every message keeps its author and time for screen readers. On a wide page the gap between two messages of a group is larger than a line or paragraph break inside one. In a one-on-one chat, consecutive messages of one author share a face and name, and the person’s own messages have only the time.
 - **The text column** is 46.25rem wide, the same in a chat and in a room. Reading text is 0.875rem on a line of 1.3125rem.
 - **The top bar** is 2.5rem high. Its buttons keep their full target.
 

@@ -302,11 +302,12 @@ quotes stay as typed. Copying a message copies the text shown on the page. A mes
 that has something to say answers with a message of its own. A message can carry a reference to a record outside the
 room. It is a link when the site has an address for that kind, and text when it has none.
 
-In a room, consecutive messages from the same author stand close together when they are at most five minutes apart and
+In a group room, consecutive messages from the same author stand close together when they are at most five minutes apart and
 address the same member. The name at the start of a note or the first mention identifies the member. Each group
 starts with the author's face, name and time, on a phone and on a wide page. A later message of the group shows no face
 and no name. It shows its time when the minute differs from the time shown last in the group, without hover. A screen
-reader can read the author and time of each message. On a phone, every message keeps its own bubble.
+reader can read the author and time of each message. On a phone, every message keeps its own bubble, with the time at the right.
+On a wide page, the space between messages is larger than the space between lines or paragraphs within a message.
 In a group of your own messages the last one shows the delivery mark for those before it. A message that did not arrive
 always shows its own mark.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.

@@ -119,10 +119,11 @@ test("the person's own message is filled: on a phone as wide as the others with 
       const rows = await Promise.all([2, 3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"]`)));
       const groupGap = rows[1].top - rows[0].bottom;
       const insideGap = rows[2].top - rows[1].bottom;
-      assert.ok(insideGap > 0 && Math.abs(insideGap * 4 - groupGap) <= 1, `${insideGap} and ${groupGap}`);
+      assert.ok(insideGap > 0 && insideGap < groupGap, `${insideGap} and ${groupGap}`);
+      if (width === 390) assert.ok(Math.abs(insideGap * 4 - groupGap) <= 1);
       const copies = await Promise.all([3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"] .copy`)));
       assert.ok(Math.abs(copies[0].left - copies[1].left) <= 1, "the grouped text shares one left edge");
-      assert.equal(await page.locator('.feed [data-seq="4"] .face').isVisible(), width === 390);
+      assert.equal(await page.locator('.feed [data-seq="4"] .face').isVisible(), false);
       const [fill, plain] = await page.locator(".feed .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
       assert.notEqual(fill, plain);
     }, { viewport: { width, height: 740 } });
@@ -507,8 +508,11 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
       const ownPosts = page.locator('.feed .message[data-role="operator"]');
       const pendingGaps = await ownPosts.evaluateAll(nodes => [0, 1, 2].map(index =>
         nodes[index + 1].getBoundingClientRect().top - nodes[index].getBoundingClientRect().bottom));
+      const close = (inside, between) => width <= 390
+        ? inside > 0 && Math.abs(inside * 4 - between) <= 1
+        : inside > 0 && inside < between;
       for (const index of [0, 2]) {
-        assert.ok(pendingGaps[index] > 0 && Math.abs(pendingGaps[index] * 4 - pendingGaps[1]) <= 1,
+        assert.ok(close(pendingGaps[index], pendingGaps[1]),
           `pending posts stand close within each group: ${pendingGaps}`);
       }
       for (const [index, reply] of [{ json: { ok: true } }, { json: { ok: true } }, { status: 409, json: { error: "other" } }].entries()) {
@@ -519,10 +523,14 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
       for (const [text, word] of [["First", "Received"], ["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
       const rows = await page.locator('.feed .message[data-role="operator"]').evaluateAll(nodes => nodes.map(node => Object.fromEntries(
         [["sign", ".sign"], ["bubble", ".body"], ["face", ".face"], ["time", "time"], ["text", ".copy > p"], ["line", ".again"]]
-          .map(([name, part]) => [name, node.querySelector(part)?.getBoundingClientRect().toJSON() ?? null]))));
+          .map(([name, part]) => {
+            const element = node.querySelector(part);
+            return [name, element && getComputedStyle(element).clipPath === "none"
+              ? element.getBoundingClientRect().toJSON() : null];
+          }))));
       assert.equal(rows.length, 4);
       const gap = index => rows[index + 1].bubble.top - rows[index].bubble.bottom;
-      assert.ok(gap(0) > 0 && Math.abs(gap(0) * 4 - gap(1)) <= 1, `own posts of a group stand close: ${gap(0)} and ${gap(1)}`);
+      assert.ok(close(gap(0), gap(1)), `own posts of a group stand close: ${gap(0)} and ${gap(1)}`);
       for (const [index, { sign, bubble, face, time, text, line }] of rows.entries()) {
         const name = `${index}: ${JSON.stringify({ sign, bubble })}`;
         if (index === 0) {
@@ -533,7 +541,9 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
         assert.ok(Math.abs(sign.top + 9 - bubble.bottom) <= 1, `half over the edge, ${name}`);
         assert.ok(Math.abs(bubble.right - sign.right - 12) <= 1, `at the right, ${name}`);
         // The ring around the mark has 2 px.
-        for (const above of [face, time, text]) assert.ok(above.bottom <= sign.top - 1, `${name}: ${JSON.stringify(above)}`);
+        for (const above of [face, time, text].filter(Boolean)) {
+          assert.ok(above.bottom <= sign.top - 1, `${name}: ${JSON.stringify(above)}`);
+        }
         const next = rows[index + 1]?.bubble;
         if (next) assert.ok(next.top >= sign.bottom + 2 && next.top >= (line?.bottom ?? 0), `the next bubble is free, ${name}`);
       }
