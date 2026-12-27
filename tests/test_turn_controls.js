@@ -149,8 +149,9 @@ function openStop() {
     setTimeout(callback) { page.wait = callback; return 1; },
     clearTimeout() { page.wait = null; },
     renderFooter() { env.renderTurnControls(state); },
-    request: () => new Promise((resolve, reject) => {
+    request: (url, body) => new Promise((resolve, reject) => {
       page.sent += 1;
+      page.asked = [url, { ...body }];
       page.answer = { resolve, reject };
     }),
   };
@@ -206,6 +207,8 @@ const verdicts = [
       }
     }
     assert.equal(page.sent, 1, `${name}: one press for one token`);
+    assert.deepEqual(page.asked, ["/api/control", { session: "codex", action: "stop", token: "one", generation: "g" }],
+      `${name}: what Stop asks`);
     const shown = page.state.feedback?.text ?? "";
     assert.ok(line.test(shown), `${name}: ${shown}`);
     if (steps.includes(another)) assert.equal(page.button.disabled, false, `${name}: the new turn can be stopped`);
