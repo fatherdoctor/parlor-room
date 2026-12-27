@@ -276,7 +276,9 @@ class Session:
             return self.stay(result, away)
         self.decorate(result)
         if not self.approvals_enabled:
+            # A read of a session that shows no approvals carries no question and no line of one that was answered.
             result["pending"] = []
+            result.pop("answered", None)
         if result.get("delivery"):
             result["delivery_id"] = self.sent_id
         if away:
