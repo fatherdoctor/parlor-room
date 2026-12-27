@@ -2,7 +2,9 @@
 
 Send pastes the literal text into the verified foreground session, also a
 text of several lines with raw paste. The transcript confirms delivery, which
-may happen after the current reply.
+may happen after the current reply. A send refuses while the look says
+`dialog`: no person has tried a paste into the menus of `agy`
+(`GeminiGate.verify_submission`).
 
 Stop presses Escape once for the turn that the page showed, in the steps of
 Claude (`ClaudeGate.try_stop`), and only for the program that passed the trial
@@ -539,6 +541,18 @@ class GeminiGate(RegisteredGate):
             return False
         self.queued = self.shown_in_queue(message) > self.queued_before
         return self.queued
+
+    # The send.
+
+    def verify_submission(self):
+        """The state of `Gate.verify_submission`, and None while the look says `dialog`. No person has tried a
+        paste into the menus of `agy`, so the gate takes no text and no key on such a screen. The look is the one
+        that this send makes, under the input lock: a screen of an earlier request proves nothing."""
+        state = super().verify_submission()
+        if state is None:
+            return None
+        reason, _ = self.inspect()
+        return None if reason == "dialog" else state
 
     def send_pictures(self, request, uid, records):
         if uid != self.caller_uid or not self.pictures_tried:
