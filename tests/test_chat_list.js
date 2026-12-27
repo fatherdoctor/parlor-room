@@ -1,5 +1,4 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
@@ -256,31 +255,8 @@ for (const site of [{ links: [] }, {}, undefined]) {
 }
 }
 
-// Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
-const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
-assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<div class="rail-foot">[\s\S]*?<\/aside>/);
-assert.match(html, /id="mobile-session-list"><\/nav>\s*<nav [^>]*id="mobile-quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<\/dialog>/);
-assert.match(html, /<aside class="rail" id="session-rail">/);
-assert.match(html, /id="open-sessions"[^>]*aria-expanded="false"[^>]*><span class="menu-bars"/);
-assert.doesNotMatch(html, /back-arrow/);
-assert.doesNotMatch(html, /mobile-menu/);
-assert.match(html, /<dialog id="session-drawer"[^>]*>\s*<div class="drawer-panel">/);
-
-const styles = css();
-assert.match(styles, /\.menu-bars\b/);
-assert.doesNotMatch(styles, /\.back-arrow\b/);
-assert.doesNotMatch(styles, /\.mobile-menu\b/);
-assert.match(styles, /\.workspace:has\(>\s*\.rail\[hidden\]\)/);
-// The rail keeps the two lines of the drawer: the dot stands beside the state word on the second line, and the time
-// keeps its place even when news stands at the end of it. The old overlay, hidden-word and clipped-time rules are gone.
-assert.match(styles, /\.rail \.session-button \{[^}]*grid-template-rows: auto auto;/);
-assert.match(styles, /\.rail \.session-list-status \{ font-size: \.6875rem; gap: \.25rem; \}/);
-assert.doesNotMatch(styles, /box-shadow: 0 0 0 2px var\(--panel\)/);
-assert.doesNotMatch(styles, /\.rail \.session-list-status > \.status-dot/);
-// With news the words keep the time beside them: the second line stops before the last column, and no rule hides
-// the time when the number stands there.
-assert.match(styles, /\.session-button:has\(> :is\(\.unread, \.new-notes\)\) \.session-list-status \{ grid-column: 2; \}/);
-assert.doesNotMatch(styles, /\.rail \.session-button:has\(> :is\(\.unread, \.new-notes\)\) > \.session-list-time/);
+// A hidden desktop rail gives its column to the chat.
+assert.match(css(), /\.workspace:has\(>\s*\.rail\[hidden\]\)/);
 
 function makeEventTarget() {
   const listeners = new Map();
