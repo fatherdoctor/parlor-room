@@ -92,6 +92,7 @@ class ConfiguredTests(RoomsCase):
             self.assertEqual([room.id for room, _ in rooms], ["desk"])
 
     def test_a_member_socket_that_ends_by_an_error_opens_again_after_the_wait(self):
+        self.assertEqual(service.AGAIN_SECONDS, 5)
         serve, starts, failures = service.Door.serve, [], []
 
         def fails_once(door):
