@@ -487,22 +487,29 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
       await waitForSeq(page, 3);
       await lookLoaded(page);
       const field = page.locator(".room .composer textarea");
-      for (const text of ["Yes", "No", "Later"]) {
+      // Two groups: the first two name nobody, and the last two name one member.
+      for (const text of ["First", "Yes", "@claude-a No", "@claude-a Later"]) {
         await field.fill(text);
         await field.press(touch ? "Control+Enter" : "Enter"); // Enter makes a line under a finger.
       }
-      await sendsReach(sends, 1);
-      await answers[0].fulfill({ json: { ok: true } });
-      await sendsReach(sends, 2);
-      await answers[1].fulfill({ status: 409, json: { error: "other" } });
-      await sendsReach(sends, 3);
-      for (const [text, word] of [["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
+      for (const [index, reply] of [{ json: { ok: true } }, { json: { ok: true } }, { status: 409, json: { error: "other" } }].entries()) {
+        await sendsReach(sends, index + 1);
+        await answers[index].fulfill(reply);
+      }
+      await sendsReach(sends, 4);
+      for (const [text, word] of [["First", "Received"], ["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
       const rows = await page.locator('.feed .message[data-role="operator"]').evaluateAll(nodes => nodes.map(node => Object.fromEntries(
         [["sign", ".sign"], ["bubble", ".body"], ["face", ".face"], ["time", "time"], ["text", ".copy > p"], ["line", ".again"]]
           .map(([name, part]) => [name, node.querySelector(part)?.getBoundingClientRect().toJSON() ?? null]))));
-      assert.equal(rows.length, 3);
+      assert.equal(rows.length, 4);
+      const gap = index => rows[index + 1].bubble.top - rows[index].bubble.bottom;
+      assert.ok(gap(0) > 0 && Math.abs(gap(0) * 4 - gap(1)) <= 1, `own posts of a group stand close: ${gap(0)} and ${gap(1)}`);
       for (const [index, { sign, bubble, face, time, text, line }] of rows.entries()) {
         const name = `${index}: ${JSON.stringify({ sign, bubble })}`;
+        if (index === 0) {
+          assert.equal(sign.width, 0, `the next message of the group shows the mark, ${name}`);
+          continue;
+        }
         assert.deepEqual([sign.width, sign.height], [18, 18], name);
         assert.ok(Math.abs(sign.top + 9 - bubble.bottom) <= 1, `half over the edge, ${name}`);
         assert.ok(Math.abs(bubble.right - sign.right - 12) <= 1, `at the right, ${name}`);

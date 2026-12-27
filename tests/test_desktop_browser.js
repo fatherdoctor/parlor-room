@@ -98,13 +98,10 @@ for (const width of [500, 900, 1024, 1440, 1920]) {
   });
 }
 
-test("in a room each face stands beside the name and not over it, and on a wide page the own message has neither", async () => {
+test("in a room each face stands beside the name and not over it, also at the own message", async () => {
   for (const width of [500, 1440]) await withPage(async page => {
     for (const row of await page.locator(".message").all()) {
-      if (width === 1440 && await row.getAttribute("data-role") === "operator") {
-        assert.deepEqual(await Promise.all([".face", ".name"].map(part => row.locator(part).isVisible())), [false, false]);
-        continue;
-      }
+      assert.deepEqual(await Promise.all([".face", ".name"].map(part => row.locator(part).isVisible())), [true, true]);
       const [face, body, name, copy] = await Promise.all([".face", ".body", ".name", ".copy"].map(part => row.locator(part).first().boundingBox()));
       assert.ok(face.x >= body.x && face.x + face.width < body.x + body.width && face.y >= body.y && face.y + face.height <= copy.y + 1);
       assert.ok(face.x + face.width <= name.x || face.x >= name.x + name.width);
@@ -163,7 +160,7 @@ test("on a wide page messages in a row of one author have one face and one name,
   const data = { ...room, messages: senders.map((sender, index) => ({ ...room.messages[1], id: `bb${String(index).padStart(30, "0")}`, seq: index + 1,
     text: "Short.", sender_id: sender ?? "room", role: sender === "operator" ? "user" : sender ? "assistant" : "system", kind: sender ? "message" : "notice" })) };
   const all = [true, true, true, true, true, null, true, true, true];
-  for (const [width, wanted] of [[1440, [true, false, true, false, true, null, true, false, false]], [500, all]]) {
+  for (const [width, wanted] of [[1440, [true, false, true, false, true, null, true, true, false]], [500, all]]) {
     await withPage(async page => {
       await page.locator('.feed [data-seq="9"]').waitFor();
       const shown = part => page.locator(".feed .message").evaluateAll((rows, selector) => rows.map(row => {

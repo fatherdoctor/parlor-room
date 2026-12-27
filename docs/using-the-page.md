@@ -306,6 +306,8 @@ In a room, consecutive messages from the same author stand close together when t
 address the same member. The name at the start of a note or the first mention identifies the member. On a wide page,
 each group starts with the author's face, name and time. Hover over a later message to see its time. A screen reader
 can read each message's time. On a phone, every message keeps its bubble and face, with less space inside a group.
+In a group of your own messages the last one shows the delivery mark for those before it. A message that did not arrive
+always shows its own mark.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
