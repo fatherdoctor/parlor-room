@@ -38,14 +38,14 @@ Use absolute paths. `PID` is the running process of the agent. For Gemini, chang
 `--read-socket PATH` in place of `--transcript` and `--pid`. Do not use `--send` or `--room`: the connector refuses
 an entry that can send or join a room.
 
-`ID` is the value for `--session` when you enroll. The folder that you give with `--root` must contain the transcript
+`link` writes `FOLDER/registrations/ID.json`. Use that `ID` for `--session` when you enroll. The folder that you give with `--root` must contain the transcript
 or the socket. After a restart of the agent, run `link` again with the same `ID` and the new `PID`. The connector
 reads the new entry without a restart.
 
 ### Enroll and start the connector
 
 Get a link at the console with `parlor-room host code CONFIG --host ID --provider PROVIDER`; here `ID` is the ID of the
-computer. The link is valid for ten minutes and for one chat. On the agent's computer:
+computer. The link is valid for ten minutes and for one chat. On the agent's computer, run the commands below as the account that owns the chat. Enter the link at the enrollment prompt.
 
 ```sh
 parlor-room connector enroll FOLDER --session ID --root PATH
@@ -59,7 +59,7 @@ connector, enroll the chat, and start the connector again.
 ### When the first enrollment failed
 
 `FOLDER/connector.json` keeps the address, the certificate pin and the first key of the computer, so the same computer
-can try again. Look at `parlor-room connector status FOLDER` on the agent's computer and at `parlor-room host list CONFIG`
+can try again. Stop the connector if it is running. Look at `parlor-room connector status FOLDER` on the agent's computer and at `parlor-room host list CONFIG`
 at the console:
 
 | What you see | What to do |
@@ -89,7 +89,7 @@ the connection status and the read-only notice. When available, it also shows la
 and other visible chats on that host. A disconnected host can leave a chat unavailable.
 
 A viewer sees the host label and connection state in the chat list and More. The state shown in More also
-reflects the current chat connection.
+reflects the current chat connection. The selected chat shows **Connecting…** in both places while its stream opens.
 
 ## Manage computers
 
@@ -100,8 +100,8 @@ A bound chat is Connected when its host is connected and a snapshot is available
 When the list could not load, the section says so; reopen Settings to try again. The section is absent only while
 remote access is off.
 
-An owner can also move, hide and rename a remote chat in the chat list, as a local one. These choices stay at the
-console and change nothing on the other computer.
+Moving, hiding, and renaming through chat settings are available for local chats, subject to the usual room
+permissions.
 
 To remove a computer, choose **Remove** and review the preview before choosing **Confirm removal**. The preview
 names affected chats and shows counts when they are nonzero. Removal revokes that computer's
@@ -112,7 +112,8 @@ in `hosts` of the `remote` block, or an owner adds one with `POST /api/hosts`.
 The preview uses the current host revision. If the host changes before confirmation, the server rejects a stale
 revision. Reopen Settings and request a fresh preview. If confirmation cannot be verified, the removal may have
 succeeded even though the page did not receive a valid answer. Cancel and reopen Settings to check the current
-state before requesting another preview. Closing Settings or changing accounts dismisses the current preview.
+state before requesting another preview. Closing Settings or changing accounts dismisses the current preview. After a successful removal, focus returns
+to the **Computers** heading when the removal is still in view.
 
 At the console terminal, `parlor-room host remove CONFIG ID` does the same. The running server drops what it
 holds of that computer within about a second; no restart is necessary. The audit log has a record of each enrollment,
@@ -120,11 +121,8 @@ each `host code` and each `host remove`.
 
 ### What the state file remembers
 
-The state file remembers the IDs of the newest 64 removed computers and 256 removed chats, and fewer when the file is
-near its limit of 64 KB. So a removal is not refused because of old ones. A removed computer whose row still stands in
-the configuration is always remembered, so its row does not connect it again. A remembered ID cannot be used again. A
-forgotten one gives nothing back: its key, its chats and its codes went with the removal, and it needs a new grant
-and a new code.
+The state file keeps every recorded removal of a computer or chat. A removed ID cannot be used again. The file
+is limited to 64 KiB. If a removal would exceed that limit, the command is refused and the state file stays as it was.
 
 ## Recover or turn remote access off
 

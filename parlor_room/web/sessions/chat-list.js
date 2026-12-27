@@ -80,19 +80,19 @@ export function SessionRow({ entry, state, current, agent }) {
 // the one agent that the entry stands for; a room of several has none) and `picture` (what a room of several has instead).
 function ListRow({ entry, state, current, agent, picture, entries, onSelect, onMove }) {
   const parts = useSlot(entry.kind === "room" ? "list-row:room" : "list-row:session");
-  const canArrange = useStore(canName);
+  const canArrange = useStore(canName) && !entry.host;
   const names = canArrange && agent;
   const move = canArrange ? before => onMove(entry.id, before) : null;
   const handlers = useRowGesture(names ? () => openNames(entry.id) : null, move);
   const keyMove = event => {
     if (!move || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
-    const before = adjacentMove(entries, entry.id, event.key === "ArrowUp" ? -1 : 1);
+    const before = adjacentMove(entries.filter(row => !row.host), entry.id, event.key === "ArrowUp" ? -1 : 1);
     if (before !== undefined) move(before);
   };
   const button = html`
     <button type="button" class="session-button" data-session=${entry.id} aria-current=${String(current)}
-            data-order-group=${String(roomGroup(entry))} aria-keyshortcuts=${move ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+            data-order-group=${entry.host ? undefined : String(roomGroup(entry))} aria-keyshortcuts=${move ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
             onKeyDown=${keyMove} onClick=${() => onSelect(entry.id)} ...${handlers}>
       ${parts.map(Part => html`<${Part} entry=${entry} state=${state} current=${current} agent=${agent}
         picture=${picture} />`)}

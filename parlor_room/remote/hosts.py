@@ -31,12 +31,7 @@ from . import interfaces, protocol
 
 SCHEMA = 1
 MAX_STATE_BYTES = 64 * 1024  # the bounded state file: every record and every tombstone within it
-# The newest removals that the file remembers. A removal takes the keys, the bindings and the codes away, so an ID that is
-# forgotten gives nothing back: it is unknown, and needs a new grant and a new code. A removed host that still stands in
-# the configuration is remembered beyond this count, because its row there would be a grant again.
-MAX_REMOVED_HOSTS = 64
-MAX_REMOVED_CHATS = 256
-REMOVAL_ROOM = 1024  # what a write that adds something leaves free, so that a removal always fits
+REMOVAL_ROOM = 1024  # keep space for revocations when adding or updating records
 MAX_CODES = 64  # the bounded number of issued, not yet expired, enrollment codes
 CODE_BYTES = 32  # an enrollment code is 32 random bytes, shown as 64 lower-case hex digits
 NEW_CHAT_ID = 16  # a generated chat ID is 16 lower-case hex digits
@@ -521,33 +516,15 @@ class Hosts:
             raise Untrusted("The remote state record is not one of the family")
         return record
 
-    def _bounded(self, record, limit):
-        """The bytes of the record in at most `limit`, with the oldest removals forgotten: first those over the
-        counts, then as many as the size needs, the chats before the hosts. A removed host of the configuration
-        is never forgotten."""
-        removed = record["tombstones"]
-        removed["chats"] = removed["chats"][-MAX_REMOVED_CHATS:]
-        free = [host for host in removed["hosts"] if host not in self._by_id]
-        old, free = free[:-MAX_REMOVED_HOSTS], free[-MAX_REMOVED_HOSTS:]
-        removed["hosts"] = [host for host in removed["hosts"] if host not in old]
-        while True:
-            data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("utf-8")
-            if len(data) <= limit:
-                return data
-            if removed["chats"]:
-                del removed["chats"][0]
-            elif free:
-                removed["hosts"].remove(free.pop(0))
-            else:
-                raise Conflict("The remote state file would be over its bound")
-
     def _write(self, record, room=0):
         """One atomic replace of the whole record: a temp file of exact mode in the same folder, fsync,
         replace, and the folder fsync, so a crash leaves the old record or the new one, never half of one.
         `room` is what the write leaves free below the bound of the file."""
         if not _valid(record):
             raise Untrusted("The remote state record is not one of the family")
-        data = self._bounded(record, MAX_STATE_BYTES - room)
+        data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        if len(data) > MAX_STATE_BYTES - room:
+            raise Conflict("The remote state file would be over its bound")
         descriptor, temporary = tempfile.mkstemp(prefix="." + os.path.basename(self._path) + "-",
                                                  dir=self._folder)
         try:

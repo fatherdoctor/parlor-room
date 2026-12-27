@@ -250,14 +250,9 @@ def ordered_rows(rows, order):
 def listed_chats(settings):
     """The rows of the chat list in the order of `GET /api/sessions` before a choice, the remote chats among them."""
     local, rooms = settings.sessions, tuple(open_rooms(settings))
-    return ([{"id": chat, "kind": "session"} for chat in (*local, *listed_remote(settings, local, rooms))]
+    return ([{"id": chat, "kind": "session"} for chat in local]
+            + [{"id": chat, "kind": "session", "remote": True} for chat in listed_remote(settings, local, rooms)]
             + [{"id": room.id, "kind": "room", "form": room.form} for room in rooms])
-
-
-def is_remote(settings, chat):
-    """Whether a row of the chat list is a chat of another computer. It is no agent of this site: it joins no room and
-    gets no trophy, so `agent_of` does not know it."""
-    return isinstance(chat, str) and chat in listed_remote(settings, settings.sessions, tuple(open_rooms(settings)))
 
 
 def retained_order(order, away, listed):
@@ -294,14 +289,15 @@ def set_order(request):
     settings, body = request.settings, request.body
     chat, before = body.get("chat"), body.get("before")
     rows = listed_chats(settings)
-    groups = {row["id"]: chat_group(row) for row in rows}
+    groups = {row["id"]: chat_group(row) for row in rows if not row.get("remote")}
+    listed = {row["id"] for row in rows}
     for value in (chat,) if before is None else (chat, before):
         if not isinstance(value, str) or value not in groups:
             raise Refusal(404, "unknown_chat")
     if "before" not in body or (before is not None and (before == chat or groups[before] != groups[chat])):
         raise Refusal(422, "invalid_order")
 
-    order, away = retained_order(*read_order(settings.access), groups.keys())
+    order, away = retained_order(*read_order(settings.access), listed)
     known = set(order)
     order.extend(row["id"] for row in sorted(rows, key=chat_group) if row["id"] not in known)
     original = order.index(chat)
@@ -316,7 +312,7 @@ def set_order(request):
     write_order(settings.access, order, away)
     # Match the list's group order while keeping the saved positions of absent chats.
     visible = iter(ordered_rows(rows, order))
-    return {"order": [next(visible)["id"] if item in groups else item for item in order]}
+    return {"order": [next(visible)["id"] if item in listed else item for item in order]}
 
 
 def set_color(request):
@@ -344,7 +340,10 @@ def set_hidden(request):
     if not isinstance(hidden, bool):
         raise Refusal(422, "invalid_hidden")
     stored = read_hidden(request.settings.access)
-    if not (isinstance(chat, str) and not hidden and chat in stored) and not is_remote(request.settings, chat):
+    if isinstance(chat, str) and chat in listed_remote(
+            request.settings, request.settings.sessions, tuple(open_rooms(request.settings))):
+        raise Refusal(404, "unknown_chat")
+    if not (isinstance(chat, str) and not hidden and chat in stored):
         if agent_of(request.settings, chat) is None:
             raise Refusal(422, "invalid_hidden")
     if hidden and chat not in stored:
@@ -396,8 +395,7 @@ def set_formal_name(settings, chat, name):
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
-    remote = is_remote(settings, chat)
-    agent = None if remote else agent_of(settings, chat)
+    agent = agent_of(settings, chat)
     if wrong := wrong_present(body):
         raise Refusal(422, f"invalid_{wrong}")
     if "room_name" in body:
@@ -405,12 +403,6 @@ def set_chat(request):
         if wrong_field({**dict.fromkeys(KEYS), "name": body["room_name"]}) is not None:
             raise Refusal(422, "invalid_room_name")
     existing_chat = read_chats(settings.access).get(chat, {})
-    if remote:
-        # Its choice is of the list alone. A member of a room here can have the same ID and is another agent.
-        if same_name(body.get("room_name"), read_person(settings.access)["name"]):
-            raise Refusal(409, "name_taken")
-        values = {key: body[key] if key in body else existing_chat.get(key) for key in (*KEYS, "room_name")}
-        return {"chat": chat, "agent": None, "given": keep_choice(settings, chat, values)}
     if agent is None:
         for key in ("name", "look"):
             if body.get(key) is not None:

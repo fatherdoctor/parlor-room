@@ -128,7 +128,8 @@ The server also provides owner-only routes to add and update grants and remove i
 The primary site's Host, Origin, and cookie checks apply. Owner-created grants and edits live in the private
 state file. A configuration change to an edited configured grant replaces the browser edit and advances
 the revision. Removing a configured grant revokes its host. Keep the state file so that revocations survive
-a restart.
+a restart. The file keeps every recorded removal and has a 64 KiB limit. A removal that would exceed
+that limit is refused.
 
 After a restore of this file, remove again every computer that you removed after the backup, before connectors
 can reach the listener. For a computer that still stands in the configuration, remove its row too. When the state
