@@ -34,13 +34,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .. import registry, sessions
-from ..config_store import ConfigError, read_served_config, validated, write_atomic
+from ..config_store import ConfigError, read_served_config, validated
 from ..registry import at_terminal, suggestion, unique_label
 from ..room import cli
 from ..site_config import handle_from
 from ..terminal_owner import RegisteredGate
 from ..transcript import new_place
-from . import find, member_files, units
+from . import find, member_files, permission_rule, units
 from .member_files import POWERS, Record, as_text, make_once, process_of, processes_above, put, records
 from .paths import own_folder, owner_folder, socket_folder
 from .person import NoPerson, agent_above, need_person
@@ -51,11 +51,11 @@ from .words import say, short
 PROVIDERS = {"claude": "claude", "codex": "codex", "agy": "gemini", "gemini": "gemini"}
 TAG_OPTION = RegisteredGate.tag_option
 TAG = re.compile(r"[a-f0-9]{32}")
-RULE = "Bash(parlor-room member:*)"
 SWITCHES = {"write": "You can write to it", "wake": "The room can wake it"}
 STOPPED = {"write": "messages", "wake": "wakes"}
 UNKNOWN = "unknown"  # beside ANSWERS: the server answers and does not know the link
 KEEP_VALUE = "keep-token"
+REFUSED = "refused"  # the note that the last answer of the page of this account was a refusal
 ASK_SECONDS = 5
 LEAVE_SECONDS = 2
 HELPER_SECONDS = 10
@@ -695,9 +695,21 @@ def ask(record, seconds=ASK_SECONDS):
     return {"answer": UNKNOWN} if heard else None
 
 
+def note_refusal(record, answer):
+    """Note in the folder of the agent whether the page refused it, for a `leave` that gets no answer. With no answer, or
+    one that does not know the link, the note stays as it is."""
+    word = None if answer is None else answer["answer"]
+    if word in ("not_now", "taken_back"):
+        make_once(record.path(REFUSED), "refused\n")
+    elif word in ANSWERS:
+        record.path(REFUSED).unlink(missing_ok=True)
+
+
 def report(record, agent, place):
     """Print the line for the state on the page (section 4.3) and return the exit status."""
     answer = ask(record)
+    if place.page_decides:
+        note_refusal(record, answer)
     plain = agent.program != "codex" and agent.pane is None
     state = None if answer is None else answer["answer"]
     print(say("server_down", site=place.site) if state is None else say(f"join_{state}", name=record.name))
@@ -774,8 +786,8 @@ def take_back_tag(record):
 def take_back_rule(record):
     """The rule that the helper added and noted. Without a note the rule is the person's own."""
     note = record.read("rule.json")
-    path = os.path.join(record.work, ".claude", "settings.local.json")
-    if (note.get("file"), note.get("rule")) != (path, RULE):
+    path = permission_rule.settings_path(record.work)
+    if (note.get("file"), note.get("rule")) != (path, permission_rule.RULE):
         return
     other = next((other for other in records() if other.id != record.id and other.link is not None
                   and (other.program, other.work) == (record.program, record.work)), None)
@@ -784,24 +796,38 @@ def take_back_rule(record):
         put(other.path("rule.json"), note)
     else:
         try:
-            real = os.path.realpath(path)
-            settings = json.loads(Path(real).read_text(encoding="utf-8"))
-            allowed = settings["permissions"]["allow"]
-            if RULE in allowed:
-                allowed.remove(RULE)
-                write_atomic(real, json.dumps(settings, indent=2, ensure_ascii=False) + "\n",
-                             mode=stat.S_IMODE(os.stat(real).st_mode))
+            gone = remove_rule(record.work)
         except FileNotFoundError:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            gone = True
+        except (OSError, ValueError, TypeError, permission_rule.Stays):
+            gone = False
+        if not gone:
             print(say("rule_stays", path=path))
             return
     record.path("rule.json").unlink(missing_ok=True)
 
 
+def remove_rule(work):
+    """Take the rule out of the settings file with the care of `permission_rule.add`: no link is followed, and a file that
+    Claude Code wrote in between is read again. False when it was written again at each try."""
+    folder = permission_rule.open_folder(work, make=False)
+    try:
+        for _ in range(permission_rule.TRIES):
+            settings, seen, mode = permission_rule.read(folder)
+            allowed = permission_rule.allow_list(settings) or []
+            if permission_rule.RULE not in allowed:
+                return True
+            allowed.remove(permission_rule.RULE)
+            if permission_rule.replace(folder, settings, seen, mode):
+                return True
+        return False
+    finally:
+        os.close(folder)
+
+
 def asks_anew(record):
-    """Whether the token goes with the link, so that the next `join` asks again. Only a refusal of the page keeps it: with a
-    new token an agent could bring that card back again and again."""
+    """Whether the token goes with the link, so that the next `join` asks again. Only a refusal of the page keeps it, also
+    the one that `join` noted when the page gives no answer now. So a refusal holds after `leave`."""
     # Save the keep decision before removing the link, so a repeated leave can use it until join writes a new link.
     note = record.path(KEEP_VALUE)
     told = record.read("helper.json")
@@ -809,12 +835,13 @@ def asks_anew(record):
         make_once(note, "keep\n")
         return False  # The page of another account.
     if record.link is None:
-        return not os.path.lexists(note)
+        return not any(map(os.path.lexists, (note, record.path(REFUSED))))
     try:
         answer = ask(record, LEAVE_SECONDS)
     except (ValueError, OSError):
         answer = None
-    if answer is not None and answer["answer"] in ("not_now", "taken_back"):
+    note_refusal(record, answer)
+    if os.path.lexists(record.path(REFUSED)):
         make_once(note, "keep\n")
         return False
     note.unlink(missing_ok=True)
