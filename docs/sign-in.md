@@ -112,15 +112,16 @@ The update changes no sign-in: links work as before until you turn passkeys on.
 1. Start the server, and run `parlor-room passkeys on` at its terminal. It first checks that passkeys can work here, and
    changes nothing when they cannot.
 2. Open the link it prints and make your passkey.
-3. Everybody else signs in again once: an owner makes each person a link in **People**. Until then their old sign-in
-   still reads and writes as their role allows, for at most its 30 days, but does nothing that needs a touch.
+3. Everybody else signs in again once: that one write ends every sign-in that has no passkey, of every person. An owner
+   makes each person a link in **People**, and each makes their own passkey with it.
 
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
-its role with no touch. The passkeys are kept, and they sign in again once passkeys are on again.
+its role with no touch. The passkeys are kept, and so are the sign-ins that they made.
 
 To turn them on again, run `parlor-room passkeys on`, open the link and make a new passkey. The same device can make it,
 also when it has a passkey for this site already. The device may then replace its old passkey with the new one. The old
-one stays in the list under **Settings**, **Devices** until you remove it there.
+one stays in the list under **Settings**, **Devices** until you remove it there. That write ends every sign-in that has
+no passkey, of every person; the sign-ins that a passkey made stay.
 
 ## Sharing with another site
 
@@ -129,7 +130,7 @@ passkey can share, and only while passkeys are on.
 
 | What a user has | What it means for sharing |
 |---|---|
-| A sign-in from a link, from before passkeys were on | Sign in again with a passkey first. Until then everything else on this site works as described above |
+| A sign-in from a link, from before passkeys were on | That sign-in ends in the write that turns passkeys on. Sign in with a passkey, then share |
 | A site that signs in with links, or where the first passkey is not finished | Nobody can share. An owner runs `parlor-room passkeys on` and finishes the first passkey |
 | A passkey that was removed or reported as lost | Its sign-ins have ended. Sign in with another passkey, or ask an owner for a new link |
 | Passkeys turned off with `parlor-room passkeys off` | Sharing stops for everybody until passkeys are on again. Signing in with links works |
