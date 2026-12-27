@@ -910,9 +910,15 @@ def checked_paths(attempt):
 
 def read_reply(channel, request_id):
     with channel.makefile("rb") as stream:
-        reply = json.loads(stream.readline(MAX_RECORD))
-        if (not isinstance(reply, dict) or reply.get("id") != request_id or reply.get("accepted") is not True
-                or type(reply.get("size")) is not int or not 0 < reply["size"] <= SHOW_BYTES
+        header = stream.readline(MAX_RECORD)
+        if not header.endswith(b"\n"):
+            raise ValueError
+        reply = json.loads(header)
+        if not isinstance(reply, dict) or reply.get("id") != request_id:
+            raise ValueError
+        if reply.get("accepted") is False:
+            raise no_picture()
+        if (reply.get("accepted") is not True or type(reply.get("size")) is not int or not 0 < reply["size"] <= SHOW_BYTES
                 or not isinstance(reply.get("caption"), str)):
             raise ValueError
         data = stream.read(reply["size"] + 1)

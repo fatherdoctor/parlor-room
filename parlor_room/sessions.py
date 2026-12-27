@@ -574,14 +574,10 @@ class Session:
                             rows = [self.keep_generated(call, data)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
-                    except (pictures.Refusal, ValueError):
-                        # A no to the picture itself is final: the store refuses it (gone, full, or not this
-                        # session's), and so does the gate, which answers `accepted: false` and which
-                        # `pictures.read_reply` carries as a ValueError.
+                    except pictures.Refusal:
                         self.failed_pictures.add((call, receipt))
-                    except (OSError, RuntimeError):
-                        # A gate that is gone now, or a call that timed out, says nothing about the picture: the
-                        # next snapshot asks again.
+                    except (OSError, RuntimeError, ValueError):
+                        # The next snapshot retries when the gate fails to return a usable reply.
                         pass
                 if rows:
                     event.update(kind="picture", text=rows[0]["caption"])

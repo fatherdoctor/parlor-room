@@ -13,7 +13,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from parlor_room import pictures
 from parlor_room.main import main
@@ -142,57 +142,51 @@ class ShownPictureTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.session = Session({"id": "rivet", "label": "Rivet", "provider": "claude",
                                 "transcript": str(self.root / "view")}, pictures.Pictures(self.root))
-        self.asked = []
 
-    def gate(self, failures):
-        """The gate of the session gives `failures` for its first calls and the picture after them. It counts every
-        call, so a later look sees whether the session asked at all."""
-        self.left, self.failures, self.asked = len(failures), failures, []
-
-        def picture(receipt, call):
-            self.asked.append(receipt)
-            if self.left:
-                self.left -= 1
-                raise self.failures[len(self.asked) - 1]
-            return png(), "chart"
-
-        self.session.adapter.picture = picture
-
-    def healthy(self):
-        """The gate gives the picture now, and goes on counting."""
-        self.left = 0
-
-    def look(self, receipt):
-        """One look at the chat of the tool call that showed this receipt: the event of the picture, and how many
-        times the gate was asked."""
-        events = [{"id": "e1", "kind": "tool", "role": "system", "tool_result": True, "call_id": "call-1",
-                   "text": f"Shown in the chat: {receipt} chart"}]
-        self.session.decorate_pictures({"events": events}, False)
-        return events[0], len(self.asked)
-
-    def test_only_a_no_to_the_picture_ends_the_wait_for_it(self):
+    def test_only_a_refusal_stops_a_picture_from_appearing_on_the_next_view(self):
+        data = png()
+        request_id = "request"
+        accepted = json.dumps({"id": request_id, "accepted": True, "size": len(data), "caption": "chart"}).encode()
+        refused = json.dumps({"id": request_id, "accepted": False}).encode() + b"\n"
         cases = (
-            ("a call that timed out", "a", (TimeoutError(),), True),
-            ("a gate that is gone", "b", (GateUnreachable(),), True),
-            # The gate answers `accepted: false` for a receipt it refuses, and `read_reply` raises ValueError.
-            ("a no of the gate", "c", (ValueError(),), False),
-            ("a refusal of the picture", "d", (pictures.no_picture(),), False),
+            ("timeout", TimeoutError(), True),
+            ("unreachable gate", GateUnreachable(), True),
+            ("empty reply", b"", True),
+            ("malformed reply", b"{\n", True),
+            ("incomplete header", accepted, True),
+            ("incomplete picture", accepted + b"\n" + data[:-1], True),
+            ("gate refusal", refused, False),
+            ("picture refusal", pictures.no_picture(), False),
         )
-        for name, letter, failures, again in cases:
-            receipt = letter * 32
-            raw = f"Shown in the chat: {receipt} chart"
+        for index, (name, failure, appears) in enumerate(cases):
             with self.subTest(case=name):
-                # Each case is one session that has not asked about this receipt before.
-                self.session.failed_pictures.clear()
-                self.gate(failures)
-                event, asked = self.look(receipt)
-                self.assertEqual((event.get("kind"), event["text"], asked), ("tool", raw, 1))
-                self.assertEqual(self.session.failed_pictures, set() if again else {("call-1", receipt)})
-                self.healthy()
-                event, asked = self.look(receipt)
-                self.assertEqual((event.get("kind"), event.get("text"), asked),
-                                 (("picture", "chart", 2) if again else ("tool", raw, 1)))
-                self.assertEqual(len(event.get("pictures") or []), 1 if again else 0)
+                receipt = f"{index:032x}"
+                replies = iter((failure, accepted + b"\n" + data))
+
+                def picture(receipt, call):
+                    reply = next(replies)
+                    if isinstance(reply, Exception):
+                        raise reply
+                    channel = Mock()
+                    channel.makefile.return_value = io.BytesIO(reply)
+                    result = pictures.read_reply(channel, request_id)
+                    return result["data"], result["caption"]
+
+                def look():
+                    view = {"events": [{"id": "e1", "kind": "tool", "role": "system", "tool_result": True,
+                                        "call_id": "call-1", "text": f"Shown in the chat: {receipt} chart"}]}
+                    self.session.decorate_pictures(view, False)
+                    return view["events"][0]
+
+                self.session.adapter.picture = picture
+                first = look()
+                self.assertEqual(first["kind"], "tool")
+                self.assertFalse(first.get("pictures"))
+                second = look()
+                self.assertEqual(second["kind"], "picture" if appears else "tool")
+                self.assertEqual(len(second.get("pictures", [])), int(appears))
+                if appears:
+                    self.assertEqual(second["text"], "chart")
 
 
 if __name__ == "__main__":
