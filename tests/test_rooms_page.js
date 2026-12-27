@@ -981,6 +981,39 @@ for (const width of WIDTHS) {
   });
 }
 
+test("the only entry says that another device deleted it, and a refused cookie asks nothing about it", async () => {
+  const cases = [
+    ["deleted elsewhere", true, async ({ page, server }) => {
+      server.rooms = [];
+      await page.evaluate(() => window.testStream.dispatchEvent(new Event("error")));
+    }],
+    ["refused", false, ({ page }) => page.evaluate(async () => (await import("/sessions/ui-sessions.js")).accessRequired())],
+  ];
+  for (const [name, says, end] of cases) {
+    await withPage(async tools => {
+      const { page, server, dialog } = tools;
+      await page.locator(".room .composer textarea").fill("Half a thought");
+      const kept = () => page.evaluate(id => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter(key => key.includes(id)), garden.id);
+      assert.notDeepEqual(await kept(), [], name);
+      let asked = 0;
+      page.on("request", request => { if (new URL(request.url()).pathname === "/api/room/summary") asked += 1; });
+      server.gone.add(garden.id);
+      await end(tools);
+      if (says) {
+        await dialog.getByText('Another device deleted "Garden". Your text that was not sent went with it.').waitFor();
+        assert.deepEqual(await kept(), [], "this browser keeps nothing of the room");
+        await dialog.getByRole("button", { name: "Go to the list" }).click();
+        await dialog.waitFor({ state: "detached" });
+      } else {
+        await page.waitForTimeout(200);
+        assert.equal(await dialog.count(), 0, name);
+      }
+      assert.equal(asked, says ? 1 : 0, name);
+      assert.equal(await page.locator(".room").count(), 0, `${name}: the room is closed`);
+    }, { rooms: [garden], chats: [] });
+  }
+});
+
 test("a deletion with files that wait is a deletion, with one line in the list", async () => {
   const line = "The room is closed, but its files could not be moved.";
   for (const answer of [{ json: { files_pending: true, line } }, { status: 503, json: { error: "files_pending", line } }]) {
