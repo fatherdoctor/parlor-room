@@ -26,7 +26,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import pictures, terminal_owner
+from . import files, pictures, terminal_owner
 from .audit import audit
 from .claude_terminal import ClaudeGate, PictureSend
 from .local_socket import clear_socket, peer_uid, unix_server
@@ -361,8 +361,11 @@ class GeminiPictureSend(PictureSend):
 class GeminiGate(RegisteredGate):
     default_modal_markers = ("upgrade to antigravity cli", "allow?", "allow once?", "do you want to proceed?")
     # True only after a person has tried the open rows of docs/linking-agents.md, "Send pictures to an agent", with a
-    # real `agy`. Until then the page has no "+" for Gemini, and the gate refuses such a send.
+    # real `agy`. Until then the "+" for Gemini only says that it takes none, and the gate refuses such a send.
     pictures_tried = False
+    # Nobody has tried a file with a real `agy`: whether it reads the file that the line names. Until a person has, the
+    # page offers no file for Gemini, and the gate keeps none.
+    files_tried = False
     # One send with pictures. The server waits 9 seconds.
     picture_seconds = 8
     # The `PermissionRelay` that the helper attached, or None.
@@ -568,6 +571,11 @@ class GeminiGate(RegisteredGate):
 
         return pictures.attempt(request.get("submission"), records, submit)
 
+    def put_file(self, request, uid, data):
+        if not self.files_tried:
+            return {"accepted": False}
+        return ClaudeGate.put_file(self, request, uid, data)
+
     def picture_receipts(self, request):
         """The message ID of each asked submission that is proven by now: a record can come long after the time limit of its
         send. This only reads the terminal's files and presses no key."""
@@ -648,6 +656,7 @@ class GeminiGate(RegisteredGate):
             result["detail"] = "The registered pane or its Gemini screen could not be verified."
         result["controls"] = self.controls()
         result["pictures"] = self.pictures_tried
+        result["files"] = self.files_tried
         if self.pictures_tried and self.look and attached_pictures(self.look[1], self.look[3]):
             result["attached"] = True
         result["turn"] = None
@@ -686,7 +695,7 @@ class GeminiHandler(socketserver.BaseRequestHandler):
         action, outcome, request_id = "gate_request", "invalid", None
         reply = {"accepted": False}
         try:
-            records = None
+            records = data = None
             with self.request.makefile("rb") as stream:
                 line = stream.readline(MAX_JSON + 1)
                 request = json.loads(line) if len(line) <= MAX_JSON and line.endswith(b"\n") else None
@@ -695,6 +704,9 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     # Broken pictures leave None, and the send is refused below under the ID of the request.
                     with contextlib.suppress(OSError, ValueError):
                         records = pictures.receive(stream, request.get("pictures"))
+                elif kind == "put_file":
+                    with contextlib.suppress(OSError, ValueError):
+                        data = files.receive(stream, request.get("file"))
             if (isinstance(request, dict) and isinstance(request.get("id"), str)
                     and re.fullmatch(r"[a-f0-9]{32}", request["id"])):
                 request_id = request["id"]
@@ -702,6 +714,10 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     action = "gate_send"
                     reply = gate.send_pictures(request, uid, records) if records else {"state": "unsent"}
                     outcome = reply["state"]
+                elif kind == "put_file":
+                    action = "gate_file"
+                    reply = gate.put_file(request, uid, data) if data else {"accepted": False}
+                    outcome = "accepted" if reply["accepted"] else "refused"
                 elif kind == "status":
                     action = None
                     reply = gate.status()
@@ -728,7 +744,8 @@ class GeminiHandler(socketserver.BaseRequestHandler):
         except AgentEnded:
             reply = {"accepted": False, "reason": "ended"}
             outcome = "refused"
-        except (OSError, RuntimeError, ValueError, KeyError, RecursionError, subprocess.SubprocessError):
+        except (OSError, RuntimeError, ValueError, KeyError, RecursionError, pictures.Refusal,
+                subprocess.SubprocessError):
             outcome = "error"
         if action:
             audit(action, outcome)

@@ -18,7 +18,7 @@ from .messages import MessageError
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
            "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
-           "passkey_api", "search.api", "devices_api")
+           "passkey_api", "search.api", "devices_api", "files_api")
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 # The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
@@ -39,6 +39,9 @@ class Route:
     # The limit of a bytes route. A ceremony's JSON body has one too, below the limit of every JSON body.
     max_bytes: int | None = None
     types: tuple = ()  # lower case, without parameters
+    # The longest first line that a bytes route takes before its content, with its end. `max_bytes` is then the limit of
+    # the content alone, and the server refuses a longer one after that line.
+    max_line: int = 0
     # Optional `(request) -> bool | Response` deciding under the access lock whether a touch is needed.
     touch: Callable | None = None
 
@@ -88,6 +91,7 @@ PERMISSIONS = {
     ("POST", "/api/control"): "operator",
     ("POST", "/api/decision"): "operator",
     ("POST", "/api/picture"): "operator",  # a picture waits for a send
+    ("POST", "/api/file"): "operator",  # and so does a file; no route gives its bytes back
     ("GET", "/api/usage"): "operator",
     ("POST", "/api/room/send"): "operator",
     ("POST", "/api/room/image"): "operator",

@@ -15,6 +15,7 @@ from typing import Callable, Literal, NamedTuple
 from urllib.parse import unquote
 from uuid import UUID
 
+from . import files
 from . import pictures as media
 from .local_socket import peer_uid
 from .masking import mask_text
@@ -44,6 +45,8 @@ MAX_ASKED = 8
 # The longest answer of the send gate, its line end included. Only the answer to `permission_list` may be longer.
 MAX_GATE_REPLY = 1024
 MAX_PERMISSION_LIST = 16 * 1024
+# The answer to `put_file` holds a path, which can be longer than a receipt.
+MAX_FILE_REPLY = 16 * 1024
 TURN_DURATION = object()
 MAX_EVENTS = 80
 MAX_TEXT = 6000
@@ -921,7 +924,7 @@ class TranscriptAdapter:
         # This adapter has opened the file of its path. A file that was there and is gone has moved; one that was
         # never there is a conversation with no message yet.
         self.existed = False
-        self.pictures = False
+        self.pictures = self.files = False
         self.picture_messages = {}
         self.picture_evidence = {}
         self.input_socket = input_socket
@@ -1089,7 +1092,7 @@ class TranscriptAdapter:
         return {key: value for key, value in words.items() if value}
 
     def snapshot(self) -> Snapshot:
-        self.pictures = False
+        self.pictures = self.files = False
         self.picture_evidence = {}
         self.picture_messages = {}
         self.adopt()
@@ -1188,6 +1191,7 @@ class TranscriptAdapter:
                     self.context = session_context(gate.get("context"))
                 can_send = gate.get("ready") is True
                 self.pictures = gate.get("pictures") is True
+                self.files = gate.get("files") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
@@ -1229,6 +1233,8 @@ class TranscriptAdapter:
                   "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
         if self.pictures:
             result["pictures"] = True
+        if self.files:
+            result["files"] = files.capability(self.provider)
         if self.context:
             result["context"] = dict(self.context)
         if self.stop_shown and stop:
@@ -1447,6 +1453,20 @@ class TranscriptAdapter:
         except (GateUnreachable, ValueError):
             return {"state": "unsent"}
 
+    def put_file(self, generation, record, data):
+        """Give the helper of the owner the bytes of one file, and return the path that it kept them at."""
+        if not self.files or not self.input_socket:
+            raise ValueError("This session takes no file")
+        self.adopt()
+        if not self.owner_current() or not self.view or generation != self.view or not self.generation:
+            raise ValueError("The transcript changed. Wait for the live view to refresh.")
+        reply = self.exchange({"type": "put_file", "transcript": self.generation,
+                               "owner_generation": self.owner_generation, "file": files.packet(record)},
+                              timeout=8, body=data)
+        if reply.get("accepted") is not True or not isinstance(reply.get("path"), str):
+            raise ValueError("The file was not kept")
+        return reply["path"]
+
     def send(self, message, generation, message_id=None, *, batch=None):
         # The page, this server and the gate agree on the text: the gate does the same before its own check.
         message = typed_text(message)
@@ -1570,7 +1590,8 @@ class TranscriptAdapter:
                 channel.shutdown(socket.SHUT_WR)
             if request["type"] == "picture":
                 return media.read_reply(channel, request_id)
-            limit = MAX_PERMISSION_LIST if request["type"] == "permission_list" else MAX_GATE_REPLY
+            limit = {"permission_list": MAX_PERMISSION_LIST, "put_file": MAX_FILE_REPLY}.get(request["type"],
+                                                                                         MAX_GATE_REPLY)
             receipt = bytearray()
             while b"\n" not in receipt and len(receipt) < limit:
                 remaining = deadline - time.monotonic()

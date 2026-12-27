@@ -152,11 +152,12 @@ function saveMessageSelection(selection, next) {
   return () => selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
 }
 
-// The rows of `next` with a picture that did not change are those of the page: a new one would load its picture again.
+// The rows of `next` with a picture or a file that did not change are those of the page: a new one would load its picture
+// again, and would close the fold of its file.
 function keepPictureRows(next, previous, rows) {
   const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
   const before = new Map(previous.map(item => [item.id, item]));
-  const same = new Set(rows.filter(item => item.pictures?.length && before.has(item.id)
+  const same = new Set(rows.filter(item => (item.pictures?.length || item.file) && before.has(item.id)
     && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
   return next.map(row => {
     const kept = same.has(row.dataset.messageId) && old.get(row.dataset.messageId);
@@ -214,6 +215,7 @@ export function renderEvents(state, resetScroll = false) {
   const activityStates = new Map();
   let focusedActivityId;
   let focusedChipId;
+  let focusedFileId;
   if (tail || (sameView && !append)) {
     for (const disclosure of tail ? [tail] : events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
@@ -223,6 +225,7 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     if (!append && document.activeElement) {
+      focusedFileId = document.activeElement.closest?.("details.file-box > summary")?.parentElement.dataset.file;
       for (const chip of events.querySelectorAll("details.turn-diff")) {
         if (document.activeElement === chip.firstElementChild) focusedChipId = chip.dataset.replyId;
       }
@@ -245,7 +248,7 @@ export function renderEvents(state, resetScroll = false) {
     events.append(...eventRows(rows, activityStates, from, view));
   } else if (rows.length) {
     const drawn = eventRows(rows, activityStates, 0, view);
-    const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
+    const next = previous.some(item => item.pictures?.length || item.file) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
     const restore = selecting && saveMessageSelection(selection, next);
@@ -297,6 +300,14 @@ export function renderEvents(state, resetScroll = false) {
       break;
     }
   }
+  if (focusedFileId !== undefined) {
+    for (const box of events.querySelectorAll("details.file-box")) {
+      if (box.dataset.file === focusedFileId) {
+        box.firstElementChild.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }
   if (focusedChipId !== undefined) {
     for (const chip of events.querySelectorAll("details.turn-diff")) {
       if (chip.dataset.replyId === focusedChipId) {
@@ -308,11 +319,12 @@ export function renderEvents(state, resetScroll = false) {
 }
 
 function sameTranscriptEvent(previous, current) {
-  // Stream objects are recreated for each snapshot; all displayed fields but the lists of pictures and changes are primitives.
+  // Stream objects are recreated for each snapshot; all displayed fields but the file and the lists of pictures and changes are
+  // primitives.
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
     && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
-      || ((key === "pictures" || key === "changes") && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
+      || ((key === "file" || key === "pictures" || key === "changes") && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
 }
 
 async function loadEarlier(state) {
