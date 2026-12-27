@@ -594,6 +594,8 @@ class Listener:
             request_id = Request.identifier(fields)
             if isinstance(connection.verb, str) and connection.verb == "powers":
                 # It needs no room, changes nothing and is no verb of a member, so it has no place in `Request.FIELDS`.
+                # It is not counted: the helper asks at each look of its switches, many times a second while it waits for a
+                # receipt, and takes a refusal as "off".
                 action = "member_powers"
                 return {"id": request_id, "ok": True, **self.powers(caller, fields, request_id)}
             verb = Request.check(fields, self.room)
@@ -904,10 +906,6 @@ class SiteListener(Listener):
                 raise Refusal(429, "rate_limited", max(1, math.ceil(times[0] + REQUEST_WINDOW - now)))
             times.append(now)
         return now
-
-    def powers(self, caller, fields, request_id):
-        self.hold(caller.member_id, "powers")
-        return super().powers(caller, fields, request_id)
 
     def charge(self, gates, member_id, verb):
         super().charge(gates, member_id, verb)

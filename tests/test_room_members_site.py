@@ -355,16 +355,21 @@ class RoomTests(SiteCase):
                 now[0] += members.REQUEST_WINDOW
                 self.assertEqual(self.answer("read", token=OWN, room=garden), (200, None))
 
-    def test_powers_and_room_refusals_share_the_agent_budget(self):
+    def test_the_questions_of_a_helper_and_the_requests_of_its_agent_do_not_stop_each_other(self):
         self.rooms.create("Garden", ["scout"])
         tap = SimpleNamespace(asks=True, state="allowed", write=True, wake=False)
         seen = SimpleNamespace(taps={"scout": tap}, links={"scout": self.links["scout"]}, trouble=None)
-        with patch.object(agents, "look", return_value=seen), patch.object(members, "REQUEST_LIMIT", 3):
-            self.assertEqual(self.answer("read", token=OWN, room="nowhere"), (403, "member_not_active"))
-            for _ in range(2):
+
+        def ask_often():
+            # A helper takes a refusal as "off", and it asks many times while it waits for a receipt.
+            for _ in range(5):
                 answer = json.loads(self.ask("powers", token=OWN))
-                self.assertEqual((answer["answer"], answer["write"], answer["wake"]), ("allowed", True, False))
-            self.assertEqual(self.answer("powers", token=OWN), (429, "rate_limited"))
+                self.assertEqual((answer.get("answer"), answer.get("write"), answer.get("wake")), ("allowed", True, False))
+
+        with patch.object(agents, "look", return_value=seen), patch.object(members, "REQUEST_LIMIT", 3):
+            ask_often()
+            self.assertEqual([self.answer("read", token=OWN, room="nowhere")[0] for _ in range(4)], [403, 403, 403, 429])
+            ask_often()
 
     def test_each_connection_is_judged_by_the_state_that_it_found(self):
         self.rooms.create("Garden", ["scout"])
