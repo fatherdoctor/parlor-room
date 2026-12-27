@@ -416,7 +416,7 @@
     background: var(--mine);
     color: var(--on-mine);
   }
-  [data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
+  [data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .group-time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
   [data-look="clubhouse"] .message[data-role="operator"] .body :is(a, th, blockquote) { color: inherit; }
   [data-look="clubhouse"] .message[data-role="operator"] .body :is(.mention, code) {
     background: color-mix(in srgb, var(--on-mine) 18%, transparent);
@@ -429,6 +429,14 @@
 @media (min-width: 44.0625rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 1.625rem; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 1.625rem; margin-block-end: .1875rem; padding-inline-start: 2.125rem; }
+  [data-look="clubhouse"] .room[data-form="group"] .message[data-role="operator"]:not([data-other]) > .face {
+    position: absolute;
+    inset-block-start: .5rem;
+    inset-inline-end: .875rem;
+  }
+  [data-look="clubhouse"] .room[data-form="group"] .message[data-role="operator"]:not([data-other], [data-follows]) .by {
+    padding-inline: 0 2.125rem;
+  }
   [data-look="clubhouse"] .message[data-kind] .by time { font-size: .6875rem; }
   [data-look="clubhouse"] .message[data-kind] .name { font-size: .8125rem; font-weight: 600; }
   [data-look="clubhouse"] .mention { font-weight: 500; }

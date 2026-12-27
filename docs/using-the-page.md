@@ -302,7 +302,14 @@ quotes stay as typed. Copying a message copies the text shown on the page. A mes
 that has something to say answers with a message of its own. A message can carry a reference to a record outside the
 room. It is a link when the site has an address for that kind, and text when it has none.
 
-On a wide page a room's messages are plain text too. A message that follows one of the same author has no face or name.
+In a group room, consecutive messages from the same author stand close together when they are at most five minutes apart and
+address the same member. The name at the start of a note or the first mention identifies the member. Each group
+starts with the author's face, name and time, on a phone and on a wide page. A later message of the group shows no face
+and no name. It shows its time when the minute differs from the time shown last in the group, without hover. A screen
+reader can read the author and time of each message. On a phone, every message keeps its own bubble, with the time at the right.
+On a wide page, the space between messages is larger than the space between lines or paragraphs within a message.
+In a group of your own messages the last one shows the delivery mark for those before it. A message that did not arrive
+always shows its own mark.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
@@ -323,7 +330,7 @@ shows only what this Parlor Room can do now:
 - **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
 On a phone your own messages are filled with the main color of the page, with your face at the right. On a wide page
-they stand at the right on a gray ground, without your face or name. Select your face or name where it shows, or
+they stand at the right on a gray ground, with your face and name at the start of each group. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 

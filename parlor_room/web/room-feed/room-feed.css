@@ -88,10 +88,11 @@
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
+  --feed-gap: .7rem;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: .7rem;
+  gap: var(--feed-gap);
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
@@ -100,6 +101,12 @@
   padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
+.room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
+/* The small gap has no room for the delivery sign, so the last message of a group shows it for those before it. A message
+   that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. */
+.room[data-form="group"] > .feed > .message:has(+ [data-follows]) > .receipt:is([data-word="Sent"], [data-word="Received"]) > .sign {
+  display: none;
+}
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }
 .new-line { position: sticky; inset-block-end: 0; align-self: center; }
@@ -129,6 +136,21 @@
 .room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
+/* Put the minute in its own column so it can never cover message text or actions. */
+.room .body:has(> .group-time) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: .5rem;
+  align-items: baseline;
+}
+.room .body:has(> .group-time) > * { grid-column: 1 / -1; }
+.room .body > .group-time {
+  grid-area: 1 / 2;
+  font-size: .6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.room .body:has(> .group-time) > .copy { grid-area: 1 / 1; }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
 
@@ -168,13 +190,17 @@
   .face-row { margin-block: min(0px, (var(--bar-height) - 44px) / 2); }
   /* The text column of a one-on-one chat (messages/messages.css). */
   .room { --room-edge: max(var(--room-side), calc((100% - 46.25rem) / 2)); }
-  .room > .feed { gap: 1.375rem; }
+  .room > .feed { --feed-gap: 1.375rem; }
   .room .message[data-kind="message"] .by time { margin-inline-start: 0; }
   .room .message .body > :is(.image, .reference) { margin-block-start: .75rem; }
-  /* The person's own message, and one that follows another of its author, have only their time (index.js sets the marks). */
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+  /* Direct rooms keep their sender and time layout. */
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+
+  /* A message break is wider than the paragraph break in a message. */
+  .room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(1rem - var(--feed-gap)); }
+  .room[data-form="group"] .message[data-joined][data-role="operator"]:not([data-other]) > .body { inline-size: 75%; }
   .room .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
 
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
