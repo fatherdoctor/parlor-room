@@ -350,10 +350,22 @@ class CleanTests(ImageCase):
         self.assertEqual(clean(jpeg(xmp, *others, scan=SCAN + segment(0xFE, SECRET) + SCAN)),
                          jpeg(scan=SCAN + SCAN))
 
-    def test_a_jpeg_keeps_its_color_segments(self):
-        kept = (segment(0xE2, b"ICC_PROFILE\0\x01\x01profile"), segment(0xEE, b"Adobe\0\x64\0\0\0\0\x01"))
-        self.assertEqual(clean(jpeg(*kept)), jpeg(*kept))
-        self.assertEqual(clean(jpeg(segment(0xEE, b"Adobe\0\x64\0\0\0\0\x01" + SECRET))), jpeg(kept[1]))
+    def test_no_type_keeps_a_color_profile(self):
+        parts = [segment(0xE2, b"ICC_PROFILE\0" + bytes((number, 2)) + SECRET) for number in (1, 2)]
+        profile = part(b"ICCP", SECRET)
+        for name, data, expected in (
+                ("png", png(chunk(b"iCCP", b"name\0\0" + zlib.compress(SECRET))), png()),
+                ("jpeg", jpeg(*parts), jpeg()),
+                ("lossy", riff(vp8x(flags=0x20), profile, vp8()), riff(vp8x(), vp8())),
+                ("lossless", riff(vp8x(flags=0x30), profile, vp8l()), riff(vp8x(flags=0x10), vp8l()))):
+            with self.subTest(name):
+                self.assertEqual(clean(data), expected)
+
+    def test_a_jpeg_keeps_its_adobe_segment_without_a_tail(self):
+        adobe = b"Adobe\0\x64\0\0\0\0\x01"
+        kept = jpeg(segment(0xEE, adobe))
+        self.assertEqual(clean(kept), kept)
+        self.assertEqual(clean(jpeg(segment(0xEE, adobe + SECRET))), kept)
 
     def test_the_thumbnail_of_a_jpeg_goes(self):
         thumbnail = segment(0xE0, b"JFIF\0\x01\x01\0\0\x01\0\x01\x04\x03" + b"\x77" * 36)
@@ -371,7 +383,7 @@ class CleanTests(ImageCase):
 
     def test_a_webp_loses_its_metadata_and_the_flags_for_it(self):
         self.assertEqual(clean(GOOD["extended"]),
-                         riff(vp8x(flags=0x30), part(b"ICCP", b"profile"), part(b"ALPH", b"\0\x01\x02"), vp8()))
+                         riff(vp8x(flags=0x10), part(b"ALPH", b"\0\x01\x02"), vp8()))
         self.assertEqual(clean(riff(vp8x(flags=0x2C), part(b"note", SECRET), vp8l(), part(b"XMP ", SECRET))),
                          riff(vp8x(), vp8l()))
         self.assertEqual(clean(riff(vp8(), part(b"EXIF", SECRET))), riff(vp8()))

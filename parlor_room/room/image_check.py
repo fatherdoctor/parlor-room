@@ -28,7 +28,7 @@ SOI, EOI = b"\xff\xd8", b"\xff\xd9"
 # Baseline, extended and progressive frames. The page cannot show the lossless, hierarchical and arithmetic ones.
 JPEG_FRAMES = (0xC0, 0xC1, 0xC2)
 DHT, SOS, DQT, DRI, COMMENT = 0xC4, 0xDA, 0xDB, 0xDD, 0xFE
-APP0, APP1, APP2, APP14 = 0xE0, 0xE1, 0xE2, 0xEE
+APP0, APP1, APP14 = 0xE0, 0xE1, 0xEE
 # Every other marker is refused. One of them, DNL, would state the height a second time.
 JPEG_SEGMENTS = {*JPEG_FRAMES, DHT, SOS, DQT, DRI, COMMENT, *range(0xE0, 0xF0)}
 MARKER = re.compile(rb"\xff+([^\x00\xff])")
@@ -36,8 +36,9 @@ MARKER = re.compile(rb"\xff+([^\x00\xff])")
 SCAN_END = re.compile(rb"\xff[\x01-\xcf\xd8-\xfe]")
 
 # The kept chunks in the order the format fixes. Each stands at most once, and one of the last two is the image.
-WEBP_ORDER = {b"VP8X": 0, b"ICCP": 1, b"ALPH": 2, b"VP8 ": 3, b"VP8L": 3}
-WEBP_ICC, WEBP_ALPHA, WEBP_ANIMATION = 0x20, 0x10, 0x02
+# A color profile is kept in none of the three types: nothing here reads or checks what it holds.
+WEBP_ORDER = {b"VP8X": 0, b"ALPH": 1, b"VP8 ": 2, b"VP8L": 2}
+WEBP_ALPHA, WEBP_ANIMATION = 0x10, 0x02
 
 
 @dataclass(frozen=True)
@@ -183,8 +184,6 @@ class Container:
             if value:
                 self.oriented = True
                 return b"Exif\0\0MM\0*" + struct.pack(">IHHHIHHI", 8, 1, 0x0112, 3, 1, value, 0, 0)
-        if marker == APP2 and body[:12] == b"ICC_PROFILE\0" and len(body) > 14:
-            return body
         if marker == APP14 and body[:5] == b"Adobe" and len(body) >= 12:
             return body[:12]
         return None
@@ -233,11 +232,10 @@ class Container:
             elif name == b"VP8L":
                 need(b"ALPH" not in kept)  # a lossless image holds its own alpha
                 self.size("image/webp", *self.lossless(body))
-        need(rank == 3)
+        need(rank == 2)
         if b"VP8X" in kept:
             canvas = kept[b"VP8X"]
-            flags = canvas[0] & WEBP_ALPHA | (WEBP_ICC if b"ICCP" in kept else 0)
-            kept[b"VP8X"] = bytes((flags, 0, 0, 0)) + canvas[4:]
+            kept[b"VP8X"] = bytes((canvas[0] & WEBP_ALPHA, 0, 0, 0)) + canvas[4:]
         chunks = b"".join(name + struct.pack("<I", len(body)) + body + b"\0" * (len(body) % 2)
                           for name, body in kept.items())
         self.parts += (b"RIFF", struct.pack("<I", 4 + len(chunks)), b"WEBP", chunks)
