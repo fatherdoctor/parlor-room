@@ -122,6 +122,8 @@
 .agents-setting-actions:has(> .remove-access-question) { flex-wrap: wrap; }
 .agents-setting-actions > .remove-access-question { flex: 0 0 100%; overflow-wrap: anywhere; }
 .agents-setting > h4 { margin-block: 1rem 8px; }
+/* The button is taller than the name: the first row moves up, so the name starts 8px below the title. */
+.agents-setting > h4 + .agents-setting-hidden { margin-block-start: calc((1lh - var(--tap)) / 2); }
 .agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block-end: .5rem; overflow-wrap: anywhere; }
 .agents-setting-hidden > span { flex: 1 1 10rem; min-inline-size: 0; }
 .agents-setting-order { margin-block: .25rem .5rem; }
@@ -153,4 +155,13 @@
 
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
   .agents-setting-row { --agent-face: 44px; }
+}
+
+/* A narrow window of a wide page, or large text, has no room for all in one line: the buttons go below the name. */
+.agents-setting { container-type: inline-size; }
+@media (min-width: 44.0625rem) {
+  @container (width < 36rem) {
+    .agents-setting-row { grid-template-columns: minmax(0, 1fr) auto; padding-block: 4px; }
+    .agents-setting-actions { grid-column: 1 / -1; margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap)); }
+  }
 }
