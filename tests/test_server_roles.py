@@ -300,23 +300,25 @@ class RoleTests(unittest.TestCase):
             self.assertIn(attribute, cookies[1])
         self.assert_nothing_private_in_the_log(value)
 
-    def test_a_link_for_another_account_ends_the_old_session_of_the_browser(self):
+    def test_a_successful_link_replaces_the_presented_browser_session(self):
         """Over the real access file: the server must hand on the cookie, and only a good link may end its session."""
         access = self.settings.access = Access(self.access.path)
         old, elsewhere = (access.redeem(access.issue()) for _ in range(2))
         owner = access.principal(old).account_id
         access.change(lambda record: record["accounts"].append({"id": "moss", "label": "Moss"}))
-        for account, status, stays in ((None, 401, True), (owner, 200, True), ("moss", 200, False)):
-            with self.subTest(account=account):
+        for case, account, status in (("invalid link", None, 401), ("same account", owner, 200),
+                                      ("different account", "moss", 200)):
+            with self.subTest(case=case):
                 value = access.issue(account=account) if account else secrets.token_urlsafe(32)
                 response = self.open("POST", routes.ENROLL, old, data={FIELD: value})
                 self.assertEqual(response.status, status)
+                self.assertIs(access.allows(old), status == 401)
+                self.assertTrue(access.allows(elsewhere))
+                self.assert_nothing_private_in_the_log(value, old)
                 if account:
                     fresh = response.getheader("Set-Cookie").partition(";")[0].partition("=")[2]
                     self.assertEqual(access.principal(fresh).account_id, account)
-                self.assertIs(access.allows(old), stays)
-                self.assertTrue(access.allows(elsewhere))
-                self.assert_nothing_private_in_the_log(value, old)
+                    old = fresh
 
 
 if __name__ == "__main__":
