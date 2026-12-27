@@ -123,6 +123,8 @@ test("room groups follow adjacent authors, recipients and elapsed time", async (
     ["another first mention", first, { ...next, mentions: ["kite", "moss"] }, false],
     ["note to the same member", first, { ...next, kind: "note" }, true],
     ["note to another member", first, { ...next, kind: "note", mentions: ["kite"] }, false],
+    ["replies to the person with other first mentions", { ...first, to_person: true },
+      { ...next, to_person: true, mentions: ["kite"] }, false],
     ["another author", first, { ...next, sender_id: "moss" }, false],
     ["the person's own posts", { ...first, role: "user" }, { ...next, role: "user" }, true],
   ]) {

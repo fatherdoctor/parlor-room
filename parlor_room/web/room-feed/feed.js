@@ -161,9 +161,10 @@ function sameAuthor(before, item) {
   return Boolean(before) && before.role === item.role && item.role !== "system" && before.sender_id === item.sender_id;
 }
 
+// The first mention says whom a message is for. Without one, a line to the person is for the person.
 function recipientOf(item) {
-  if (item.to_person === true) return true;
-  return Array.isArray(item.mentions) ? (item.mentions[0] ?? null) : null;
+  const first = Array.isArray(item.mentions) ? item.mentions[0] : null;
+  return first ?? (item.to_person === true ? "operator" : null);
 }
 
 export function sameGroup(before, item) {
