@@ -355,18 +355,19 @@ class RoomTests(SiteCase):
                 now[0] += members.REQUEST_WINDOW
                 self.assertEqual(self.answer("read", token=OWN, room=garden), (200, None))
 
-    def test_powers_and_room_selection_refusals_share_a_count(self):
+    def test_powers_and_room_selection_refusals_do_not_stop_each_other(self):
         self.rooms.create("Garden", ["scout"])
         tap = SimpleNamespace(asks=True, state="allowed", write=True, wake=False)
         seen = SimpleNamespace(taps={"scout": tap}, links={"scout": self.links["scout"]}, trouble=None)
 
         with patch.object(agents, "look", return_value=seen), patch.object(members, "REQUEST_LIMIT", 3):
-            answer = json.loads(self.ask("powers", token=OWN))
-            self.assertEqual((answer.get("answer"), answer.get("write"), answer.get("wake")), ("allowed", True, False))
-            self.assertEqual(self.answer("read", token=OWN, room="nowhere"), (403, "member_not_active"))
-            self.assertEqual(self.answer("powers", token=OWN), (200, None))
-            self.assertEqual(self.answer("powers", token=OWN), (429, "rate_limited"))
+            for _ in range(4):
+                answer = json.loads(self.ask("powers", token=OWN))
+                self.assertEqual((answer.get("answer"), answer.get("write"), answer.get("wake")), ("allowed", True, False))
+            for _ in range(3):
+                self.assertEqual(self.answer("read", token=OWN, room="nowhere"), (403, "member_not_active"))
             self.assertEqual(self.answer("read", token=OWN, room="nowhere"), (429, "rate_limited"))
+            self.assertEqual(self.answer("powers", token=OWN), (200, None))
 
     def test_each_connection_is_judged_by_the_state_that_it_found(self):
         self.rooms.create("Garden", ["scout"])
