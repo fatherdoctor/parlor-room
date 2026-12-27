@@ -201,8 +201,9 @@ class TouchApiTests(PasskeySite):
     def test_an_act_that_fails_after_its_touch_still_hands_over_the_new_cookie(self):
         device, cookie = self.turn_on()
         handler = self.register_route("/api/test/fails")
-        for error, expected in ((ValueError("invented"), 409), (OSError("invented"), 503)):
-            with self.subTest(expected=expected):
+        for error, expected in ((ValueError("invented"), 409), (OSError("invented"), 503),
+                                (KeyError("invented"), 500), (Exception("invented"), 500)):
+            with self.subTest(error=type(error).__name__):
                 handler.side_effect = error
                 _, touch = self.touch_for("/api/test/fails", {}, cookie, device)
                 status, _, fresh, _ = self.call("/api/test/fails", {}, cookie=cookie, touch=touch)
