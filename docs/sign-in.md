@@ -9,9 +9,11 @@ Parlor Room).
 
 ## The first passkey
 
-1. Run `parlor-room setup` in your own terminal. On a new site it starts the server and offers a one-time link.
-   If prompted, set up the SSH connection before pressing Enter. If passkeys are unavailable, setup explains why
-   and prints an ordinary sign-in link instead. If setup cannot issue a link, follow its terminal instructions.
+1. Run `parlor-room setup` in your own terminal. Agree to start the server when asked. Use
+   `parlor-room setup --yes` to take the defaults without the questions. On a new site, setup offers a one-time
+   link. If you are connected over SSH, run the printed forwarding command on the computer with the browser.
+   Do this before pressing Enter if setup waits. If the passkey checks fail on a new site, setup explains why
+   and prints an ordinary sign-in link. If setup cannot issue a link, follow its terminal instructions.
 2. Open the link in the browser. An ordinary link signs you in directly. For a passkey link, press **Make a passkey**.
    First make the passkey, then use it to sign in. Only then are passkeys on.
 
@@ -20,8 +22,9 @@ Five failed passkey attempts end the link. Canceling a prompt does not count.
 
 With an explicit configuration path, `parlor-room setup CONFIG` only saves the configuration. Start
 `parlor-room serve CONFIG`. In another terminal, if the site has no owner yet, run `parlor-room key CONFIG` once
-to create one. Then run `parlor-room passkeys on CONFIG` and use the link it prints. On an existing default site, use `parlor-room passkeys on`.
-If more than one owner is enabled, add `--account ID` to `passkeys on`.
+to create one. Then run `parlor-room passkeys on CONFIG` and open its link. On an existing site that uses the
+default configuration path, run `parlor-room passkeys on` while the server is running. If more than one owner
+is enabled, add `--account ID`. Use the same configuration path with the other terminal commands on this page.
 
 If the checks fail, the site stays in link mode. **Settings** > **Devices** and `parlor-room doctor` check the
 site name and OpenSSL. Read the command's error for problems with the owner, access file or running server.
@@ -35,8 +38,8 @@ There are three ways. Use the first that works.
 - **Your phone has the passkey and the computer does not:** press **Sign in with a passkey** on the computer. The
   browser may offer to use a phone. The browser decides this; not every device offers it.
 - **The new device shares nothing:** on a signed-in device open **Settings**, **Devices**, **Add a device**, and touch.
-  On a wide page the link opens in a window. Copy it and open it on the new device, then press **Make a passkey**.
-  Use it within ten minutes and keep the browser that made it signed in until then.
+  On a wide page the link opens in a window. Scan the code if shown, or copy the link and open it on the new
+  device. Press **Make a passkey**.
 
 ## A new person
 
@@ -44,8 +47,13 @@ A new site starts with one owner. The page cannot add a person in this version. 
 (up to 16 per site). In **Settings** > **People**, an owner can see each person's role, mailboxes and access.
 
 For an enabled account, press **Make a sign-in link** when passkeys are on. Give the link privately to that person
-to make a passkey. With passkeys off, **New link** shows the `parlor-room enroll-device` command for an ordinary
-sign-in link. Use `--account ID` with that command if more than one account is enabled.
+to make a passkey. For links from **People** or **Add a device**, finish within ten minutes, keep the browser that
+made the link signed in, and keep the passkey that approved the link.
+
+With passkeys on, **Use the terminal** shows the `parlor-room enroll-device` command for a passkey link. With
+passkeys off, **New link** shows the command for an ordinary sign-in link. Replace `CONFIG` in the displayed
+command with your configuration path and run it at the host terminal. The displayed `--account ID` selects the
+recipient. When writing the command yourself, include that option if more than one account is enabled.
 
 ## When Parlor Room asks for a touch
 
@@ -72,8 +80,9 @@ Each account can have eight passkeys. At that limit, remove an unused passkey be
 ## A lost phone
 
 **If the site uses links**, open **Settings** > **Devices** on another signed-in device and press **Sign out**
-for the lost device. If you cannot sign in, `parlor-room key` in link mode ends all sign-ins and replaces all
-outstanding links on the site.
+for the lost device. If you cannot sign in, ask an owner to sign out the lost device and issue a fresh link.
+At the host terminal, `parlor-room key` in link mode ends all sign-ins and replaces all outstanding links on
+the site. Only an enabled owner can be selected for the replacement link.
 
 **If the site uses passkeys**, sign in with a different passkey from the lost one. **This device is lost** is
 hidden for the passkey in use here and for your only passkey. If the lost phone shares the passkey in use here,
@@ -86,7 +95,7 @@ On the lost passkey:  [This device is lost]  ->  [Report as lost]  ->  your touc
 The passkey and all its sign-ins end now.
 
 Review the last 30 days, including actions by passkeys made through the lost one.
-Check the ticks carefully. The passkey in use here starts unticked.
+Check the ticks carefully. The passkey in use here and sole passkeys start unticked.
 Untick what you want to keep, then:  [Remove what is ticked]  ->  your touch
 ```
 
@@ -97,21 +106,11 @@ is none, a new gift is refused until you take back a right that you gave, remove
 older entries run out after 30 days. Taking a right away always happens, even when it cannot be written down. The site
 keeps up to 16 reports per person for up to 30 days each.
 
-**No other passkey is available.** Go to the terminal of the computer of Parlor Room. `parlor-room key` is for owners
-(with `--account ID` when there is more than one).
-
-```text
-$ parlor-room key
-This removes Rivet's 1 passkey and signs Rivet out everywhere. Go on? [y/N] y
-```
-
-```text
-http://parlor.localhost:8447/#passkey=…
-```
-
-```text
-Open the link on the new device:   [Make a passkey]
-```
+**No other passkey is available.** An owner can run `parlor-room key` at the host terminal, adding
+`--account ID` if multiple owners are enabled. Confirm to remove that owner's passkeys and sign them out
+everywhere. Open the printed link and press **Make a passkey**. If the command reports a missing sign-in name
+or a problem with OpenSSL, restore the required configuration or program first. To recover with ordinary
+links instead, confirm `parlor-room passkeys off`, then run `parlor-room key`.
 
 **Someone else lost their device.** An owner makes a new sign-in link in **People**. With it the person makes a new
 passkey, and then reports the old one as lost under **Devices**. Or the owner turns the person's access off, which ends
@@ -126,7 +125,7 @@ their sign-ins at once; the old passkey works again when access is turned on aga
 | The passkey is shared between devices | It is one passkey on many devices. Removing it ends every copy; one copy cannot be ended alone |
 | A device is lost and no other is signed in | An owner: `parlor-room key`. Another person: an owner makes a new link |
 | Your last passkey | The page does not remove it. An owner can use `parlor-room key` to replace their own. For another account, an owner can make a link in **People**, or use `parlor-room enroll-device --account ID` at the terminal to add a passkey; then remove the old one |
-| The site's name changes | Changing the display name has no effect. If `sign_in.name` changes, the old passkeys cannot sign in under the new name. Run `parlor-room key` for each owner and make new links for other accounts |
+| The site's name changes | Changing the display name has no effect. If `sign_in.name` changes, the old passkeys cannot sign in under the new name. Before changing it, make room for a replacement on any non-owner account with eight passkeys. Configure the matching entry in `hosts`, then run `parlor-room key` for each owner and make new links for other accounts |
 | Nobody can reach the terminal | Use a working passkey or ask a signed-in owner for a link. If nobody can sign in or make a link, recovery needs the terminal |
 
 ## Coming from 0.3
@@ -169,10 +168,15 @@ The way back at the terminal needs no sharing and stays as it is: `parlor-room k
 
 A browser gives a passkey only for a name on a secure page. These can have one:
 
-- `http://parlor.localhost:8447`, on the computer of Parlor Room or through `ssh -L`. This is what a new site uses. If
-  the browser does not find the name, setup says which line to add to the hosts file.
-- A real name with HTTPS and a certificate that the browser trusts, named as `sign_in.name` in the configuration.
+- `http://parlor.localhost:8447` is the default for a new site. Interactive setup tries ports 8447 through 8457
+  in order unless you choose one with `--port`. Use the address setup prints, on the computer of Parlor Room
+  or through `ssh -L` with the same port on both ends. If the browser cannot find the name, setup says which line
+  to add to the hosts file. A configured name of `localhost` or a name ending in `.localhost` requires loopback
+  addresses in `binds` and `clients`.
+- A real name with HTTPS and a certificate that the browser trusts. Set `sign_in.name` to the lowercase domain
+  name and include it as the host of an entry in `hosts`. Use that address to sign in.
 
-A bare IP address, a certificate that the browser does not trust, or plain HTTP under another name cannot. Such a site
-stays with links. A site that can have passkeys also needs OpenSSL 1.1.1 or newer at the program that `sign_in.openssl`
-names in the configuration, `/usr/bin/openssl` by default. `parlor-room doctor` says what is missing.
+A bare IP address or plain HTTP under a name outside `localhost` cannot use passkeys. The server checks that it
+can reach the page before turning passkeys on. Each browser must also trust the HTTPS certificate. The server
+needs OpenSSL 1.1.1 or newer at the program that `sign_in.openssl` names in the configuration,
+`/usr/bin/openssl` by default. `parlor-room doctor` checks the site's readiness.
