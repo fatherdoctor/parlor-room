@@ -1,14 +1,18 @@
 // The agents that ask to join (docs/designs/first-install.md, sections 4.1 to 4.3): what the server says about them, the four
-// changes, the card "… wants to join" and the two switches. index.js puts the parts in their places, brings the switch to the
-// dialog "New room", and says when to ask.
+// changes, the card "… wants to join" and the two switches. index.js puts these parts in their places, brings the switch to
+// the dialog "New room", and says when to ask. The last part is the question for a chat name in the chat of a new agent.
 import { answered } from "../core/api.js";
+import { conversationHistory, events, message } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
-import { createSlice, getState, useStore } from "../core/store.js";
+import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { touchRefusal } from "../core/touch.js";
+import { isStep } from "../messages/transcript-view.js";
 import { text } from "../room-feed/members.js";
+import { PitchCard, loadPitchStyle, parse, withRequest } from "../room-feed/pitch.js";
 import { isAllowed } from "../room-feed/rename.js";
 import { ask, refreshUntil, refusal } from "../rooms/new-room.js";
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { canName, nameAgent, openNames, skipName, useAgents } from "../sessions/names.js";
+import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const ANSWER_MS = 8000;
 
@@ -349,4 +353,114 @@ export function JoinCards({ onDone }) {
     passkeys && asking.length > 1 ? html`<${AllowAll} key="all" agents=${asking} onDone=${onDone} />` : null,
     ...asking.map(agent => html`<${JoinCard} key=${agent.id} agent=${agent} onDone=${onDone} />`),
   ];
+}
+
+// --- The question for a chat name ---
+
+// "Give NAME a chat name?" in the agent's own chat. `writes` says that the page can write to the agent, so it can be asked.
+function NameQuestion({ entry, writes }) {
+  const title = useId();
+  const root = useRef(null);
+  const skipping = useRef(false);
+  const [note, setNote] = useState("");
+  // The card can go with the button that has the focus.
+  useLayoutEffect(() => {
+    const node = root.current;
+    return () => { if (node.contains(document.activeElement)) conversationHistory.focus({ preventScroll: true }); };
+  }, []);
+
+  function askForPitch() {
+    message.value = withRequest(message.value);
+    message.dispatchEvent(new Event("input", { bubbles: true }));
+    message.focus();
+  }
+
+  function nameIt() {
+    // The dialog gives the focus back to what had it, and a saved name takes this card away.
+    conversationHistory.focus({ preventScroll: true });
+    openNames(entry.id);
+  }
+
+  async function skip(event) {
+    if (skipping.current || event.detail > 1) return;
+    skipping.current = true;
+    setNote("");
+    try {
+      await skipName(entry.id);
+    } catch {
+      setNote("This did not work. Try again.");
+    } finally {
+      skipping.current = false;
+    }
+  }
+
+  return html`
+    <section class="name-question" ref=${root} aria-labelledby=${title}>
+      <h2 id=${title}>Give ${entry.label} a chat name?</h2>
+      <div>
+        ${writes && html`<button type="button" class="secondary" onClick=${askForPitch}>Ask for a pitch</button>`}
+        <button type="button" class="secondary" aria-haspopup="dialog" onClick=${nameIt}>Name it yourself</button>
+        <button type="button" class="secondary" onClick=${skip}>Skip</button>
+      </div>
+      <p role="alert">${note}</p>
+    </section>
+  `;
+}
+
+// The state of a chat is changed in place, so the store tells nobody. Each draw of the messages writes to #events.
+function useTalk() {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const observer = new MutationObserver(() => redraw(count => count + 1));
+    observer.observe(events, { childList: true });
+    return () => observer.disconnect();
+  }, []);
+  return useStore(({ chats, activeId }) => chats?.[activeId]) ?? null;
+}
+
+const NEAR_END = 100;
+
+// Under the messages of an agent's own chat: the pitch of its last reply, and the question while the server says that it
+// stands (`given.ask_name`).
+function ChatName() {
+  const talk = useTalk();
+  const entries = useStore(state => state.sessions) ?? [];
+  const activeId = useStore(state => state.activeId);
+  const names = useStore(canName);
+  const agent = useStore(openAgent);
+  const { byEntry } = useAgents(entries);
+  const entry = entries.find(({ id, kind }) => id === activeId && kind !== "room");
+  const member = entry && byEntry.get(entry.id);
+  // A window of older messages around a search result is not the end of the talk.
+  const shown = names && Boolean(member) && !talk?.found;
+  const reply = shown ? (talk?.events ?? []).findLast(item => item.role === "assistant" && !isStep(item)) : null;
+  const pitch = reply ? parse(reply.text) : null;
+  const asks = shown && entry.given?.ask_name === true;
+  const pitched = pitch ? reply.id : null;
+  // Measured before this draw changes the height. A reader who is further up stays there.
+  const { scrollHeight, scrollTop, clientHeight } = conversationHistory;
+  const nearEnd = scrollHeight - scrollTop - clientHeight < NEAR_END;
+  useLayoutEffect(() => {
+    if (nearEnd && (asks || pitched !== null)) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+  }, [activeId, asks, pitched]);
+  return [
+    pitch && html`<${PitchCard} key=${`pitch ${activeId} ${pitched}`} member=${{ ...member, handle: agent?.handle ?? member.handle }}
+      pitch=${pitch} save=${values => nameAgent(entry.id, values)} />`,
+    asks && html`<${NameQuestion} key=${`question ${activeId}`} entry=${entry} writes=${agent?.write === true && entry.send === true} />`,
+  ];
+}
+
+if (conversationHistory) {
+  // Before the first list nobody is signed in.
+  const stop = subscribe(({ site }) => {
+    if (!site) return;
+    stop();
+    queueMicrotask(() => {
+      loadPitchStyle();
+      const host = document.createElement("div");
+      host.className = "chat-name";
+      conversationHistory.append(host);
+      render(html`<${ChatName} />`, host);
+    });
+  });
 }

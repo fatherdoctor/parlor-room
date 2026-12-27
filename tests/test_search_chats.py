@@ -5,7 +5,7 @@ the real `list_sessions` too.
 
 Every chat is a small fake: `settings` holds the sessions and the rooms of the list, the three searches of the
 package are replaced by ones that answer from a table and keep every ask, and one test uses a real `Session` whose
-adapter is a `TranscriptAdapter`. Every name and every time is invented.
+adapter is a `TranscriptAdapter`. Every name and time is invented.
 """
 
 import json
@@ -184,18 +184,21 @@ class KindTests(ChatsCase):
 
 class TimeTests(ChatsCase):
     def test_each_chat_gets_what_is_left_of_the_time_divided_by_the_chats_after_it(self):
-        """(what the first chat takes, the deadline of each chat). `SECONDS` is the time of the whole answer, a chat
-        that takes less leaves its share to the ones after it, and no deadline is before now."""
+        """(what the first chat takes, the deadline of each chat that is read, the IDs that are unread). `SECONDS` is
+        the time of the whole answer, a chat that takes less leaves its share to the ones after it, and no chat is
+        started once the time is used."""
         share = chats.SECONDS
-        cases = (("no time at all", {}, [NOW + share / 3, NOW + share / 2, NOW + share]),
-                 ("four of the five seconds", {"alpha": 4}, [NOW + share / 3, NOW + 4.5, NOW + 5.0]),
-                 ("more than the whole answer", {"alpha": 9}, [NOW + share / 3, NOW + 9.0, NOW + 9.0]))
-        for name, takes, deadlines in cases:
+        cases = (("no time at all", {}, [NOW + share / 3, NOW + share / 2, NOW + share], []),
+                 ("four of the five seconds", {"alpha": 4}, [NOW + share / 3, NOW + 4.5, NOW + 5.0], []),
+                 ("the whole answer", {"alpha": share}, [NOW + share / 3], ["beta", "gamma"]),
+                 ("more than the whole answer", {"alpha": 9}, [NOW + share / 3], ["beta", "gamma"]))
+        for name, takes, deadlines, unread in cases:
             with self.subTest(time=name):
                 self.asked.clear()
                 settings = self.settings(sessions=[session("alpha"), session("beta"), session("gamma")])
-                self.search(settings, {}, takes=takes)
+                answer = self.search(settings, {}, takes=takes)
                 self.assertEqual([ask[2] for ask in self.asked], deadlines)
+                self.assertEqual(answer["unread"], unread)
 
 
 class ErrorTests(ChatsCase):
@@ -219,12 +222,18 @@ class ErrorTests(ChatsCase):
 
 class GoneTests(ChatsCase):
     def test_a_chat_that_goes_while_another_is_searched_gives_nothing(self):
-        """(what went away, the IDs of the answer). An agent is taken back and a room is deleted while the search
-        runs, so both places are read again after the last chat."""
+        """(what went away, the IDs of the answer, the IDs that are unread). An agent is taken back, a session is
+        replaced under its ID and a room is deleted while the search runs, so both places are read again after the
+        last chat. A session that took the place of another was not searched, so its ID is unread."""
+        def replace(identifier):
+            return lambda settings: settings.sessions.update({identifier: session(identifier)})
+
         table = {"r-00000001": ([hit("r1", 99)], True), "alpha": ([hit("a1", 100), hit("a2", 90)], True),
                  "beta": ([hit("b1", 95)], False)}
         cases = (("an agent that was taken back", lambda settings: settings.sessions.pop("beta"),
                   ["a1", "r1", "a2"], []),
+                 ("a session replaced after its search", replace("alpha"), ["r1", "b1"], ["alpha", "beta"]),
+                 ("a session replaced during its search", replace("beta"), ["a1", "r1", "a2"], ["beta"]),
                  ("a room that was deleted", lambda settings: settings.rooms.clear(),
                   ["a1", "b1", "a2"], ["beta"]))
         for name, change, wanted, unread in cases:

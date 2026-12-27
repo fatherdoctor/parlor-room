@@ -119,6 +119,18 @@ class MayMatchTests(unittest.TestCase):
                 self.assertTrue(query.may_match(plain))
                 self.assertTrue(query.may_match(raw))
 
+    def test_may_match_lets_a_line_with_an_escaped_letter_or_digit_through(self):
+        """(the query, the JSON line). The run is not in the bytes, and the decoded text holds it."""
+        cases = (("needle", rb'{"t": "the n\u0065edle"}'),
+                 ("needle", rb'{"t": "the \u004eEEDLE"}'),
+                 ("jump", rb'{"t": "a \u006A\u0075\u006D\u0070"}'),
+                 ("2048", rb'{"t": "about 2\u003048"}'))
+        for query_text, line in cases:
+            with self.subTest(line=line):
+                query = Query(query_text)
+                self.assertIsNotNone(query.find(json.loads(line)["t"]))
+                self.assertTrue(query.may_match(line))
+
     def test_may_match_says_false_for_a_line_without_the_run(self):
         for query_text, text in ABSENT:
             with self.subTest(query=query_text, text=text):

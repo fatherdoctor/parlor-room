@@ -105,8 +105,9 @@ class AccessFileTest(unittest.TestCase):
                     self.assertEqual(self.stored(), record)
 
     def test_old_or_unknown_file_requires_recovery(self):
+        # The bare file of 0.3 is no unknown file now: it converts, as tests/test_update_from_03.py checks.
         access = Access(self.path)
-        for fields in ({}, {"schema": 1}, {"schema": 3}):
+        for fields in ({"schema": 1}, {"schema": 3}, {"version": 3}):
             with self.subTest(fields=fields):
                 record = {**fields, "sessions": [row()], "enroll": digest(KEY), "expires": time.time() + 600}
                 self.path.write_text(json.dumps(record))

@@ -60,6 +60,30 @@ def transcript_detail(value, block_type="text"):
 class Approval(TypedDict):
     id: str
     summary: str
+    # Of a question of a terminal: its choices, and what the tool will do, in order. `cut`: not all of it is here.
+    choices: NotRequired[list[dict]]
+    parts: NotRequired[list[dict]]
+    cut: NotRequired[bool]
+
+
+class Answered(TypedDict):
+    """What became of a permission request that the page showed."""
+
+    id: str
+    word: Literal["allowed", "denied", "expired", "unsure"]
+    summary: str
+    short: str
+    parts: list[dict]
+    cut: NotRequired[bool]
+    at: int
+
+
+class DecisionRefused(ValueError):
+    """A decision that did not count, or may not have. `word` is for the page: `closed`, `disabled` or `unsure`."""
+
+    def __init__(self, word):
+        super().__init__(word)
+        self.word = word
 
 
 class QueuedEntry(TypedDict):
@@ -138,6 +162,8 @@ class Snapshot(TypedDict):
     pictures: NotRequired[bool]
     # What a page can send as a file (`files.capability`); absent when this session takes none.
     files: NotRequired[dict]
+    # Never for a viewer: the viewer's form names the keys that it takes.
+    answered: NotRequired[list[Answered]]
     submissions: NotRequired[list[dict]]
     delivery: str | None
     # Which message `delivery` is about: the `id` that the page gave it.
@@ -154,6 +180,7 @@ class Snapshot(TypedDict):
     hold: NotRequired[bool]
     # What the provider says about the session now, from `session_context`; absent when it says nothing.
     context: NotRequired[SessionContext]
+    setting_offers: NotRequired[dict[str, dict]]
 
 
 class Adapter(Protocol):

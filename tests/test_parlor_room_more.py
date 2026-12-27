@@ -479,6 +479,13 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(session.read()["delivery_id"], "ab" * 16, "a refused message has no delivery")
         session.adapter.snapshot.side_effect = Session.unavailable
         self.assertNotIn("delivery_id", session.read())
+        # This session shows no approvals, so its read carries no open question and no line of one that was answered.
+        request = {"id": "b" * 32, "summary": "Claude Code asks to run a command.", "choices": [{"id": "deny"}]}
+        session.adapter.snapshot.side_effect = lambda: {**Session.unavailable(), "pending": [request],
+                                                        "answered": [request]}
+        shown = session.read()
+        self.assertEqual(shown["pending"], [])
+        self.assertNotIn("answered", shown)
 
     def test_a_message_in_the_queue_of_claude_code_is_confirmed_while_the_turn_runs(self):
         # The rows of Claude Code 2.1.355: the queue at Enter, and the prompt when the turn before it ends.

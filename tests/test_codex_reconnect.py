@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.codex_adapter import CodexAdapter
+from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME
 from parlor_room.onboard import attend, member_files
 from test_codex_adapter import ScriptedWebSocket, THREAD
 
@@ -47,7 +47,7 @@ class ReconnectTest(unittest.TestCase):
         self.assertNotEqual(fresh["generation"], self.old)
         self.assertEqual(self.connect.call_count, 2)
         self.assertEqual(self.second.writes[2]["params"]["threadId"], THREAD)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             self.adapter.send("stale", self.old)
 
     def test_ambiguous_write_is_not_replayed(self):
@@ -66,6 +66,24 @@ class ReconnectTest(unittest.TestCase):
                 if row["method"] in ("turn/steer", "thread/queue/add")]
         self.assertEqual(sent, ["turn/steer"])
 
+    def test_a_frame_over_the_limit_reconnects_and_keeps_the_thread(self):
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        history = [{"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
+                   {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}}]
+        self.first.history = self.second.history = history
+        fakes = []
+        for _ in range(3):
+            fake = ScriptedWebSocket("/fixture")
+            fake.history, fake.turns = history, [{"id": "turn-1", "status": "inProgress"}]
+            fakes.append(fake)
+        with patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=fakes):
+            view = self.adapter.snapshot()
+        self.assertEqual([any(row.get("method") == "initialize" for row in fake.writes) for fake in fakes],
+                         [True] * 3, "each smaller page and the cursor recovery use a fresh connection")
+        self.assertEqual(view["generation"], self.old, "a recovery from a frame limit is not a new conversation")
+        self.assertEqual([(row["id"], row["kind"]) for row in view["events"]],
+                         [("after", "message"), ("huge", "notice")])
+
     def test_read_and_send_before_and_after_restart_stay_on_existing_thread(self):
         # Before restart: read and send on the registered thread.
         before = self.adapter.snapshot()
@@ -80,7 +98,7 @@ class ReconnectTest(unittest.TestCase):
             after = self.adapter.snapshot()
         self.assertTrue(after["send"])
         self.assertNotEqual(after["generation"], before["generation"])
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(ValueError):
             self.adapter.send("stale draft", before["generation"])
         self.adapter.send("after restart", after["generation"])
         self.assertTrue(any(row.get("method") == "turn/steer"

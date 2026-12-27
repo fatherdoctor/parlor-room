@@ -31,8 +31,8 @@ cd parlor-room
 - Search in one chat or in all of them, and a result opens its chat at that message.
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
 - Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
-- [Passkeys](docs/sign-in.md) instead of a password, a one-time link for a new person or device, and one command to
-  revoke an owner's sign-ins.
+- [Passkeys](docs/sign-in.md) instead of a password, a one-time link for a new device, and one command to revoke
+  the owner's sign-ins. Version 0.4 has one person; more people come in a later version.
 - Light and dark themes and a text size, remembered per device.
 - One Python process with no outside packages, no outside assets and no calls to any outside service.
 
@@ -65,7 +65,7 @@ Each browser gets in with a passkey of its person, or with its own one-time link
 ## Documentation
 
 - [Your first ten minutes](docs/first-ten-minutes.md): from setup to two answers in a room.
-- [Sign-in with passkeys](docs/sign-in.md): passkeys, new devices and people, a lost phone.
+- [Sign-in with passkeys](docs/sign-in.md): passkeys, new devices, a lost phone, the update from 0.3.
 - [A second copy, to build on](docs/two-copies.md): your own version beside the everyday one, on one computer.
 - [Setup and recovery](docs/setup-and-recovery.md): starting the room, browser access, fixing a configuration
   that won't load, and what to check before you serve beyond loopback.

@@ -167,9 +167,24 @@ class Box(terminal.FakeTerminal):
         raise AssertionError(command)
 
 
+class SleepClock:
+    """Stands in for the `time` module of the gate. Only a sleep of the gate moves it, so a slow machine uses up no wait."""
+    time = staticmethod(time.time)
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class RedrawingBox(Box):
-    def __init__(self, gate, draft, looks, timeout, dialog):
+    def __init__(self, gate, draft, looks, timeout, dialog, clock):
         super().__init__(gate, draft=draft)
+        self.clock = clock
         self.old_cursor_reads = looks * 2
         self.dialog_on_paste = dialog
         self.redraw_duration = 0.25 if timeout else 0
@@ -178,12 +193,12 @@ class RedrawingBox(Box):
     def call(self, command, *args, **kwargs):
         result = super().call(command, *args, **kwargs)
         if command == "if-shell" and "paste-buffer" in args[4]:
-            self.redraw_until = time.monotonic() + self.redraw_duration
+            self.redraw_until = self.clock.monotonic() + self.redraw_duration
         return result
 
     def values(self):
         values = super().values()
-        if self.paths and (self.old_cursor_reads or time.monotonic() < self.redraw_until):
+        if self.paths and (self.old_cursor_reads or self.clock.monotonic() < self.redraw_until):
             values["cursor_x"] = 2
         return values
 
@@ -324,9 +339,11 @@ class Delivery(DeliveryRig):
                 (4, False, True, "unsent", "save path")):
             with self.subTest(looks=looks, timeout=timeout, dialog=dialog):
                 gate, _ = self.gate()
-                box = RedrawingBox(gate, "Kite", looks, timeout, dialog)
+                clock = SleepClock()
+                box = RedrawingBox(gate, "Kite", looks, timeout, dialog, clock)
                 gate.call = box.call
-                with patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15):
+                with (patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15),
+                      patch("parlor_room.claude_terminal.time", clock), patch("parlor_room.terminal_gate.time", clock)):
                     answer = self.send(gate, batch(), "")
                 self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))
                 if not dialog:

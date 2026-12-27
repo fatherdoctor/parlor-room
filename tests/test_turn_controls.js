@@ -410,7 +410,8 @@ function openApproval() {
     draft: "Half a message", recoveredDrafts: ["An older one"] };
   const page = { state, sent: 0, signIns: [], approvals: makeNode("div") };
   const env = {
-    approvals: page.approvals, document: { createElement: makeNode },
+    approvals: page.approvals, conversationHistory: {}, document: { createElement: makeNode },
+    performance: { now: () => 0 },
     textElement: (tag, text, className = "") => Object.assign(makeNode(tag), { textContent: text, className }),
     followSessions: set => set(session, new Map([["codex", state]])),
     upcalls: () => ({
@@ -426,7 +427,8 @@ function openApproval() {
   };
   vm.runInNewContext(`${declarations(["answered"])}\n${moduleScript("approvals/ui-approvals.js")}`, env);
   page.buttons = () => page.approvals.querySelectorAll("button").map(button => button.disabled);
-  page.press = () => page.approvals.querySelectorAll("button")[0].click();
+  // Long after the card came: a press that is too early is for test_approval_press.js.
+  page.press = () => page.approvals.querySelectorAll("button")[0].click({ timeStamp: 60000 });
   // The server still lists the approval, as core/stream.js reads it.
   page.snapshot = () => {
     state.pending = [{ id: "one", summary: "Run a command" }].filter(item => !state.resolved.has(item.id));

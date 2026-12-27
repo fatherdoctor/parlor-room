@@ -199,7 +199,9 @@ export function connectSession() {
       state.feedback = { text: STALE_DRAFT, error: true };
     }
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
-    const serialized = JSON.stringify(nextEvents);
+    // The answered requests are drawn with the events, so a change of them alone draws the list again.
+    state.answered = snapshot.answered;
+    const serialized = JSON.stringify(snapshot.answered ? [nextEvents, snapshot.answered] : nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = state.found = state.finding = undefined;
