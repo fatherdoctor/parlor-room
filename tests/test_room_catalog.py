@@ -217,6 +217,21 @@ class LimitTests(RoomsCase):
         for digest in ("", "0" * 64):
             self.assertIs(members.Identity.holds(gone, digest or "e3b0c442" * 8), False)
 
+    def test_an_agent_comes_back_only_while_it_is_linked(self):
+        room = self.open().create("Garden", ["rivet", "moss"])
+        self.change("remove", room.id, "moss")
+        link = self.links.pop("moss")
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                if restart:
+                    self.open()
+                before = (self.rooms.rows, self.texts(room.id))
+                self.refused(409, "not_linked", self.change, "add", room.id, "moss", agent="moss")
+                self.assertEqual((self.rooms.rows, self.texts(room.id)), before)
+                self.assertEqual(self.rooms.present(self.rooms.rows[room.id]), ["rivet"])
+        self.links["moss"] = link
+        self.assertIs(self.change("add", room.id, "moss")["in_room"], True)
+
 
 class ProfileTests(RoomsCase):
     """An agent has one chat name and one face over all rooms; the start unifies what the rooms stored apart."""
