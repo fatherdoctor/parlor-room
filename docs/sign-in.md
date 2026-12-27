@@ -106,13 +106,16 @@ their sign-ins at once; the old passkey works again when access is turned on aga
 
 ## Coming from 0.3
 
-The update signs out each browser once. The access file of 0.3.1 is not converted, so its sign-ins and links end.
+The update keeps each browser signed in. The new version converts the access file of 0.3.1 when it reads it: each
+sign-in that has not expired becomes a device of the one owner, and the cookie of that browser goes on working. The
+open link of 0.3 lived ten minutes and does not carry over.
 
 1. For passkeys, first give the site a name, if it has none: see
    [A site without a name or a certificate](#a-site-without-a-name-or-a-certificate).
-2. Start the server of the new version. Run `parlor-room key` once at the computer of Parlor Room, open the link it
-   prints and sign in again. The link works once, for ten minutes. For each other browser, run
-   `parlor-room enroll-device` and open its link there.
+2. Start the server of the new version. Each browser that was signed in stays signed in. A browser that was signed
+   out needs a link: run `parlor-room enroll-device` at the computer of Parlor Room and open the link it prints
+   there. The link works once, for ten minutes. `parlor-room key` prints a link too, but it ends every sign-in, so
+   use it when no browser is signed in.
 3. The site signs in with links until you turn passkeys on. To do that, run `parlor-room passkeys on` at the terminal
    while the server runs. It first checks that passkeys can work here, and changes nothing when they cannot.
 4. Open the link it prints and make your passkey. This ends your sign-ins in other browsers: sign in there with the
