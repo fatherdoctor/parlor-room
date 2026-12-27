@@ -164,6 +164,6 @@ export function AgentsSetting({ TakeBack }) {
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>
-      <p class="dialog-note">Hide only takes an agent off your list. To remove it for good, use <code>parlor-room unlink</code> at the computer.</p>
+      <p class="dialog-note">Hide only takes an agent off your list. To remove it for good, use <code>parlor-room leave</code> at the computer. For an agent linked by hand, use <code>parlor-room unlink FOLDER ID</code> or take its row out of the configuration.</p>
     </div>`;
 }

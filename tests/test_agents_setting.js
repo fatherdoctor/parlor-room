@@ -112,7 +112,8 @@ async function main() {
   assert.deepEqual(host.all(node => (node.getAttribute("class") ?? "").split(" ").includes("dialog-note"))
     .map(node => node.textContent),
   ["The order here is the order in the side menu. A hidden agent keeps its chat.",
-    "Hide only takes an agent off your list. To remove it for good, use parlor-room unlink at the computer."]);
+    "Hide only takes an agent off your list. To remove it for good, use parlor-room leave at the computer. "
+      + "For an agent linked by hand, use parlor-room unlink FOLDER ID or take its row out of the configuration."]);
   // The styles: no sign stands for a word, a wide page keeps the name and the buttons on one line, and a phone stacks
   // them, with the chat name in the gray of the side menu.
   const sheet = css();
