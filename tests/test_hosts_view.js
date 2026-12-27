@@ -140,6 +140,26 @@ test("preview is scoped, literal, cancellable, and confirmation sends once", asy
   await page.end();
 });
 
+test("Cancel during a removal still reads the list again, after an answer and after a lost one", async () => {
+  for (const lost of [false, true]) {
+    let finish;
+    let removed = false;
+    const page = await start(owner, url => {
+      if (url === "/api/hosts") return response(200, { hosts: removed ? [otherHost] : [sampleHost, otherHost] });
+      if (url.startsWith("/api/hosts/preview?")) return response(200, samplePreview);
+      return new Promise((resolve, reject) => { finish = lost ? () => reject(new Error("disconnected")) : resolve; });
+    });
+    await page.open();
+    await press(page.host, "Remove");
+    await press(page.host, "Confirm removal");
+    await press(page.host, "Cancel");
+    removed = true; finish(response(200, { ok: true })); await settle();
+    assert.match(page.host.textContent, /Other/);
+    assert.equal(page.host.textContent.includes("North"), false);
+    await page.end();
+  }
+});
+
 test("out of order previews, invalid revisions and conflicts require a fresh preview", async () => {
   const waiting = [];
   let preview = samplePreview;

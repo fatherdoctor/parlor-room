@@ -104,7 +104,8 @@ export function HostsSetting() {
     setRemoval({ id: preview.id, preview, busy: true });
     removeHost(preview).then(answer => {
       flow.current.pending = false;
-      if (!current(token, person.account, revision)) return;
+      // Cancel or another section takes the question away, but not the removal. So the list is read again for the same owner.
+      if (!current(flow.current.token, person.account, revision)) return;
       if (!removedAnswer(answer)) throw new Error("Invalid removal response");
       invalidate();
       refresh();
@@ -112,6 +113,7 @@ export function HostsSetting() {
     }).catch(() => {
       flow.current.pending = false;
       if (current(token, person.account, revision)) setRemoval({ id: preview.id, error: "Removal could not be confirmed. Cancel and request a new preview." });
+      else if (current(flow.current.token, person.account, revision)) refresh();
     });
   };
   const refresh = () => {
