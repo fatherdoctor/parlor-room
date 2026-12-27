@@ -1,0 +1,6 @@
+Sources for the hosts page in parlor_room/web/hosts/
+
+The source catalog records OpenClaw member-devices.tsx at 45efc6cf1bad for removal preview and nanobot
+remote-instances.ts at 2684698ff7fe for host grouping. See docs/sources/projects/openclaw.md and
+docs/sources/projects/nanobot.md for the pinned references. No outside code was copied or adapted.
+The implementation uses Parlor Room APIs and Preact.
