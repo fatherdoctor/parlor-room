@@ -881,8 +881,9 @@ def _run_image(args):
         raise ValueError("Give the number of one message, or --clean")
     member = load_member(args.member, shared=True)
     chosen = args.dir or member.image_dir
-    if args.clean and not (chosen or args.room or member.room):
-        # Each room has a default folder of its own, and nothing here says which one is meant.
+    if not (chosen or args.room or member.room):
+        # Each room has a default folder of its own, and nothing here says which one is meant. A fetch is refused like
+        # a clean-up, so that no image lands in a folder that no room names.
         raise ValueError("Name the room with --room, or the folder with --dir")
     folder = chosen or _image_folder(member, args.room)
     if args.clean:
@@ -961,10 +962,10 @@ def add_arguments(commands):
     image.add_argument("seq", nargs="?", type=_whole(1), help="the message number that read prints")
     image.add_argument("--dir", metavar="FOLDER",
                        help="a folder of this account with mode 0700; else image_dir of the member file, else a "
-                            f"folder of this member in {DEFAULT_IMAGE_FOLDERS}")
+                            f"folder of this member in {DEFAULT_IMAGE_FOLDERS}; name the room or the folder when the "
+                            "member file has neither")
     image.add_argument("--clean", action="store_true",
-                       help="delete every image that this command fetched into the folder, and nothing else; name the "
-                            "room or the folder when the member file has neither")
+                       help="delete every image that this command fetched into the folder, and nothing else")
     add("decline", _run_decline, "end a trigger without a reply", trigger=True)
     key = add("key", _run_key, "print the action key of a trigger; asks nobody", trigger=True, asks=False)
     key.add_argument("label", nargs="?", default="", type=_label)
@@ -975,7 +976,8 @@ def add_arguments(commands):
 def run(args):
     """Run the member command; return its exit status. Every refusal prints its reason. A note says with its status what
     happened: 2 wrong use or a wrong member file, 3 the room said no, 4 no answer. Any other failure is 1. A command without a room of an agent in several rooms ends with
-    2, whatever the verb, and the sentence has the rooms."""
+    2, whatever the verb, and the sentence has the rooms. Only `image` without a known room and folder ends with 1 before
+    the room is asked."""
     wrong, refused, silent = (2, 3, 4) if args.verb == "note" else (1, 1, 1)
     try:
         if not hasattr(socket, "SO_PEERCRED"):

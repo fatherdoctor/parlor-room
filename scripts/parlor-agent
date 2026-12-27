@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -435,21 +436,30 @@ def certificate_holds(config, address):
 
 
 def make_certificate(address):
+    """Make all files in a new folder, and move them to their place only when every step has worked."""
     KEYS.mkdir(exist_ok=True)
-    write(KEYS / "names", f"subjectAltName=IP:{address},IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n"
-                          "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
-                          "authorityKeyIdentifier=keyid\n")
     new = ["-newkey", "rsa:2048", "-nodes"]
-    for words in (["req", "-x509", *new, "-days", "800", "-subj", "/CN=Parlor Room", "-addext",
-                   "keyUsage=critical,keyCertSign,cRLSign", "-keyout", "ca.key", "-out", "parlor-ca.crt"],
-                  ["req", *new, "-subj", f"/CN={address}", "-keyout", "page.key", "-out", "page.csr"],
-                  ["x509", "-req", "-in", "page.csr", "-CA", "parlor-ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
-                   "-days", "800", "-extfile", "names", "-out", "page.crt"]):
-        done = subprocess.run(["openssl", *words], cwd=KEYS, capture_output=True, text=True)
-        if done.returncode:
-            raise Stop(f"openssl says: {done.stderr.strip()}")
-    # Without this key nobody can make another certificate that the phone would trust.
-    (KEYS / "ca.key").unlink()
+    with tempfile.TemporaryDirectory(prefix="new-", dir=KEYS) as made:
+        made = Path(made)
+        write(made / "names", f"subjectAltName=IP:{address},IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n"
+                              "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
+                              "authorityKeyIdentifier=keyid\n")
+        try:
+            for words in (["req", "-x509", *new, "-days", "800", "-subj", "/CN=Parlor Room", "-addext",
+                           "keyUsage=critical,keyCertSign,cRLSign", "-keyout", "ca.key", "-out", "parlor-ca.crt"],
+                          ["req", *new, "-subj", f"/CN={address}", "-keyout", "page.key", "-out", "page.csr"],
+                          ["x509", "-req", "-in", "page.csr", "-CA", "parlor-ca.crt", "-CAkey", "ca.key",
+                           "-CAcreateserial", "-days", "800", "-extfile", "names", "-out", "page.crt"]):
+                done = subprocess.run(["openssl", *words], cwd=made, capture_output=True, text=True)
+                if done.returncode:
+                    raise Stop(f"openssl says: {done.stderr.strip()}")
+        finally:
+            # Without this key nobody can make another certificate that the phone would trust. An older version made it
+            # in KEYS itself.
+            for folder_of_key in (made, KEYS):
+                (folder_of_key / "ca.key").unlink(missing_ok=True)
+        for name in ("parlor-ca.crt", "page.key", "page.crt"):
+            (made / name).replace(KEYS / name)
 
 
 def names_of_rooms(folders):

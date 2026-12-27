@@ -31,7 +31,9 @@ class SharedFileTests(MemberCase):
     def test_every_other_verb_says_the_rooms_when_there_are_several(self):
         self.server.answer = {"ok": False, "code": 409, "error": "room_needed", "retry_after": None, "rooms": [
             {"id": "r-1a2b3c4d", "label": "Garden"}, {"id": "front desk", "label": "Front\ndesk"}]}
-        for argv in (("ack", 3), ("post", TRIGGER), ("working", TRIGGER), ("decline", TRIGGER), ("image", 3), ("note",)):
+        # An image without a room needs a folder that is named.
+        for argv in (("ack", 3), ("post", TRIGGER), ("working", TRIGGER), ("decline", TRIGGER),
+                     ("image", 3, "--dir", self.folder / "pictures"), ("note",)):
             with self.subTest(verb=argv[0]):
                 self.assertEqual(self.command(*argv, file=self.shared, stdin="Hello."), (
                     2, "", "parlor-room: You are in 2 rooms. Name one: --room r-1a2b3c4d for \"Garden\","

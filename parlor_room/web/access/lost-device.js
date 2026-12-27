@@ -37,6 +37,12 @@ export function refusal({ status, error, message }) {
   return status === undefined ? "No answer came. Try again." : "Could not do it. Try again.";
 }
 
+const RANK = { viewer: 0, operator: 1, owner: 2 };
+// A role that went down gave nothing, so the clean-up has nothing to take back, and it raises no role.
+const wentDown = ({ change }) => Boolean(change?.role) && RANK[change.role[1]] < RANK[change.role[0]];
+const goneWords = entry => (wentDown(entry)
+  ? "a lower role is not raised from this list. An owner can change it in People." : "already gone");
+
 function entryWords({ kind, name, label, at, change }, mail) {
   const who = label || "No name";
   const what = kind === "passkey" ? `${typeof name === "string" ? `A passkey "${name}"` : "A passkey"} of ${who}` : `${who}: ${[
@@ -118,7 +124,7 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
                   <span>Remove: ${entryWords(entry, mail)}${entry.this ? " (this device)" : ""}${entry.only && !ticked(entry)
                     ? `: kept as the only passkey of this person.${stop(entry)}` : ""}</span>
                 </label>
-              ` : html`<p class="lost-entry">${entryWords(entry, mail)}: ${!entry.only ? "already gone"
+              ` : html`<p class="lost-entry">${entryWords(entry, mail)}: ${!entry.only ? goneWords(entry)
                 : `the only passkey of this person.${stop(entry)}`}</p>`}
             </li>
           `)}

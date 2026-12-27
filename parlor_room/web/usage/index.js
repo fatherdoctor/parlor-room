@@ -1,5 +1,6 @@
 // The ring of a one-on-one chat, and the sheet "Limits" behind it. On a phone it stands at the top right of the chat, on a
 // wide page in the foot of the side menu.
+import { can } from "../core/me.js";
 import { subscribe } from "../core/store.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { UsageRing, loadUsage } from "./ring.js";
@@ -30,7 +31,9 @@ export function init() {
   const stop = subscribe(({ site }) => {
     if (!site) return;
     stop();
-    void loadUsage();
-    setInterval(() => { if (!document.hidden) void loadUsage(); }, REFRESH_MS);
+    // The server gives the numbers only to a user who may write.
+    const read = () => { if (can("write")) void loadUsage(); };
+    read();
+    setInterval(() => { if (!document.hidden) read(); }, REFRESH_MS);
   });
 }
