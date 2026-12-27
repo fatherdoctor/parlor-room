@@ -34,7 +34,7 @@ async function checkButton() {
   globalThis.cancelAnimationFrame ??= clearTimeout;
 
   const { answerUpcalls } = await load("core/legacy-dom.js");
-  answerUpcalls({ accessRequired: (text, drafts) => steps.push(["access", text, drafts]) });
+  answerUpcalls({ endSession: () => steps.push("end"), accessRequired: () => steps.push("the texts are offered") });
   const { mountSettings } = await load("settings/dialogs.js");
   mountSettings();
   await settle();
@@ -48,7 +48,7 @@ async function checkButton() {
     await settle();
   };
   const signedOut = [
-    "POST /api/logout {}", ["access", undefined, []], "storage", "address /", "reload",
+    "POST /api/logout {}", "end", "storage", "address /", "reload",
   ];
 
   assert.match(dialog.textContent, /This device/);
@@ -156,7 +156,7 @@ function checkScreen() {
     document: { querySelectorAll: () => [] }, signedOutShown: false,
   };
   vm.createContext(env);
-  vm.runInContext(`${declarations(["accessRequired"])}\naccessRequired(undefined, []);`, env);
+  vm.runInContext(`${declarations(["endSession", "showSignIn"])}\nendSession();`, env);
   assert.equal(env.states.size, 0);
   assert.equal(env.sessions.length, 0);
   assert.equal(env.active, null);

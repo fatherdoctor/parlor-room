@@ -10,7 +10,7 @@ const outbox = moduleScript("messages/ui-outbox.js");
 // An array of the page's own context, as one of this file.
 const plain = value => JSON.parse(JSON.stringify(value));
 const settled = () => new Promise(resolve => setImmediate(resolve));
-const code = outbox + declarations(["accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+const code = outbox + declarations(["accessRequired", "showSignIn", "unsentTexts", "leftDrafts", "signInEnded", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
   "logBlockReason", "syncComposer", "showDraftRecovery", ...SEND]);
 
 // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
@@ -59,6 +59,8 @@ function openComposer() {
     textElement: (tag, text) => ({ tag, text }),
     renderFooter() { env.syncComposer(); env.showDraftRecovery(state); },
     reconcileSubmission() {},
+    // This page has no room.
+    getState: () => ({ drafts: {} }), roomUi: () => ({ posts: {} }), restorePosts() {}, postsOf: () => [],
     request(url, data) {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },

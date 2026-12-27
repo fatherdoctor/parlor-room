@@ -8,11 +8,14 @@ import {
   activityStatus, answerUpcalls, upcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
   setNotice, textElement,
 } from "../core/legacy-dom.js";
-import { createSlice } from "../core/store.js";
+import { createSlice, getState } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
+import { restoreOutbox } from "../messages/ui-outbox.js";
 import { atEnd } from "../room-feed/feed.js";
+import { postsOf, restorePosts } from "../room-feed/outbox.js";
+import { roomUi } from "../room-feed/state.js";
 import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
@@ -26,6 +29,8 @@ let sessions = [];
 let active = null;
 let site = null;
 const states = new Map();
+// The texts of the chats that left the list, by ID: an owner can hide a chat and show it again. They go with the sign-in.
+const leftDrafts = new Map();
 let refreshingSessions = false;
 let namedAt = -Infinity; // A list that was asked for before the last new name is old.
 let quickLinks = [];
@@ -69,7 +74,39 @@ function markChoice(choosing) {
 const { signInAgain } = upcalls("signInAgain");
 answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions, trophiesChanged });
 
-export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
+// Every text of this page that did not go out: of each chat the recovered drafts, the messages that are held or wait, and
+// the draft; of each room the posts and the text in its box.
+function unsentTexts() {
+  // The sign-in shows already, and the chats are gone. What it offers stays.
+  if (signedOutShown) return displayedRecovery;
+  const texts = [];
+  for (const state of [...states.values(), ...leftDrafts.values()]) {
+    // A chat that left the list, or was not opened since a reload, has its messages in the storage of the tab only.
+    restoreOutbox(state);
+    const copies = [...(state.heldMessages?.copies ?? []), ...(state.outbox ?? [])];
+    texts.push(...state.recoveredDrafts, ...copies.filter(copy => copy.delivery !== "delivered").map(copy => copy.text), state.draft);
+  }
+  const { drafts } = getState();
+  const listed = sessions.filter(session => session.kind === "room").map(session => session.id);
+  for (const id of new Set([...listed, ...Object.keys(drafts), ...Object.keys(roomUi().posts)])) {
+    restorePosts(id);
+    texts.push(...postsOf(id).filter(post => post.state !== "stored").map(post => post.text), drafts[id]);
+  }
+  return texts.filter(text => text?.trim());
+}
+
+// The server refused this browser: the sign-in screen offers every unsent text. They are read before anything is dropped.
+export function accessRequired(text) {
+  showSignIn(unsentTexts(), text);
+}
+
+// A sign-out, or another person: nothing is offered, because the next person at this computer would read it.
+export function endSession() {
+  showSignIn([]);
+}
+
+function showSignIn(recoveredDrafts, text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.") {
+  if (typeof leftDrafts === "object") leftDrafts.clear();
   closeStream();
   active = null;
   sessions = [];
@@ -312,8 +349,7 @@ async function saveMoves() {
       if (error?.status === 401) {
         await afterDrag();
         if (moves[0] !== move) return;
-        const state = active && states.get(active.id);
-        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+        return accessRequired();
       }
       order = null;
     }
@@ -338,16 +374,22 @@ function mergeSessionList(rows) {
   sessions = validSessions(rows).map(row => {
     const session = known.get(row.id);
     if (session) return Object.assign(session, row);
-    states.set(row.id, newSessionState(row.id));
+    states.set(row.id, { ...newSessionState(row.id), ...leftDrafts.get(row.id) });
+    leftDrafts.delete(row.id);
     return row;
   });
   const listed = new Set(sessions.map(session => session.id));
   const lost = !known.size || (active && !listed.has(active.id));
   if (active && !listed.has(active.id)) {
+    states.get(active.id).draft = message.value;
     closeStream();
     active = null;
   }
-  for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
+  for (const [id, { draft, draftGeneration, recoveredDrafts }] of [...states]) {
+    if (listed.has(id)) continue;
+    leftDrafts.set(id, { id, draft, draftGeneration, recoveredDrafts });
+    states.delete(id);
+  }
   if (typeof publishSessions === "function") publishSessions();
   if (!sessions.length) showNoSessions();
   else if (!known.size && sessions.length === 1) selectSession(sessions[0].id);
@@ -385,10 +427,7 @@ export async function refreshSessionSummaries() {
   } catch (error) {
     await afterDrag();
     if (error.status === 401) {
-      if (sessions === current || sessions.length) {
-        const state = active && states.get(active.id);
-        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
-      }
+      if (sessions === current || sessions.length) return accessRequired();
       return;
     }
     if (sessions !== current) return;

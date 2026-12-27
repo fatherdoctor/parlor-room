@@ -464,7 +464,8 @@ function openApproval() {
   refused.press();
   refusal(401)(refused);
   await new Promise(setImmediate);
-  assert.equal(JSON.stringify(refused.signIns), JSON.stringify([["An older one", "Half a message"]]),
-    "the sign-in gets the text of the box");
-  console.log("Only a confirmed decision hides an approval, and a refused one keeps the text of the box.");
+  // The caller hands over no list: the sign-in screen collects the texts itself (tests/test_draft_reload.js).
+  assert.deepEqual(refused.signIns, [undefined], "the sign-in shows once, and not as a sign-out");
+  assert.deepEqual([refused.state.draft, refused.state.recoveredDrafts], ["Half a message", ["An older one"]]);
+  console.log("Only a confirmed decision hides an approval, and a refused one leads to the sign-in.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

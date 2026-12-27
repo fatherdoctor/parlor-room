@@ -124,7 +124,7 @@ export function connectSession() {
     try {
       // A touch in another tab ends this cookie a moment before the browser has the new one: ask once more.
       if (await refused() && (await new Promise(resolve => setTimeout(resolve, 1000)), await refused())) {
-        accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
+        accessRequired();
       }
     } finally {
       checkingAccess = false;
