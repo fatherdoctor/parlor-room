@@ -120,6 +120,19 @@ class TrophyTests(ServedCase):
             self.assertEqual(self.take(ident, self.token)[0], 404)
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_a_row_that_could_not_be_read_again_is_not_written(self):
+        self.give(token=self.token)
+        before = self.path.read_bytes()
+        with patch.object(trophies_api, "agent_of", lambda *_: "x" * (trophies_api.MAX_SESSION_ID + 1)):
+            self.assertEqual(self.give(token=self.token), (422, {"error": "invalid_trophy"}))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(self.rows()["basil"]["now"]), 1)
+
+    def test_a_direct_room_without_a_member_does_not_break_the_list(self):
+        self.give(token=self.token)
+        with patch.object(trophies_api, "open_rooms", lambda _: [SimpleNamespace(id="r1", form="direct", members=())]):
+            self.assertEqual(len(self.rows()["basil"]["now"]), 1)
+
     def test_a_repeat_after_a_lost_answer_gives_nothing_more(self):
         ident = secrets.token_hex(16)
         for kind in ("star", "star", "star"):

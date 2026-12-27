@@ -92,7 +92,11 @@ def stored(access):
 
 
 def write(access, rows, taken, whole):
-    """Replace the file. The caller holds the lock of the access file. One that is damaged is kept under a new name."""
+    """Replace the file. The caller holds the lock of the access file. One that is damaged is kept under a new name.
+
+    The newest row is held to the rules for reading: one bad row would make the whole file count as damaged."""
+    if rows and not good_row(rows[-1]):
+        raise Refusal(422, "invalid_trophy")
     text = json.dumps({"trophies": rows, "taken": taken}) + "\n"
     if len(text) > MAX_FILE:
         raise Refusal(409, "too_many")
@@ -121,7 +125,8 @@ def shown(settings):
         if row["kind"] in WEEKLY:
             found["wins"].setdefault(row["kind"], {"count": 0, "last": row["at"]})["count"] += 1
     chats = {chat: chat for chat in settings.sessions}
-    chats.update((room.id, room.members[0].member_id) for room in open_rooms(settings) if room.form == "direct")
+    chats.update((room.id, room.members[0].member_id) for room in open_rooms(settings)
+                 if room.form == "direct" and room.members)
     return {chat: agents[agent] for chat, agent in chats.items() if agent in agents}
 
 

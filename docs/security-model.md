@@ -105,7 +105,7 @@ with a route that has no row there.
 
 | Route | Role | A touch | What it does |
 |---|---|---|---|
-| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings; only an owner gets the names of hidden rows |
+| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings and the trophies of each agent; every viewer gets the reason of a trophy and the label of the account that gave it; only an owner gets the names of hidden rows |
 | `GET /api/events` | viewer | No | Streams one session; a viewer gets no open approvals and no controls |
 | `GET /api/history` | viewer | No | Gives an earlier page of one session |
 | `GET /api/search` | viewer | No | Searches the chats of the list ("Search" below) |
