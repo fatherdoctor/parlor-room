@@ -699,6 +699,8 @@ class CodexAdapter:
                 except RuntimeError as exc:
                     if not isinstance(exc.__cause__, FrameTooLarge):
                         raise
+                    # Above the ceiling (`MAX_ITEM_REPLY`) the cursor to the older items cannot be read, so the
+                    # history ends here on purpose, with the short line as its oldest row.
                     yield [TOO_LARGE]
                     return
             rows = result.get("data")
