@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
 
-from . import assets, link_health, logout_api, pictures, touch
+from . import assets, files, link_health, logout_api, pictures, touch
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .enroll_limit import Limit
@@ -215,6 +215,7 @@ class Server(ThreadingHTTPServer):
         # After the bind: a second server that cannot have the port must not end the open sends of the first.
         self.swept = time.monotonic()
         self.keep_pictures(pictures.of(settings.access).start)
+        self.keep_files(files.of(settings.access).start)
 
     def service_actions(self):
         """`serve_forever` calls this about twice a second."""
@@ -227,6 +228,7 @@ class Server(ThreadingHTTPServer):
             self.swept = time.monotonic()
             # On a thread of its own, because this one accepts the connections.
             threading.Thread(target=self.keep_pictures, args=(pictures.of(self.settings.access).sweep,), daemon=True).start()
+            threading.Thread(target=self.keep_files, args=(files.of(self.settings.access).sweep,), daemon=True).start()
 
     def server_close(self):
         # A server that could not bind closes too, before it has looked.
@@ -241,6 +243,14 @@ class Server(ThreadingHTTPServer):
             step()
         except Refusal:
             print("Parlor Room cannot use its list of pictures", file=sys.stderr)
+
+    @staticmethod
+    def keep_files(step):
+        """The same for the list of the files, which has a line of its own."""
+        try:
+            step()
+        except Refusal:
+            print("Parlor Room cannot use its list of files", file=sys.stderr)
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)

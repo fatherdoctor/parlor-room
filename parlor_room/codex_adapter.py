@@ -20,7 +20,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import client_version, pictures
+from . import client_version, files, pictures
 from .local_socket import peer_uid
 from .masking import mask_text
 from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_context, shown_answer,
@@ -279,6 +279,8 @@ class CodexAdapter:
         self.thread_id = thread_id
         self.allow_send = allow_send
         self.pictures = allow_send and hasattr(os, "geteuid") and owner_uid in (None, os.geteuid())
+        # As the pictures: this process writes the file itself, so only for the own account.
+        self.files = self.pictures
         self.picture_evidence = {}
         self.generated = {}
         self.save_generated = None
@@ -822,6 +824,8 @@ class CodexAdapter:
             }
             if self.pictures and result["send"]:
                 result["pictures"] = True
+            if self.files and result["send"]:
+                result["files"] = files.capability("codex")
             if self._context:
                 result["context"] = self._context
             if earlier is not None:
@@ -891,6 +895,13 @@ class CodexAdapter:
                     attempt.state, attempt.message = "delivered", item
 
         return pictures.attempt(submission, records, submit)
+
+    def put_file(self, generation, record, data):
+        """Keep the bytes of one file where Codex can read them, and return the path."""
+        with self._lock:
+            if not self.files or not self.allow_send or not generation or generation != self._generation:
+                raise ValueError("This session takes no file")
+        return files.OwnFiles().keep(record["id"], record["name"], data)
 
     def send(self, text, generation, message_id=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.

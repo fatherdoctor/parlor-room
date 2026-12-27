@@ -37,7 +37,7 @@ import uuid
 from bisect import bisect_right
 from pathlib import Path
 
-from . import pictures
+from . import files, pictures
 from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
@@ -438,6 +438,10 @@ def mask_tools(events):
             for event in events]
 
 
+# The longest answer to `put_file`, which holds a path.
+MAX_FILE_REPLY = 16 * 1024
+
+
 class CodexBridgeAdapter:
     multiline = True
     queued_input = True
@@ -447,7 +451,7 @@ class CodexBridgeAdapter:
         check_endpoint(path, owner_uid)
         self.path = str(path)
         self.owner_uid = owner_uid
-        self.pictures = False
+        self.pictures = self.files = False
         self.picture_evidence = {}
         self.generated = {}
 
@@ -475,7 +479,7 @@ class CodexBridgeAdapter:
         return data
 
     def snapshot(self) -> Snapshot:
-        self.pictures = False
+        self.pictures = self.files = False
         data = self.exchange(REQUEST, MAX_SNAPSHOT)
         if (not isinstance(data.get("events"), list)
                 or not isinstance(data.get("status"), str)
@@ -486,6 +490,10 @@ class CodexBridgeAdapter:
         self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
         if self.pictures:
             result["pictures"] = True
+        # A bridge from before sends no `files`.
+        self.files = data.get("files") is True and result["send"] and hasattr(self, "owner_uid")
+        if self.files:
+            result["files"] = files.capability("codex")
         self.read_pictures(data)
         if isinstance(data.get("earlier"), str):
             result["earlier"] = data["earlier"]
@@ -544,6 +552,24 @@ class CodexBridgeAdapter:
             with channel.makefile("rb") as stream:
                 reply = json.loads(stream.readline(1024))
             return reply if isinstance(reply, dict) else {"state": "unsure"}
+
+    def put_file(self, generation, record, data):
+        """Give the bridge the bytes of one file, and return the path that it kept them at."""
+        if not self.files:
+            raise ValueError("This session takes no file")
+        request = {"type": "put_file", "generation": generation, "file": files.packet(record)}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(10)
+            channel.connect(self.path)
+            if peer_uid(channel) != self.owner_uid:
+                raise RuntimeError("The Codex snapshot socket belongs to a different user")
+            channel.sendall(wire_json(request) + b"\n" + data)
+            channel.shutdown(socket.SHUT_WR)
+            with channel.makefile("rb") as stream:
+                reply = json.loads(stream.readline(MAX_FILE_REPLY))
+        if not isinstance(reply, dict) or reply.get("accepted") is not True or not isinstance(reply.get("path"), str):
+            raise ValueError("The file was not kept")
+        return reply["path"]
 
     def send(self, message, generation, message_id=None):
         """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
@@ -610,6 +636,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 data["send"] = state["send"] is True and self.send_on()
                 if data["send"] and state.get("pictures") is True:
                     data["pictures"] = True
+                if data["send"] and state.get("files"):
+                    data["files"] = True
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]
             elif len(request) <= MAX_JSON and request.endswith(b"\n"):
@@ -623,6 +651,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     if self.send_on() and pictures.is_id(payload.get("generation")):
                         data = self.server.adapter.send_pictures(payload.get("text"), payload["generation"],
                                                                  payload.get("submission"), records, self.send_on)
+                elif isinstance(payload, dict) and payload.get("type") == "put_file":
+                    data = self.put_file(payload, files.receive(stream, payload.get("file")))
                 elif isinstance(payload, dict) and payload.get("type") == "picture":
                     adapter = self.server.adapter
                     value, call = payload.get("picture"), payload.get("call")
@@ -729,6 +759,19 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         """Right before the adapter is told to write: a function is asked again, and its first answer is not kept. An
         enable file was read at the start of the request, as before."""
         return getattr(self.server, "send_switch", None) is None or self.send_on()
+
+    def put_file(self, request, body):
+        """Keep one file while input is on. It adds nothing to the thread."""
+        reply, outcome = {"accepted": False}, "refused"
+        try:
+            if self.send_on() and pictures.is_id(request.get("generation")):
+                header = request["file"]
+                reply = {"accepted": True, "path": self.server.adapter.put_file(request["generation"], header, body)}
+                outcome = "accepted"
+        except (OSError, ValueError, pictures.Refusal):
+            outcome = "error"
+        audit("gate_file", outcome)
+        return reply
 
     def submit(self, request):
         if not isinstance(request, dict) or not self.send_on():

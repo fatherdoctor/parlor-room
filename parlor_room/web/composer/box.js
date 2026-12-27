@@ -21,15 +21,18 @@
 //     stop, onStop            session: { disabled } while a turn can be stopped, else null. Stop then has the place of
 //                             Send for as long as the text is blank
 //     actions                 room: more buttons for the row of Send
-//     pictures                session: { offered, items, note, onAdd, onRemove } or null. `offered` draws the "+". Each of
-//                             `items` waits above the text; one without its `file` is not ready yet. With one of them the
-//                             text can be blank. `note` is one quiet line about a file that was not added
+//     pictures                session: { offered, label, items, note, onAdd, onRemove, file, files, refusal, onRemoveFile,
+//                             onGoOn } or null. `offered` draws the "+", named `label`. Each of `items` waits above the text;
+//                             one without its `file` is not ready yet. With one of them the text can be blank. `note` is one
+//                             quiet line about a file that was not added. `file` is the one file that waits instead of
+//                             pictures, `files` what the session says about files, and `refusal` { name, reason } the box of a
+//                             file that was not added
 //
 // The text of a room is `drafts[viewId]` in the store. The text of a session stays in the field itself, because the
 // v0.1 modules still read and write it there (core/legacy-dom.js).
 import { useSlot } from "../core/slots.js";
 import { createSlice, useStore } from "../core/store.js";
-import { PictureCanvas } from "../lib/pictures.js";
+import { PictureCanvas, fileFacts, isTextKind } from "../lib/pictures.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const draftsSlice = createSlice("drafts", {});
@@ -143,6 +146,47 @@ function WaitingPictures({ items, note, onRemove }) {
   `;
 }
 
+const ASKS = "The agent may ask in its terminal before it reads this file.";
+const TOOL = "The agent needs a tool on its computer to read this kind of file.";
+
+// What the agent does first with this file, as far as the session says, or "".
+function fileNote({ kind, size }, files) {
+  const note = files?.notes?.[kind];
+  if (note === "asks" || (isTextKind(kind) && files?.asks_over && size > files.asks_over)) return ASKS;
+  return note === "tool" ? TOOL : "";
+}
+
+// The file that waits, for a look before it goes. Its name and content are text and never markup.
+function WaitingFile({ file, files, onRemove }) {
+  const text = isTextKind(file.kind);
+  const note = fileNote(file, files);
+  return html`
+    <section class="composer-file" aria-label="File of the message" aria-busy=${file.reading ? "true" : null}>
+      <header>
+        <div><b class="file-name">${file.name}</b><small>${fileFacts(file)}</small></div>
+        <button type="button" class="file-press" aria-label="Remove the file" onClick=${onRemove}>Remove</button>
+      </header>
+      ${text && !file.reading && html`<pre tabindex="0" aria-label="Content of the file">${file.preview}</pre>`}
+      ${file.cut && html`<p class="file-cut">The rest is not shown here. The agent gets the whole file.</p>`}
+      <p>Everyone who can read this chat can see this file's ${text ? "name and text" : "name"}. Leave out anything secret.</p>
+      ${note && html`<p>${note}</p>`}
+    </section>
+  `;
+}
+
+function RefusedFile({ refusal, onAdd, onGoOn }) {
+  return html`
+    <div class="composer-file composer-refusal" role="alert">
+      <b class="file-name">${refusal.name} was not added</b>
+      <p>${refusal.reason}</p>
+      <div>
+        <button type="button" class="file-press" onClick=${onAdd}>Choose another file</button>
+        <button type="button" class="file-press" onClick=${onGoOn}>Go on without a file</button>
+      </div>
+    </div>
+  `;
+}
+
 export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const room = kind === "room";
   const ids = room ? { field: `message-${encodeURIComponent(viewId)}` } : SESSION_IDS;
@@ -152,7 +196,8 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const text = room ? draft : controls.text ?? "";
   const pictures = room ? null : controls.pictures;
   const waiting = pictures?.items ?? [];
-  const empty = !text.trim() && !waiting.length;
+  const addLabel = pictures?.label ?? "Add a picture";
+  const empty = !text.trim() && !waiting.length && !pictures?.file;
   const reason = controls.reason || (empty ? "Type a message to send." : "");
   const stop = room ? null : controls.stop;
   const stopShown = Boolean(stop) && empty;
@@ -210,13 +255,15 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
       ${waiting.length || pictures?.note ? html`<div class="composer-pictures">
         <${WaitingPictures} items=${waiting} note=${pictures.note} onRemove=${pictures.onRemove} />
       </div>` : null}
+      ${pictures?.refusal ? html`<${RefusedFile} refusal=${pictures.refusal} onAdd=${pictures.onAdd} onGoOn=${pictures.onGoOn} />` : null}
+      ${pictures?.file ? html`<${WaitingFile} file=${pictures.file} files=${pictures.files} onRemove=${pictures.onRemoveFile} />` : null}
       <textarea id=${ids.field} name="message" rows="1" placeholder=${controls.placeholder ?? "Message"}
         autocorrect="on" autocapitalize="sentences" spellcheck="true" enterkeyhint=${enterKey}
         disabled=${Boolean(controls.disabled)}
         ref=${field} onInput=${edit} onKeyDown=${press} ...${room ? { value: text } : {}} />
       <div class="composer-actions">
-        ${pictures?.offered ? html`<button type="button" class="icon-button add-picture" title="Add a picture"
-          aria-label="Add a picture" onClick=${pictures.onAdd}>+</button>` : null}
+        ${pictures?.offered ? html`<button type="button" class="icon-button add-picture" title=${addLabel}
+          aria-label=${addLabel} onClick=${pictures.onAdd}>+</button>` : null}
         ${room ? controls.actions : html`
           <button type="button" id=${ids.stop} class="icon-button send-button stop-turn" title="Stop" aria-label="Stop"
             ref=${stopButton} hidden=${!stopShown} aria-disabled=${stop?.disabled ? "true" : null}
