@@ -49,7 +49,7 @@ export function sendBlockReason(session, state, draft = "") {
     return "Connection lost. Reconnecting…";
   }
   const hasDraft = Boolean(draft.trim() || state.draftPictures?.length || state.draftFile);
-  if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
+  if (hasDraft && state.generation && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
   if (!state.canSend && state.delivery !== "pending") {
     if (state.status && state.status !== "Connected") return state.status;

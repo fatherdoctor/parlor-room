@@ -522,7 +522,7 @@ class Access:
         return self.issue(reset=True)
 
     def redeem(self, key, previous=None):
-        """Consume one `session` invitation, in link mode. A different account's cookie ends in the same write."""
+        """Consume one `session` invitation, in link mode, replacing the presented live device."""
         if self._refused() or not self.well_formed(key):
             return None
         with self.locked():
@@ -536,12 +536,12 @@ class Access:
                 return None
             devices = _active(record, "devices", now)
             who = link["account"]
-            if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
-                return None
             if self.well_formed(previous):
                 old = _find(devices, digest(previous))
-                if old and old["account"] != who:
+                if old:
                     devices.remove(old)
+            if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
+                return None
             links.remove(link)
             value = secrets.token_urlsafe(32)
             devices.append({"id": secrets.token_hex(6), "account": who, "revision": link["revision"],
