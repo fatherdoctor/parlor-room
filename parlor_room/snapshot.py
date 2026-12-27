@@ -136,6 +136,8 @@ class Snapshot(TypedDict):
     send: bool
     generation: str | None
     pictures: NotRequired[bool]
+    # What a page can send as a file (`files.capability`); absent when this session takes none.
+    files: NotRequired[dict]
     submissions: NotRequired[list[dict]]
     delivery: str | None
     # Which message `delivery` is about: the `id` that the page gave it.

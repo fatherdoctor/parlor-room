@@ -4,7 +4,7 @@ import os
 import stat
 from pathlib import Path
 
-from .. import registry
+from .. import files, registry
 from ..codex_read_bridge import CodexBridgeAdapter
 from ..transcript import TranscriptAdapter
 from . import protocol
@@ -55,6 +55,9 @@ class LocalChats:
                 raise ValueError("The registration changed during the read")
             events = []
             for event in result["events"][-protocol.MAX_EVENTS:]:
+                # The path of a file stays on this host.
+                if event.get("role") == "user" and (found := files.shown(event.get("text"))):
+                    event = {**event, "text": found[0]}
                 if event.get("kind") != "picture":
                     try:
                         events.append(protocol.project_event(event))
