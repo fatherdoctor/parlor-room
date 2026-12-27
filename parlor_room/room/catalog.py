@@ -657,7 +657,7 @@ class Catalog:
     def let_in(self, room_id, agent_id):
         """Steps (1) and (2) of an add. Afterwards the agent is known to the room and out of it, or in it as before. The
         caller holds `changing()` from before this call until step (3) is done, because the limits are counted here."""
-        from . import members
+        from . import agents, members
         row = self.open_row(room_id)
         room = store.Database.configured[room_id].room
         if agent_id in self.present(row):
@@ -666,6 +666,9 @@ class Catalog:
             raise No(409, "limit", limit="agents", most=MAX_AGENTS)
         self.may_join(agent_id)
         if any(member.member_id == agent_id for member in room.members):
+            # It comes back with the place that it kept. A runner has its record in the block of this room.
+            if self.record(agent_id, self.block(row), agents.linked()) is None:
+                raise No(409, "not_linked", agent=agent_id)
             self.apply_profile(room_id, agent_id)
             return
         member = self.agent(agent_id)
