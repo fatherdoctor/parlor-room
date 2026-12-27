@@ -81,6 +81,8 @@ for (const [what, words, address, link] of [
   ['another host with a port', 'http://localhost:8080/', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
   ['four numbers', '192.0.2.1', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
   ['the same host without a scheme', 'Example.org', plainAddress, { title: 'example.org' }],
+  ['the same host with the default port for its scheme', 'http://example.org:80/', plainAddress, { title: 'example.org' }],
+  ['an invalid port in the words', 'example.org:99999', plainAddress, { title: 'example.org' }],
   ['the same host with another path', 'https://example.org/', plainAddress, { title: 'example.org' }],
   ['the same host, and another one in the path', 'example.org/?to=https://pebble.example', plainAddress, { title: 'example.org' }],
   ['a path of a file and a version', 'lib/markdown.js in v0.5', plainAddress, { title: 'example.org' }],
@@ -122,6 +124,8 @@ const drawnUser = context.renderMarkdown(user);
 assert.deepEqual(descendants(drawnUser, 'a').map(node => node.title), ['pebble.example']);
 assert.equal(drawnUser.textContent, `${user} (pebble.example)`);
 assert.equal(context.renderMarkdown(`See ${page}.`).textContent, `See ${page}.`);
+const commaPath = 'https://example.org/a,pebble.example';
+assert.equal(context.renderMarkdown(commaPath).textContent, commaPath);
 assert.deepEqual(descendants(context.renderMarkdown(`https://example.org/${'a'.repeat(5000)}`), 'a'), [], 'a very long one stays text');
 // The closing run of backticks is as long as the opening one, or else the next shorter length that closes.
 for (const [source, ...codes] of [['``a`b``', 'a`b'], ['``a`', '`a'], ['```a`` b`', '`a'], ['`a``b`', 'a``b'], ['``` a'], ['` ``']]) {

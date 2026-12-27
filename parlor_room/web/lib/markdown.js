@@ -21,11 +21,15 @@ function linkHost(address) {
 
 // What reads as a host in the words of a link: what follows "://", or a name with a dot or four numbers where a word can
 // start. The rest of that word is its path.
-const NAMED_HOST = /(?::\/\/((?:\[[0-9a-f:.]+\]|[\p{L}\p{M}\p{N}._-]*[\p{L}\p{M}\p{N}])(?::\d+)?)|(?:^|\/\/|[^\p{L}\p{M}\p{N}_.@/-])((?:(?:[\p{L}\p{M}\p{N}-]+\.)+(?:xn--[a-z\d-]+|\p{L}[\p{L}\p{M}]+)|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?))[^\s,;]*/giu;
+const NAMED_HOST = /(?:(https?:|:)\/\/((?:\[[0-9a-f:.]+\]|[\p{L}\p{M}\p{N}._-]*[\p{L}\p{M}\p{N}])(?::\d+)?)|(?:^|\/\/|[^\p{L}\p{M}\p{N}_.@/-])((?:(?:[\p{L}\p{M}\p{N}-]+\.)+(?:xn--[a-z\d-]+|\p{L}[\p{L}\p{M}]+)|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?))[^\s,;]*/giu;
 
 function namesOtherHost(words, address) {
   const { host, protocol } = new URL(address);
-  return [...words.matchAll(NAMED_HOST)].some(found => linkHost(`${protocol}//${found[1] ?? found[2]}`) !== host);
+  for (const [, scheme, explicitHost, bareHost] of words.matchAll(NAMED_HOST)) {
+    const shownHost = linkHost(`${scheme && scheme !== ':' ? scheme : protocol}//${explicitHost ?? bareHost}`);
+    if (shownHost && shownHost !== host) return true;
+  }
+  return false;
 }
 
 // Text in backticks. The closing run is as long as the opening one, or else the next shorter length that closes. Without one
@@ -96,7 +100,8 @@ function addressToken(text) {
   node.rel = 'noreferrer noopener';
   // With a user name before it, the host is not what the eye reads first.
   if (/^[^/]*\/\/[^/?#]*@/.test(address)) node.title = linkHost(address);
-  return { size: address.length, node, address };
+  const authority = address.match(/^https?:\/\/[^/?#]+/i)[0];
+  return { size: address.length, node, address, authority };
 }
 
 // `linked` is true inside a link, where an address is only text.
@@ -113,7 +118,7 @@ function markdownInline(parent, text, depth = 0, linked = false) {
     if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1, linked || token.node.href !== undefined);
     parent.append(token.node ?? token.text);
     // A touch screen shows no title. The host stands after the link, because a long address is cut at its end.
-    if (token.address && namesOtherHost(token.node.textContent, token.address)) plain = ` (${linkHost(token.address)})`;
+    if (token.address && namesOtherHost(token.authority ?? token.node.textContent, token.address)) plain = ` (${linkHost(token.address)})`;
     index += token.size;
   }
   if (plain) parent.append(plain);
