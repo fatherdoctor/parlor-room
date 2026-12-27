@@ -289,6 +289,9 @@ class OwnFiles:
             finally:
                 with suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=folder)
+        # The message names this path, so this account must be able to open it before anything is sent.
+        if Path(path).read_bytes() != data:
+            raise ValueError("The path has another file")
         return path
 
     def sweep(self, incoming=0, keeping=None):

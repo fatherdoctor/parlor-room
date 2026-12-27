@@ -260,6 +260,16 @@ class OwnFilesTests(Case):
                 self.own.keep(CLIENT, name, data)
         self.assertEqual(os.listdir(path.parent), ["Plan A.pdf"])
 
+    def test_a_path_that_does_not_open_is_not_given(self):
+        with patch.object(files.os, "rename"), self.assertRaises(OSError):
+            self.own.keep(CLIENT, "a.txt", b"a")
+
+        def other(temporary, name, src_dir_fd, dst_dir_fd):
+            (self.root / "files" / CLIENT / name).write_bytes(b"b")
+
+        with patch.object(files.os, "rename", other), self.assertRaises(ValueError):
+            self.own.keep(CLIENT, "a.txt", b"a")
+
     def test_everything_is_checked_again(self):
         with self.assertRaises(ValueError):
             self.own.keep("../x", "a.txt", b"a")

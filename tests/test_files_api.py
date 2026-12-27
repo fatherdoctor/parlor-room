@@ -6,13 +6,14 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
 
-from parlor_room import files, files_api, sessions
+from parlor_room import files, files_api, pictures, sessions
 from parlor_room.room.pipeline import Refusal
 from parlor_room.routes import Device
 from parlor_room.server import Server
@@ -116,10 +117,11 @@ class FileRouteTests(unittest.TestCase):
         def start_and_sweep():
             server = Server(self.settings)
             self.addCleanup(server.server_close)
-            server.looking, server.swept = True, 0
-            before = threading.active_count()
+            # Not 0: the clock starts with the computer, and a new one is not up for an hour.
+            server.looking, server.swept = True, time.monotonic() - pictures.SWEEP_SECONDS
+            before = set(threading.enumerate())
             server.service_actions()
-            for thread in threading.enumerate()[before:]:
+            for thread in set(threading.enumerate()) - before:
                 thread.join(5)
 
         with patch.object(files.Files, "start") as start, patch.object(files.Files, "sweep") as sweep:
