@@ -5,9 +5,10 @@ the like cases together.
 The certificate is generated at test time with the system `openssl` through the fixture helper of
 `test_remote_pins` into a temporary private folder and is never committed; every state file is a fresh one
 in its own temporary private folder. Every secret - the keys and the enrollment codes - is synthetic,
-captured here and never printed: each refusal asserts that the code, the key and the request never reach an
-answer, an error or the output. Every socket is a loopback ephemeral one and no test reaches a live session,
-another target or a primary listener.
+captured here and never printed: each refusal asserts that the code, the key and the values of the request
+never reach an answer or an error, and the only thing a refusal leaves on the output is the one audit line
+of the family its peer owes for the minute - carrying the host ID only when the header named one. Every
+socket is a loopback ephemeral one and no test reaches a live session, another target or a primary listener.
 """
 
 import atexit
@@ -648,6 +649,118 @@ class RouteTests(unittest.TestCase):
             self.assertEqual((status, body), (503, b'{"error": "console_busy", "retry_after": null}'))
 
 
+class AuditTests(unittest.TestCase):
+    """The audit lines of the family: one for an accepted enrollment, one for a key change as it takes
+    effect, one for a leave, and refused sign-ins at most one line a minute for one peer. Each record
+    carries the host ID only, and never a value of the request."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_OPENSSL:
+            raise unittest.SkipTest("the system openssl makes the temporary certificate")
+
+    def setUp(self):
+        self.captured = io.StringIO()
+
+    def records(self):
+        return [json.loads(line) for line in self.captured.getvalue().splitlines() if line.strip()]
+
+    def test_enroll_key_and_leave_each_leave_one_line_with_the_host_id(self):
+        with Harness() as harness, contextlib.redirect_stderr(self.captured):
+            enroll_via_route(harness)
+            hello_via_route(harness)  # an ordinary hello under the current key is no change
+            exchange(harness.port, request(
+                "POST", protocol.REKEY, json.dumps({"new_key": KEY2}).encode(), headers=auth_headers()))
+            # The staged key takes effect on its first valid request: that one request names the change.
+            exchange(harness.port, request(
+                "POST", protocol.HELLO, hello_body(),
+                headers=[("Authorization", f"Parlor-Remote {HOST}:{KEY2}")]))
+            # A later request under the same key is no second change.
+            exchange(harness.port, request(
+                "POST", protocol.HELLO, hello_body(),
+                headers=[("Authorization", f"Parlor-Remote {HOST}:{KEY2}")]))
+            exchange(harness.port, request(
+                "POST", protocol.LEAVE, json.dumps({"chat": "chat-one"}).encode(),
+                headers=[("Authorization", f"Parlor-Remote {HOST}:{KEY2}")]))
+        records = self.records()
+        self.assertEqual([(record["action"], record["result"]) for record in records],
+                         [("remote_enroll", "enrolled"), ("remote_key", "changed"), ("remote_leave", "left")])
+        for record in records:
+            self.assertEqual(set(record), {"time", "action", "result", "host_id"})
+            self.assertEqual(record["host_id"], HOST)
+        text = self.captured.getvalue()
+        self.assertNotIn(KEY, text)
+        self.assertNotIn(KEY2, text)
+
+    def test_refused_sign_ins_are_one_line_a_minute_for_one_peer(self):
+        with Harness(clients=("127.0.0.0/8",)) as harness, contextlib.redirect_stderr(self.captured):
+            refused = request("POST", protocol.HELLO, hello_body(), headers=auth_headers(key=KEY2))
+            for _ in range(3):  # three bad guesses from one peer: the one line stands
+                exchange(harness.port, refused)
+            exchange(harness.port, refused, source="127.0.0.2")  # another peer: its own line
+            exchange(harness.port, request("POST", protocol.HELLO, hello_body(),
+                                           headers=[("Authorization", "Bearer something")]),
+                     source="127.0.0.3")  # a header without a family host ID: the line names no host
+        records = self.records()
+        self.assertEqual([(record["action"], record["result"]) for record in records],
+                         [("remote_auth", "refused")] * 3)
+        self.assertEqual([record.get("host_id") for record in records], [HOST, HOST, None])
+        for record in records:
+            self.assertTrue(set(record) <= {"time", "action", "result", "host_id"})
+        text = self.captured.getvalue()
+        self.assertNotIn(KEY, text)
+        self.assertNotIn(KEY2, text)
+
+
+class RefusalLogTests(unittest.TestCase):
+    """The refused sign-in log on its own: one line a minute for one peer, and the peers stay bounded."""
+
+    def test_the_minute_and_the_bound(self):
+        moments = [1000.0]
+        refusals = listener.Refusals(clock=lambda: moments[0])
+        self.assertTrue(refusals.line("127.0.0.1"))
+        self.assertFalse(refusals.line("127.0.0.1"))  # inside the minute
+        self.assertFalse(refusals.line("::ffff:127.0.0.1"))  # the mapped form is the same peer
+        self.assertTrue(refusals.line("::ffff:127.0.0.2"))  # and another peer owes its own line
+        moments[0] += 59
+        self.assertFalse(refusals.line("127.0.0.1"))
+        moments[0] += 1  # exactly one minute later: the line is owed again
+        self.assertTrue(refusals.line("127.0.0.1"))
+        for number in range(listener.REFUSAL_PEERS):
+            self.assertTrue(refusals.line(f"10.0.0.{number + 10}"))
+        self.assertLessEqual(len(refusals._last), listener.REFUSAL_PEERS)
+
+
+class StaleSnapshotTests(unittest.TestCase):
+    """Snapshots of a host whose binding is no longer current are dropped before the count of held chats,
+    after `host remove` at the command line too: the live listener reads the store on every state
+    request, so a removal the hub was never told about leaves with the next one."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not HAS_OPENSSL:
+            raise unittest.SkipTest("the system openssl makes the temporary certificate")
+
+    def test_a_state_request_drops_the_snapshots_the_store_no_longer_holds(self):
+        with Harness(grants=(GRANT, GRANT2)) as harness:
+            enroll_via_route(harness, chat="chat-one")
+            hello_via_route(harness)
+            exchange(harness.port, request("POST", protocol.STATE, state_body("chat-one"),
+                                           headers=auth_headers()))
+            service = harness.service
+            held = service.hosts.binding("chat-one")
+            self.assertTrue(service.hub.has_snapshot(held))
+            # The command line removed the host: the store no longer holds its binding, and the hub was
+            # never told. The next state request of another host reads the count after the drop.
+            service.hosts.remove_host(HOST)
+            issued = service.hosts.issue_code(HOST2, "claude", chat="chat-two")
+            exchange(harness.port, request("POST", protocol.ENROLL, enroll_body(issued, KEY2)))
+            headers = [("Authorization", f"Parlor-Remote {HOST2}:{KEY2}")]
+            exchange(harness.port, request("POST", protocol.HELLO, hello_body(), headers=headers))
+            exchange(harness.port, request("POST", protocol.STATE, state_body("chat-two"), headers=headers))
+            self.assertFalse(service.hub.has_snapshot(held))
+
+
 class LockTests(unittest.TestCase):
     """The shape of the store lock on one state request: authentication under the lock, the parse and the
     preparation of the snapshot outside it, and the binding check and the hub write under the lock taken
@@ -1231,7 +1344,8 @@ class RateTests(unittest.TestCase):
 
 class QuietTests(unittest.TestCase):
     """No TLS or HTTP output logging, no exception text, and no code, key or public enrollment value in any
-    answer, error or stream: the whole refusal session runs under captured output and stays silent."""
+    answer, error or stream: the whole refusal session runs under captured output and leaves exactly the one
+    refused sign-in audit line - with no value of the request in it."""
 
     @classmethod
     def setUpClass(cls):
@@ -1255,9 +1369,16 @@ class QuietTests(unittest.TestCase):
                 for raw in cases:
                     status, headers, body = exchange(harness.port, raw)
                     shown.append((str(status), body))
+        self.assertEqual(out.getvalue(), "")  # nothing on stdout, not even an exception
+        records = [json.loads(line) for line in err.getvalue().splitlines() if line.strip()]
+        # The first refused sign-in of the session owes its one audit line of the minute; the refusals that
+        # follow from the same peer inside the minute leave none.
+        self.assertEqual([(record["action"], record["result"]) for record in records],
+                         [("remote_auth", "refused")])
+        self.assertEqual(set(records[0]), {"time", "action", "result"})
         text = out.getvalue() + err.getvalue()
-        self.assertEqual(text, "")  # nothing was logged, not even an exception
         for secret in (KEY, KEY2, code):
+            self.assertNotIn(secret, text)
             for status, body in shown:
                 self.assertNotIn(secret.encode(), body)
                 self.assertNotIn(secret, status)

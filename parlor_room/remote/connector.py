@@ -178,8 +178,9 @@ class Connector:
                 raise RemoteError("invalid_reply")
             prior_revision = state["revision"]
             state["revision"] = revision
-            # The first pin is the current certificate, a second one is staged. Once the staged one is served,
-            # the old one retires.
+            # The first pin is the current certificate, a second one is staged. Once the staged one is
+            # served, the old one retires; a staged one that the site no longer stages next and never
+            # served is withdrawn with the staging.
             served, held = answer.get("served_pin"), list(state["pins"])
             if len(state["pins"]) == 2 and served == state["pins"][1]:
                 del state["pins"][0]
@@ -193,6 +194,10 @@ class Connector:
                             raise RemoteError("unexpected_pin")
                         del state["pins"][1]
                     state["pins"].append(next_pin)
+            elif len(state["pins"]) == 2 and served == state["pins"][0]:
+                # The site stages no next certificate and the first one is still served: the second one was
+                # never served, and it is withdrawn with the staging.
+                del state["pins"][1]
             if pending:
                 state.update(key=key, rekey=None)
             if answer["rekey"] and not pending:
