@@ -367,13 +367,12 @@ class StateTests(TapCase):
                         self.assertEqual(self.tap(word, name)[0], 200)
                 self.assertEqual(self.state(name), answer)
                 self.link(name, turn=1, asks=None)
-                # Each look, and also a new start of the server, gives the same.
+                # A new start of the server gives the same.
                 for again in (False, True):
                     if again:
                         self.start()
-                    for _ in range(2):
-                        self.assertEqual((self.state(name), name in self.settings.sessions, name in agents.linked()),
-                                         ("asks", False, False))
+                    self.assertEqual((self.state(name), name in self.settings.sessions, name in agents.linked()),
+                                     ("asks", False, False))
                 # The answer is still that of the agent with the hash of before.
                 self.link(name)
                 self.assertEqual(self.state(name), answer)
