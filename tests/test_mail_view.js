@@ -157,6 +157,35 @@ test("fast typing asks once, for the last text", async () => {
   }, { list: ({ search = "" }) => ({ rows: [row(1, { title: search })] }) });
 });
 
+test("a message pressed right after typing opens, and the list for the typed words comes after it", async () => {
+  const cases = [
+    ["read", { ...row(1), body: "Hello" }],
+    ["refused", { refused: 503, error: "unavailable" }],
+  ];
+  for (const [name, answer] of cases) {
+    await withPage(async ({ view, button, note, openMail, titles, asked }) => {
+      await openMail();
+      const before = asked.length;
+      // Both in one step, so the wait of the search cannot end between them.
+      await view.evaluate(node => {
+        const field = node.querySelector('input[type="search"]');
+        field.value = "kettle";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        node.querySelector(".mail-row").click();
+      });
+      if (name === "read") await button("Back").click();
+      await until(async () => (await titles()).join() === "Kettle", `${name}: the list for the typed words`);
+      assert.equal(/could not be read/.test(await note.textContent()), name === "refused", name);
+      assert.deepEqual(asked.slice(before).map(([route, { search }]) => [route, search]),
+        [["/api/mail/item", undefined], ["/api/mail/list", "kettle"]], name);
+    }, {
+      list: ({ search }) => ({ rows: search ? [row(1, { title: "Kettle" })] : rows(1, 3) }),
+      // Slower than the wait of the search.
+      item: async () => { await pause(500); return answer; },
+    });
+  }
+});
+
 test("markup in a title and in a text is text", async () => {
   const title = '<img src="https://pictures.example.org/a.png" onerror="alert(1)"> **bold**';
   const body = `${title}\n<script>alert(1)</script>\n[a link](https://example.org/) https://example.org/ ![x](https://example.org/x.png)`;

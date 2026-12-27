@@ -86,7 +86,18 @@ function createReader(person, draw) {
     if (!error) return take(answer);
     // The session list knows what to do when the device is signed out, and keeps the drafts.
     if (error.status === 401) void refreshSessionSummaries();
-    set({ busy: "", trouble: error.status === 409 ? "refresh" : trouble });
+    const said = error.status === 409 ? "refresh" : trouble;
+    set({ busy: "", trouble: said });
+    if (kind === "item" && error.status !== 401) loadTyped(said);
+  }
+
+  // A message can be opened before the list for the typed words was asked. That list is loaded when the view is back at
+  // the rows, and `trouble` stays beside it.
+  function loadTyped(trouble = null) {
+    const { pair, status, search, list } = view;
+    if (JSON.stringify(list?.query) === JSON.stringify({ pair, status, search })) return;
+    load();
+    set({ trouble });
   }
 
   // The first page for the present mailbox, filter and search, or the page after the last row.
@@ -141,6 +152,7 @@ function createReader(person, draw) {
       waiting = setTimeout(load, SEARCH_WAIT_MS);
     },
     open(id) {
+      clearTimeout(waiting);
       drop("pairs", "list");
       set({ busy: "item", trouble: null });
       const params = new URLSearchParams({ pair: view.pair, item: id });
@@ -148,6 +160,7 @@ function createReader(person, draw) {
     },
     back() {
       set({ open: null });
+      loadTyped();
     },
     stop() {
       clearTimeout(waiting);
