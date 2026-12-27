@@ -172,10 +172,12 @@ def snapshot_bytes(data, limit, page=False):
             elif budget < 0:
                 notice = []
     trimmed = dict(data, events=notice + kept)
-    # With no older item dropped, the adapter's own cursor is still the right one.
+    # With no older item dropped, the adapter's own cursor is still the right one. A notice is not a real item:
+    # its id is not a position the adapter can page from, so when the oldest kept item is a notice the cursor is
+    # the oldest kept item that is a real one.
     if rows and rows[0] > 0:
-        first = events[rows[0]]
-        if isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+        first = next((events[i] for i in rows if events[i].get("kind") != "notice"), None)
+        if first is not None and isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
             trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import codex_read_bridge as bridge
+from parlor_room.codex_adapter import TOO_LARGE_ID, TOO_LARGE_TEXT
 from parlor_room.codex_read_bridge import CodexBridgeAdapter, SnapshotRequest, snapshot_bytes, wire_json
 
 
@@ -134,6 +135,16 @@ class SnapshotLimitTests(unittest.TestCase):
         self.assertEqual(result["turn_started_at"], 1700000000)
         self.assertEqual(result["events"][-1], events[-1])
 
+    def test_the_line_of_a_picture_that_is_too_large_passes_the_size_limit(self):
+        line = {"id": TOO_LARGE_ID, "kind": "notice", "role": "system", "text": TOO_LARGE_TEXT}
+        events = [item(f"item-{i}", "x" * 200, 3 * HOUR, f"turn-{i}") for i in range(80)]
+        # The line is short: it stays when it is among the newest that fit, and the limit trims nothing around it.
+        for place, kept in ((79, True), (1, False)):
+            with self.subTest(place=place):
+                result = self.trim(state([*events[:place], line, *events[place:]]))
+                self.assertEqual((TOO_LARGE_ID in [event["id"] for event in result["events"]]), kept)
+                self.assertEqual(result["events"][-1]["id"], "item-79")
+
     def test_a_page_keeps_the_adapter_cursor_unless_an_item_was_dropped(self):
         large = item("large", "x" * 3000)
         for cursor in (None, "large"):
@@ -142,6 +153,13 @@ class SnapshotLimitTests(unittest.TestCase):
             self.assertEqual(result["earlier"], cursor)
         result = self.trim({"events": [large, item("new", "Example")], "earlier": None}, page=True)
         self.assertEqual(result["earlier"], "new")
+
+    def test_a_notice_is_never_the_page_cursor(self):
+        line = {"id": TOO_LARGE_ID, "kind": "notice", "role": "system", "text": TOO_LARGE_TEXT}
+        # The large older item is dropped, so the oldest kept item is the notice. Its id is not a position the
+        # adapter can page from, so the cursor is the oldest kept item that is a real one.
+        result = self.trim(state([item("a", "x" * 3000), line, item("b", "Example")]), page=True)
+        self.assertEqual(result["earlier"], "b")
 
 
 class LargeHistory:

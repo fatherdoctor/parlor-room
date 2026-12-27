@@ -16,7 +16,7 @@ from unittest.mock import Mock, call, patch
 
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import sessions_api, windows_codex
-from parlor_room.codex_adapter import UnixWebSocket
+from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME, TOO_LARGE_ID, TOO_LARGE_TEXT, UnixWebSocket
 from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
 from parlor_room.masking import MASKED
@@ -213,6 +213,31 @@ class CodexBridgeTests(unittest.TestCase):
                            ("earlier page", lambda: self.client.earlier_page("a" * 32, "newer"))):
             with self.subTest(name), patch.object(self.client, "exchange", return_value=dict(reply)):
                 self.assertEqual(read()["events"], [None, "text", expected[0]])
+
+    def test_a_history_with_large_pictures_stays_live_through_the_bridge(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        provider = ScriptedWebSocket("/unused")
+        # The picture is made at run time: over the frame limit on its own.
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        provider.history = [
+            {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
+            {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}},
+        ]
+        adapter = CodexAdapter("/unused", THREAD, allow_send=True)
+        self.addCleanup(adapter.close)
+        self.server.adapter = adapter
+        with patch("parlor_room.codex_adapter.UnixWebSocket", return_value=provider):
+            result = self.client.snapshot()
+            self.assertEqual(result["status"], "Working")
+            self.assertTrue(result["send"])
+            self.assertEqual([(row["id"], row["text"]) for row in result["events"]],
+                             [("after", "Older line"), (TOO_LARGE_ID, TOO_LARGE_TEXT)])
+            # A failed history never turns the live thread into "Codex unavailable" through the bridge.
+            provider.outcomes["thread/items/list"] = "lost"
+            result = self.client.snapshot()
+            self.assertEqual(result["status"], "Working")
+            self.assertTrue(result["send"])
 
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:

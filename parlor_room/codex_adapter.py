@@ -31,6 +31,19 @@ from .messages import MAX_MESSAGE, MAX_TEXT, approval_field, display_text, valid
 
 MAX_FRAME = 4 * 1024 * 1024
 MAX_EVENTS = 80
+# The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
+PAGE_LIMITS = (40, 10, 1)
+# One item that no page can carry, as a short line at its place in the history.
+TOO_LARGE_ID = "picture-too-large"
+TOO_LARGE_TEXT = "A picture that is too large to show here"
+
+
+class FrameTooLarge(ConnectionError):
+    """The app-server sent one frame of more than `MAX_FRAME` bytes."""
+
+
+# One place of a history page that no frame can carry. It is not a row of the app-server.
+TOO_LARGE = object()
 WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 TOOLS = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
@@ -149,6 +162,17 @@ def keep_diff(event, other):
         event["diff_unavailable"] = True
 
 
+def step_past(cursor):
+    """The cursor just past the one item at `cursor`, or None when the cursor names no place to step from. A cursor
+    that names a place is a count of items, and the app-server's own cursors have this form; an opaque cursor cannot
+    be stepped, so a read that meets one ends there."""
+    if cursor is None:
+        return "1"
+    if isinstance(cursor, str) and cursor.isdigit():
+        return str(int(cursor) + 1)
+    return None
+
+
 # Seconds without a new try after the list of models did not come.
 MODELS_RETRY = 600
 
@@ -247,7 +271,9 @@ class UnixWebSocket:
                 raise ConnectionError("Invalid frame from app-server")
             if length in (126, 127):
                 length = int.from_bytes(self._take(2 if length == 126 else 8, deadline), "big")
-            if length > MAX_FRAME - len(parts) or (opcode >= 8 and (not final or length > 125)):
+            if length > MAX_FRAME - len(parts):
+                raise FrameTooLarge("App-server frame exceeded its limit")
+            if opcode >= 8 and (not final or length > 125):
                 raise ConnectionError("App-server frame exceeded its limit")
             data = self._take(length, deadline)
             if opcode == 8:
@@ -311,6 +337,8 @@ class CodexAdapter:
         self._turn_id = None
         self._context = {}  # The model and the effort of the last `thread/read`, for `Snapshot.context`.
         self._resolved = deque(maxlen=128)
+        # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
+        self._reopen = False
 
     def _disconnect(self):
         if self._ws is not None:
@@ -338,13 +366,25 @@ class CodexAdapter:
 
     def _connect(self):
         if self._ws is None:
+            reopen = self._reopen
+            self._reopen = False
             self._ws = self._open()
-            self._generation = secrets.token_hex(16)
+            if not reopen or self._generation is None:
+                self._generation = secrets.token_hex(16)
             self._call("initialize", {
                 "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": client_version()},
                 "capabilities": {"experimentalApi": True},
             }, check_connection=False)
             self._ws.send({"method": "initialized"})
+
+    def _drop(self):
+        """Close the connection but keep the loaded thread: a frame over the limit ends the connection alone. The
+        next connect opens again and keeps the generation, so a read the page started still belongs to this
+        conversation, and the live events stay."""
+        if self._ws is not None:
+            self._ws.close()
+        self._ws = None
+        self._reopen = True
 
     def _call(self, method, params, *, check_connection=True):
         try:
@@ -365,7 +405,12 @@ class CodexAdapter:
                         raise ConnectionError("Invalid result from app-server")
                     return message["result"]
         except (OSError, ValueError) as exc:
-            self._disconnect()
+            if isinstance(exc, FrameTooLarge):
+                # One frame over the limit poisons the connection alone: the thread stays loaded, so the next
+                # ask connects again with the same generation and the live events.
+                self._drop()
+            else:
+                self._disconnect()
             raise RuntimeError("Could not confirm the Codex response") from exc
         except CodexRejected:
             if method == "initialize":
@@ -610,10 +655,34 @@ class CodexAdapter:
                 self._turn_times.pop(next(iter(self._turn_times)))
 
     def _pages(self, method, **options):
-        params = {"threadId": self.thread_id, "sortDirection": "desc", "limit": 40, **options}
+        params = {"threadId": self.thread_id, "sortDirection": "desc", "limit": PAGE_LIMITS[0], **options}
         seen = set()
+        limits = list(PAGE_LIMITS)
         while True:
-            result = self._call(method, params.copy())
+            while limits:
+                params["limit"] = limits[0]
+                try:
+                    result = self._call(method, params.copy())
+                    break
+                except RuntimeError as exc:
+                    if not isinstance(exc.__cause__, FrameTooLarge):
+                        raise
+                    # The call already closed the connection; the next ask connects again and asks the same
+                    # cursor with a smaller page.
+                    del limits[0]
+            else:
+                # Even one item does not fit a frame. A turn page ends here: its turns keep their place-less
+                # timing. An item page shows a short line at the item's place, and when the cursor names a place
+                # the walk steps past the item; otherwise the history ends here and what was read stays.
+                if method != "thread/items/list":
+                    return
+                yield [TOO_LARGE]
+                stepped = step_past(params.get("cursor"))
+                if stepped is None or stepped in seen:
+                    return
+                params["cursor"] = stepped
+                limits = list(PAGE_LIMITS)
+                continue
             rows = result.get("data")
             if not isinstance(rows, list):
                 raise RuntimeError("App-server returned an invalid history page")
@@ -625,6 +694,8 @@ class CodexAdapter:
                 raise RuntimeError("App-server returned an invalid history cursor")
             seen.add(cursor)
             params["cursor"] = cursor
+            # A new cursor starts at the full page again: a small page was needed for one item, not for the walk.
+            limits = list(PAGE_LIMITS)
 
     def _history(self, before=None):
         now = time.time()
@@ -632,6 +703,7 @@ class CodexAdapter:
         cutoff = now - 7200
         looking_for = before
         earlier = None
+        toos = set()
         times = dict(self._turn_times)
         checked = {turn_id for turn_id, timing in times.items() if not timing.pending}
         newer_replies = set()
@@ -658,6 +730,15 @@ class CodexAdapter:
                             checked.add(turn_id)
                 missing.difference_update(checked)
             for row in page:
+                if row is TOO_LARGE:
+                    # One item that no frame can carry: a short line at its place, and the rest of the page still
+                    # reads. While a `before` read has not reached its position, the line is not part of it.
+                    if looking_for is None and len(events) < MAX_EVENTS:
+                        item_id = TOO_LARGE_ID if not toos else f"{TOO_LARGE_ID}-{len(toos)}"
+                        toos.add(item_id)
+                        events[item_id] = {"id": item_id, "kind": "notice", "role": "system",
+                                           "text": TOO_LARGE_TEXT}
+                    continue
                 if not isinstance(row, dict):
                     continue
                 turn_id = row.get("turnId")
@@ -691,6 +772,8 @@ class CodexAdapter:
             break
         while len(self._turn_times) > 2 * MAX_EVENTS:
             self._turn_times.pop(next(iter(self._turn_times)))
+        if earlier is not None and earlier in toos:
+            earlier = None
         if looking_for is not None:
             raise ValueError("The history position is no longer available")
         times.update((turn_id, timing) for turn_id, timing in self._turn_times.items()
@@ -975,7 +1058,12 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
-                self._events, earlier, times, _ = self._history()
+                try:
+                    self._events, earlier, times, _ = self._history()
+                except RuntimeError:
+                    # A failed history is not an unavailable thread: the status and the send box stay. The events
+                    # are what the connection left; a connection that dropped leaves none.
+                    earlier, times = None, {}
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
                     more_live_text = (stored["role"] == live["role"] == "assistant"

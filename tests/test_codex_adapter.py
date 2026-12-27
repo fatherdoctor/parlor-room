@@ -13,7 +13,8 @@ from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.codex_adapter import CodexAdapter, UnixWebSocket, WEBSOCKET_GUID
+from parlor_room.codex_adapter import (CodexAdapter, FrameTooLarge, MAX_FRAME, TOO_LARGE_ID, TOO_LARGE_TEXT,
+                                       UnixWebSocket, WEBSOCKET_GUID)
 from parlor_room.masking import MASKED
 
 
@@ -75,7 +76,12 @@ class ScriptedWebSocket:
             return
         else:
             raise AssertionError(f"Unexpected app-server call: {method}")
-        self.responses.append({"id": message["id"], "result": response})
+        reply = {"id": message["id"], "result": response}
+        if method in {"thread/items/list", "thread/turns/list"} and len(
+                json.dumps(reply, separators=(",", ":")).encode()) > MAX_FRAME:
+            # As the real transport: one frame over the limit ends the connection.
+            raise FrameTooLarge("App-server frame exceeded its limit")
+        self.responses.append(reply)
 
     def receive(self, _deadline):
         if not self.responses:
@@ -687,6 +693,139 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertNotIn("thread/queue/add", self.methods())
 
 
+class FrameLimitTests(unittest.TestCase):
+    """A history page over the frame limit: the same cursor with a smaller page on a new connection, then a short
+    line for one item that is still too big. A failed history keeps a live thread live."""
+
+    def setUp(self):
+        self.history = []
+        self.turns = []
+        self.outcomes = {}
+        self.fakes = []
+
+        def stand_in(path, owner_uid=None):
+            fake = ScriptedWebSocket(path)
+            fake.history, fake.turns, fake.outcomes = self.history, self.turns, self.outcomes
+            self.fakes.append(fake)
+            return fake
+
+        self.replace = patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=stand_in)
+        self.replace.start()
+        self.addCleanup(self.replace.stop)
+        self.adapter = CodexAdapter(MOCK_SOCKET, THREAD, allow_send=True)
+        self.addCleanup(self.adapter.close)
+
+    def asks(self, method="thread/items/list"):
+        """The (limit, cursor) of every ask of `method`, across all connections of the test."""
+        return [(row["params"]["limit"], row["params"].get("cursor"))
+                for fake in self.fakes for row in fake.writes if row.get("method") == method]
+
+    def test_an_ordinary_page_asks_for_forty(self):
+        self.history = [{"turnId": "turn-1", "item": {"id": "one", "type": "agentMessage", "text": "Hello"}}]
+        view = self.adapter.snapshot()
+        self.assertEqual((view["status"], view["send"]), ("Working", True))
+        self.assertEqual(self.asks(), [(40, None)])
+        self.assertEqual(len(self.fakes), 1)
+
+    def test_three_large_pictures_read_one_at_a_time(self):
+        # Each picture is made at run time: about 3 MB of text, and three of them are over the frame limit.
+        big = "x" * 3_000_000
+        self.history = [{"turnId": "turn-1", "item": {"id": key, "type": "imageGeneration", "result": big}}
+                        for key in ("pic-1", "pic-2", "pic-3")]
+        self.history.append({"turnId": "turn-1",
+                             "item": {"id": "plain", "type": "agentMessage", "text": "Example"}})
+        view = self.adapter.snapshot()
+        self.assertEqual((view["status"], view["send"]), ("Working", True))
+        self.assertEqual([row["id"] for row in view["events"]], ["plain", "pic-3", "pic-2", "pic-1"])
+        asks = self.asks()
+        self.assertEqual(asks[:3], [(40, None), (10, None), (1, None)],
+                         "the same cursor with a smaller page, on a connection of its own each time")
+        self.assertEqual(asks, [(40, None), (10, None), (1, None),
+                                (40, "1"), (10, "1"), (1, "1"),
+                                (40, "2")],
+                         "each new cursor starts at 40 again; the last page holds one picture and the short "
+                         "message, fits a frame, and ends the walk")
+        # Five connections: the one for the status read, plus a new one after each of the four pages that were
+        # over the limit and ended a connection; the last fitting page needs no new one.
+        self.assertEqual(len(self.fakes), 5)
+
+    def test_one_item_over_the_limit_shows_a_short_line_and_hides_nothing(self):
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        self.history = [
+            {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
+            {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}},
+        ]
+        view = self.adapter.snapshot()
+        self.assertEqual((view["status"], view["send"]), ("Working", True))
+        self.assertEqual([(row["id"], row["kind"], row["text"]) for row in view["events"]],
+                         [("after", "message", "Older line"), (TOO_LARGE_ID, "notice", TOO_LARGE_TEXT)])
+        self.assertEqual(self.asks()[:4], [(40, None), (10, None), (1, None), (40, "1")])
+        self.assertEqual(len(self.fakes), 4)
+
+    def test_a_frame_over_the_limit_closes_the_connection_it_poisoned(self):
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        self.history = [{"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
+                        {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}}]
+        view = self.adapter.snapshot()
+        self.assertEqual([(row["id"], row["kind"]) for row in view["events"]],
+                         [("after", "message"), (TOO_LARGE_ID, "notice")])
+        # The status read and each page over the limit ended on a connection that `_drop` then closes; the
+        # connection that read the last fitting page is the one left open.
+        self.assertEqual([fake.closed for fake in self.fakes], [True, True, True, False])
+
+    def test_a_frame_limit_recovery_keeps_the_generation(self):
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        self.history = [{"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}}]
+        first = self.adapter.snapshot()
+        self.assertEqual([(row["id"], row["kind"]) for row in first["events"]], [(TOO_LARGE_ID, "notice")])
+        second = self.adapter.snapshot()
+        self.assertEqual(second["generation"], first["generation"], "a recovery is not a new conversation")
+        self.assertEqual([(row["id"], row["kind"]) for row in second["events"]], [(TOO_LARGE_ID, "notice")])
+
+    def test_a_failed_history_keeps_the_thread_live(self):
+        self.history = [{"turnId": "turn-1", "item": {"id": "one", "type": "agentMessage", "text": "Hello"}}]
+        for name, outcome in (("no answer", "lost"), ("refused", "refused")):
+            with self.subTest(name):
+                self.adapter.close()
+                self.fakes.clear()
+                self.outcomes["thread/items/list"] = outcome
+                view = self.adapter.snapshot()
+                self.assertEqual(view["status"], "Working", "a failed history is not an unavailable thread")
+                self.assertTrue(view["send"], "the message box stays")
+                self.outcomes.clear()
+                view = self.adapter.snapshot()
+                self.assertEqual(view["status"], "Working")
+                self.assertTrue(view["send"])
+                self.assertEqual([row["id"] for row in view["events"]], ["one"])
+
+    def test_a_second_too_large_item_steps_a_numeric_cursor(self):
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        self.history = [
+            {"turnId": "turn-1", "item": {"id": "huge-1", "type": "imageGeneration", "result": huge}},
+            {"turnId": "turn-1", "item": {"id": "huge-2", "type": "imageGeneration", "result": huge}},
+            {"turnId": "turn-1", "item": {"id": "plain", "type": "agentMessage", "text": "Example"}},
+        ]
+        view = self.adapter.snapshot()
+        # The first too-large item sits at the start cursor and steps it to "1"; the second sits at numeric
+        # cursor "1", fails all three limits, and the walk steps it to "2" before the short message reads.
+        self.assertEqual([row["id"] for row in view["events"]], ["plain", f"{TOO_LARGE_ID}-1", TOO_LARGE_ID])
+        asks = self.asks()
+        self.assertIn((1, "1"), asks)
+        self.assertIn((40, "2"), asks)
+
+    def test_earlier_page_does_not_add_a_notice_before_its_position(self):
+        huge = "x" * (MAX_FRAME + 1_000_000)
+        self.history = [
+            {"turnId": "turn-1", "item": {"id": "big", "type": "imageGeneration", "result": huge}},
+            {"turnId": "turn-1", "item": {"id": "target", "type": "agentMessage", "text": "Target"}},
+        ]
+        view = self.adapter.snapshot()
+        # The too-large item is older than the position being read, so the walk has not reached it yet; the short
+        # line belongs to the position read, not to the items before it.
+        page = self.adapter.earlier_page(view["generation"], "target")
+        self.assertEqual(page["events"], [])
+
+
 class UnixWebSocketTests(unittest.TestCase):
     def test_wrong_local_owner_refuses_before_websocket_upgrade(self):
         with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -740,6 +879,43 @@ class UnixWebSocketTests(unittest.TestCase):
                 worker.join(4)
             self.assertFalse(failures)
             self.assertEqual(list(messages), [{"method": "initialize"}])
+
+    def test_a_frame_over_the_limit_is_raised_as_frame_too_large(self):
+        # The real transport, not a stand-in: a peer sends one final text frame whose declared length is over
+        # MAX_FRAME. receive must stop at the length and raise FrameTooLarge, which is what tells `_call` to drop
+        # the connection alone so `_pages` can ask the same cursor for a smaller page.
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+            path = str(Path(directory) / "ws")
+            listener.bind(path)
+            listener.listen()
+            failures = deque()
+
+            def server():
+                try:
+                    with listener.accept()[0] as connection, connection.makefile("rb") as stream:
+                        connection.settimeout(4)
+                        key = b""
+                        while (line := stream.readline()) not in (b"\r\n", b""):
+                            if line.startswith(b"Sec-WebSocket-Key: "):
+                                key = line.split(b":", 1)[1].strip()
+                        accept = base64.b64encode(hashlib.sha1(key + WEBSOCKET_GUID).digest())
+                        connection.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                                           b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+                        # A final text frame (0x81) with the 8-byte length code 127 and a length over the limit.
+                        connection.sendall(bytes((0x81, 127)) + (MAX_FRAME + 1).to_bytes(8, "big"))
+                except BaseException as exc:
+                    failures.append(exc)
+
+            worker = threading.Thread(target=server, daemon=True)
+            worker.start()
+            websocket = UnixWebSocket(path)
+            try:
+                with self.assertRaises(FrameTooLarge):
+                    websocket.receive(time.monotonic() + 3)
+            finally:
+                websocket.close()
+                worker.join(4)
+            self.assertFalse(failures)
 
 
 if __name__ == "__main__":
