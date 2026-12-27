@@ -130,6 +130,13 @@ state file. A configuration change to an edited configured grant replaces the br
 the revision. Removing a configured grant revokes its host. Keep the state file so that revocations survive
 a restart.
 
+After a restore of this file, remove again every computer that you removed after the backup, before connectors
+can reach the listener. For a computer that still stands in the configuration, remove its row too. When the state
+file is damaged, take the `remote` block out of the configuration or move the file aside to start the console.
+With the block out, remote access stays off, so move the damaged file aside — a missing file reads as an empty
+record — put the block back and restart the server, and each computer then enrolls again. Moving the file aside
+also drops every past revocation, so a computer ID removed before the damage can name a host again.
+
 Issue an enrollment code at the console terminal using `parlor-room host code CONFIG --host ID --provider PROVIDER`.
 Run `parlor-room connector enroll FOLDER --session ID --root PATH` as the owner of the local session and enter the
 link when prompted. Keep enrollment links out of shell history and logs. Start the connector with

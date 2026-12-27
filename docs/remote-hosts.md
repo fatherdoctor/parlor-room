@@ -43,6 +43,14 @@ and use the recovery and certificate guidance in [Configuration](configuration.m
 private state file and protect backups. The state file holds host grants and revocations. Connector identity
 files also need protection.
 
+After a restore of the state file, remove again every computer that you removed after the backup, before
+connectors can reach the listener. For a computer that still stands in the configuration, remove its row too.
+When the state file is damaged, take the `remote` block out of the console configuration or move the file aside
+to start the console. With the block out, remote access stays off, so move the damaged file aside — a missing
+file reads as an empty record — put the block back and restart the server, and each computer then enrolls again.
+Moving the file aside also drops every past revocation, so a computer ID removed before the damage can name a
+host again.
+
 To turn remote access off, remove the `remote` block from the console configuration and restart the server.
 The remote listener and host management routes are then unavailable. Keep the private state for a later
 restart with remote access enabled. See [Setup and recovery](setup-and-recovery.md) for site recovery.
