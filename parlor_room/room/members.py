@@ -594,9 +594,9 @@ class Listener:
             request_id = Request.identifier(fields)
             if isinstance(connection.verb, str) and connection.verb == "powers":
                 # It needs no room, changes nothing and is no verb of a member, so it has no place in `Request.FIELDS`.
-                # It is not counted: the helper asks at each look of its switches, many times a second while it waits for a
-                # receipt, and takes a refusal as "off".
                 action = "member_powers"
+                if self.room is None:
+                    self.hold(member_id, "powers")
                 return {"id": request_id, "ok": True, **self.powers(caller, fields, request_id)}
             verb = Request.check(fields, self.room)
             action = f"member_{verb}"
@@ -896,8 +896,8 @@ class SiteListener(Listener):
         return listener
 
     def hold(self, member_id, verb):
-        """Count one request in memory before a room is opened for it, and return its time. `charge` takes it out again
-        when the count of the room has it, so what stays are the requests that were refused before that count or by it."""
+        """Count one request in memory before room selection or a powers lookup, and return its time.
+        `charge` removes the entry once the room has counted the request."""
         key = (member_id, verb == "note")
         with self.lock:
             now = MONOTONIC()
