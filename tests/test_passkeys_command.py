@@ -79,6 +79,7 @@ class TerminalTests(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for name, result in {**PROOFS, **proofs}.items():
                 stack.enter_context(patch.object(passkeys_command, name, return_value=result))
+            stack.enter_context(patch.object(passkeys_command, "_proved", set()))  # Each command is a new process.
             stack.enter_context(patch.object(passkeys_command, "need_person"))
             stack.enter_context(patch("parlor_room.main.need_person"))
             stack.enter_context(patch("sys.stdin", io.StringIO(answer)))
@@ -228,9 +229,13 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(self.refused("key", *more, answer=answer), "failed" if answer == "y\n" else "cancelled")
         self.assertIn("2 passkeys", self.errors, "the question says what goes")
         for what, options in (("an output that takes nothing", {"out": FullDisk()}),
-                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME})):
+                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME}),
+                              ("no openssl", {"passkeys_missing": NO_OPENSSL.format(path=DEFAULT_OPENSSL)}),
+                              ("an openssl that fails", {"openssl_proves": False})):
             with self.subTest(what):
                 self.assertEqual(self.refused("key", "--account", self.owner, answer="y\n", **options), "failed")
+        with self.subTest("enroll-device with an openssl that fails"):
+            self.assertEqual(self.refused("enroll-device", "--account", self.owner, openssl_proves=False), "failed")
         with self.subTest("the mode changes while key runs"), patch.object(Access, "mode", return_value="link"):
             self.assertEqual(self.refused("key", "--account", self.owner), "failed")
         if not ROOT:
