@@ -272,9 +272,13 @@ def plain_line(raw):
 
 class PipeCodexAdapter(CodexBridgeAdapter):
     """The room's side of the bridge."""
+    carries_files = False
 
     def __init__(self, name):
+        # The base takes a socket path and an owner UID, and a pipe has neither.
         self.path = check_name(name)
+        self.picture_evidence = {}
+        self.generated = {}
 
     def round_trip(self, request, limit):
         with windows_pipe.connect(self.path, REPLY_SECONDS) as channel:

@@ -431,11 +431,13 @@ def wake_request(request):
             and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
-def mask_tools(events):
-    """The events with the text of each tool step masked: a bridge from before does not mask. The rest stays as it is."""
-    return [dict(event, text=mask_text(event["text"]))
-            if isinstance(event, dict) and event.get("kind") == "tool" and "text" in event else event
-            for event in events]
+def checked_events(events):
+    """The entries that are objects with a text `id`, `kind`, `role` and `text`; every other entry is left out. The text
+    of each tool step is masked, because a bridge from before does not mask."""
+    return [dict(event, text=mask_text(event["text"])) if event["kind"] == "tool" else event
+            for event in events
+            if isinstance(event, dict)
+            and all(isinstance(event.get(key), str) for key in ("id", "kind", "role", "text"))]
 
 
 # The longest answer to `put_file`, which holds a path.
@@ -446,6 +448,8 @@ class CodexBridgeAdapter:
     multiline = True
     queued_input = True
     supports_approvals = False
+    # Whether this link can carry pictures and files to the owner's account.
+    carries_files = True
 
     def __init__(self, path, owner_uid):
         check_endpoint(path, owner_uid)
@@ -485,13 +489,13 @@ class CodexBridgeAdapter:
                 or not isinstance(data.get("status"), str)
                 or (data.get("generation") is not None and not isinstance(data["generation"], str))):
             raise ValueError("The Codex snapshot is invalid")
-        result = Snapshot(events=mask_tools(data["events"]), pending=[], status=data["status"],
+        result = Snapshot(events=checked_events(data["events"]), pending=[], status=data["status"],
                           send=data.get("send") is True, generation=data.get("generation"), delivery=None)
-        self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
+        self.pictures = data.get("pictures") is True and result["send"] and self.carries_files
         if self.pictures:
             result["pictures"] = True
         # A bridge from before sends no `files`.
-        self.files = data.get("files") is True and result["send"] and hasattr(self, "owner_uid")
+        self.files = data.get("files") is True and result["send"] and self.carries_files
         if self.files:
             result["files"] = files.capability("codex")
         self.read_pictures(data)
@@ -511,7 +515,7 @@ class CodexBridgeAdapter:
         page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
         if not isinstance(page.get("events"), list):
             raise ValueError("History unavailable")
-        page["events"] = mask_tools(page["events"])
+        page["events"] = checked_events(page["events"])
         self.read_pictures(page)
         return page
 
@@ -845,10 +849,16 @@ def open_bridge(config, send_switch=None, wake_switch=None):
 
 
 def main():
+    # Here and not at the top: `terminal_owner` needs `fcntl`, and the Windows read link imports this module.
+    from .terminal_owner import read_registration
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
-    config = json.loads(args.config.read_text(encoding="utf-8"))
+    try:
+        config = read_registration(args.config)
+    except (OSError, ValueError) as error:
+        parser.error(f"The bridge file is refused: {error}")
     try:
         server = open_bridge(config)
     except ValueError as error:

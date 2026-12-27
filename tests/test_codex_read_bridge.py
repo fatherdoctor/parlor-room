@@ -12,7 +12,7 @@ import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import sessions_api, windows_codex
@@ -200,19 +200,28 @@ class CodexBridgeTests(unittest.TestCase):
     def test_tool_rows_of_a_bridge_from_before_are_masked_and_other_rows_stay(self):
         value = "gh" + "p_" + secrets.token_hex(16)
         tool = {"id": "tool", "kind": "tool", "role": "system", "summary": "Command", "text": f"echo {value}\ndone"}
-        others = [{"id": "reply", "kind": "message", "role": "assistant", "text": f"It is {value}"},
-                  {"id": "no-text", "kind": "tool"}, {"id": "odd-text", "kind": "tool", "text": [value]}]
-        expected = [dict(tool, text=f"echo {MASKED}\ndone"), *others]
-        self.server.adapter.snapshot.return_value["events"] = [tool, *others]
+        reply = {"id": "reply", "kind": "message", "role": "assistant", "text": f"It is {value}"}
+        expected = [dict(tool, text=f"echo {MASKED}\ndone"), reply]
+        self.server.adapter.snapshot.return_value["events"] = [tool, reply]
         self.assertEqual(self.client.snapshot()["events"], expected)
-        self.server.adapter.earlier_page.return_value = {"events": [tool, *others], "earlier": None}
+        self.server.adapter.earlier_page.return_value = {"events": [tool, reply], "earlier": None}
         self.assertEqual(self.client.earlier_page("a" * 32, "newer")["events"], expected)
-        # The bridge of the test cannot serve an event that is no object, so this reply is given directly.
-        reply = {"events": [None, "text", tool], "status": "Connected", "generation": "a" * 32}
-        for name, read in (("snapshot", self.client.snapshot),
-                           ("earlier page", lambda: self.client.earlier_page("a" * 32, "newer"))):
-            with self.subTest(name), patch.object(self.client, "exchange", return_value=dict(reply)):
-                self.assertEqual(read()["events"], [None, "text", expected[0]])
+
+    def test_only_events_with_a_text_id_kind_role_and_text_are_kept(self):
+        good = {"id": "one", "kind": "message", "role": "assistant", "text": "Fixture", "timestamp": 1700000000}
+        entries = [None, "text", 5, ["id"], {}]
+        for key in ("id", "kind", "role", "text"):
+            entries.append({name: value for name, value in good.items() if name != key})
+            entries.extend(dict(good, **{key: value}) for value in (None, 5, ["Fixture"], {"text": "Fixture"}))
+        session = Session({"id": "demo", "provider": "codex", "label": "Demo",
+                           "read_socket": self.path, "owner_uid": os.geteuid()})
+        # The bridge of the test cannot serve an event that is no object, so each reply is given directly.
+        for name, read in (("snapshot", session.adapter.snapshot), ("the view of the session", session.read),
+                           ("earlier page", lambda: session.adapter.earlier_page("a" * 32, "newer"))):
+            for entry in entries:
+                reply = {"events": [entry, dict(good)], "status": "Connected", "generation": "a" * 32}
+                with self.subTest(name, entry=entry), patch.object(session.adapter, "exchange", return_value=reply):
+                    self.assertEqual(read()["events"], [good])
 
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -321,6 +330,35 @@ class CodexBridgeTests(unittest.TestCase):
             reply = self.client.exchange(wake_line(), 1024)
         self.assertEqual(reply, {"id": WAKE_ID, "accepted": False, "reason": "off"})
         self.assertEqual([name for name, _, _ in self.server.adapter.mock_calls], [])
+
+
+class BridgeFileTests(unittest.TestCase):
+    def test_the_bridge_starts_only_from_an_owner_only_file_that_is_no_link(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="parlor-room-bridge-file-")))
+        config = {"read_socket": str(root / "absent.sock")}
+        for name, mode in (("private", 0o600), ("open", 0o644), ("group", 0o640)):
+            (root / name).write_text(json.dumps(config))
+            (root / name).chmod(mode)
+        (root / "broken").write_text("{")
+        (root / "broken").chmod(0o600)
+        (root / "link").symlink_to(root / "private")
+        (root / "folder").mkdir(mode=0o700)
+        cases = [("private", os.geteuid(), True), ("private", os.geteuid() + 1, False), ("open", os.geteuid(), False),
+                 ("group", os.geteuid(), False), ("broken", os.geteuid(), False), ("link", os.geteuid(), False),
+                 ("folder", os.geteuid(), False), ("missing", os.geteuid(), False)]
+        for name, account, starts in cases:
+            with self.subTest(name, account=account), patch("sys.argv", ["bridge", str(root / name)]), \
+                    patch.object(os, "geteuid", return_value=account), \
+                    contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(bridge, "open_bridge", return_value=MagicMock()) as opened:
+                if starts:
+                    bridge.main()
+                    opened.assert_called_once_with(config)
+                    opened.return_value.serve_forever.assert_called_once_with()
+                else:
+                    with self.assertRaises(SystemExit):
+                        bridge.main()
+                    opened.assert_not_called()
 
 
 def wake_line(cause="auto", wake_id=WAKE_ID, **more):
