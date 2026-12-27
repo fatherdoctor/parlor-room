@@ -656,8 +656,9 @@ async function upload(session, state, picture, isFile) {
   if (fresh || !picture.file) return;
   if (picture.id) Object.assign(picture, { clientId: newPictureId(), id: null });
   const query = new URLSearchParams({ session: session.id, client_id: picture.clientId });
-  if (isFile) query.set("name", picture.name);
-  const record = await (isFile ? postPicture(`/api/file?${query}`, picture.file, "application/octet-stream")
+  // The name goes in the body, before the bytes: an address can be logged on its way (parlor_room/files_api.py).
+  const named = () => new Blob([encodeURIComponent(picture.name), "\n", picture.file]);
+  const record = await (isFile ? postPicture(`/api/file?${query}`, named(), "application/octet-stream")
     : postPicture(`/api/picture?${query}`, picture.file));
   if (states.get(session.id) !== state) return;
   if (!/^[0-9a-f]{32}$/.test(record?.id ?? "")) throw new Error("The upload has no ID");

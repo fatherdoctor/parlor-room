@@ -88,16 +88,17 @@ function FileBox({ file }) {
   const about = file.removed === true ? "File removed" : file.unknown === true ? "Not known here" : null;
   const head = html`<b class="file-name">${file.name}</b> <span class="file-facts">${about ?? fileFacts(file)}</span>`;
   if (about || !isTextKind(file.kind)) return html`<div class="file-box file-head">${head}</div>`;
-  const toggled = ({ currentTarget }) => {
+  // Called at the press too: the browser says "toggle" in a later task, and the row can be built anew before that.
+  const keep = open => {
     // Read at the press: an upload gives the file of a sent message its ID later.
     for (const key of [file.id, file.clientId]) {
-      if (key) openFiles[currentTarget.open ? "add" : "delete"](key);
+      if (key) openFiles[open ? "add" : "delete"](key);
     }
   };
   return html`
     <details class="file-box" data-file=${file.id ?? file.clientId} open=${openFiles.has(file.id) || openFiles.has(file.clientId)}
-      onToggle=${toggled}>
-      <summary class="file-head">${head}</summary>
+      onToggle=${({ currentTarget }) => keep(currentTarget.open)}>
+      <summary class="file-head" onClick=${({ currentTarget }) => keep(!currentTarget.parentElement.open)}>${head}</summary>
       <pre tabindex="0" aria-label="Content of the file">${file.preview}</pre>
       ${file.cut ? html`<p>The rest is not shown. The agent has the whole file.</p>` : null}
     </details>

@@ -50,12 +50,13 @@ class FileRouteTests(unittest.TestCase):
         return f"parlor_room_operator={self.access.redeem(self.access.issue())}"
 
     def upload(self, data=CONTENT, session="rivet", name=NAME, cookie="", kind="application/octet-stream",
-               length=None, origin=ORIGIN, method="POST", extra=""):
+               length=None, origin=ORIGIN, method="POST", extra="", whole=False):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         self.addCleanup(connection.close)
         headers = {"Host": "parlor-room.test", "Origin": origin, "Cookie": self.cookie if cookie == "" else cookie,
                    "Content-Type": kind, "Content-Length": length}
-        connection.request(method, f"/api/file?session={session}&client_id={CLIENT}&name={quote(name)}{extra}", data,
+        connection.request(method, f"/api/file?session={session}&client_id={CLIENT}{extra}",
+                           data if whole or data is None else quote(name).encode() + b"\n" + data,
                            {key: value for key, value in headers.items() if value})
         response = connection.getresponse()
         return response.status, json.loads(response.read())
@@ -79,10 +80,14 @@ class FileRouteTests(unittest.TestCase):
                 ("another origin", 403, {"origin": "http://elsewhere.test"}), ("no origin", 403, {"origin": None}),
                 ("another type", 415, {"kind": "text/plain"}), ("another kind of file", 415, {"name": "secret-plan.exe"}),
                 ("content that is not the kind", 415, {"name": "secret-plan.pdf"}), ("a path", 422, {"name": "a/b.txt"}),
-                ("a second name", 422, {"extra": "&name=b.txt"}), ("another field", 422, {"extra": "&type=text"}),
+                ("a name in the address", 422, {"extra": "&name=b.txt"}), ("no name", 422, {"data": b"text", "whole": True}),
+                ("a name that is no UTF-8", 422, {"data": b"%ff.txt\ntext", "whole": True}),
+                ("a line end in the name", 422, {"name": "a.txt\nb"}),
+                ("a name that never ends", 422, {"data": b"a" * 700 + b".txt\ntext", "whole": True}),
+                ("no bytes", 422, {"data": b""}), ("one byte too many", 413, {"data": bytes(20 * 1024 * 1024 + 1)}), ("another field", 422, {"extra": "&type=text"}),
                 ("a session that takes no send", 409, {"session": "moss"}),
                 # The server refuses by the declared length alone, so the body never comes.
-                ("too many bytes", 413, {"data": b"", "length": str(20 * 1024 * 1024 + 1)})):
+                ("too many bytes", 413, {"data": b"", "whole": True, "length": str(20 * 1024 * 1024 + 602)})):
             with self.subTest(name):
                 status, answer = self.upload(**fields)
                 self.assertEqual(status, code)

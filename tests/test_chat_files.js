@@ -72,7 +72,7 @@ async function withChat(run, { upload = accept, send = sentOn, size = SIZES[1][1
       const real = window.fetch.bind(window);
       window.fetch = async (address, init) => {
         if (String(address).startsWith("/api/file?") && init?.body) {
-          window.uploads.push({ type: init.headers["Content-Type"], text: await init.body.text(), size: init.body.size });
+          window.uploads.push({ type: init.headers["Content-Type"], text: await init.body.text() });
         }
         return real(address, init);
       };
@@ -200,10 +200,9 @@ for (const [at, size] of SIZES) {
       await until(() => sent().length === 1, "the send");
       assert.deepEqual(calls.map(([kind]) => kind), ["upload", "send"]);
       const [[, query], [, body]] = calls;
-      assert.deepEqual(Object.keys(query).sort(), ["client_id", "name", "session"]);
-      assert.equal(query.name, name);
+      assert.deepEqual(Object.keys(query).sort(), ["client_id", "session"], "no name in the address");
       assert.deepEqual(await page.evaluate(() => window.uploads),
-        [{ type: "application/octet-stream", text: content, size: content.length }]);
+        [{ type: "application/octet-stream", text: `${encodeURIComponent(name)}\n${content}` }]);
       assert.deepEqual(Object.keys(body).sort(), ["file", "generation", "session", "submission", "text"]);
       assert.equal(body.file, hexId(1));
       assert.equal(body.text, "What is in it?");
@@ -601,6 +600,27 @@ for (const [at, size] of SIZES) {
     }, { size });
   });
 }
+
+test("a fold that is opened just before the list is built again stays open", async () => {
+  await withChat(async ({ page, emit }) => {
+    await emit(snapshot({ events: [first, event("e2", "user", "Look at this", { message_id: "e2", file: served() })] }));
+    await fold(page).waitFor();
+    // The browser says "toggle" in a later task than the click. The row is built anew before that.
+    const open = await page.evaluate(() => {
+      const box = document.querySelector("#events details.file-box");
+      const early = event => event.stopImmediatePropagation();
+      box.addEventListener("toggle", early, true);
+      box.querySelector("summary").click();
+      return box.open;
+    });
+    assert.equal(open, true);
+    await emit(snapshot({ events: [first, event("e3", "user", "Look at this", { message_id: "e3", file: served() })] }));
+    await until(async () => await page.locator('[data-message-id="e3"]').count() === 1, "the new row");
+    assert.equal(await fold(page).evaluate(node => node.open), true);
+    await fold(page).locator("summary").click();
+    assert.equal(await fold(page).evaluate(node => node.open), false);
+  });
+});
 
 test("another chat while a file is read, and a new generation of the conversation", async () => {
   await withChat(async ({ page, emit, open, count, sent }) => {

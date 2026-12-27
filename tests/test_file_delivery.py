@@ -124,7 +124,7 @@ class Claude(Case):
         session = settings.sessions["rivet"]
         snap = session.read()
         self.assertEqual(snap["files"], files.capability("claude"))
-        status, record = call(f"/api/file?session=rivet&client_id={value()}&name=Kite%20notes.md", DATA,
+        status, record = call(f"/api/file?session=rivet&client_id={value()}", b"Kite%20notes.md\n" + DATA,
                               "application/octet-stream")
         self.assertEqual(status, 200)
         submission = value()
