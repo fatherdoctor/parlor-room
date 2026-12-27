@@ -67,6 +67,13 @@ def last_number(box):
     return found[1] if found else None
 
 
+def shown_number(box):
+    """The number the box shows for the pictures of the session: the picture sign or the folded text sign at its end,
+    and `0` when it shows none. One sign can stand at the end of a box, so one search is enough."""
+    found = LAST_SIGN.search(box.replace("\n", "")) or PASTED_SIGN.search(bare(box))
+    return int(found[1]) if found else 0
+
+
 def bare(text):
     """A text with no white space, to compare what a terminal wrapped or spaced."""
     return "".join(text.split())
@@ -626,6 +633,21 @@ class PictureSend:
         sign = f"[Pasted text #{folded[1]}{lines}]"
         return any(shows(box, before + gap + sign) for gap in ("", " "))
 
+    def new_sign(self, number):
+        """A box that holds what we typed, one space at most before it, and one picture sign whose number is larger
+        than `number`, and nothing else. Claude Code counts the pictures of its whole session, so the gate takes the
+        number that the box shows."""
+        ours = self.ours
+
+        def fits(box):
+            found = LAST_SIGN.search(box.replace("\n", ""))
+            if found is None or int(found[1]) <= number:
+                return False
+            return (shows(box, ours + found[0])
+                    or (bool(ours) and not ours.endswith(" ") and shows(box, ours + " " + found[0])))
+
+        return fits
+
     def expect(self, wanted, previous, wait=TEXT_WAIT):
         """Wait for the next box. `wanted` holds the boxes that fit, or is a function that knows one."""
         fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
@@ -640,7 +662,7 @@ class PictureSend:
             time.sleep(min(0.025, max(0, until - time.monotonic())))
         raise PictureWaitExpired
 
-    def paste(self, value, wanted, wait=TEXT_WAIT):
+    def paste(self, value, wanted, wait=TEXT_WAIT, picture=False):
         gate = self.gate
         name = "parlor-" + secrets.token_hex(8)
         gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
@@ -664,7 +686,8 @@ class PictureSend:
             self.expect(wanted, (self.ours, plain, f"{self.ours} {value}"), wait)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
-            # can add white space, and a path can stay a path. Any other box is not ours, and `cleanup` leaves it alone.
+            # can add white space, and a path can stay a path. The one sign of a pasted picture is ours with any number.
+            # Any other box is not ours, and `cleanup` leaves it alone.
             seen = None
             try:
                 if isinstance(error, PictureWaitExpired):
@@ -672,7 +695,7 @@ class PictureSend:
                 else:
                     box = self.look()[0]
                 fits = wanted(box) if callable(wanted) else any(shows(box, value) for value in wanted)
-                if fits or bare(box) in (bare(self.ours), bare(plain)):
+                if fits or bare(box) in (bare(self.ours), bare(plain)) or (picture and self.new_sign(-1)(box)):
                     seen = box
             finally:
                 self.ours = seen
@@ -714,6 +737,9 @@ class PictureSend:
         attempt = self.attempt
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
         try:
+            # Claude Code counts the pictures of its whole session, so the sign of this send takes the number that
+            # comes after the number that the box shows before it.
+            number = shown_number(box)
             if box:
                 attempt.reason = "draft"
                 if "[Image #" in box or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped":
@@ -721,14 +747,11 @@ class PictureSend:
                 attempt.aside = True
                 self.expect(("",), (box,))
                 attempt.reason = ""
-            for index, path in enumerate(pictures.checked_paths(attempt), 1):
+            for path in pictures.checked_paths(attempt):
                 if not path.isprintable():
                     return False
-                sign = f"[Image #{index}]"
-                wanted = {self.ours + sign}
-                if self.ours and not self.ours.endswith(" "):
-                    wanted.add(self.ours + " " + sign)
-                self.paste(path, wanted | {box + " " for box in wanted}, SIGN_WAIT)
+                self.paste(path, self.new_sign(number), SIGN_WAIT, picture=True)
+                number = shown_number(self.ours)
             if message:
                 before = self.ours
                 self.paste(message, lambda box: self.text_fits(box, before, message))
