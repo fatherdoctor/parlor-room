@@ -14,7 +14,8 @@ const sessions = [{ id: "moss", label: "Moss", provider: "claude", kind: "sessio
   { id: "rivet", label: "Rivet", provider: "codex", kind: "session", send: true },
   { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" }];
 
-async function withPage(run, families, { hash = "#s=moss", width = 390, status = 200 } = {}) {
+// `me` is the answer of /api/me. Without it the server has no such route, and the page is an owner's.
+async function withPage(run, families, { hash = "#s=moss", width = 390, status = 200, me = null } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 }, locale: "en-US" });
@@ -25,11 +26,19 @@ async function withPage(run, families, { hash = "#s=moss", width = 390, status =
         constructor() { super(); window.testStream = this; }
         close() {}
       };
+      // What runs every 5 minutes, so that no test waits for it.
+      window.everyFiveMinutes = [];
+      const { setInterval: real } = window;
+      window.setInterval = (callback, ms, ...rest) => {
+        if (ms === 300000) window.everyFiveMinutes.push(callback);
+        return real(callback, ms, ...rest);
+      };
     });
     const server = { families, asked: 0 };
     await page.route(`${origin}/**`, route => {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+      if (me && pathname === "/api/me") return route.fulfill({ json: me });
       if (pathname === "/api/usage") {
         server.asked += 1;
         return route.fulfill({ status, json: { families: server.families } });
@@ -38,7 +47,7 @@ async function withPage(run, families, { hash = "#s=moss", width = 390, status =
     });
     await page.goto(`${origin}/${hash}`);
     await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
-    while (!server.asked) await page.waitForTimeout(20);
+    if (!me || me.capabilities.includes("write")) while (!server.asked) await page.waitForTimeout(20);
     await run({ page, server, ring: page.locator(".usage-ring"), sheet: page.locator(".usage-sheet[open]") });
     assert.deepEqual(errors, []);
   } finally {
@@ -85,6 +94,21 @@ test("no file, no such family, a refusal and a room give no ring, and the dot st
     await page.evaluate(() => { location.hash = "#s=rivet"; });
     await page.getByRole("button", { name: "Limits: 12% of the week used" }).waitFor();
   }, { claude: family([week(5)]), codex: family([week(12)]) }, { hash: "#s=desk" });
+});
+
+test("the page asks for the numbers at the start and every 5 minutes only for a user who may write", async () => {
+  for (const [role, capabilities, asks] of [["viewer", ["read"], 0], ["operator", ["read", "write"], 1],
+    ["owner", ["read", "write", "administer"], 1]]) {
+    await withPage(async ({ page, server, ring }) => {
+      await page.waitForFunction(() => window.everyFiveMinutes.length);
+      await page.waitForTimeout(100);
+      assert.equal(server.asked, asks, `${role}: at the start`);
+      await page.evaluate(() => { for (const callback of window.everyFiveMinutes) callback(); });
+      await page.waitForTimeout(100);
+      assert.equal(server.asked, asks * 2, `${role}: after 5 minutes`);
+      assert.equal(await ring.count(), asks, role);
+    }, { claude: family([week(5)]) }, { me: { account: "kite", label: "Kite", role, revision: 1, capabilities, mail: [], devices: [] } });
+  }
 });
 
 for (const width of [360, 1280]) {
