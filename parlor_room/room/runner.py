@@ -302,14 +302,17 @@ def _secret_parts(text):
         waiting = [json.loads(text, object_pairs_hook=lambda pairs: [value for _, value in pairs])]
     except ValueError:
         waiting = []  # No JSON file.
+    exact = []
     while waiting:
         value = waiting.pop()
         if isinstance(value, list):
             waiting += value
         elif isinstance(value, str):
+            if len(value) >= SECRET_LINE and value != value.strip():
+                exact.append(value)
             found.append(value)
             found += value.splitlines()
-    return [part for part in map(str.strip, found) if len(part) >= SECRET_LINE]
+    return exact + [part for part in map(str.strip, found) if len(part) >= SECRET_LINE]
 
 
 class Turn:
