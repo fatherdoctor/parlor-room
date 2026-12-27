@@ -496,7 +496,12 @@ class Setup:
                   and any(agent.pid == pid and record.process == member_files.process_of(agent) for agent in found)}
         new = [agent for agent in found if agent.pid not in linked]
         for agent in new[:MAX_QUESTIONS]:
-            name = self.ask_agent(agent) if self.asks else agent.name
+            # Looked up for each agent anew: the name of the one before can be this one's.
+            own = known.get(agent.pid)
+            used = {record.name.casefold() for record in member_files.records() if own is None or record.id != own.id}
+            others = {other.name.casefold() for other in found if other.pid != agent.pid and other.pid not in linked}
+            agent = replace(agent, name=unique_label(agent.name, used | others))
+            name = self.ask_agent(agent, used) if self.asks else agent.name
             if name is None:
                 continue
             try:
@@ -520,8 +525,8 @@ class Setup:
         if any(process.program and process.uid not in (None, os.geteuid()) for process in find.read_processes("/proc").values()):
             self.tell(WORDS["other_account"])
 
-    def ask_agent(self, agent):
-        """The name for the page, or None for a no."""
+    def ask_agent(self, agent, used):
+        """The name for the page, or None for a no. The name of `agent` is free; another one is made free of `used`."""
         handle = suggestion(agent.name)
         question = WORDS["agent"].format(title=find.PROGRAMS[agent.program], folder=join.shown_folder(agent.folder),
                                          name=agent.name, handle=f", @{handle}" if handle else "")
@@ -532,7 +537,6 @@ class Setup:
             if answer.lower() in ("n", "no"):
                 return None
             if len(answer) <= MAX_NAME and answer.isprintable():
-                used = {record.name.casefold() for record in member_files.records()} - {agent.name.casefold()}
                 return unique_label(answer, used)
             print(WORDS["bad_name"])
 

@@ -1,5 +1,7 @@
 """The way of docs/first-install.md with the real programs: only Claude Code is a stand-in, in a tmux server of the test."""
 
+import contextlib
+import io
 import json
 import os
 import secrets
@@ -12,11 +14,14 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
+from parlor_room.onboard import join
 from parlor_room.onboard.person import agent_above
 from test_room_live import AGENT, ROOT, TMUX
 
@@ -321,6 +326,58 @@ class FirstInstallTests(unittest.TestCase):
         self.assertRegex(self.helper("page", "--port", str(self.port)), r"with Parlor Room \d+\.\d+\.\d+(-beta\.\d+)?\.")
         self.assertIn("stays in", self.helper("remove", answer="yes\n"))
         self.assertEqual([path.name for path in self.base.rglob("*")], ["data", "notes.txt"])
+
+    def test_remove_names_every_room_and_waits_for_what_setup_and_join_started(self):
+        self.helper("page", "--port", str(self.port))
+        self.sign_in()
+        self.agent("rivet")
+        self.helper("team", "Garden team", "rivet")
+        made = self.http("/api/rooms", {"label": "Kitchen plans", "agents": ["rivet"]})
+        said = self.helper("remove", answer="no\n", status=1)
+        for label in ("Garden team", "Kitchen plans"):
+            self.assertIn(label, said)
+        self.assertTrue((self.base / f"access/rooms/{made['id']}.sqlite").exists())
+        # What `join` and `setup` leave behind.
+        joined, service = self.base / "agents/moss-1", self.home / ".config/systemd/user/parlor-room.service"
+        joined.mkdir(mode=0o700)
+        service.parent.mkdir(parents=True)
+        about = {"id": "moss-1", "program": "claude", "name": "Moss", "folder": "/work"}
+        for name, value in (("agent.json", about), ("helper.json", {"id": "moss-1", "page_decides": True})):
+            (joined / name).write_text(json.dumps(value))
+            (joined / name).chmod(0o600)
+        service.write_text(f'ExecStart="python3" "serve" "{self.base}/config.json"\n')
+
+        def leave():
+            # In this process, because an agent can run the tests, and then `leave` is for that agent only.
+            with (patch.dict(os.environ, self.env, clear=True), patch.object(join, "under_agent", return_value=False),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(join.run(SimpleNamespace(command="leave", name="moss-1")), 0)
+
+        before = self.sessions()
+        for command, follow in (("systemctl --user disable --now parlor-room", service.unlink),
+                                ("parlor-room leave moss-1", leave)):
+            with self.subTest(command):
+                self.assertIn(command, self.helper("remove", answer="yes\n", status=1))
+                self.assertEqual(self.sessions(), before)
+                self.assertTrue((self.base / "config.json").exists() and (joined / "helper.json").exists())
+                follow()
+        self.assertTrue((joined / "agent.json").exists())
+        self.helper("remove", answer="yes\n")
+        self.assertFalse(self.base.exists())
+
+    def test_a_switch_that_the_owner_removed_stays_away(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("rivet")
+        switches = [self.base / "agents/rivet" / name for name in ("wake.enabled", "send.enabled")]
+        self.assertTrue(all(switch.exists() for switch in switches))
+        for switch in switches:
+            with self.subTest(switch.name):
+                switch.unlink()
+                self.assertIn(str(switch), self.helper("connect", "rivet"))
+                self.assertFalse(switch.exists())
+        self.tmux("kill-session", "-t", "=rivet")
+        self.agent("rivet")
+        self.assertFalse(any(switch.exists() for switch in switches))
 
     def test_inside_a_tmux_of_the_person_it_says_how_to_come_back(self):
         self.helper("page", "--port", str(self.port))

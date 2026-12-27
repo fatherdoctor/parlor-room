@@ -23,7 +23,7 @@ from parlor_room import link_health, passkeys_command, sessions
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import doctor, member_files, units
+from parlor_room.onboard import doctor, member_files, permission_rule, units
 from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
@@ -310,7 +310,7 @@ class DoctorTests(unittest.TestCase):
             self.addCleanup(looks.StandIn(path, kind, answer, []).end)
         return str(path)
 
-    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, **answers):
+    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, work="/work/rivet", **answers):
         """The files of `join` for the agent Rivet, with stand-ins for the sockets of its helper."""
         folder = member_files.agents_folder() / f"{program}-rivet"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -321,7 +321,7 @@ class DoctorTests(unittest.TestCase):
         paths = {kind: self.stand_in(kind, answer) for kind, answer in answers.items()}
         session = {"read_socket": paths["bridge"]} if program == "codex" else {"gate_socket": paths["gate"]}
         files = {
-            "agent.json": {"id": folder.name, "program": program, "name": "Rivet", "folder": "/work/rivet"},
+            "agent.json": {"id": folder.name, "program": program, "name": "Rivet", "folder": work},
             "member.json": {"owner_process": dict(zip(("pid", "start_ticks"), noted, strict=True)),
                             "console_uid": os.geteuid() if console is None else console, "token": "f" * 64},
             "session.json": {**session, "owner_tag": "e" * 32},
@@ -375,7 +375,33 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual((status, [line for line in lines if "Rivet, screen" in line or "Rivet, wake" in line]), (0, []))
         self.assertIn("ok: Rivet, helper", lines)
 
-    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes"):
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
+                         "requires /proc and SO_PEERCRED")
+    def test_a_rule_that_cannot_be_added_is_a_note(self):
+        self.site()
+        damaged, linked, good = (self.root / name for name in ("damaged", "linked", "good"))
+        for work in (damaged, good):
+            (work / ".claude").mkdir(parents=True)
+        (damaged / ".claude" / "settings.local.json").write_text("{")
+        linked.mkdir()
+        (linked / ".claude").symlink_to(good / ".claude")
+        allowed = {"answer": "allowed", "write": True, "wake": True}
+        cases = [  # the working folder, the program, the answer of the page, whether there is a note
+            ("damaged settings", damaged, "claude", allowed, True),
+            ("a linked folder", linked, "claude", allowed, True),
+            ("nothing in the way", good, "claude", allowed, False),
+            ("no power to wake", damaged, "claude", {**allowed, "wake": False}, False),
+            ("not allowed yet", damaged, "claude", {"answer": "asks", "write": False, "wake": False}, False),
+            ("another program", damaged, "codex", allowed, False),
+        ]
+        for name, work, program, answer, noted in cases:
+            with self.subTest(name):
+                status, lines = self.look_at({"work": str(work), "program": program}, answer=answer)
+                self.assertEqual([str(work) in line for line in faults(lines) if permission_rule.RULE in line],
+                                 [True] if noted else [])
+                self.assertEqual(status, int(answer["answer"] == "asks"))  # The note is no fault.
+
+    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes", answer=None):
         """`doctor` over the files of `linked`, on a computer that says this of the helper and what keeps it."""
         def call(program, *_):
             return SimpleNamespace(returncode=0 if program == "loginctl" or failed else 1, stdout=f"Linger={linger}\n")
@@ -383,7 +409,7 @@ class DoctorTests(unittest.TestCase):
         self.linked(**files)
         with (patch.object(join, "helpers", return_value=[1] if runs else []), patch.object(units, "call", call),
               patch.object(units, "is_enabled", return_value=unit),
-              patch.object(join, "ask", return_value={"answer": "allowed", "write": True, "wake": True})):
+              patch.object(join, "ask", return_value=answer or {"answer": "allowed", "write": True, "wake": True})):
             result = self.doctor(self.config, agents=[agent(program=files.get("program", "claude"))])
         shutil.rmtree(member_files.agents_folder())
         return result

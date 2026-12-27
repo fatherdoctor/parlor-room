@@ -23,7 +23,7 @@ from typing import NamedTuple
 from .. import link_health, passkeys_command, registry, sessions
 from ..config_store import ConfigError, read_served_config, validated
 from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
-from . import find, member_files, units
+from . import find, member_files, permission_rule, units
 from .paths import own_folder, site_file
 from .words import say, short
 
@@ -108,6 +108,12 @@ class Links:
         if told.get(units.MARK) == units.NOTHING:
             return [say("nothing_keeps")]
         return units.advice(units.USER, record) if units.is_enabled(record.id) else []
+
+    def rule(self, agent):
+        """The sentence when the helper cannot add the rule for the member command of a Claude Code agent, else None."""
+        record = self.records.get(agent.pid)
+        # The folder of the record: there the helper adds it.
+        return None if record is None or record.program != "claude" else permission_rule.fault(record.work)
 
     def answer(self, record):
         """The answer of the page, asked once: a second question could get another one."""
@@ -386,6 +392,10 @@ def agent_lines(agent, links):
             lines.append(Line(check, say("stopped", name=name, short=short(name))))
         elif not waits:  # Before "Allow" the switches say nothing.
             lines.append(Line(check, None if "write" in powers else say("no_messages", name=name)))
+        # Without the rule a wake can wait at a permission question in the terminal.
+        rule = links.rule(agent) if "wake" in powers and not waits else None
+        if rule is not None:
+            lines.append(Line(f"{name}, rule", rule, fault=False))
     reason = links.member(agent)
     if reason is not None:
         sentence = say("no_member", name=name, reason=" ".join(reason.split()).rstrip(".")) if reason else None

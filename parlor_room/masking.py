@@ -60,7 +60,21 @@ _JWT_PART = re.compile(rf"[A-Za-z0-9_-]{{1,{_MAX_PART}}}+")
 _JWT_SUFFIX = re.compile(
     rf"\.eyJ[A-Za-z0-9_-]{{4,{_MAX_PART}}}+\.[A-Za-z0-9_-]{{8,{_MAX_PART}}}+(?![A-Za-z0-9_-])"
 )
-_TOKEN_RE = re.compile(_EDGE + r"(?:" + "|".join(_SHAPES) + r"|(?P<jwt>eyJ))")
+
+# Two shapes are found directly after a letter, a digit or "_" too.
+# glpat-, ghs_, sk-ant- and all other shapes keep the word edge: ordinary words can make them.
+# The other shapes still need a word edge, also in text from another site.
+# The tails have no upper limit: a tail that is too long would fail at each prefix inside it, and cost
+# quadratic time.
+_SHAPES_WITHOUT_EDGE = (
+    # A "_" behind the tail means a snake_case name.
+    r"gh[pour]_[A-Za-z0-9]{36,}+(?!_)",
+    # The full form only: 22 letters and digits, "_", and 59 or more letters and digits.
+    r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59,}+",
+)
+_TOKEN_RE = re.compile(
+    _EDGE + r"(?:" + "|".join(_SHAPES) + r"|(?P<jwt>eyJ))|" + "|".join(_SHAPES_WITHOUT_EDGE)
+)
 
 
 def mask_text(text):
@@ -87,6 +101,7 @@ def mask_text(text):
             if suffix is None or not 4 <= header_end - position <= _MAX_PART:
                 continue
             position = suffix.end()
-        parts.extend((text[copied:candidate.end(1)], MASKED))
+        # Without an edge, end(1) is -1 and the token begins at the match itself.
+        parts.extend((text[copied:max(candidate.start(), candidate.end(1))], MASKED))
         copied = position
     return "".join(parts) + text[copied:] if parts else text
