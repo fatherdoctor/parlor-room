@@ -227,16 +227,13 @@ def summary(request):
         raise Refusal(422, "invalid_cursor")
     gates = pipeline.real_gates()
     with gates.store.transaction(room.id) as tx:
-        stored = gates.store.summary(tx)
+        # Only this value: the summary of the store reads a page of messages too, and the list asks again and again.
+        generation = tx.execute("SELECT value FROM room_meta WHERE key = 'room_generation'").fetchone()["value"]
         policy = gates.policy.summary(tx) or {}
-        mutes = (gates.mutes.summary(tx) or {}).get("active", [])
         members = len(gates.members.roster(tx))
         news = gates.store.Notes.news(tx, None if after is None else int(after))
-    return Response(200, {"room_generation": stored["room_generation"],
-                          **news, "member_count": members,
-                          "paused": policy.get("paused") is True,
-                          # A mute that names a member leaves the rest of the room as it is.
-                          "muted": any(mute.get("member") is None for mute in mutes)})
+    return Response(200, {"room_generation": generation, **news, "member_count": members,
+                          "paused": policy.get("paused") is True})
 
 
 ROUTES = {

@@ -532,3 +532,14 @@ device sees the trophies of the agents in its list: the reason, the date and the
 trophy changes no access, grant or message.
 
 With `POST /api/room/person` an owner changes how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
+
+## Remote hosts
+
+Remote hosts are off without a `remote` configuration block. When enabled, a separate listener accepts
+outbound connector connections under the configured grants. Remote chats expose read-only snapshots. They do
+not gain input, approval, room membership, or file-write authority. See [Remote hosts](remote-hosts.md) and
+[Configuration](configuration.md#remote-hosts).
+
+Host management routes require an owner and the site's normal request checks. Writes recheck owner authority.
+Host removal checks the revision shown in the preview, revokes the host key and its bindings, and disconnects
+the host. Other hosts are separate. Viewer session data includes only the host label and state. Protect the private state and backups described in Configuration.

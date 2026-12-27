@@ -25,7 +25,7 @@ as before: it reads no file and its answer holds no data.
 import time
 
 from . import access_history, passkeys_command
-from .access import public_id
+from .access import MAX_PASSKEYS, public_id
 from .challenges import LINK_SECONDS
 from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permission_role, permitted
 
@@ -304,7 +304,10 @@ def passkey_link(request, audit, key, wanted):
         by = request.device.maker()
         if by is None:
             raise Refused(403, "passkey_needed")
-        # The use of the link is an act, so a link that could not be used is not made.
+        # A link that could not be used is not made: the account has room for one more passkey, and the history for
+        # the act of its use.
+        if sum(row["account"] == account["id"] for row in listing["passkeys"]) >= MAX_PASSKEYS:
+            raise Refused(409, "passkeys_full")
         if not access_history.has_room(access.read(), by["account"], time.time()):
             raise Refused(409, "history_full")
         try:

@@ -79,6 +79,7 @@ class TerminalTests(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for name, result in {**PROOFS, **proofs}.items():
                 stack.enter_context(patch.object(passkeys_command, name, return_value=result))
+            stack.enter_context(patch.object(passkeys_command, "_proved", set()))  # Each command is a new process.
             stack.enter_context(patch.object(passkeys_command, "need_person"))
             stack.enter_context(patch("parlor_room.main.need_person"))
             stack.enter_context(patch("sys.stdin", io.StringIO(answer)))
@@ -228,9 +229,13 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(self.refused("key", *more, answer=answer), "failed" if answer == "y\n" else "cancelled")
         self.assertIn("2 passkeys", self.errors, "the question says what goes")
         for what, options in (("an output that takes nothing", {"out": FullDisk()}),
-                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME})):
+                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME}),
+                              ("no openssl", {"passkeys_missing": NO_OPENSSL.format(path=DEFAULT_OPENSSL)}),
+                              ("an openssl that fails", {"openssl_proves": False})):
             with self.subTest(what):
                 self.assertEqual(self.refused("key", "--account", self.owner, answer="y\n", **options), "failed")
+        with self.subTest("enroll-device with an openssl that fails"):
+            self.assertEqual(self.refused("enroll-device", "--account", self.owner, openssl_proves=False), "failed")
         with self.subTest("the mode changes while key runs"), patch.object(Access, "mode", return_value="link"):
             self.assertEqual(self.refused("key", "--account", self.owner), "failed")
         if not ROOT:
@@ -272,7 +277,8 @@ class TerminalTests(unittest.TestCase):
         _, out, _, _ = self.run_command("enroll-device")
         row, word = self.link_row(out)
         self.assertEqual((row["purpose"], word), ("session", "key"))
-        self.assertTrue(self.access.allows(self.access.redeem(LINK.match(out)[2])))
+        from_link = self.access.redeem(LINK.match(out)[2])
+        self.assertTrue(self.access.allows(from_link))
 
         code, out, _, _ = self.run_command("passkeys on")
         self.assertEqual((code, self.link_row(out)[0]["purpose"]), (0, "mode-change"), self.errors)
@@ -283,7 +289,8 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(offer["publicKey"]["excludeCredentials"], [])
         self.assertTrue(self.access.allows(self.make_passkey(out, "cred-9")))
         self.assertEqual(self.stored()["sign_in"]["mode"], "passkey")
-        self.assertFalse(self.access.allows(session), "the owner's old sessions end with the mode")
+        self.assertFalse(self.access.allows(from_link), "a session that has no passkey ends with the mode")
+        self.assertTrue(self.access.allows(session), "a session that a passkey made stays")
 
     def test_the_status_for_a_page_asks_for_no_person(self):
         settings = Settings(json.loads(self.site.read_text()))

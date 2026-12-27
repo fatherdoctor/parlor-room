@@ -23,12 +23,17 @@ const chatStatusLabels = {
 function statusWord([kind, text]) {
   if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
+  if (kind === "offline" && text === "Not connected") return text;
   return chatStatusLabels[kind];
 }
 
 // The kind and the text of `sessionStatus`. Only the current chat has a stream, so only its own state is live. The
 // others show the last summary.
 function rowStatus(entry, state, current) {
+  if (entry.host && (entry.host.state !== "connected" || (current && state?.connection !== "connected"))) {
+    return ["offline", "Not connected"];
+  }
+  if (entry.host && (current ? state?.status : entry.summary?.status) === "Remote host disconnected") return ["offline", "Not connected"];
   if (current) return sessionStatus(state, entry.label);
   const { summary } = entry;
   if (!summary) return ["connecting", chatStatusLabels.connecting];
@@ -55,6 +60,7 @@ export function SessionRow({ entry, state, current, agent }) {
   return html`
     ${agent && html`<${Face} member=${agent} />`}
     <span class="session-name" title=${entry.label}><strong>${entry.label}</strong></span>
+    ${entry.host && html`<span class="session-host" title=${entry.host.label}>on ${typeof entry.host.label === "string" && entry.host.label || "Remote computer"}</span>`}
     <span class="session-list-status">
       <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
       <span class="state-word" aria-hidden="true">${word}</span>

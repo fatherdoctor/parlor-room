@@ -374,6 +374,41 @@ class AccessApiTests(unittest.TestCase):
                 self.assertEqual(self.call(LINK, who, {}), (409, {"error": "link_mode"}))
         self.assertEqual(self.call(LINK, "x" * 43, {}), SIGNED_OUT)
 
+    def test_no_link_is_made_for_an_account_that_holds_eight_passkeys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            access = Access(Path(folder) / "access.json")
+            value = access.mode_change_link()
+            row = next(row for row in access.read()["invitations"] if row["digest"] == digest(value))
+            cookie = access.store_passkey(
+                Pending(credential="cred-0", key=None, link=row["digest"], account=row["account"],
+                        revision=row["revision"], purpose=row["purpose"], link_row=row),
+                {"id": "cred-0", "algorithm": -7, "key": {"x": "KEYX", "y": "KEYY"}, "count": 0,
+                 "backup_eligible": False, "backed_up": False})
+            owner = access.principal(cookie).account_id
+            access.change(lambda data: data["accounts"].append({"id": "moss", "label": "Moss"}))
+            settings = SimpleNamespace(access=access, site=SimpleNamespace(
+                sign_in=SimpleNamespace(origin="http://parlor.localhost:8447")))
+
+            def ask(wanted):
+                request = routes.Request(settings=settings, query={}, body={},
+                                         device=routes.Device(access, cookie, touched="cred-0"))
+                return access_api.with_accounts(
+                    lambda request, audit: access_api.passkey_link(request, audit, access_api.LINK, wanted))(request)
+
+            # The own account and another one: each is counted alone.
+            for account, wanted, held in ((owner, None, 1), ("moss", "moss", 0)):
+                with self.subTest(account=account):
+                    access.change(lambda data: data["passkeys"].extend(
+                        {**data["passkeys"][0], "id": f"{account}-{number}", "account": account}
+                        for number in range(held, 7)))
+                    self.assertEqual(ask(wanted).code, 200, "seven leave room for one")
+                    access.change(lambda data: data["passkeys"].append(
+                        {**data["passkeys"][0], "id": f"{account}-7", "account": account}))
+                    before = access.path.read_bytes()
+                    response = ask(wanted)
+                    self.assertEqual((response.code, response.data), (409, {"error": "passkeys_full"}))
+                    self.assertEqual(access.path.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

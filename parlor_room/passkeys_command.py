@@ -147,8 +147,9 @@ def terminal_link(settings, reset, account):
     """The value of the link of `key` (`reset`) or of `enroll-device`, and the word before it in the printed link:
     `passkey` in passkey mode, where the page makes a passkey, else `key`. The server never trusts that word.
 
-    In link mode both commands do what they did. In passkey mode `key` asks first, proves that it can write and
-    print, and then removes the owner's passkeys, sessions and links in the write that makes the new link."""
+    In link mode both commands do what they did. In passkey mode both stop while the site is not ready for a passkey.
+    `key` then asks, proves that it can write and print, and removes the owner's passkeys, sessions and links in the
+    write that makes the new link."""
     access = settings.access
     try:
         mode = access.mode()
@@ -157,10 +158,16 @@ def terminal_link(settings, reset, account):
     if mode != "passkey":
         # The purpose is named: when the mode changes at this moment, `issue` refuses and removes nothing unasked.
         return access.issue(reset=reset, account=account, purpose="session"), "key"
-    if passkeys_missing(settings.site) == NO_PASSKEY_NAME:
+    state, _ = readiness(settings)
+    if state == "name_needed":
         # No browser could make a passkey with this link, and `key` would have removed the ones that are there.
         raise Stopped("This site signs in with passkeys, and its configuration has no name for them. Put the block "
                       "sign_in back, or run: parlor-room passkeys off. Nothing was changed.")
+    if state != "ready":
+        # The server could not check the proof of a new passkey, so this link could not be used either.
+        raise Stopped("This site signs in with passkeys, and they need a working program openssl at "
+                      f"{settings.site.sign_in.openssl}. Put OpenSSL 1.1.1 or newer there, as a file of root that no "
+                      "other account can write, or run: parlor-room passkeys off. Nothing was changed.")
     if not reset:
         return access.issue(reset=False, account=account, purpose="passkey"), "passkey"
     who, label, count = access.owner_passkeys(account)

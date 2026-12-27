@@ -48,7 +48,7 @@ async function main() {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: list() } });
       if (pathname === "/api/room/summary") {
-        return route.fulfill({ json: { room_generation: fixture.room_generation, member_count: 2, paused: false, muted: false, ...deskNow } });
+        return route.fulfill({ json: { room_generation: fixture.room_generation, member_count: 2, paused: false, ...deskNow } });
       }
       if (pathname === "/api/settings/chat") {
         // `name` is the formal name of the list, and `room_name` the name in the rooms.
@@ -143,7 +143,8 @@ async function main() {
       { id: "rivet", state: "working", session: { working: true } },
       { id: "rivet", state: "offline", session: { status: "Provider unavailable" } },
       { id: "desk", state: "paused", room: { paused: true } },
-      { id: "desk", state: "muted", room: { muted: true } },
+      // No mute holds for a whole room, so the row has no state for one.
+      { id: "desk", state: "ready", room: { muted: true } },
       { id: "desk", state: "ready", room: {} },
     ]) {
       if (session) rivetNow = { ...well, ...session };
