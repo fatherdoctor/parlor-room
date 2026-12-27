@@ -2,11 +2,13 @@
 that fails or that is gone does to the answer, and the order of the hits of every chat in one.
 
 Every chat is a small fake: `settings` holds the sessions and the rooms of the list, the three searches of the
-package are replaced by ones that answer from a table and keep every ask, and one test uses a real `Session` whose
-adapter is a `TranscriptAdapter`. Every name and every time is invented.
+package are replaced by ones that answer from a table and keep every ask, and two tests use a real `Session` whose
+adapter is a `TranscriptAdapter`. The test of a slow read runs the real searches. Every name and time is invented.
 """
 
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +16,8 @@ from unittest.mock import patch
 
 from parlor_room.room.pipeline import Refusal
 from parlor_room.search import chats
-from parlor_room.search.match import Hit, MAX_HITS, Preview
-from parlor_room.sessions import Session
+from parlor_room.search.match import Hit, MAX_HITS, Preview, Query
+from parlor_room.sessions import AdapterLock, Session
 
 
 WORD = "needle"
@@ -98,9 +100,9 @@ class ChatsCase(unittest.TestCase):
         self.enterContext(patch.object(chats, "search_room",
                                       lambda room_id, query, deadline: answer("room", room_id, deadline)))
         self.enterContext(patch.object(chats, "search_pages",
-                                      lambda one, query, deadline: answer("pages", one.id, deadline)))
+                                      lambda one, query, deadline, limit: answer("pages", one.id, deadline)))
         self.enterContext(patch.object(chats, "search_transcript",
-                                      lambda one, query, deadline: answer("transcript", one.id, deadline)))
+                                      lambda one, query, deadline, limit: answer("transcript", one.id, deadline)))
         return chats.search_chats(settings, WORD, chat)
 
     def reads(self, settings, table, chat=None):
@@ -163,18 +165,68 @@ class KindTests(ChatsCase):
 
 class TimeTests(ChatsCase):
     def test_each_chat_gets_what_is_left_of_the_time_divided_by_the_chats_after_it(self):
-        """(what the first chat takes, the deadline of each chat). `SECONDS` is the time of the whole answer, a chat
-        that takes less leaves its share to the ones after it, and no deadline is before now."""
+        """(what the first chat takes, the deadline of each chat that is read, the IDs that are unread). `SECONDS` is
+        the time of the whole answer, a chat that takes less leaves its share to the ones after it, and no chat is
+        started once the time is used."""
         share = chats.SECONDS
-        cases = (("no time at all", {}, [NOW + share / 3, NOW + share / 2, NOW + share]),
-                 ("four of the five seconds", {"alpha": 4}, [NOW + share / 3, NOW + 4.5, NOW + 5.0]),
-                 ("more than the whole answer", {"alpha": 9}, [NOW + share / 3, NOW + 9.0, NOW + 9.0]))
-        for name, takes, deadlines in cases:
+        cases = (("no time at all", {}, [NOW + share / 3, NOW + share / 2, NOW + share], []),
+                 ("four of the five seconds", {"alpha": 4}, [NOW + share / 3, NOW + 4.5, NOW + 5.0], []),
+                 ("the whole answer", {"alpha": share}, [NOW + share / 3], ["beta", "gamma"]),
+                 ("more than the whole answer", {"alpha": 9}, [NOW + share / 3], ["beta", "gamma"]))
+        for name, takes, deadlines, unread in cases:
             with self.subTest(time=name):
                 self.asked.clear()
                 settings = self.settings(sessions=[session("alpha"), session("beta"), session("gamma")])
-                self.search(settings, {}, takes=takes)
+                answer = self.search(settings, {}, takes=takes)
                 self.assertEqual([ask[2] for ask in self.asked], deadlines)
+                self.assertEqual(answer["unread"], unread)
+
+
+class SlowTests(ChatsCase):
+    """The real searches of a session, with a read of the first chat that outlasts the whole answer."""
+
+    def slow(self, where, finished):
+        """The session `alpha` whose read `where` waits for the end of the test, and then adds to `finished`."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def read(place, answer):
+            if place == where:
+                release.wait(10)
+            finished.append(place)
+            return answer
+
+        newest = {"generation": "view", "earlier": "c1",
+                  "events": [{"id": "n1", "kind": "message", "role": "assistant", "text": f"the {WORD} is here"}]}
+        if where == "transcript":
+            one = Session({"id": "alpha", "label": "Alpha", "provider": "claude",
+                           "transcript": str(Path("not-written.jsonl").resolve())})
+            one.snapshot = lambda: read("transcript", b"{}")
+            return one
+        one = SimpleNamespace(id="alpha", lock=AdapterLock(), snapshot=lambda: read("first", json.dumps(newest)),
+                              adapter=SimpleNamespace(earlier_page=lambda generation, before: read(
+                                  "older", {"events": [], "earlier": None})))
+        if where == "lock":
+            one.lock.acquire()  # the search reads an older page on another thread, so this keeps it out
+            self.addCleanup(one.lock.release)
+        return one
+
+    def test_a_slow_read_ends_with_the_time_of_the_answer_and_the_next_chat_is_not_started(self):
+        """(what is slow, the reads that ended, the IDs of the hits). The hits found before the slow read stay."""
+        cases = (("first", [], []), ("older", ["first"], ["n1"]), ("lock", ["first"], ["n1"]),
+                 ("transcript", [], []))
+        for where, ended, wanted in cases:
+            with self.subTest(slow=where):
+                finished, started = [], []
+                beta = session("beta")
+                beta.snapshot = lambda: started.append("beta") or b"{}"
+                settings = self.settings(sessions=[self.slow(where, finished), beta])
+                with patch.object(chats, "SECONDS", 0.5):
+                    answer = chats.search_chats(settings, Query(WORD))
+                self.assertEqual(finished, ended, "The search waited for the slow read")
+                self.assertEqual(started, [], "A chat was read after the time of the answer")
+                self.assertEqual([row["id"] for row in answer["results"]], wanted)
+                self.assertEqual(answer["unread"], ["alpha", "beta"])
 
 
 class ErrorTests(ChatsCase):
@@ -198,12 +250,18 @@ class ErrorTests(ChatsCase):
 
 class GoneTests(ChatsCase):
     def test_a_chat_that_goes_while_another_is_searched_gives_nothing(self):
-        """(what went away, the IDs of the answer). An agent is taken back and a room is deleted while the search
-        runs, so both places are read again after the last chat."""
+        """(what went away, the IDs of the answer, the IDs that are unread). An agent is taken back, a session is
+        replaced under its ID and a room is deleted while the search runs, so both places are read again after the
+        last chat. A session that took the place of another was not searched, so its ID is unread."""
+        def replace(identifier):
+            return lambda settings: settings.sessions.update({identifier: session(identifier)})
+
         table = {"r-00000001": ([hit("r1", 99)], True), "alpha": ([hit("a1", 100), hit("a2", 90)], True),
                  "beta": ([hit("b1", 95)], False)}
         cases = (("an agent that was taken back", lambda settings: settings.sessions.pop("beta"),
                   ["a1", "r1", "a2"], []),
+                 ("a session replaced after its search", replace("alpha"), ["r1", "b1"], ["alpha", "beta"]),
+                 ("a session replaced during its search", replace("beta"), ["a1", "r1", "a2"], ["beta"]),
                  ("a room that was deleted", lambda settings: settings.rooms.clear(),
                   ["a1", "b1", "a2"], ["beta"]))
         for name, change, wanted, unread in cases:

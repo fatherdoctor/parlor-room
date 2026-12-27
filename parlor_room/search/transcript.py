@@ -1,6 +1,7 @@
 """The search over one session with a transcript: the newest hits of a query and the page that holds each."""
 
 import json
+import math
 import time
 from collections import deque
 
@@ -8,18 +9,21 @@ from .. import transcript
 from ..transcript import recorded_time
 from ..transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .match import Hit, MAX_HITS
+from .pages import held, within
 
 
 MAX_SCAN = 64 * 1024 * 1024   # bytes of one transcript that one search reads
 AFTER_LINES = 30              # the records after a hit that its page of history shows too
 
 
-def search_transcript(session, query, deadline):
-    """The newest hits of a session with a transcript, at most MAX_HITS, newest first, and whether all was read."""
+def search_transcript(session, query, deadline, limit=math.inf):
+    """The newest hits of a session with a transcript, at most MAX_HITS, newest first, and whether all was read. The
+    walk ends at `deadline`, the share of this chat; the first read and the lock are waited for until `limit`."""
     adapter = session.adapter
     if adapter.generation is None:
-        session.snapshot()  # The first read of a session takes the lock itself, so it runs outside this one.
-    with session.lock:
+        # The first read of a session takes the lock itself, so it runs outside this one.
+        within(limit, session.snapshot)
+    with held(session, limit):
         adapter.adopt()
         if not adapter.owner_current() or adapter.generation is None:
             raise ValueError("The session has no transcript")
