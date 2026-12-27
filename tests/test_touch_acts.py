@@ -137,11 +137,11 @@ class TouchActTests(PasskeySite):
     def test_turning_passkeys_on_ends_every_sign_in_that_has_no_passkey(self):
         """The write that turns passkeys on ends every sign-in that has no passkey, of every account. A session that
         a passkey made is its own, and it stays."""
-        # Juniper signs in with a link, as people did before passkeys were on.
-        other = [None, self.add_person("juniper", "viewer", 4, make_passkey=False)[1]]
+        other = list(self.add_person("juniper", "viewer", 4, make_passkey=False))
+        self.assertTrue(self.access.allows(other[1]))
         self.people()  # The owner's first passkey turns passkeys on.
         for name, cookie, stays in (("the owner's own, from a link", self.old, False),
-                                    ("another person's, from a link", other, False),
+                                    ("another person's, from a link", other[1], False),
                                     ("one that a passkey made", self.owner_who[1], True)):
             with self.subTest(name):
                 self.assertEqual(self.access.allows(cookie), stays)

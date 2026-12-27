@@ -121,7 +121,9 @@ its role with no touch. The passkeys are kept, and so are the sign-ins that they
 To turn them on again, run `parlor-room passkeys on`, open the link and make a new passkey. The same device can make it,
 also when it has a passkey for this site already. The device may then replace its old passkey with the new one. The old
 one stays in the list under **Settings**, **Devices** until you remove it there. That write ends every sign-in that has
-no passkey, of every person; the sign-ins that a passkey made stay.
+no passkey, across all accounts. A user whose sign-in ends can use an existing passkey or ask an owner for a link.
+Passkey-backed sign-ins on other accounts stay active. For the account making the new passkey, the new sign-in replaces
+that account's existing sign-in in the same browser and counts toward the usual four-browser limit.
 
 ## Sharing with another site
 
