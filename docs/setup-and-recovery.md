@@ -10,7 +10,8 @@ loopback. Setup prints a one-use link for your browser, or first gives you an SS
 browser is on another computer. Open the link and press **Sign in**. Keep the link out of logs and shell history.
 
 When user services are available, setup arranges to start Parlor Room when you sign in to the computer. Otherwise
-it starts the server in the background and prints the command to run it again. Run `parlor-room doctor` to check
+it starts the server in the background and prints the command to run it again. With the user service, setup also says
+when to run `loginctl enable-linger`, so that the page starts after a restart of the computer too. Run `parlor-room doctor` to check
 the site and linked agents. Run `parlor-room key` from your own terminal to replace access if you lose a device.
 
 On Windows, use WSL 2 for the room. On native Windows the named-pipe modules and read-only Codex link can show
@@ -35,7 +36,8 @@ Restarting clears held sends.
 
 For an explicit configuration path, first run `./parlor-room setup /path/to/local-config.json`, then
 `./parlor-room serve /path/to/local-config.json`. With the server running, open a second terminal for the
-sign-in command below.
+sign-in command below. Without a path, the commands use the account's own site file, `~/.config/parlor-room/site.json`
+by default.
 
 Keep your configuration and credential state outside this checkout. Use the example configuration as a starting point, and take `registrations`, `rooms`, `wake_ledger` and `//` out of your copy: they name invented accounts. [The room](room.md) says how to add a room later. Create the parent directory of `access_file` with mode `0700`. Start the preview with `./parlor-room serve /path/to/local-config.json`. The Python package also installs the `parlor-room` command.
 
@@ -71,13 +73,13 @@ The room closes a connection whose request has not fully arrived within 10 secon
 
 ## First setup and recovery
 
-Run `./parlor-room setup /path/to/local-config.json` from the operator terminal to create a site with no sessions. It writes a loopback configuration on port 8447 and creates the `access_file` folder with mode `0700`. Use `--name`, `--time-zone`, `--text-size`, `--density` and `--theme` for the site fields, and `--port` or `--access-file` for a new file. A browser with no sessions shows the site name and **Add an agent**.
+Run `./parlor-room setup /path/to/local-config.json` from the operator terminal to create a site with no sessions. It writes a loopback configuration on port 8447 and creates the `access_file` folder with mode `0700`. Use `--name`, `--time-zone`, `--text-size`, `--density` and `--theme` for the site fields, and `--port` or `--access-file` for a new file. A browser with no sessions sees the heading **Add your first agent** and its three steps.
 
 Run `setup` again on an existing file to change site fields only. Sessions, labels, grants and listeners stay as they are. A file that `serve` would refuse is never replaced: setup stops and names the check.
 
 Every save passes the same validation as `serve`. A refused change writes nothing. A save writes a private temporary file and renames it over the configuration. Before that rename, the file it replaces is kept as `<name>.last-good`, but only if that file is still valid.
 
-Run `./parlor-room check /path/to/local-config.json` to validate a file. The check reports the site, the access folder and the status of each session. It also warns, and still exits 0, when the file or its folder belongs to another account or can be written by one, naming the path and the `chmod go-w` that closes it; a file that every account can write (`0666`) is refused instead, as `serve` refuses it. If the file is refused, `check --restore` puts the last good copy back and keeps the refused file as `<name>.failed`.
+Run `./parlor-room check /path/to/local-config.json` to validate a file. The check reports the site, the access folder and the status of each session. It also warns, and still exits 0, when the file or its folder belongs to another account or can be written by one, naming the path and the command that closes it, `chown` back to this account or `chmod go-w`; a file that every account can write (`0666`) is refused instead, as `serve` refuses it. If the file is refused, `check --restore` puts the last good copy back and keeps the refused file as `<name>.failed`.
 
 ## What a restart of a room keeps
 
@@ -114,11 +116,12 @@ again.
 
 A clone of `main` is always the last full release. A beta comes only to somebody who asks for its tag.
 
-1. **Stop Parlor Room and copy its data, before anything else.** Without the copy, start no beta. With the commands of
-   [Your first install](first-install.md):
+1. **Stop Parlor Room and copy its data, before anything else.** Without the copy, start no beta. Stop the page first:
+   `parlor-room setup` runs it in a user service when the system has one (`systemctl --user stop parlor-room`), and the
+   install of [Your first install](first-install.md) runs it in a tmux session (`tmux kill-session -t =parlor-page`).
+   Then copy the data:
 
    ```
-   tmux kill-session -t =parlor-page
    cp -a ~/.config/parlor-room ~/parlor-room-before-beta-$(date +%Y%m%d-%H%M)
    ```
 
