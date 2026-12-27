@@ -59,7 +59,8 @@ States are attributes:
 | `data-color` | a message, a member or a face | the member's color, one of the eight names. The row of a group room in the list of chats gives `amber` to the picture instead: the room is no member |
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused, muted or asleep. The word stands beside it for a screen reader |
-| `data-follows` | a message in a room | the message above it has the same author. A wide page then shows only the time. It holds for an author who left the room too |
+| `data-follows` | a message in a room | in a group room, the message belongs to the same group as the one above it, by author, time and addressee. In a one-on-one chat, the message above it has the same author |
+| `data-joined` | a message in a group room | it has a message before or after it in the same group |
 | `data-other` | a message in a room | it is of a person, but not of the one who reads the page |
 | `data-new` | a line at the foot of the feed, a number in the list of chats | new talk. The line is `.new-line`: it tells how much came since the person read the feed, and offers it. The number is `.unread`: the lines that went to the person, at the row of a chat. No message has it |
 | `data-folded` | a message | a long text, cut off with a button to open it |
@@ -70,8 +71,8 @@ States are attributes:
 From `44.0625rem` (705 px) on, a page has room for more than one panel, and it is drawn more quietly than a phone. A phone keeps its bubbles.
 
 - **Lines** stand only between the panels, round the message box and round code. Only the message box has a shadow.
-- **A message** has no frame and no ground. The person's own message has a quiet ground, stands at the right, is at most 75% wide, and has no face and no name. The message of another person looks like that of an agent.
-- **Messages in a row** of one author show the face and the name once. In a room each message has its time in sight.
+- **A message** has no frame and no ground. The person's own message has a quiet ground, stands at the right, is at most 75% wide, and shows a face and name at the start of each group in a room. The message of another person looks like that of an agent.
+- **A group in a room** shows the face, name and time at the start. Later times appear on hover and remain available to screen readers. In a one-on-one chat, consecutive messages of one author share a face and name, and the person’s own messages have only the time.
 - **The text column** is 46.25rem wide, the same in a chat and in a room. Reading text is 0.875rem on a line of 1.3125rem.
 - **The top bar** is 2.5rem high. Its buttons keep their full target.
 

@@ -104,11 +104,8 @@
 .room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
 /* The small gap has no room for the delivery sign, so the last message of a group shows it for those before it. A message
    that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. */
-.room[data-form="group"] > .feed > .message:has(+ [data-follows]) > .receipt[data-word="Received"] > .sign,
-.room[data-form="group"] > .feed > .message:has(+ [data-follows] > .receipt[data-word="Sent"]) > .receipt[data-word="Sent"] > .sign { display: none; }
-/* A message that goes out again, before one that has its answer, still shows its sign. The ring reaches 11px below the bubble. */
-.room[data-form="group"] > .feed > .message:has(> .receipt[data-word="Sent"]):not(:has(+ [data-follows] > .receipt[data-word="Sent"])) + [data-follows] {
-  margin-block-start: max(calc(-.75 * var(--feed-gap)), calc(11px - var(--feed-gap)));
+.room[data-form="group"] > .feed > .message:has(+ [data-follows]) > .receipt:is([data-word="Sent"], [data-word="Received"]) > .sign {
+  display: none;
 }
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }

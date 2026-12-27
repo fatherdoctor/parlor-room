@@ -456,7 +456,7 @@ test("a post stands in the feed at once, is filled when the room has it, and nev
     send: route => new Promise(resolve => { answer = async () => { await route.fulfill({ json: { ok: true } }); resolve(); }; }) });
 });
 
-test("two posts in a row keep their order, and each has its own mark", async () => {
+test("two grouped posts keep their order and show the last mark and any failure", async () => {
   const answers = [];
   await withRoom(async ({ page, emit, sends }) => {
     await emit(snapshotOf(span(1, 3)));
@@ -466,6 +466,9 @@ test("two posts in a row keep their order, and each has its own mark", async () 
       await field.press("Enter");
     }
     await ownMark(page, "Two", "Sent");
+    const signs = page.locator('.feed .message[data-role="operator"] .sign');
+    const visibleSigns = () => signs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width > 0));
+    assert.deepEqual(await visibleSigns(), [false, true]);
     assert.deepEqual(await ownRows(page), [["One", "Sent", null], ["Two", "Sent", null]]);
     await sendsReach(sends, 1);
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -475,7 +478,15 @@ test("two posts in a row keep their order, and each has its own mark", async () 
     await sendsReach(sends, 2);
     await answers[1].fulfill({ json: { ok: true } });
     await ownMark(page, "Two", "Received");
+    assert.deepEqual(await visibleSigns(), [true, true]);
     assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Tap to try again"], ["Two", "Received", null]]);
+    await again(page).click();
+    await sendsReach(sends, 3);
+    await ownMark(page, "One", "Sent");
+    assert.deepEqual(await visibleSigns(), [false, true]);
+    await answers[2].fulfill({ status: 409, json: { error: "other" } });
+    await ownMark(page, "One", "Not sent");
+    assert.deepEqual(await visibleSigns(), [true, true]);
   }, { send: route => { answers.push(route); } });
 });
 
@@ -491,6 +502,14 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
       for (const text of ["First", "Yes", "@claude-a No", "@claude-a Later"]) {
         await field.fill(text);
         await field.press(touch ? "Control+Enter" : "Enter"); // Enter makes a line under a finger.
+      }
+      await ownMark(page, "Later", "Sent");
+      const ownPosts = page.locator('.feed .message[data-role="operator"]');
+      const pendingGaps = await ownPosts.evaluateAll(nodes => [0, 1, 2].map(index =>
+        nodes[index + 1].getBoundingClientRect().top - nodes[index].getBoundingClientRect().bottom));
+      for (const index of [0, 2]) {
+        assert.ok(pendingGaps[index] > 0 && Math.abs(pendingGaps[index] * 4 - pendingGaps[1]) <= 1,
+          `pending posts stand close within each group: ${pendingGaps}`);
       }
       for (const [index, reply] of [{ json: { ok: true } }, { json: { ok: true } }, { status: 409, json: { error: "other" } }].entries()) {
         await sendsReach(sends, index + 1);
