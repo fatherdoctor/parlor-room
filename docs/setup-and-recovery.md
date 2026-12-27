@@ -131,11 +131,11 @@ again.
 
 ## Try a beta, and go back
 
-1. Record the current checkout with `git rev-parse HEAD`. Stop Parlor Room before backing it up.
+1. Record the current checkout with `git log -1 --format=%H`. Stop Parlor Room before backing it up.
    For a user service, run `systemctl --user stop parlor-room`. For the tmux install in
    [Your first install](first-install.md), run `tmux kill-session -t =parlor-page`.
    Use Ctrl-C for a foreground server. For a background server, stop the process serving your configuration.
-2. Copy the data while the server is stopped. For the default setup, run:
+2. Copy the data while the server is stopped. For the default setup with no `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override, run:
 
    ```
    cp -a ~/.config/parlor-room ~/parlor-room-before-beta-$(date +%Y%m%d-%H%M)
@@ -148,7 +148,7 @@ again.
    run `./parlor-room --version` from the checkout to confirm the version.
 
 **To go back,** stop the trial server, check out the recorded commit, and restore the matching backup before
-starting the old server. For the default location, substitute the date of your backup below:
+starting the old server. For that default location, substitute the date of your backup below:
 
 ```
 mv ~/.config/parlor-room ~/parlor-room-from-beta
@@ -157,8 +157,4 @@ cp -a ~/parlor-room-before-beta-YYYYMMDD-HHMM ~/.config/parlor-room
 
 ## Install gate
 
-Deploy to enabled private LAN and WireGuard addresses only after the approved service account, filtered provider grants, and exact client ranges exist. Configure separate explicit addresses with `binds` in one process. Use a dedicated internal hostname for Parlor Room, distinct from other services on the box. Browser cookies span ports on one hostname. Use an internal HTTPS certificate for real conversations. The `allow_private_http_trial` flag permits an approved private trial with synthetic data. Provider processes, health checks, and sign-ins stay under their existing owners.
-
-The repository contains no live unit, provider addresses, credentials, or transcript data. Before deployment, prove the owner-side boundaries, all required live actions, and the idle memory target on the installed runtime.
-
-Keep local service wrappers and relay integration outside this directory. The key-reset command uses the local configuration.
+For access beyond loopback, configure explicit private addresses and client ranges, HTTPS, and a sign-in origin as described in [Configuration](configuration.md) and the [security model](security-model.md). Use a dedicated hostname: browser cookies span ports on the same hostname. The `allow_private_http_trial` option permits HTTP on private addresses for a trial; use HTTPS for real conversations.
