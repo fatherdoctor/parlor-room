@@ -47,7 +47,7 @@ MAX_PROMPT = 256 * 1024
 MAX_NOTES = 64 * 1024
 MAX_VOICE = 8 * 1024
 MAX_SECRETS = 1024 * 1024
-SECRET_LINE = 16  # a shorter line of a secret file is no secret to look for
+SECRET_LINE = 16  # a shorter line or value of a secret file is no secret to look for
 POST_WAITS = (5, 300)  # the first and the longest wait before a reply is posted again
 POST_LIFE = 12 * 3600
 DAY = 24 * 3600
@@ -287,6 +287,34 @@ def _answer(value):
     return value
 
 
+def _secret_parts(text):
+    """What to look for from the text of a secret file: each line, the part of a line behind its first equals sign,
+    and each text value and its lines when the file is JSON."""
+    text = text.removeprefix("\ufeff")
+    found = []
+    for line in map(str.strip, text.splitlines()):
+        value = line.partition("=")[2].strip()
+        found += [line, value]
+        if value.startswith(("'", '"')):
+            found.append(value[1:].partition(value[0])[0])
+    try:
+        # An object becomes the list of its values, so a name that stands twice loses none.
+        waiting = [json.loads(text, object_pairs_hook=lambda pairs: [value for _, value in pairs])]
+    except ValueError:
+        waiting = []  # No JSON file.
+    exact = []
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, list):
+            waiting += value
+        elif isinstance(value, str):
+            if len(value) >= SECRET_LINE and value != value.strip():
+                exact.append(value)
+            found.append(value)
+            found += value.splitlines()
+    return exact + [part for part in map(str.strip, found) if len(part) >= SECRET_LINE]
+
+
 class Turn:
     """One accepted wake, from step 1 until its lock is let go."""
 
@@ -340,6 +368,7 @@ class Runner:
                                         total_per_hour=config.calls_per_hour)
         self.mutex = threading.Lock()  # `turn`, and the fields `stopped` and `running` of it
         self.turn = None
+        self.unserved = None  # the member, when an earlier run accepted a wake and started no call for it
         self.folder = config.state_dir
         self.work = self.path("work")
         self.images = os.path.join(self.work, "images")
@@ -525,8 +554,11 @@ class Runner:
             if self.turn is turn:
                 self.turn = None
         os.close(turn.lock)
+        self.say_idle(turn.member)
+
+    def say_idle(self, member):
         try:
-            self.cli.call(turn.member, "idle")
+            self.cli.call(member, "idle")
         except Exception:  # The room's own looks are the fallback; the note is not repeated.
             audit("wake_idle", "failed")
 
@@ -933,7 +965,8 @@ class Runner:
         return "post", body, None
 
     def holds_secret(self, member, body):
-        """Whether the text holds the member token or a line of a secret file. A net, not a wall."""
+        """Whether the text holds the member token, or a line or a value of a secret file (`_secret_parts`). A net,
+        not a wall."""
         try:
             secrets = [_read_private(member.token_file, MAX_SECRETS).decode("utf-8").strip()]
             for path in self.config.secret_files:
@@ -943,9 +976,8 @@ class Runner:
                     data = source.read(MAX_SECRETS + 1)
                 if len(data) > MAX_SECRETS:
                     raise ValueError("The secret file is too large")
-                lines = map(str.strip, data.decode("utf-8", "replace").splitlines())
-                secrets += [line for line in lines if len(line) >= SECRET_LINE]
-        except (OSError, ValueError):
+                secrets += _secret_parts(data.decode("utf-8", "replace"))
+        except (OSError, ValueError, RecursionError):
             return True  # What cannot be checked is not posted.
         return any(secret and secret in body for secret in secrets)
 
@@ -962,6 +994,7 @@ class Runner:
         for entry in entries:
             if entry["state"] == "received":
                 self.journal.put({"id": entry["id"], "state": "nothing", "at": CLOCK()})
+                self.unserved = member
             elif entry["state"] == "started":
                 entry = self.recover_call(member, entry, entry["id"] == newest)
             if entry["state"] == "answered":
@@ -988,6 +1021,9 @@ class Runner:
         clear_socket(self.config.endpoint)
         with unix_server(self.config.endpoint, RunnerHandler) as server:
             server.runner = self
+            if self.unserved is not None:
+                # Only now, with the socket open: the room can answer the note with a wake at once.
+                self.spawn(self.say_idle, self.unserved)
             try:
                 server.serve_forever()
             finally:

@@ -1,5 +1,7 @@
 """Runner turn, stop, post, start, and CLI tests."""
 
+import secrets
+
 from test_room_runner import (
     Ended,
     FEED_TEXT,
@@ -459,6 +461,28 @@ class PostTests(RunnerCase):
         (self.root / "auth.txt").unlink()
         self.assertEqual(self.runner.job(member, "Harmless.")[0], "decline")
 
+    def test_a_reply_with_only_the_value_from_a_secret_file_is_declined(self):
+        self.restart(secret_files=[str(self.root / "auth.txt")])
+        member = cli.load_member(self.root / "desk.json")
+        value = secrets.token_hex(16)
+        held = {"version": 1, "accounts": [{"name": "Rivet", "held": value}]}
+        multiline = "\n".join((value[:8], value[8:16]))
+        padded = "\t" + value[:15]
+        quoted_prefix = '""' + value
+        for form, text, reply in (
+            ("JSON on one line", json.dumps(held), value),
+            ("JSON on many lines", json.dumps(held, indent=2), value),
+            ("a multiline JSON value", json.dumps({"held": multiline}), multiline),
+            ("a JSON value with whitespace", json.dumps({"held": padded}), padded),
+            ("a name and a value", f"NAME={value}\n", value),
+            ("a value in quotes", f'export NAME = "{value}"  # a note\n', value),
+            ("a value with literal quotes", f"NAME={quoted_prefix}\n", quoted_prefix),
+        ):
+            with self.subTest(form):
+                self.write("auth.txt", text)
+                self.assertEqual(self.runner.job(member, reply), ("decline", "failed", None))
+                self.assertEqual(self.runner.job(member, "Rivet has version 1.")[0], "post")
+
 
 class StartTests(RunnerCase):
     """A start after a stop: what each state of the journal leads to."""
@@ -526,6 +550,16 @@ class StartTests(RunnerCase):
         self.assertEqual(list((self.state / "work").glob("turn-*")), [])
         self.wake(OTHER)
         self.assertIn(T1, self.room.settled)
+
+    def test_a_start_after_an_accepted_wake_without_a_call_tells_the_room(self):
+        for state, notes in (("received", 1), ("done", 0)):
+            with self.subTest(state):
+                self.room.requests.clear()
+                self.write_journal({"id": WAKE, "state": state, "at": NOW, "triggers": [T3]})
+                self.restart().recover()
+                with patch.object(runner, "unix_server"):
+                    self.runner.serve()
+                self.assertEqual(len(self.room.sent("idle")), notes)
 
     def test_the_final_states_do_nothing(self):
         self.write_journal(*({"id": f"{number:032x}", "state": state, "at": NOW, "triggers": [T3]}

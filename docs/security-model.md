@@ -472,8 +472,10 @@ and declines the ask as failed. The flags state the intent; only the canary proo
 the owner's flags instead. Apart from a short refused list, nothing checks them, and the call can do whatever they
 and the account allow.
 
-Before it posts a reply, the runner looks for the member token and the lines of the owner's `secret_files`. This
-catches a plain copy only.
+Before it posts a reply, the runner looks for the member token and for plain copies from the owner's `secret_files`.
+It checks each line, the part after its first equals sign, and the contents of a quoted assignment if they have at
+least 16 characters after trimming whitespace. For JSON it checks exact text values with at least 16 characters,
+along with trimmed values and their trimmed lines that meet the same minimum.
 
 ## Search
 
