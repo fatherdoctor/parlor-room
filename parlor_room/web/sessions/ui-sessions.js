@@ -95,9 +95,17 @@ function unsentTexts() {
   return texts.filter(text => text?.trim());
 }
 
-export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", drafts) {
-  // Before anything is dropped below. Only a sign-out gives the empty list, and then nothing is offered.
-  const recoveredDrafts = drafts?.length === 0 ? drafts : unsentTexts();
+// The server refused this browser: the sign-in screen offers every unsent text. They are read before anything is dropped.
+export function accessRequired(text) {
+  showSignIn(unsentTexts(), text);
+}
+
+// A sign-out, or another person: nothing is offered, because the next person at this computer would read it.
+export function endSession() {
+  showSignIn([]);
+}
+
+function showSignIn(recoveredDrafts, text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.") {
   if (typeof leftDrafts === "object") leftDrafts.clear();
   closeStream();
   active = null;

@@ -11,7 +11,7 @@ import { usePerson } from "./person.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
 
 // A call into the module above this one (see core/legacy-dom.js).
-const { accessRequired } = upcalls("accessRequired");
+const { endSession } = upcalls("endSession");
 
 const TEXT_SIZES = [["small", "Small"], ["standard", "Standard"], ["large", "Large"], ["extra-large", "Extra large"]];
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -65,8 +65,8 @@ async function signOut() {
     // Without a cookie this device is signed out already.
     if (error.status !== 401) throw error;
   }
-  // The empty list: no draft is offered for recovery, because the next person at this computer would read it.
-  accessRequired(undefined, []);
+  // No draft is offered for recovery, because the next person at this computer would read it.
+  endSession();
   element("settings-dialog").close();
   try {
     // A room message that was not confirmed waits here, with its text, for a reload of the tab.

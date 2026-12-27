@@ -131,7 +131,7 @@ async function saveLinks() {
       if (saver !== run) return;
       if (error?.status === 401) {
         failure = SIGNED_OUT;
-        // No list of drafts: the sign-in screen collects the unsent texts of all chats and rooms itself.
+        // The sign-in screen collects the unsent texts of all chats and rooms itself.
         accessRequired();
       } else if (sent && error?.status === undefined) {
         // The save can have arrived all the same.

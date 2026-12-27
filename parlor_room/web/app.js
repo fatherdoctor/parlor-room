@@ -9,7 +9,7 @@ import { initConnection } from "./core/stream.js";
 import { startLooks } from "./looks.js";
 import { setSessionStatus } from "./messages/ui-messages.js";
 import { modules } from "./modules.js";
-import { accessRequired, loadSessions, refreshSessionSummaries } from "./sessions/ui-sessions.js";
+import { accessRequired, endSession, loadSessions,refreshSessionSummaries } from "./sessions/ui-sessions.js";
 import { mountView } from "./shell/index.js";
 
 // True once `loadMe` let the page start.
@@ -62,7 +62,7 @@ async function enter() {
   try {
     // Who is there comes first. Nothing of a conversation is asked for before the answer.
     await loadMe();
-    watchMe(() => accessRequired(undefined, []));
+    watchMe(endSession);
     personAnswered = true;
     showPasskeyNote();
     const answer = await request("/api/sessions");
@@ -81,17 +81,17 @@ async function enter() {
   return undefined;
 }
 
-// A module below that ends the session comes through here. The empty list of drafts is how the sign-out of
-// settings/dialogs.js calls it: nothing is offered for recovery, and the other tabs must end too. A module whose request was
-// refused gives no list: the sign-in screen then collects the texts itself, and the storage and the other tabs stay.
+// A module whose request was refused calls `accessRequired`, which sessions/ui-sessions.js answers: the sign-in screen offers
+// the unsent texts, and the storage and the other tabs stay.
 answerUpcalls({
   // sessions/ui-sessions.js calls this after its words. Before the start the page has its own way to the sign-in.
   signInAgain() {
     if (personAnswered) signInAgain();
   },
-  accessRequired(text, drafts) {
-    if (drafts?.length === 0) signedOut();
-    return accessRequired(text, drafts);
+  // The sign-out of settings/dialogs.js. The storage of this tab is cleared, and the other tabs end too.
+  endSession() {
+    signedOut();
+    endSession();
   },
   // A page that comes into view and the button "Chats" ask for the list, also while nobody is known yet.
   async refreshSessionSummaries() {
