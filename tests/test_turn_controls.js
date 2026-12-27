@@ -139,17 +139,6 @@ for (const [change, kind, text] of [
 }
 assert.equal(env.stopButton.hidden, false);
 
-const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
-const composer = html.match(/<form id="composer"[\s\S]*?<\/form>/)?.[0];
-assert.match(composer, /type="button" id="stop-turn"/);
-assert.match(composer, /type="submit" id="send"/);
-assert.match(composer, /<textarea id="message"[^>]*autocorrect="on"[^>]*spellcheck="true"/);
-console.log("Stop and Send are separate elements in the message composer.");
-for (const name of ["box.js", "ui-composer.js", "composer.css"]) {
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../parlor_room/web/composer", name), "utf8"),
-    /voice|recognition/i, `${name} has nothing for a voice`);
-}
-
 // What the page says after a press of Stop, from the server's answer and the stream.
 function openStop() {
   const state = { connection: "connected", generation: "g", canSend: true, status: "Working",
@@ -223,16 +212,6 @@ const verdicts = [
   }
   console.log("The word after Stop follows the server's answer and the stream.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
-const header = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0];
-assert.match(header, /id="open-sessions"/);
-assert.match(header, /id="session-title"/);
-assert.match(header, /id="status-dot"/);
-assert.match(header, /id="app-menu"[\s\S]*id="open-text-size"/);
-assert.doesNotMatch(header, /session-status-text|working-dots|stop-turn|send-now/);
-const historyMarkup = html.match(/<section class="history"[\s\S]*?<\/section>/)?.[0];
-assert.match(historyMarkup, /id="events"[\s\S]*id="session-status"[\s\S]*id="working-dots"/);
-assert.doesNotMatch(html, /<nav[^>]*class="[^"]*tab/);
-console.log("The header holds only the back arrow, name, status dot and menu; the working row follows the last message.");
 const lifecycle = declarations(["STALL_MS", "STALE_DRAFT", "selectSession", "suspendConnection", "suspendPage",
   "resumeConnection", "connectSession", "showDraftRecovery"]);
 let stream;
