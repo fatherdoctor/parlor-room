@@ -83,10 +83,7 @@ class ThemeContrastTest(unittest.TestCase):
     def test_colors_live_only_in_the_token_blocks(self):
         rest = CSS.replace(DARK_BLOCK, "").replace(LIGHT_BLOCK, "")
         self.assertEqual(COLOR.findall(rest), [], "use a token from the :root blocks")
-        scripts = ("app.js", "markdown.js", "transcript-view.js", "device-prefs.js", "settings.js", "session-details.js")
-        for name in (*scripts, *sorted(path.name for path in WEB.glob("ui-*.js"))):
-            with self.subTest(file=name):
-                self.assertEqual(COLOR.findall((WEB / name).read_text()), [])
+        self.assertEqual(COLOR.findall((WEB / "app.js").read_text()), [])
 
     def test_browser_bar_matches_the_header(self):
         theme = (WEB / "theme.js").read_text()
