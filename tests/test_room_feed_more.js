@@ -94,12 +94,13 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("the person's own message is filled: on a phone as wide as the others with the face at the right, on a wide page narrow at the right without face and name", async () => {
+test("the person's own message is filled: on a phone as wide as the others with the face at the right, on a wide page narrow at the right with a face and name", async () => {
   for (const width of [390, 1280]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." }),
-        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) })]));
-      await waitForSeq(page, 3);
+        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) }),
+        message(4, { role: "user", sender_id: "operator", text: "Short." })]));
+      await waitForSeq(page, 4);
       await lookLoaded(page);
       const [own, other, face, name] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
         '[data-seq="1"] .name'].map(part => boxOf(page, `.feed ${part}`)));
@@ -113,8 +114,15 @@ test("the person's own message is filled: on a phone as wide as the others with 
           assert.ok(Math.abs(box.right - other.right) <= 1 && box.width <= other.width * .75 + 1, `${box.width} of ${other.width}`);
         }
         assert.ok(own.width < long.width, "a short text has a small ground");
-        assert.deepEqual([face.width, name.width], [0, 0], "no face and no name");
+        assert.ok(face.width > 0 && name.width > 0 && face.left >= name.right, "the face and name start the group");
       }
+      const rows = await Promise.all([2, 3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"]`)));
+      const groupGap = rows[1].top - rows[0].bottom;
+      const insideGap = rows[2].top - rows[1].bottom;
+      assert.ok(insideGap > 0 && Math.abs(insideGap * 4 - groupGap) <= 1, `${insideGap} and ${groupGap}`);
+      const copies = await Promise.all([3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"] .copy`)));
+      assert.ok(Math.abs(copies[0].left - copies[1].left) <= 1, "the grouped text shares one left edge");
+      assert.equal(await page.locator('.feed [data-seq="4"] .face').isVisible(), width === 390);
       const [fill, plain] = await page.locator(".feed .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
       assert.notEqual(fill, plain);
     }, { viewport: { width, height: 740 } });

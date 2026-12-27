@@ -302,7 +302,10 @@ quotes stay as typed. Copying a message copies the text shown on the page. A mes
 that has something to say answers with a message of its own. A message can carry a reference to a record outside the
 room. It is a link when the site has an address for that kind, and text when it has none.
 
-On a wide page a room's messages are plain text too. A message that follows one of the same author has no face or name.
+In a room, consecutive messages from the same author stand close together when they are at most five minutes apart and
+address the same member. The name at the start of a note or the first mention identifies the member. On a wide page,
+each group starts with the author's face, name and time. Hover over a later message to see its time. A screen reader
+can read each message's time. On a phone, every message keeps its bubble and face, with less space inside a group.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
@@ -323,7 +326,7 @@ shows only what this Parlor Room can do now:
 - **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
 On a phone your own messages are filled with the main color of the page, with your face at the right. On a wide page
-they stand at the right on a gray ground, without your face or name. Select your face or name where it shows, or
+they stand at the right on a gray ground, with your face and name at the start of each group. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 

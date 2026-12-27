@@ -1,9 +1,11 @@
 // The feed of a room: the messages the page holds, how a snapshot and an earlier page join them, and the list of their
 // rows. message.js draws one row.
 import { request } from "../core/api.js";
+import { me } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { askedBy } from "./asks.js";
 import { isOwn, postsOf } from "./outbox.js";
 import { Face, memberName, text } from "./members.js";
 import { Message, Time, isNote, record, referenceLink } from "./message.js";
@@ -154,6 +156,24 @@ export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 // kind that this page does not know.
 export const isShown = item => item.kind === "message" || item.kind === "notice" || isNote(item);
 
+// A sender who left the room still has an identity.
+function sameAuthor(before, item) {
+  return Boolean(before) && before.role === item.role && item.role !== "system" && before.sender_id === item.sender_id;
+}
+
+function recipientOf(item) {
+  if (item.to_person === true) return true;
+  return Array.isArray(item.mentions) ? (item.mentions[0] ?? null) : null;
+}
+
+export function sameGroup(before, item) {
+  return sameAuthor(before, item)
+    && Number.isSafeInteger(before.timestamp) && before.timestamp > 0
+    && Number.isSafeInteger(item.timestamp) && item.timestamp > 0
+    && Math.abs(item.timestamp - before.timestamp) <= 5 * 60
+    && recipientOf(before) === recipientOf(item);
+}
+
 // --- The list ---
 
 // This close to the end counts as the end: a reader who is there wants to see the next message.
@@ -200,8 +220,9 @@ function EmptyRoom({ members, about, direct, everybody, onChoose }) {
 const NO_POSTS = Object.freeze([]);
 
 // `writes` is false for a person who only reads. `everybody` is true where the "@" is there and no name is needed.
-export function Feed({ roomId, snapshot, members, about, direct, everybody, writes, opens, onMember, onPerson, onChoose }) {
+export function Feed({ roomId, snapshot, members, about, direct, grouped, everybody, writes, opens, onMember, onPerson, onChoose }) {
   const feed = useStore(state => shownFeed(roomId, state));
+  const account = useStore(state => me(state).account);
   const past = useStore(state => windowOf(roomId, state));
   const note = useStore(state => roomUi(state).found[roomId]?.note);
   // Read below through seenSeq; this line draws again when it moves.
@@ -213,7 +234,12 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
   const posts = useStore(state => writes && !windowOf(roomId, state) ? postsOf(roomId, state) : NO_POSTS).filter(post => !messages.some(item => item.client_msg_id === post.id));
   const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
     ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
-      timestamp: post.at, mentions: members.map(member => member.id) } }))];
+      sender_id: account ?? "operator", timestamp: post.at,
+      mentions: (grouped ? askedBy(post.text, members).named : members).map(member => member.id) } }))];
+  // Use the rows in view, so a page, a removed row or a confirmed post can change either neighbor.
+  const follows = rows.map(({ item }, index) => grouped
+    ? sameGroup(rows[index - 1]?.item, item)
+    : sameAuthor(rows[index - 1]?.item, item));
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -284,7 +310,8 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
       </div>`}
       ${feed && !rows.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
         everybody=${everybody} onChoose=${onChoose} />`}
-      ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
+      ${feed && rows.map(({ key, item, post }, index) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
+        follows=${follows[index]} joined=${grouped && (follows[index] || follows[index + 1])}
         members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
         onMember=${onMember} onPerson=${onPerson} />`)}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">

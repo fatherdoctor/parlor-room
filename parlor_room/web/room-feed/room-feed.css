@@ -88,10 +88,11 @@
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
+  --feed-gap: .7rem;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: .7rem;
+  gap: var(--feed-gap);
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
@@ -100,6 +101,11 @@
   padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
+.room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
+/* The delivery ring extends 11px past the bubble unless its receipt already has a line below it. */
+.room[data-form="group"] > .feed > .message:has(> .receipt):not(:has(> .receipt :is(.again, .says))) + [data-follows] {
+  margin-block-start: max(calc(-.75 * var(--feed-gap)), calc(11px - var(--feed-gap)));
+}
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }
 .new-line { position: sticky; inset-block-end: 0; align-self: center; }
@@ -168,13 +174,31 @@
   .face-row { margin-block: min(0px, (var(--bar-height) - 44px) / 2); }
   /* The text column of a one-on-one chat (messages/messages.css). */
   .room { --room-edge: max(var(--room-side), calc((100% - 46.25rem) / 2)); }
-  .room > .feed { gap: 1.375rem; }
+  .room > .feed { --feed-gap: 1.375rem; }
   .room .message[data-kind="message"] .by time { margin-inline-start: 0; }
   .room .message .body > :is(.image, .reference) { margin-block-start: .75rem; }
-  /* The person's own message, and one that follows another of its author, have only their time (index.js sets the marks). */
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+  /* Direct rooms keep their sender and time layout. */
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+
+  /* Keep the continuation's time in the accessibility tree and show it without moving the text. */
+  .room[data-form="group"] .message[data-follows] > .face,
+  .room[data-form="group"] .message[data-follows] > .body > .by > :not(time) { display: none; }
+  .room[data-form="group"] .message[data-follows] > .body > .by {
+    position: absolute;
+    z-index: 2;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    min-block-size: 0;
+    margin: 0;
+    padding: .1rem .35rem;
+    clip-path: inset(50%);
+    background: var(--panel);
+  }
+  .room[data-form="group"] .message[data-follows]:is(:hover, :focus-within) > .body > .by { clip-path: none; }
+  .room[data-form="group"] .message[data-follows] > .body > .by > time { color: var(--muted); }
+  .room[data-form="group"] .message[data-joined][data-role="operator"]:not([data-other]) > .body { inline-size: 75%; }
   .room .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
 
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }

@@ -111,6 +111,31 @@ module.exports = { agents, desk, fixture, fromEnd, lookLoaded, message, scrollTo
 if (require.main === module) {
 // --- The list, without a browser ---
 
+test("room groups follow adjacent authors, recipients and elapsed time", async () => {
+  const { joinSnapshot, sameGroup } = await load("feed.js");
+  const midnight = Date.UTC(2026, 0, 2) / 1000;
+  const first = message(1, { timestamp: midnight - 120, sender_id: "rivet", mentions: ["moss"] });
+  const next = message(3, { timestamp: first.timestamp + 240, sender_id: first.sender_id, mentions: first.mentions });
+  for (const [label, before, after, expected] of [
+    ["four minutes across midnight", first, next, true],
+    ["six minutes", first, { ...next, timestamp: first.timestamp + 360 }, false],
+    ["exactly five minutes", first, { ...next, timestamp: first.timestamp + 300 }, true],
+    ["another first mention", first, { ...next, mentions: ["kite", "moss"] }, false],
+    ["note to the same member", first, { ...next, kind: "note" }, true],
+    ["note to another member", first, { ...next, kind: "note", mentions: ["kite"] }, false],
+    ["another author", first, { ...next, sender_id: "moss" }, false],
+    ["the person's own posts", { ...first, role: "user" }, { ...next, role: "user" }, true],
+  ]) {
+    assert.equal(sameGroup(before, after), expected, label);
+  }
+
+  const middle = message(2, { timestamp: midnight, sender_id: "moss" });
+  const held = joinSnapshot(null, snapshotOf([first, middle, next]));
+  const adjacency = feed => feed.messages.slice(1).map((item, index) => sameGroup(feed.messages[index], item));
+  assert.deepEqual(adjacency(held), [false, false]);
+  assert.deepEqual(adjacency(joinSnapshot(held, snapshotOf([first, next]))), [true]);
+});
+
 test("a snapshot joins the held list only when both hold one message", async () => {
   const { joinSnapshot, joinPage } = await load("feed.js");
   const held = joinSnapshot(undefined, snapshotOf(span(10, 20), { earlier: 10 }));

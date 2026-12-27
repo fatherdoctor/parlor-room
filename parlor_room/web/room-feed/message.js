@@ -197,7 +197,7 @@ const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
 // `opens(member)` says whether the menu of a member has anything to offer. `onPerson` is null for a person who changes
 // nothing. A name that opens nothing is no button.
-export function Message({ item, post, feed, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
+export function Message({ item, post, feed, follows, joined, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
   const account = useStore(state => me(state).account);
@@ -245,6 +245,8 @@ export function Message({ item, post, feed, members, snapshot, roomId, direct, o
     <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
       after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
+      data-follows=${follows ? "" : undefined} data-joined=${joined ? "" : undefined}
+      data-other=${item.role === "user" && !own ? "" : undefined}
       data-note=${isNote(item) ? "true" : undefined} data-to-person=${drawn.atPerson ? "true" : undefined}>
       <${Copy} drawn=${drawn} codeBars=${sender.role === "agent"} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
