@@ -5,7 +5,8 @@ agents answer in one chat that you named.
 
 Every step is one command. Below it stands what you see, and what to do if you do not. The page uses Claude Code and calls
 the two agents `rivet` and `moss`; you can use other names: 2 to 24 small letters, digits and hyphens, starting with a
-letter, and not starting with `parlor-`, which this page keeps for its own programs.
+letter. The helper reserves the prefix `parlor-`. For the team chat, avoid `everyone`, `all`, `operator`, `you`, `room`
+and `notice`, which are reserved for the room. This setup accepts up to eight agent sessions.
 
 This page describes Parlor Room 0.5. Step 2 shows your version. The `./scripts/parlor-agent`
 commands need the clone of step 1. The `parlor-room` commands of the other pages also work with an installed release.
@@ -45,16 +46,18 @@ run `cd ~/parlor-room`.
 ./scripts/parlor-agent page
 ```
 
-**You see** `The page runs, with Parlor Room` and a version number, followed by a link for a browser on this computer. Open the link in a browser **on the box**, now or
-after step 4. The page asks `Sign in this browser to Parlor Room?`: select **Sign in**. Until you connect an agent it shows
+**You see** `The page runs, with Parlor Room` and a version number. Run the command yourself in a terminal to get the
+sign-in link. Open it now in a browser **on the box**. Keep the link private. At `Sign in this browser to Parlor Room?`
+select **Sign in**. Until you connect an agent the page shows
 **Add your first agent**, with the commands `parlor-room start-agent claude` and `parlor-room join`. You do not need them
 here: step 3 starts an agent in the way of this page.
 
 **If not:**
 
-- "Another program uses port 8447": run `./scripts/parlor-agent page --port 8450`, and write 8450 for 8447 below.
-- "This sign-in link does not work any more": each link works once, on one device, for 10 minutes. For a new one, run
-  `./scripts/parlor-agent link`.
+- If another program uses the default port 8447 during setup, run `./scripts/parlor-agent page --port 8450` and use
+  8450 for 8447 below. You can choose the port only when creating the page.
+- If you see "This sign-in link does not work any more", run `./scripts/parlor-agent link`. Each link works once,
+  on one device, for 10 minutes. A new link replaces any unused one for the same account.
 - The box has no screen: on your laptop, run `ssh -N -L 8447:127.0.0.1:8447 YOUR_USER@YOUR_BOX`, leave it open, and open
   the link in the laptop's browser.
 
@@ -105,7 +108,7 @@ message. Then comes the answer.
 You can also do this after step 8. The phone and the box must be in the same private IPv4 /24 network, for example the same Wi-Fi. The first three
 parts of their IPv4 addresses must match.
 
-The next command moves the page from `http` to `https`. The old HTTP address stops working.
+The next command moves the page from `http` to `https`. The old HTTP address shows a notice with the HTTPS address.
 
 ```sh
 ./scripts/parlor-agent phone
@@ -113,8 +116,10 @@ The next command moves the page from `http` to `https`. The old HTTP address sto
 
 **You see** what to do on this computer, and then on your phone.
 
-**On this computer,** the browser stays signed in and needs no new link. Open `https://127.0.0.1:8447`. The browser warns
-about the certificate, because it does not know the file below: go on.
+**On this computer,** run `./scripts/parlor-agent link` and open the new link. Step 2 signed you in at
+`parlor.localhost`. The browser needs a separate sign-in at `https://127.0.0.1:8447`, even if the command says you
+are still signed in. The browser may warn because it does not yet trust the certificate. Select **Sign in** before
+you request the phone link.
 
 **On your phone,** first the certificate. Put the file `parlor-ca.crt`, whose path the command shows, on the phone, for
 example by email to yourself. It is not a secret. Then let the phone trust it:
@@ -129,7 +134,7 @@ Then the link. This one is for the phone: open it there, not on the box.
 ./scripts/parlor-agent link phone
 ```
 
-**You see** `Link for your phone.` and the link, and then, on the phone, the chat of Rivet. Write to it.
+**You see** `Link for your phone.` and the link. Open it on the phone, select **Sign in**, then open **Rivet** and write to it.
 
 **If not:**
 
@@ -138,8 +143,9 @@ Then the link. This one is for the phone: open it there, not on the box.
   Wi-Fi often blocks it too.
 - The address is not the one of your network: `hostname -I` shows all of them. Run the first command again with the right
   one after `phone`.
-- You run `phone` again later: with the same address, the phone goes on as before. With another address, the page needs a
-  new certificate, and the phone must trust the new file. The command asks you first.
+- Running `phone` again reuses the certificate for the same address if the files are intact and more than 30 days
+  remain. If the address changes or the certificate needs replacing, the command asks first. After replacement,
+  install and trust the new file on the phone.
 
 ## 7. Make the team chat
 
@@ -153,7 +159,8 @@ Start and connect a second agent, as in steps 3 and 4. Write `hello` to it befor
 ./scripts/parlor-agent connect moss
 ```
 
-Now make the chat. `Garden team` is its name: write your own.
+Now make the chat. Replace `Garden team` with a name of 1 to 60 printable characters with no spaces at either end.
+Give the names of one to eight different agents you connected.
 
 ```sh
 ./scripts/parlor-agent team "Garden team" rivet moss
@@ -174,11 +181,16 @@ send this:
 **If not:**
 
 - Look at each agent. If Claude Code asks whether it may run `parlor-room member`, allow it for always.
-- An agent answers only when you name it: `@rivet`, `@moss` or `@everyone`.
+- With two or more agents, use `@rivet`, `@moss` or `@everyone`. Under **More > Unnamed messages**, the default
+  **Wait** asks nobody. **Wake everybody** asks all of them. With just one agent, a message without a name asks it.
 - The chat waits while an agent works, and while you have text in its input field.
 
-To change the name or agents later, use **Rename** or **Agents** in the team chat’s **More** menu. Running the `team`
-command again does not change an existing room’s name or membership. The messages stay.
+Use **More > Rename** to change the room name and **More > Agents** to change membership. The messages stay.
+
+To add a third agent with this helper, start and connect it first. Run `team` again with all the original agents
+and the new one. This gives the new agent a room link. Keep every agent that still needs its link in the command,
+or the room can lose the ability to wake it. The existing room keeps its name and membership, so finish by
+checking the new agent in **More > Agents**.
 
 ## 8. Rename an agent, take it out, bring it back
 
@@ -199,8 +211,8 @@ names in the list of chats open the agents' own chats.
 
 **If not:** the three dots are the button **More** at the far right of the row with the name. The entries of the team chat
 stand at the top of it, and **Agents** is the one right under **Rename**. It is there for every team chat, also when no
-agent is out of it. Each line of the list is one agent of the site, with a box to tick; an agent whose link the page has
-lost shows its line without a box, and [Linking agents](linking-agents.md) says how to link one again.
+agent is out of it. Current members keep their boxes so you can remove them. An agent outside the room needs a
+room link before you can check its box. See step 7 or [Linking agents](linking-agents.md).
 
 ## Get a newer version
 
@@ -228,7 +240,10 @@ then leave it with **Ctrl-b** and **d**:
 ./scripts/parlor-agent connect moss
 ```
 
-**You see**, after `page`, "Your browser is still signed in" and the address to open. You need no new link.
+**You see** "Your browser is still signed in" if any browser still has a valid sign-in. Before phone setup, reopen
+`http://parlor.localhost:8447` in the browser you used in step 2. After phone setup, use the HTTPS addresses printed
+by `page`. If no sign-in remains, `page` offers a link. For another browser, use `./scripts/parlor-agent link` on
+the box or `./scripts/parlor-agent link phone` for a link to open on the phone.
 
 When only one agent stopped, run `start` and `connect` for that one. Do not use `/clear` or `/resume` in these agents:
 Claude Code then writes to another conversation, and the page keeps showing the old one.
@@ -240,7 +255,8 @@ Claude Code then writes to another conversation, and the page keeps showing the 
 ```
 
 **You see** what goes and what stays, and a question. Write `yes`. The page stops. Its settings, its sign-ins, its
-certificate and the messages of the team chat are deleted. Your agents, their conversations and their folders stay, and so
+certificate and **messages of all rooms** in the folders the helper created are deleted, including messages kept from
+deleted rooms. Your agents, their conversations and their folders stay, and so
 does every tmux session that these commands did not start. The folder `~/.config` goes only if the commands made it and
 nothing else is in it.
 
@@ -252,11 +268,12 @@ After that, three things are left for you:
 
 ## Good to know
 
-- Everything is in `~/.config/parlor-room`, and only your user can read it. The logs are in its folder `run`: look there
-  first when something is wrong.
+- The helper keeps its settings in `~/.config/parlor-room/config.json` and its logs in `~/.config/parlor-room/run`.
+  Claude Code keeps its conversations separately in `~/.claude/projects` by default.
 - The page and its small programs run in tmux sessions whose names start with `parlor-`. `tmux ls` shows them.
 - To stop writes from the browser to an agent, delete `agents/NAME/send.enabled` there. To stop the room from waking it,
   delete `agents/NAME/wake.enabled`.
-- To take an agent off the page, run `./parlor-room unlink ~/.config/parlor-room/links rivet`.
+- To remove Rivet from the room, use step 8 first. Then run `./parlor-room unlink ~/.config/parlor-room/links rivet`
+  to remove its own chat from the page. Unlinking alone leaves room membership in place.
 - All agents run as your user, so each can read the files of the others. [The room](room.md) shows a setup with one user
   for each agent. [Linking agents](linking-agents.md) explains each file that `connect` writes.
