@@ -90,6 +90,45 @@ class OwnerRoutes(unittest.TestCase):
         self.assertIsNone(self.service.hosts.binding("configured-chat"))
         self.assertIsNotNone(self.service.hosts.grant(added["id"]))
 
+    def test_a_remote_chat_can_be_moved_hidden_and_renamed(self):
+        browser = self.attach()
+        for chat in ("kite", "moss", "scout"):
+            issued = self.service.hosts.issue_code(CONFIGURED.id, "claude", chat=chat, label=chat.title())
+            body = {"code": issued, "provider": "claude", "label": "Bench"}
+            auth = self.service.hosts.authenticate(CONFIGURED.id, "a" * 64)
+            self.service.hosts.redeem(body if auth else {**body, "key": "a" * 64}, auth)
+
+        def save(name, **data):
+            return browser.call("POST", f"/api/settings/{name}", self.owner, data)
+
+        def listed(cookie=self.owner):
+            answer = browser.call("GET", "/api/sessions", cookie)[1]
+            return {row["id"]: row for row in answer["sessions"]}, answer["site"]
+
+        first, second, third = listed()[0]
+        moved = [third, first, second]
+        self.assertEqual(save("order", chat=third, before=first), (200, {"order": moved}))
+        self.assertEqual(list(listed(self.viewer)[0]), moved)
+
+        given = {"name": "Night desk", "face": "owl", "look": "teal"}
+        self.assertEqual(save("chat", chat=first, **given), (200, {"chat": first, "agent": None, "given": given}))
+        self.assertEqual(save("chat", chat=first, face=None)[1]["given"], {"name": "Night desk", "look": "teal"})
+        self.assertEqual(listed(self.viewer)[0][first]["given"], {"name": "Night desk", "look": "teal"})
+        self.assertEqual(save("chat", chat=first, look="pink")[0], 422)
+
+        self.assertEqual(save("hidden", chat=first, hidden=True), (200, {"chat": first, "hidden": True}))
+        rows, about = listed()
+        self.assertEqual((list(rows), about["hidden"]), ([third, second], [{"id": first, "label": "Night desk"}]))
+        self.assertEqual(save("hidden", chat=first, hidden=False)[0], 200)
+        self.assertEqual(list(listed()[0]), moved)
+
+        # A chat that was removed is unknown again.
+        self.service.hosts.remove_chat(second)
+        for name, data in (("order", {"chat": second, "before": first}), ("order", {"chat": first, "before": second}),
+                           ("chat", {"chat": second, "name": "Desk"}), ("hidden", {"chat": second, "hidden": True})):
+            with self.subTest(name=name, data=data):
+                self.assertEqual(save(name, **data), (404, {"error": "unknown_chat"}))
+
     def test_a_browser_cannot_set_privileges_or_create_credentials(self):
         browser = self.attach()
         base = {"label": "Bench", "providers": ["claude"]}

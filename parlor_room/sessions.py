@@ -39,6 +39,15 @@ def remote_views(settings, blocked=()):
     with _remote_views_lock:
         return views(service, set(blocked))
 
+
+def listed_remote(settings, local, rooms):
+    """The remote views that the chat list shows beside these sessions and rooms: an ID that is in use here is none."""
+    if getattr(settings, "remote_service", None) is None:
+        return {}
+    return remote_views(settings, set(getattr(settings, "all_sessions", local)) | set(local)
+                        | {room.id for room in rooms} | {room.id for room in getattr(settings, "rooms", ())})
+
+
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
 

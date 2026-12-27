@@ -63,6 +63,7 @@ export function HostsSetting() {
   const revision = person.revision;
   const [removal, setRemoval] = useState(null);
   const flow = useRef({ token: 0, active: null, opener: null, pending: false, loads: 0 });
+  const heading = useRef(null);
   const invalidate = (focus = false) => {
     const old = flow.current;
     old.token += 1;
@@ -107,7 +108,10 @@ export function HostsSetting() {
       // Cancel or another section takes the question away, but not the removal. So the list is read again for the same owner.
       if (!current(flow.current.token, person.account, revision)) return;
       if (!removedAnswer(answer)) throw new Error("Invalid removal response");
+      // The buttons of the row go away. After a Cancel the focus moves only from within this section.
+      const asks = token === flow.current.token || heading.current?.parentNode.contains?.(document.activeElement);
       invalidate();
+      if (asks) heading.current?.focus?.();
       refresh();
       void upcalls("refreshSessionSummaries").refreshSessionSummaries();
     }).catch(() => {
@@ -144,14 +148,14 @@ export function HostsSetting() {
     request("/api/hosts").then(answer => {
       if (current && load === flow.current.loads) { invalidate(); setResult({ account: person.account, revision, load, hosts: answer?.hosts }); }
     }, error => {
-      if (current && load === flow.current.loads) { invalidate(); setResult(error.error === "remote_unavailable" ? { account: person.account, revision } : null); }
+      if (current && load === flow.current.loads) { invalidate(); setResult(error?.status === 404 ? null : { account: person.account, revision }); }
     });
     return () => { current = false; };
   }, [owner, person.account, revision, opened]);
 
   if (!owner || !result || result.account !== person.account || result.revision !== revision) return null;
   return html`<div class="hosts-setting">
-    <h3>Computers</h3>
+    <h3 tabindex="-1" ref=${heading}>Computers</h3>
     ${!Array.isArray(result.hosts) ? html`<p role="status">Could not load remote computers. Open Settings again to try again.</p>`
       : html`<${HostList} hosts=${result.hosts} removal=${removal} onRemove=${begin} onCancel=${() => invalidate(true)} onConfirm=${confirm} />`}
   </div>`;

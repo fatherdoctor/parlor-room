@@ -290,6 +290,10 @@ def main(argv=None):
             # remote family opens no other listener. This same ExitStack closes them on the way out.
             try:
                 listeners.enter_context(remote_listeners(settings))
+                if (remote_service := getattr(settings, "remote_service", None)) is not None:
+                    # `host remove` runs in another process: its removal clears the memory of this one too.
+                    from .remote.hub import watching
+                    listeners.enter_context(watching(remote_service))
             except (OSError, ValueError) as exc:
                 parser.exit(1, f"parlor-room: The remote does not start: {exc}\n")
         # A site without a room can make its first one on the page. A Windows host runs no room at all.

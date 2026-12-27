@@ -31,6 +31,12 @@ from . import interfaces, protocol
 
 SCHEMA = 1
 MAX_STATE_BYTES = 64 * 1024  # the bounded state file: every record and every tombstone within it
+# The newest removals that the file remembers. A removal takes the keys, the bindings and the codes away, so an ID that is
+# forgotten gives nothing back: it is unknown, and needs a new grant and a new code. A removed host that still stands in
+# the configuration is remembered beyond this count, because its row there would be a grant again.
+MAX_REMOVED_HOSTS = 64
+MAX_REMOVED_CHATS = 256
+REMOVAL_ROOM = 1024  # what a write that adds something leaves free, so that a removal always fits
 MAX_CODES = 64  # the bounded number of issued, not yet expired, enrollment codes
 CODE_BYTES = 32  # an enrollment code is 32 random bytes, shown as 64 lower-case hex digits
 NEW_CHAT_ID = 16  # a generated chat ID is 16 lower-case hex digits
@@ -272,7 +278,7 @@ class Hosts:
             record["codes"].append({"digest": digest(code), "host": host, "chat": chat, "provider": provider,
                                     "label": label if label is not None else grant.label, "issued": now,
                                     "expires": now + protocol.ENROLL_WINDOW_SECONDS, "used": None})
-            self._write(record)
+            self._write(record, REMOVAL_ROOM)
             return code
 
     def redeem(self, body, auth=None):
@@ -344,7 +350,7 @@ class Hosts:
                 raise ChatLimit("The site holds no more chats")
             row["chats"][entry["chat"]] = {"provider": entry["provider"], "label": entry["label"], "enrolled": now}
             entry["used"] = row["key"]
-            self._write(record)
+            self._write(record, REMOVAL_ROOM)
             return _binding(entry["host"], row, entry["chat"], row["chats"][entry["chat"]])
 
     def remove_host(self, host, revision=None):
@@ -367,10 +373,10 @@ class Hosts:
             elif revision is not None and (type(revision) is not int or row["revision"] != revision):
                 raise Conflict("The host revision moved: the removal is refused")
             record["hosts"].pop(host, None)
-            record["tombstones"]["hosts"] = sorted({*record["tombstones"]["hosts"], host})
+            _bury(record, "hosts", (host,))
             record["codes"] = [code for code in record["codes"] if code["host"] != host]
             if row is not None:
-                record["tombstones"]["chats"] = sorted({*record["tombstones"]["chats"], *row["chats"]})
+                _bury(record, "chats", row["chats"])
             self._write(record)
 
     def remove_chat(self, chat, host=None, revision=None):
@@ -393,7 +399,7 @@ class Hosts:
                     raise Conflict("The chat belongs to another host")
                 if revision is not None and record["hosts"][owner]["revision"] != revision:
                     raise Conflict("The host revision moved: the removal is refused")
-            record["tombstones"]["chats"] = sorted({*record["tombstones"]["chats"], chat})
+            _bury(record, "chats", (chat,))
             if owner is not None:
                 del record["hosts"][owner]["chats"][chat]
             record["codes"] = [code for code in record["codes"] if code["chat"] != chat]
@@ -440,7 +446,7 @@ class Hosts:
             if row["pending"] is not None and not _same(row["pending"], staged):
                 raise Conflict("A staged key stands until it is used")
             row["pending"] = staged
-            self._write(record)
+            self._write(record, REMOVAL_ROOM)
 
     # The file: checked descriptors, one bounded read, one atomic replace per transaction.
 
@@ -515,14 +521,33 @@ class Hosts:
             raise Untrusted("The remote state record is not one of the family")
         return record
 
-    def _write(self, record):
+    def _bounded(self, record, limit):
+        """The bytes of the record in at most `limit`, with the oldest removals forgotten: first those over the
+        counts, then as many as the size needs, the chats before the hosts. A removed host of the configuration
+        is never forgotten."""
+        removed = record["tombstones"]
+        removed["chats"] = removed["chats"][-MAX_REMOVED_CHATS:]
+        free = [host for host in removed["hosts"] if host not in self._by_id]
+        old, free = free[:-MAX_REMOVED_HOSTS], free[-MAX_REMOVED_HOSTS:]
+        removed["hosts"] = [host for host in removed["hosts"] if host not in old]
+        while True:
+            data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("utf-8")
+            if len(data) <= limit:
+                return data
+            if removed["chats"]:
+                del removed["chats"][0]
+            elif free:
+                removed["hosts"].remove(free.pop(0))
+            else:
+                raise Conflict("The remote state file would be over its bound")
+
+    def _write(self, record, room=0):
         """One atomic replace of the whole record: a temp file of exact mode in the same folder, fsync,
-        replace, and the folder fsync, so a crash leaves the old record or the new one, never half of one."""
+        replace, and the folder fsync, so a crash leaves the old record or the new one, never half of one.
+        `room` is what the write leaves free below the bound of the file."""
         if not _valid(record):
             raise Untrusted("The remote state record is not one of the family")
-        data = json.dumps(record, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        if len(data) > MAX_STATE_BYTES:
-            raise Conflict("The remote state file would be over its bound")
+        data = self._bounded(record, MAX_STATE_BYTES - room)
         descriptor, temporary = tempfile.mkstemp(prefix="." + os.path.basename(self._path) + "-",
                                                  dir=self._folder)
         try:
@@ -574,8 +599,8 @@ class Hosts:
             if self._matches(host, row) and not anchor_changed:
                 continue
             if grant is None:
-                record["tombstones"]["hosts"].append(host)
-                record["tombstones"]["chats"].extend(sorted(row["chats"]))
+                _bury(record, "hosts", (host,))
+                _bury(record, "chats", row["chats"])
                 record["codes"] = [code for code in record["codes"] if code["host"] != host]
                 del record["hosts"][host]
             else:
@@ -591,7 +616,7 @@ class Hosts:
             raise Conflict("The host revision is at its limit")
         eligible = [(chat, data) for chat, data in row["chats"].items() if data["provider"] in grant.providers]
         kept = dict(sorted(eligible, key=lambda item: (item[1]["enrolled"], item[0]))[-grant.max_chats:])
-        record["tombstones"]["chats"].extend(sorted(row["chats"].keys() - kept.keys()))
+        _bury(record, "chats", row["chats"].keys() - kept.keys())
         record["codes"] = [code for code in record["codes"] if code["host"] != host]
         row.update(revision=row["revision"] + 1, grant=_grant_snapshot(grant), chats=kept)
 
@@ -641,13 +666,27 @@ class Hosts:
                 self._replace_grant(record, host, made, grant)
                 made["base_grant"] = _grant_snapshot(configured) if configured is not None else None
                 record["hosts"][host] = made
-            self._write(record)
+            self._write(record, REMOVAL_ROOM)
             return made["revision"]
 
     def transaction(self):
         """Hold the one exclusive flock for the block, for a listener or adapter operation that must not see
         a concurrent revocation land in the middle of it. Re-entrant in this process; blocking elsewhere."""
         return self._hold()
+
+    def stamp(self):
+        """What changes with every write of any process: each one puts a new file in place. None without a file."""
+        try:
+            info = os.lstat(self._path)
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def _bury(record, kind, ids):
+    """Remember removed IDs, the newest last."""
+    new = sorted(ids)
+    record["tombstones"][kind] = [item for item in record["tombstones"][kind] if item not in new] + new
 
 
 def _binding(host, row, chat, chat_row):

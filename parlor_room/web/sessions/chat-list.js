@@ -30,6 +30,8 @@ function statusWord([kind, text]) {
 // The kind and the text of `sessionStatus`. Only the current chat has a stream, so only its own state is live. The
 // others show the last summary.
 function rowStatus(entry, state, current) {
+  // The status of the stream before stands in the state until the first snapshot, so it says nothing yet.
+  if (entry.host?.state === "connected" && current && state?.connection === "connecting") return sessionStatus(state, entry.label);
   if (entry.host && (entry.host.state !== "connected" || (current && state?.connection !== "connected"))) {
     return ["offline", "Not connected"];
   }

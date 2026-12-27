@@ -10,7 +10,8 @@ room it is the one of the room. The label of the configuration does not change, 
 `room_name` is the site-wide chat name of the agent: it writes every open room the agent is in before it writes
 anything, and a name the person or another member takes refuses it (`409 name_taken`). An agent that is active in no
 room keeps it in its choice. A group room is no agent and takes only a `face`, its picture in the list: a name
-(`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room.
+(`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room. A chat of
+another computer keeps all four in its choice and changes no room; its `agent` in the answer is null.
 
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
@@ -37,6 +38,7 @@ from .room.pipeline import Refusal
 from .room.settings_api import icons, same_name, set_agent_profile, stored_profile, wrong_present
 from .room.store import DATABASE_ERRORS
 from .routes import PERMISSIONS, Response, Route
+from .sessions import listed_remote
 from .site_config import MAX_LINK_LABEL, MAX_LINK_URL, MAX_SESSION_ID, parse_links
 
 
@@ -246,8 +248,16 @@ def ordered_rows(rows, order):
 
 
 def listed_chats(settings):
-    return ([{"id": item.id, "kind": "session"} for item in settings.sessions.values()]
-            + [{"id": room.id, "kind": "room", "form": room.form} for room in open_rooms(settings)])
+    """The rows of the chat list in the order of `GET /api/sessions` before a choice, the remote chats among them."""
+    local, rooms = settings.sessions, tuple(open_rooms(settings))
+    return ([{"id": chat, "kind": "session"} for chat in (*local, *listed_remote(settings, local, rooms))]
+            + [{"id": room.id, "kind": "room", "form": room.form} for room in rooms])
+
+
+def is_remote(settings, chat):
+    """Whether a row of the chat list is a chat of another computer. It is no agent of this site: it joins no room and
+    gets no trophy, so `agent_of` does not know it."""
+    return isinstance(chat, str) and chat in listed_remote(settings, settings.sessions, tuple(open_rooms(settings)))
 
 
 def retained_order(order, away, listed):
@@ -334,7 +344,7 @@ def set_hidden(request):
     if not isinstance(hidden, bool):
         raise Refusal(422, "invalid_hidden")
     stored = read_hidden(request.settings.access)
-    if not (isinstance(chat, str) and not hidden and chat in stored):
+    if not (isinstance(chat, str) and not hidden and chat in stored) and not is_remote(request.settings, chat):
         if agent_of(request.settings, chat) is None:
             raise Refusal(422, "invalid_hidden")
     if hidden and chat not in stored:
@@ -386,7 +396,8 @@ def set_formal_name(settings, chat, name):
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
-    agent = agent_of(settings, chat)
+    remote = is_remote(settings, chat)
+    agent = None if remote else agent_of(settings, chat)
     if wrong := wrong_present(body):
         raise Refusal(422, f"invalid_{wrong}")
     if "room_name" in body:
@@ -394,6 +405,12 @@ def set_chat(request):
         if wrong_field({**dict.fromkeys(KEYS), "name": body["room_name"]}) is not None:
             raise Refusal(422, "invalid_room_name")
     existing_chat = read_chats(settings.access).get(chat, {})
+    if remote:
+        # Its choice is of the list alone. A member of a room here can have the same ID and is another agent.
+        if same_name(body.get("room_name"), read_person(settings.access)["name"]):
+            raise Refusal(409, "name_taken")
+        values = {key: body[key] if key in body else existing_chat.get(key) for key in (*KEYS, "room_name")}
+        return {"chat": chat, "agent": None, "given": keep_choice(settings, chat, values)}
     if agent is None:
         for key in ("name", "look"):
             if body.get(key) is not None:
