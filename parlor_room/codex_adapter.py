@@ -393,6 +393,9 @@ class CodexAdapter:
             self._ws.close()
         self._ws = None
         self._reopen = True
+        # A request of the app-server can be answered only on the connection that brought it.
+        self._pending.clear()
+        self._resolved.clear()
 
     def _keep_view(self, generation, events):
         """After a failed read of the history: when it closed the connection, the next connect still belongs to this

@@ -834,6 +834,23 @@ class FrameLimitTests(unittest.TestCase):
         self.assertEqual(second["generation"], first["generation"], "a recovery is not a new conversation")
         self.assertEqual([(row["id"], row["kind"]) for row in second["events"]], [("huge", "notice")])
 
+    def test_an_approval_of_a_closed_connection_is_not_offered(self):
+        self.adapter.allow_approvals = True
+        self.history = [{"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration",
+                                                      "result": "x" * (MAX_FRAME + 1_000_000)}}]
+        # Only the first connection brings the prompt, and the history then closes that connection.
+        self.server = {"next_read_events": [started(), approval_event()]}
+        stand_in = self.adapter._open
+
+        def once():
+            fake = stand_in()
+            self.server = {}
+            return fake
+
+        self.adapter._open = once
+        view = self.adapter.snapshot()
+        self.assertEqual((view["status"], view["pending"]), ("Working", []))
+
     def test_a_failed_history_keeps_the_thread_live(self):
         self.history = [{"turnId": "turn-1", "item": {"id": "one", "type": "agentMessage", "text": "Hello"}}]
         for name, outcome in (("no answer", "lost"), ("refused", "refused")):
