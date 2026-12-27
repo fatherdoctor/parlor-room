@@ -200,9 +200,9 @@ line to the reply after it. A notice that stands alone is shown with its text. W
 "Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". While helper calls run the line names them instead of the tool: "Working · 2 helper calls running". A call of a helper under the pointer says "Works with a helper". When no step followed the last reply, the same number stands on the working row under that reply: "Working · 1 helper call running". Only a Claude chat shows the number. A helper that has answered leaves the count, and a turn whose start the page has not seen has no number. Click or tap the line to open or close it: it shows every step and its
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
 
-Below the last reply of a finished turn that changed lines stands one more quiet line: "Diff +140 −12", the lines
+Below the last reply of a finished turn, when the page knows the changed lines, stands one more quiet line: "Diff +140 −12", the lines
 added and removed. Click or tap it to see each file, the last two parts of its path and its own numbers; the whole path
-is its title. A turn that changed no line shows no chip, and neither does a turn that still runs, one with a question
+is its title. A turn that changed no line or has an unknown count shows no chip, and neither does a turn that still runs, one with a question
 that waits, or one whose start the history has cut: **Load earlier** brings the last of them back.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
