@@ -81,9 +81,9 @@ test("a face in the head, in the list and at a message opens the same menu; the 
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     assert.deepEqual(await items(), all.slice(1), "no chat of its own in the list");
     await page.keyboard.press("Escape");
-    // On a wide page the person's own message has no face. On a phone it has one, and the member list is behind a button.
+    // The person's first message in a group shows their face on both layouts.
     const own = '.message[data-role="operator"] .face';
-    assert.equal(await page.locator(own).isVisible(), false);
+    assert.equal(await page.locator(own).isVisible(), true);
     for (const [width, person] of [[1280, '.room-side .member[data-role="operator"] button.name'], [390, own]]) {
       await page.setViewportSize({ width, height: 720 });
       await page.locator(person).click();
