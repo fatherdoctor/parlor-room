@@ -23,6 +23,7 @@ import unittest
 from collections import Counter
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_room_live as live  # First: it skips where a socket does not name its owner.
@@ -154,6 +155,7 @@ class Relinked(live.House):
         access = Access(config["access_file"])
         self.cookie = access.redeem(access.issue())
         self.program("serve", *command("serve")[3:])
+        self.step = "the page answers"
         self.until(lambda: self.http("GET", "/api/agents")[0] == 200, "the server does not answer")
         for name in names:
             self.start(name)
@@ -171,8 +173,69 @@ class Relinked(live.House):
             join.end_running(record.id)
         super().close()
 
+    # What a failure of a wait names. `House.until` says the step and the logs of the programs of this test; the helper
+    # of an agent is none of them, and a row that says nothing is not a reason. So each failure also holds the step
+    # that waits now, the text of every row of the chat list, and the state of every helper of this house.
+
+    step = ""  # the step of the test that waits now
+    # How long each wait of the house may take. A test that drives a wait to its failure makes these short.
+    SHOWS_SECONDS, ASK_SECONDS = 40, 60
+
+    def statuses(self):
+        """The status of each row of the chat list, in the words of the page."""
+        found = self.http("GET", "/api/sessions?summary=1")[1].get("sessions", [])
+        return [f"{row.get('id')}: {(row.get('summary') or {}).get('status')}" for row in found]
+
+    def kept(self, record):
+        """What keeps the helper of one agent: how many of its parent and of its helpers run, whether each socket of
+        its helper takes a connection, and the last lines of its log. A helper that runs takes a connection and writes
+        a record of it (`claude_terminal.ClaudeHandler`), so the log is read first: the witness prints the log as it
+        was before it looked, and not the lines its own probes made."""
+        session, told = record.read("session.json"), record.read("helper.json")
+        wake = told.get("wake") if isinstance(told.get("wake"), dict) else {}
+        try:
+            held = (record.folder / "helper.log").read_text(encoding="utf-8", errors="replace")[-300:].strip()
+        except OSError:
+            held = ""
+        sockets = {name: join.listens(path) for name, path in
+                   (("gate", session.get("gate_socket")), ("read", session.get("read_socket")),
+                    ("wake", wake.get("wake_socket"))) if isinstance(path, str)}
+        return (f"parent {len(join.parents(record.id))}, helper {len(join.helpers(record.id))}, sockets {sockets}, "
+                f"log {held or 'none'}")
+
+    def helpers_kept(self):
+        """One line for each helper of this house. A record that cannot be read costs its own line, and none of the
+        others with it."""
+        found = []
+        for record in member_files.records():
+            try:
+                found.append(f"{record.id}: {self.kept(record)}")
+            except Exception as error:
+                found.append(f"{record.id}: none ({type(error).__name__})")
+        return found
+
+    def witness(self):
+        """The step, every row and the state of every helper, for the text of a failure. It raises nothing: the
+        witness is more to read, and a failure never becomes another one."""
+        lines = [f"step: {self.step or 'the test names no step'}"]
+        for what, found in (("row", self.statuses), ("helper", self.helpers_kept)):
+            try:
+                lines += [f"{what}: {line}" for line in found()] or [f"{what}: none"]
+            except Exception as error:
+                lines.append(f"{what}: none ({type(error).__name__})")
+        return "\n".join(lines)
+
+    def until(self, look, what, seconds=None):
+        """`House.until`, and a failure also names the step, the rows and the helpers. The default is looked up at each
+        call, so a test can make every wait of the house short."""
+        try:
+            return super().until(look, what, live.WAIT if seconds is None else seconds)
+        except AssertionError as failure:
+            raise AssertionError(f"{failure}\n{self.witness()}") from None
+
     def start(self, name, program="claude", session=None, second=False):
         """The agent in its pane, in a second pane, or in a new tmux session when it has none."""
+        self.step = f"{name} starts again"
         work, session, started = Path.home() / name, session or f"session-{name}", self.folder / f"{name}.json"
         work.mkdir(exist_ok=True)
         started.unlink(missing_ok=True)
@@ -197,31 +260,37 @@ class Relinked(live.House):
         self.process[name] = json.loads(started.read_text())
 
     def kill(self, name):
+        self.step = f"{name} ends"
         os.kill(self.process[name]["pid"], signal.SIGKILL)
         self.until(lambda: not live.running(*self.process[name].values()), f"{name} did not end")
 
     def end_tmux(self):
         """End the tmux server. A new session that comes while it still ends would fail with it."""
+        self.step = "the tmux server ends"
         pid = int(self.tmux("display-message", "-p", "#{pid}"))
         self.tmux("kill-server")
         self.until(lambda: member_files.read_stat(pid) is None, "the tmux server did not end")
 
     def join(self, name):
+        self.step = f"join {name}"
         done = subprocess.run(command("join", name), cwd=live.ROOT, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=60)
         if done.returncode:
-            raise AssertionError(done.stdout + done.stderr)
+            raise AssertionError(f"{done.stdout + done.stderr}\n{self.witness()}")
 
     def allow(self, identifier):
+        self.step = f"the page allows {identifier}"
         body = {"agent": identifier, "handle": identifier.split("-")[1], "write": True, "wake": True}
         self.until(lambda: self.http("POST", "/api/agents/allow", body)[0] == 200, f"{identifier} was not allowed")
 
     def shows(self, identifier, words):
         """Wait until the row of the chat list says this."""
+        self.step = f"the row of {identifier} says {words}"
+
         def look():
             rows = self.http("GET", "/api/sessions?summary=1")[1].get("sessions", [])
             return any(row["id"] == identifier and words in row["summary"]["status"] for row in rows)
-        self.until(look, f"the row of {identifier} does not say: {words}", 40)
+        self.until(look, f"the row of {identifier} does not say: {words}", self.SHOWS_SECONDS)
 
     def files(self, name):
         folder = member_files.agents_folder() / f"claude-{name}"
@@ -230,12 +299,14 @@ class Relinked(live.House):
 
     def back(self, name):
         """The three files name the process of now, with no trial left, and the row is as before."""
+        self.step = f"claude-{name} comes back"
         self.until(lambda: all(file["owner_process"] == self.process[name] and "trial" not in file for file in self.files(name)),
                    f"the files of {name} do not name its new process")
         self.shows(f"claude-{name}", CONNECTED)
 
     def ask(self, *names):
         """One ask in the room: its wake reaches the process of now, and each agent answers it once."""
+        self.step = f"the room reaches {' and '.join(names)}"
         text = " ".join([*(f"@{name}" for name in names), secrets.token_hex(16)])
         status, answer = self.http("POST", "/api/room/send",
                                    {"room": self.room, "text": text, "client_msg_id": secrets.token_hex(16)})
@@ -243,9 +314,11 @@ class Relinked(live.House):
             raise AssertionError(answer)
         for name in names:
             self.asked[name] += 1
-            self.until(lambda name=name: self.answers(name) == self.asked[name], f"{name} did not answer once", 60)
+            self.until(lambda name=name: self.answers(name) == self.asked[name], f"{name} did not answer once",
+                       self.ASK_SECONDS)
             if not self.typed(name, "member read").get(self.process[name]["pid"]):
-                raise AssertionError(f"the wake did not reach the new process of {name}")
+                # The state of the helper is what says why: whether its sockets took a connection, and its log.
+                raise AssertionError(f"the wake did not reach the new process of {name}\n{self.witness()}")
 
     def answers(self, name):
         rows = self.http("GET", f"/api/room/history?room={self.room}&before=999999")[1].get("messages", [])
@@ -260,6 +333,8 @@ class Relinked(live.House):
 
     def view(self, name, before=None):
         """The view that a send must name, when it is another one than `before`."""
+        self.step = f"the page has a new view of {name}"
+
         def look():
             connection = HTTPConnection("127.0.0.1", self.port, timeout=live.WAIT)
             with contextlib.closing(connection), contextlib.suppress(OSError):
@@ -298,6 +373,7 @@ class RelinkLiveTests(unittest.TestCase):
                 parents = []
                 if what == "one helper alone":
                     # Its parent is held until the page saw the gap, which is shorter than a look on a fast computer.
+                    # No step is named here: the wait that can fail is the one below, and it names its own.
                     parents, helpers = join.parents("claude-rivet"), join.helpers("claude-rivet")
                     for processes, word in ((parents, signal.SIGSTOP), (helpers, signal.SIGKILL)):
                         for process in processes:
@@ -392,11 +468,13 @@ class RelinkLiveTests(unittest.TestCase):
         house.back("fern")
 
         ended = 0
+        house.step = "the helper of rivet ends again"
         while helpers := house.until(lambda: join.helpers("claude-rivet") or not join.parents("claude-rivet") and "given up",
                                      "no helper and no end of its parent"):
             if helpers == "given up":
                 break
             ended += 1
+            house.step = f"the helper of rivet is ended for the {ended}. time, and its parent has not given up"
             self.assertLessEqual(ended, 6, "the helper is started without an end")
             os.kill(helpers[0].pid, signal.SIGKILL)
             house.until(lambda pid=helpers[0].pid: member_files.read_stat(pid) is None, "the helper did not end")
@@ -428,6 +506,136 @@ class RelinkLiveTests(unittest.TestCase):
         house.shows("codex-fern", SENTENCES["old_server"])
         server.kill()
         house.shows("codex-fern", CONNECTED)
+
+
+@needs_host
+class WitnessTests(unittest.TestCase):
+    """What the text of a failure of a wait holds (`Relinked.witness`). One house, no program of it running, no tmux
+    server and no page: every wait of the house is driven to its own failure, so each step is short. The state of the
+    agent is the one of a helper that ended, and no process runs for it."""
+
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix=live.PREFIX, ignore_cleanup_errors=True))).resolve()
+        (folder / "home").mkdir(mode=0o700)
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        environ.update(HOME=str(folder / "home"), TMUX_TMPDIR=str(folder), SHELL="/bin/sh", PYTHONDONTWRITEBYTECODE="1",
+                       PYTHONPATH=os.pathsep.join((str(live.ROOT), str(live.ROOT / "tests"))))
+        self.enterContext(patch.dict(os.environ, environ, clear=True))
+        self.house = Relinked(folder)
+        # Every wait is short here, also the ones that take their time from the house.
+        self.enterContext(patch.object(live, "WAIT", 0.1))
+        self.house.SHOWS_SECONDS = self.house.ASK_SECONDS = 0.1
+        self.house.http = lambda *_, **__: (200, {"sessions": []})  # No page runs; one that answers nothing.
+
+    def agent(self, name="rivet", owner=None):
+        """One linked agent whose three files name `owner`, and no process runs for it or for its helper."""
+        owner = {"pid": 1, "start_ticks": 1} if owner is None else owner
+        folder = member_files.agents_folder() / f"claude-{name}"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        member_files.put(folder / "agent.json", {"id": f"claude-{name}", "program": "claude", "name": name.title(),
+                                                 "folder": str(Path.home())})
+        member_files.put(folder / "member.json", {"owner_process": owner})
+        member_files.put(folder / "session.json", {"owner_process": owner,
+                                                  "gate_socket": str(self.house.folder / "gone.sock")})
+        member_files.put(folder / "helper.json", {"wake": {"wake_socket": str(self.house.folder / "wake")}})
+        paths.link_folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+        member_files.put(paths.link_folder() / f"claude-{name}.json", {"id": f"claude-{name}", "owner_process": owner})
+        return folder
+
+    def test_every_step_names_the_wait_that_fails(self):
+        """Each step of `Relinked` names the wait that follows it. Take one of those names out and the failure of this
+        case names the step of the case before instead."""
+        house = self.house
+
+        def page(method, path, body=None):
+            """A page that answers nothing: a send goes in, and every other question fails."""
+            return (200, {}) if path == "/api/room/send" else (500, {})
+
+        house.http = page
+        house.program = lambda *words, **more: None  # No server runs, so `open` waits for one that never answers.
+        house.tmux = lambda *words, **more: "" if words[:1] == ("list-panes",) else "1"
+        ended = SimpleNamespace(returncode=1, stdout="", stderr="the join failed")
+
+        def comes_back():
+            """The only case that reads the files of an agent: they name a process that ended, and the house names
+            this one. The agent is made here and not in the arrange below, because `open` makes its own folder."""
+            self.agent("rivet", owner={"pid": 1, "start_ticks": 2})
+            return house.back("rivet")
+
+        cases = (
+            ("the page answers", lambda: house.open()),
+            ("rivet starts again", lambda: house.start("rivet")),
+            ("rivet ends", lambda: house.kill("rivet")),
+            ("the tmux server ends", lambda: house.end_tmux()),
+            ("join rivet", lambda: house.join("rivet")),
+            ("the page allows claude-rivet", lambda: house.allow("claude-rivet")),
+            ("the row of claude-rivet says Nowhere", lambda: house.shows("claude-rivet", "Nowhere")),
+            ("claude-rivet comes back", comes_back),
+            ("the room reaches rivet", lambda: house.ask("rivet")),
+            ("the page has a new view of rivet", lambda: house.view("rivet")),
+        )
+        with (patch.object(os, "kill"), patch.object(live, "running", lambda *args: True),
+              patch.object(member_files, "read_stat", lambda *args, **more: (1, 1)),
+              patch.object(subprocess, "run", lambda *args, **more: ended)):
+            for what, call in cases:
+                with self.subTest(what):
+                    # `open` leaves the house without a process of its own; every case names one.
+                    house.process = {"rivet": {"pid": os.getpid(), "start_ticks": 1}}
+                    house.asked, house.room = Counter(), "Garden"
+                    with self.assertRaises(AssertionError) as raised:
+                        call()
+                    self.assertIn(what, str(raised.exception))
+
+    def test_a_failure_names_the_row_and_the_helper(self):
+        house = self.house
+        self.agent()
+        house.step = f"the row of claude-rivet says {RECONNECTING}"
+        house.http = lambda *_, **__: (200, {"sessions": [{"id": "claude-rivet", "summary": {"status": RECONNECTING}}]})
+        text = house.witness()
+        for part in (house.step, f"row: claude-rivet: {RECONNECTING}", "helper: claude-rivet: parent 0, helper 0",
+                     "sockets {'gate': False, 'wake': False}", "log none"):
+            with self.subTest(part):
+                self.assertIn(part, text)
+
+    def test_one_helper_that_cannot_be_read_costs_only_its_own_line(self):
+        house = self.house
+        self.agent("rivet")
+        self.agent("moss")
+        kept = house.kept
+
+        def one(record):
+            if record.id == "claude-moss":
+                raise ValueError("the files of moss cannot be read")
+            return kept(record)
+
+        house.kept = one
+        house.step = "the row of claude-rivet says Reconnecting"
+        text = house.witness()
+        with self.subTest("the one that was read"):
+            self.assertIn("helper: claude-rivet: parent 0, helper 0", text)
+        with self.subTest("the one that could not"):
+            self.assertIn("helper: claude-moss: none (ValueError)", text)
+
+    def test_the_log_is_read_before_the_sockets_are_probed(self):
+        """A helper that runs takes a connection and writes a record of it, so the log the witness prints must be the
+        one from before its probes."""
+        house = self.house
+        folder = self.agent()
+        (folder / "helper.log").write_text("helper started\n", encoding="utf-8")
+        listens = join.listens
+
+        def probe(path):
+            with open(folder / "helper.log", "a", encoding="utf-8") as log:
+                log.write("gate_request invalid\n")
+            return listens(path)
+
+        house.step = "the row of claude-rivet says Reconnecting"
+        with patch.object(join, "listens", probe):
+            text = house.witness()
+        with self.subTest("what the helper said before"):
+            self.assertIn("log helper started", text)
+        with self.subTest("what the probe wrote after"):
+            self.assertNotIn("gate_request invalid", text)
 
 
 if __name__ == "__main__":
