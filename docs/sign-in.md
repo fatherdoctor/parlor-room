@@ -30,16 +30,15 @@ There are three ways. Use the first that works.
 
 ## A new person
 
-An owner opens **Settings**, **People**, adds the person, sets what they may do, and presses **Make a sign-in link** in
-the person's row. Give the link to this person privately. It works once, for ten minutes, and they make their own
-passkey with it.
+Version 0.4 has one person, the owner, on as many as four signed-in browsers. It cannot add a person: more people come
+in a later version. What this page says about another person is for a site that has more than one.
 
 ## When Parlor Room asks for a touch
 
 It asks for your passkey again, for this one act, when something is given or a way in changes:
 
 - **Allow** for an agent that wants to join (one touch for **Allow all**), and a switch that you turn on.
-- In **People**: a new person, a change of role, a mailbox given, access turned on, a sign-in link.
+- In **People**: a change of role, a mailbox given, access turned on, a sign-in link.
 - **Add a device**, removing a passkey, reporting one as lost and removing what it allowed.
 - Signing out the device of another person.
 
@@ -107,13 +106,17 @@ their sign-ins at once; the old passkey works again when access is turned on aga
 
 ## Coming from 0.3
 
-The update changes no sign-in: links work as before until you turn passkeys on.
+The update signs out each browser once. The access file of 0.3.1 is not converted, so its sign-ins and links end.
 
-1. Start the server, and run `parlor-room passkeys on` at its terminal. It first checks that passkeys can work here, and
-   changes nothing when they cannot.
-2. Open the link it prints and make your passkey.
-3. Everybody else signs in again once: an owner makes each person a link in **People**. Until then their old sign-in
-   still reads and writes as their role allows, for at most its 30 days, but does nothing that needs a touch.
+1. For passkeys, first give the site a name, if it has none: see
+   [A site without a name or a certificate](#a-site-without-a-name-or-a-certificate).
+2. Start the server of the new version. Run `parlor-room key` once at the computer of Parlor Room, open the link it
+   prints and sign in again. The link works once, for ten minutes. For each other browser, run
+   `parlor-room enroll-device` and open its link there.
+3. The site signs in with links until you turn passkeys on. To do that, run `parlor-room passkeys on` at the terminal
+   while the server runs. It first checks that passkeys can work here, and changes nothing when they cannot.
+4. Open the link it prints and make your passkey. This ends your sign-ins in other browsers: sign in there with the
+   passkey, or use **Add a device**.
 
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
 its role with no touch. The passkeys are kept, and they sign in again once passkeys are on again.
@@ -129,6 +132,21 @@ A browser gives a passkey only for a name on a secure page. These can have one:
 - `http://parlor.localhost:8447`, on the computer of Parlor Room or through `ssh -L`. This is what a new site uses. If
   the browser does not find the name, setup says which line to add to the hosts file.
 - A real name with HTTPS and a certificate that the browser trusts, named as `sign_in.name` in the configuration.
+
+An update does not change the configuration, so a site from 0.3 has no name for passkeys yet. For a site on this
+computer without a certificate, add two things to the configuration (`~/.config/parlor-room/site.json`, unless you
+chose another file): the block `sign_in`, and the host with the port of your site. Keep the hosts that are there. With
+port 8447:
+
+```json
+"hosts": ["127.0.0.1:8447", "parlor.localhost:8447"],
+"sign_in": {"name": "parlor.localhost"},
+```
+
+The name must be in `hosts` exactly once, and `binds` and `clients` may hold only loopback addresses; else the site does
+not start. Run `parlor-room check`: it prints `Address: http://parlor.localhost:8447`. Then restart the server. From now
+on `parlor-room key` prints links with this name. A browser that is signed in at `127.0.0.1` is not signed in at the
+new name.
 
 A bare IP address, a certificate that the browser does not trust, or plain HTTP under another name cannot. Such a site
 stays with links. It also needs OpenSSL 1.1.1 or newer at `/usr/bin/openssl`. `parlor-room doctor` says what is missing.
