@@ -43,10 +43,10 @@ class FakeLock:
     def __init__(self):
         self._lock = threading.Lock()
 
-    def acquire(self, timeout):
-        return self._lock.acquire(timeout=timeout)
+    def __enter__(self):
+        self._lock.acquire()
 
-    def release(self):
+    def __exit__(self, *_):
         self._lock.release()
 
     def locked(self):

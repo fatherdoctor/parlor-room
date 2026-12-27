@@ -23,7 +23,7 @@ SECONDS = 5   # the time of one answer, shared by its chats
 def search_chats(settings, query, chat=None):
     """The answer of a search as the page gets it: in one chat, or in every chat of the list. KeyError: no such chat."""
     end = time.monotonic() + SECONDS
-    chats = _chats(settings, end, chat)
+    chats = _chats(settings, chat)
     # `(ID, session or None for a room, hits, whether all was read)` of every chat, in the order of `chats`
     read = []
     for place, (identifier, session, search) in enumerate(chats, 1):
@@ -53,16 +53,15 @@ def search_chats(settings, query, chat=None):
     return {"results": rows[:MAX_HITS], "more": more, "unread": unread}
 
 
-def _chats(settings, end, chat=None):
+def _chats(settings, chat=None):
     """The chats to search, each as `(ID, session or None for a room, search)`: the rooms first, since they are quick,
-    and then the sessions of the list, whose reads wait until `end` at most. With `chat`, that one alone, and
-    `KeyError` when the list holds no such chat."""
+    and then the sessions of the list. With `chat`, that one alone, and `KeyError` when the list holds no such chat."""
     rooms = [room for room in open_rooms(settings) if chat is None or room.id == chat]
     sessions = [(key, session) for key, session in settings.sessions.items() if chat is None or key == chat]
     if chat is not None and not rooms and not sessions:
         raise KeyError(chat)
     return ([(room.id, None, partial(search_room, room.id)) for room in rooms]
-            + [(key, session, partial(_search_of(session), session, limit=end)) for key, session in sessions])
+            + [(key, session, partial(_search_of(session), session)) for key, session in sessions])
 
 
 def _search_of(session):
