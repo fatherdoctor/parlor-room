@@ -1,17 +1,21 @@
 """The search over the chats that the page lists: which chats are read and with how much of the time, what a chat
-that fails or that is gone does to the answer, and the order of the hits of every chat in one.
+that fails or that is gone does to the answer, what the chats that the list hides do to it, and the order of the hits
+of every chat in one. The chat list runs the same filter for the hidden chats as the search, so one test here runs
+the real `list_sessions` too.
 
 Every chat is a small fake: `settings` holds the sessions and the rooms of the list, the three searches of the
 package are replaced by ones that answer from a table and keep every ask, and one test uses a real `Session` whose
 adapter is a `TranscriptAdapter`. Every name and every time is invented.
 """
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room import sessions_api, settings_api
 from parlor_room.room.pipeline import Refusal
 from parlor_room.search import chats
 from parlor_room.search.match import Hit, MAX_HITS, Preview
@@ -27,9 +31,9 @@ def hit(identifier, timestamp=None, sender=None):
     return Hit(identifier, "at", "assistant", Preview("before", WORD, "after"), timestamp, sender)
 
 
-def room(identifier):
-    """A room of the list, as `open_rooms` gives it: an ID and a label."""
-    return SimpleNamespace(id=identifier, label=f"Room {identifier}")
+def room(identifier, form="group"):
+    """A room of the list, as `open_rooms` gives it: an ID, a label and a form."""
+    return SimpleNamespace(id=identifier, label=f"Room {identifier}", form=form)
 
 
 def session(identifier):
@@ -37,14 +41,21 @@ def session(identifier):
     return SimpleNamespace(id=identifier, adapter=object())
 
 
+def listed_session(identifier):
+    """A session of the list as `list_sessions` reads it: an ID and a `description` with the keys of the row."""
+    return SimpleNamespace(id=identifier, description=lambda: {"id": identifier, "label": f"Chat {identifier}"})
+
+
 class FakeSettings:
     """The two places the search reads: the sessions of the list by ID, and the open rooms. `all_sessions` also holds
-    the agents that wait for Allow; the search must never read it, so it refuses anyone who asks."""
+    the agents that wait for Allow; the search must never read it, so it refuses anyone who asks. `access` is None
+    until a test gives it a place of its own, and the search then reads the hidden IDs from it."""
 
     def __init__(self, sessions=(), rooms=(), waiting=()):
         self.sessions = {one.id: one for one in sessions}
         self.rooms = list(rooms)
         self.waiting = tuple(waiting)
+        self.access = None
 
     @property
     def all_sessions(self):
@@ -107,6 +118,16 @@ class ChatsCase(unittest.TestCase):
         """The IDs the search read, in the order of the list of the module."""
         self.search(settings, table, chat)
         return [ask[1] for ask in self.asked]
+
+    def hidden_access(self, names=()):
+        """A fake access whose hidden file holds `names`, with the path of that file, so a test can write to it while
+        a search runs."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        access = SimpleNamespace(path=Path(folder.name) / "access")
+        path = settings_api.beside(access, "hidden")
+        path.write_text(json.dumps({"hidden": list(names)}), encoding="utf-8")
+        return access, path
 
 
 class ListTests(ChatsCase):
@@ -216,6 +237,70 @@ class GoneTests(ChatsCase):
                 # `beta` was not read to its end: its ID goes out of the answer when it is gone, and stays when it is
                 # only the room that went.
                 self.assertEqual(answer["unread"], unread)
+
+
+class HiddenTests(ChatsCase):
+    def test_the_chats_that_the_list_hides_stay_out_of_the_search_and_the_answer(self):
+        """(the case: what the hidden file holds, the chat asked, what changes while the search runs, the IDs that
+        were read, the IDs of the answer, the unread). The search runs the same filter over its chats that the chat
+        list runs over its rows: a hidden session or a hidden direct room is not searched and gives no hit and no
+        `unread` ID, a group room stays whatever the hidden file says, one hidden chat asked by its name is refused
+        as a chat the list does not hold, and a chat that the person hides while the search runs goes out of the
+        answer. Every chat gives one hit here, and in the last two cases `alpha` hides another chat while it is
+        searched: first the session `beta`, then the room `r-00000002`. The hidden chat was not read to its end in
+        either case, so the cases show that the hidden ID leaves `unread` too."""
+        hits = {"r-00000001": ([hit("r1", 100)], True), "alpha": ([hit("a1", 100)], True)}
+        rooms = [room("r-00000001"), room("r-00000002", form="direct")]
+        all_four = ["r-00000001", "r-00000002", "alpha", "beta"]
+        cases = (
+            {"name": "no hidden file", "hidden": (), "asked": all_four, "results": ["r1", "r2", "a1", "b1"]},
+            {"name": "a hidden session", "hidden": ("beta",),
+             "asked": ["r-00000001", "r-00000002", "alpha"], "results": ["r1", "r2", "a1"]},
+            {"name": "a hidden direct room", "hidden": ("r-00000002",),
+             "asked": ["r-00000001", "alpha", "beta"], "results": ["r1", "a1", "b1"]},
+            {"name": "a group room that the file hides", "hidden": ("r-00000001",),
+             "asked": all_four, "results": ["r1", "r2", "a1", "b1"]},
+            {"name": "one hidden chat by its name", "hidden": ("beta",), "chat": "beta", "refused": True},
+            {"name": "a chat hidden while the search runs", "hidden": (), "hides": "beta", "whole": False,
+             "asked": all_four, "results": ["r1", "r2", "a1"]},
+            {"name": "a room hidden while the search runs", "hidden": (), "hides": "r-00000002",
+             "room_whole": False, "asked": all_four, "results": ["r1", "a1", "b1"]},
+        )
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self.asked.clear()
+                settings = self.settings(sessions=[session("alpha"), session("beta")], rooms=rooms)
+                settings.access, path = self.hidden_access(case["hidden"])
+                table = {**hits, "r-00000002": ([hit("r2", 100)], case.get("room_whole", True)),
+                         "beta": ([hit("b1", 100)], case.get("whole", True))}
+                changes = ({"alpha": lambda _: path.write_text(json.dumps({"hidden": [case["hides"]]}))}
+                           if "hides" in case else None)
+                if case.get("refused"):
+                    with self.assertRaises(KeyError):
+                        self.search(settings, table, chat=case["chat"])
+                    self.assertEqual(self.asked, [])
+                    continue
+                answer = self.search(settings, table, chat=case.get("chat"), changes=changes)
+                self.assertEqual([ask[1] for ask in self.asked], case["asked"])
+                self.assertEqual([row["id"] for row in answer["results"]], case["results"])
+                self.assertEqual(answer["unread"], [])
+
+
+class SharedFilterTests(ChatsCase):
+    def test_the_chat_list_leaves_out_the_rows_the_shared_filter_hides(self):
+        """(the device, the IDs of the list, the hidden names of the site). The list and the search run one filter,
+        `sessions_api.hidden_ids`. The real `list_sessions` runs here on one hidden session and one shown: a viewer
+        gets the list without the hidden row, and the owner gets the names of the hidden rows in the site."""
+        settings = FakeSettings(sessions=[listed_session("alpha"), listed_session("beta")])
+        settings.access, _ = self.hidden_access(("beta",))
+        settings.site = SimpleNamespace(description=lambda: {})
+        cases = (("viewer", None), ("owner", [{"id": "beta", "label": "Chat beta"}]))
+        for role, hidden in cases:
+            with self.subTest(device=role):
+                request = SimpleNamespace(settings=settings, query={}, device=SimpleNamespace(role=role))
+                answer = sessions_api.list_sessions(request).data
+                self.assertEqual([row["id"] for row in answer["sessions"]], ["alpha"])
+                self.assertEqual(answer["site"].get("hidden"), hidden)
 
 
 class OrderTests(ChatsCase):
