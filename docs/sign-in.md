@@ -125,7 +125,7 @@ their sign-ins at once; the old passkey works again when access is turned on aga
 | A device is lost and another is signed in | Follow the steps above for the way you signed in |
 | The passkey is shared between devices | It is one passkey on many devices. Removing it ends every copy; one copy cannot be ended alone |
 | A device is lost and no other is signed in | An owner: `parlor-room key`. Another person: an owner makes a new link |
-| Your last passkey | The page does not remove it. `parlor-room key` replaces it |
+| Your last passkey | The page does not remove it. An owner can use `parlor-room key` to replace their own. For another account, an owner can make a link in **People**, or use `parlor-room enroll-device --account ID` at the terminal to add a passkey; then remove the old one |
 | The site's name changes | Changing the display name has no effect. If `sign_in.name` changes, the old passkeys cannot sign in under the new name. Run `parlor-room key` for each owner and make new links for other accounts |
 | Nobody can reach the terminal | Use a working passkey or ask a signed-in owner for a link. If nobody can sign in or make a link, recovery needs the terminal |
 
