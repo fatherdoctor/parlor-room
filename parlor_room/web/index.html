@@ -26,8 +26,10 @@
   <link rel="stylesheet" href="/rooms/rooms.css">
   <link rel="stylesheet" href="/access/people.css">
   <link rel="stylesheet" href="/access/devices.css">
+  <link rel="stylesheet" href="/access/sign-in.css">
   <link rel="stylesheet" href="/mail/mail.css">
   <link rel="stylesheet" href="/onboard/onboard.css">
+  <link rel="stylesheet" href="/search/search.css">
   <!-- The default look. The script after it sets the look of this device before the first paint. -->
   <link rel="stylesheet" id="default-look" href="/look-clubhouse/look.css">
   <script src="/look-start.js"></script>
@@ -37,8 +39,18 @@
   <div class="workspace">
     <aside class="rail" id="session-rail">
       <div class="wordmark"><span class="mark" aria-hidden="true">PR</span>Parlor Room</div>
-      <nav aria-label="Sessions" id="session-list"></nav>
-      <nav aria-label="Quick links" id="quick-links" class="quick-links" hidden></nav>
+      <div id="rail-new-room"></div>
+      <div id="rail-search"></div>
+      <div class="rail-chats">
+        <nav aria-label="Sessions" id="session-list"></nav>
+        <nav aria-label="Quick links" id="quick-links" class="quick-links" hidden></nav>
+      </div>
+      <div class="rail-foot">
+        <div id="rail-person" class="rail-person"></div>
+        <span id="rail-usage"></span>
+        <button type="button" id="rail-settings" class="icon-button" title="Settings" aria-label="Settings" aria-haspopup="dialog"
+                aria-controls="settings-dialog"><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" stroke-width="2.5"></circle><circle cx="12" cy="12" r="8.6" stroke-width="3" pathLength="16" stroke-dasharray="1"></circle></svg></button>
+      </div>
     </aside>
     <main class="conversation">
       <header class="topbar">
@@ -101,6 +113,7 @@
         <h2 id="drawer-title">Chats</h2>
         <form method="dialog"><button type="submit" class="icon-button" title="Close" aria-label="Close" autofocus><span class="close-cross" aria-hidden="true"></span></button></form>
       </div>
+      <div id="drawer-search"></div>
       <nav aria-label="Mobile sessions" id="mobile-session-list"></nav>
       <nav aria-label="Mobile quick links" id="mobile-quick-links" class="quick-links" hidden></nav>
     </div>

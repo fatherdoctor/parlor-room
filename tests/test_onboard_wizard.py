@@ -15,14 +15,16 @@ from unittest.mock import patch
 
 import test_start_agent as base
 
-from parlor_room.access import Access
+from parlor_room.access import Access, digest
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import browser_place, wizard
+from parlor_room.onboard import browser_place, join, wizard
 from parlor_room.onboard.words import say
+from parlor_room.site_config import NO_PASSKEY_NAME
 
 
 QUESTION = re.compile(r"(\[[^\]\n]*\]:? |Enter here\. )$")
-LINK = re.compile(r"http://127\.0\.0\.1:(\d+)/#key=(\S+)")
+# A new site is fit for a passkey, so setup prints the link that turns passkeys on.
+LINK = re.compile(r"http://parlor\.localhost:(\d+)/#passkey=(\S+)")
 DESKTOP = {"DISPLAY": ":0"}
 # A documentation address.
 THROUGH_SSH = {"SSH_CONNECTION": "192.0.2.9 50000 192.0.2.7 2222"}
@@ -51,10 +53,10 @@ class SetupTests(unittest.TestCase):
     def setUp(self):
         self.new_home()
 
-    def new_home(self):
+    def new_home(self, name="home"):
         """An account with nothing in it. A second call in one test gives another one."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="wizard-"))).resolve()
-        self.home, self.bin = root / "home", root / "bin"
+        self.home, self.bin = root / name, root / "bin"
         self.names = self.home / "bin"  # in the home folder and on the PATH
         for folder in (self.home, self.bin, self.names):
             folder.mkdir(mode=0o700)
@@ -114,7 +116,8 @@ class SetupTests(unittest.TestCase):
     def assert_link_works(self, text):
         port, value = LINK.search(text).groups()
         self.assertEqual(int(port), self.config()["port"])
-        self.assertIsNotNone(Access(self.folder / "access" / "access.json").redeem(value))
+        row, = Access(self.folder / "access" / "access.json").read()["invitations"]
+        self.assertEqual((row["digest"], row["purpose"]), (digest(value), "mode-change"))
 
     # The tests.
 
@@ -192,6 +195,18 @@ class SetupTests(unittest.TestCase):
         self.assertIn(wizard.WORDS["wait"].format(count=8), text)
         self.assertIn(wizard.WORDS["more"].format(count=1), text)
 
+    def test_a_home_too_long_for_the_member_socket(self):
+        """Setup finishes in both homes, also when the server runs already. Only the long one has something to say."""
+        for name, folder, missing in (("short", "home", False), ("long", "h" * join.MAX_SOCKET, True)):
+            self.new_home(folder)
+            self.agent("rivet")
+            for run in ("first", "second"):
+                with self.subTest(name, run=run):
+                    code, text = self.script("--yes")
+                    self.assertEqual((code, self.linked()), (0, ["Rivet"]), text)
+                    place = self.folder / "access" / "rooms" / "agents.sock"
+                    self.assertEqual(wizard.WORDS["no_door"].format(path=place) in text, missing, text)
+
     def test_a_run_goes_on_after_one_that_broke_off(self):
         self.agent("scout")
         for answers, site in (((), False), (("",), True), (("", ""), True)):
@@ -212,11 +227,14 @@ class SetupTests(unittest.TestCase):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             config = new_config(path, free.getsockname()[1], None)
+        del config["sign_in"]
         path.write_text(json.dumps({**config, "site": {"name": "Workshop"}}, indent=7))
         before = path.read_bytes()
         code, text = self.person("", "", **DESKTOP)
         self.assertEqual((code, path.read_bytes(), self.site.exists()), (0, before, False), text)
+        # The site of before has no name for a passkey: the link of before, and one sentence that says why.
         self.assertIn(f"127.0.0.1:{config['port']}/#key=", text)
+        self.assertIn(NO_PASSKEY_NAME, text)
 
     def test_a_taken_port_and_a_full_range(self):
         held = contextlib.ExitStack()

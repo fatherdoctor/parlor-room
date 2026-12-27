@@ -30,6 +30,7 @@ from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
 from parlor_room.onboard import allow_api, find, join, member_files, paths, units
+from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
 from parlor_room.room import service, store
@@ -105,11 +106,12 @@ def serve_as_helper(identifier):
         channels[-1].listen()
     while member_files.is_alive(session["owner_process"]):
         for channel in select.select(channels, [], [], 0.1)[0]:
-            with channel.accept()[0] as caller, contextlib.suppress(OSError):
+            with channel.accept()[0] as caller, contextlib.suppress(OSError, ValueError):
                 caller.settimeout(1)
-                if caller.recv(4096):
+                if asked := caller.recv(4096):
                     reason = "unknown" if record.path("strange").exists() else None
-                    caller.sendall(json.dumps({"reason": reason}).encode() + b"\n")
+                    # As the real gate does, it names the question that it answers.
+                    caller.sendall(json.dumps({"id": json.loads(asked).get("id"), "reason": reason}).encode() + b"\n")
 
 
 @unittest.skipUnless(shutil.which("tmux") and os.path.exists("/proc/self/stat") and hasattr(socket, "SO_PEERCRED")
@@ -451,7 +453,10 @@ class JoinTests(unittest.TestCase):
                 if noted:
                     # As the helper notes it when it adds the rule.
                     member_files.put(record.path("rule.json"), {"file": str(path), "rule": join.RULE})
+                # As `permissions on` leaves it: a later link starts with the answers off.
+                record.path(PERMISSIONS_MARK).write_text("on\n")
                 self.assertEqual(self.run_command("leave")[0], 0)
+                self.assertFalse(record.path(PERMISSIONS_MARK).exists())
                 self.assertEqual(json.loads(path.read_text()),
                                  {"permissions": {"allow": others if noted else [*others, join.RULE]}, "other": 1})
                 self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", join.TAG_OPTION), tag or "")

@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const { declarations } = require("./web_source.js");
+const { declarations, moduleScript } = require("./web_source.js");
 const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
   "showWorkingTime", "workSince", "showWork", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
   "judgeStop", "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
@@ -37,7 +37,9 @@ const env = {
 };
 vm.createContext(env);
 const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
-vm.runInContext(declarations(["isToolStep", "isStep", "elapsedLabel"], view), env);
+// The helper count reads the same fields as the rows: the name of a call, and the start of the current turn.
+vm.runInContext(declarations(["isToolStep", "isStep", "isToolResult", "toolName", "HELPER_CALLS", "helperCalls",
+  "workingNow", "isPromptBoundary", "provenStart", "turnStarts", "helperCount", "elapsedLabel"], view), env);
 vm.runInContext(code, env);
 const state = { connection: "connected", generation: "g", status: "Connected" };
 state.controls = { active: true, queued: ["Message"], stop: "stop-token" };
@@ -98,8 +100,43 @@ assert.equal(statusElements["working-time"].textContent, "· 1m 06s");
 state.turnStartedAt = 1004;
 env.renderSessionStatus(state, "Codex");
 assert.equal(statusElements["working-time"].textContent, "· 1s");
-assert.equal(env.sessionStatus({ connection: "connected", status: "Codex unavailable" }, "Codex")[1],
-  "Codex is unreachable");
+// The working fallback says the number of helper calls that run now, and the rows re-run when the fields of
+// visibility change alone: a heartbeat after a stall sends no event, yet the chip and the number must follow.
+let redraws = 0;
+env.renderEvents = () => { redraws += 1; };
+state.events = [
+  { id: "u0", kind: "message", role: "user", text: "Go", turn_boundary: true, timestamp: 989 },
+  { id: "h1", kind: "tool", role: "system", text: "Task", summary: "Task", call_id: "h1", timestamp: 990 },
+];
+env.renderSessionStatus(state, "Codex");
+assert.equal(statusElements["session-status-text"].textContent, "Working · 1 helper call running", "the open helper has its number");
+state.events = [...state.events, { id: "h1r", kind: "tool", role: "system", tool_result: true, call_id: "h1", text: "Done", timestamp: 991 }];
+env.renderSessionStatus(state, "Codex");
+assert.equal(statusElements["session-status-text"].textContent, "Working", "a closed helper has no number");
+const before = redraws;
+state.status = "Working";
+env.renderSessionStatus(state, "Codex");
+assert.equal(redraws, before + 1, "a change of the status alone re-runs the rows");
+state.status = "Connected";
+env.renderSessionStatus(state, "Codex");
+console.log("The working fallback counts the helpers that run, and a status change alone re-runs the rows.");
+// The kind and the text for each status of the server. A session that is away keeps the server's own words.
+const lostText = "Codex did not come back. Its session does not run.";
+for (const [change, kind, text] of [
+  [{ status: "Codex unavailable" }, "offline", "Codex is unreachable"],
+  [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is unreachable"],
+  [{ status: "Reconnecting…" }, "connecting", "Reconnecting…"],
+  [{ status: "Reconnecting…", pendingCount: 1, controls: { active: true } }, "connecting", "Reconnecting…"],
+  [{ status: lostText }, "offline", lostText],
+  [{ status: `Reconnecting ${lostText}` }, "offline", `Reconnecting ${lostText}`],
+  [{ status: "Reconnecting…", connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
+  [{ status: lostText, connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
+  [{ status: "Terminal status is slow." }, "connecting", "Terminal status is slow."],
+  [{ status: "Connected" }, "ready", "Connected"],
+]) {
+  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, "Codex")), [kind, text],
+    JSON.stringify(change));
+}
 assert.equal(env.stopButton.hidden, false);
 
 const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
@@ -331,3 +368,105 @@ kindEnv.selectSession("side table");
 kindEnv.suspendConnection();
 assert.equal(rooms["side table"].connection, "disconnected");
 console.log("The active entry's kind picks a session's or a room's stream.");
+
+// A touch in another tab ends the old cookie a moment before the browser has the new one: a 401 is asked again.
+(async () => {
+  for (const [refusals, signIns] of [[1, 0], [2, 1]]) {
+    let asked = 0;
+    let shown = 0;
+    let lost;
+    roomState.recoveredDrafts = chatState.recoveredDrafts = [];
+    const env = { ...kindEnv };
+    env.request = async () => {
+      if ((asked += 1) <= refusals) throw Object.assign(new Error("refused"), { status: 401 });
+    };
+    env.accessRequired = () => { shown += 1; };
+    env.setTimeout = (callback, delay) => { if (delay === 1000) lost = callback; return 1; };
+    vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "suspendConnection", "connectSession"])
+      + "\nconnectSession();", env);
+    opened.at(-1).listeners.error();
+    await new Promise(setImmediate);
+    assert.deepEqual([asked, shown], [1, 0], "nothing is shown at the first refusal");
+    lost();
+    await new Promise(setImmediate);
+    assert.deepEqual([asked, shown], [2, signIns]);
+  }
+  console.log("A refused stream asks once more before the sign-in shows.");
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
+// An approval with Approve and Deny, on plain objects in place of the page. `press` presses Approve.
+function openApproval() {
+  const makeNode = tag => ({
+    tag, dataset: {}, children: [], className: "", textContent: "",
+    append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
+    remove() { this.parent.children = this.parent.children.filter(node => node !== this); },
+    addEventListener(name, fn) { this[name] = fn; },
+    all() { return this.children.flatMap(node => [node, ...node.all()]); },
+    querySelector(selector) { return this.all().find(node => `.${node.className}` === selector); },
+    querySelectorAll(tagName) { return this.all().filter(node => node.tag === tagName); },
+  });
+  const session = { id: "codex", approvals: true };
+  const state = { connection: "connected", pending: [], deciding: new Set(), resolved: new Set(), feedback: null,
+    draft: "Half a message", recoveredDrafts: ["An older one"] };
+  const page = { state, sent: 0, signIns: [], approvals: makeNode("div") };
+  const env = {
+    approvals: page.approvals, conversationHistory: {}, document: { createElement: makeNode },
+    performance: { now: () => 0 },
+    textElement: (tag, text, className = "") => Object.assign(makeNode(tag), { textContent: text, className }),
+    followSessions: set => set(session, new Map([["codex", state]])),
+    upcalls: () => ({
+      accessRequired: (text, drafts) => page.signIns.push(drafts), renderSessions() {},
+      renderFooter: () => env.renderApprovals(session, state),
+    }),
+    setTimeout(callback) { page.late = callback; return 1; },
+    clearTimeout() {},
+    request: () => new Promise((resolve, reject) => {
+      page.sent += 1;
+      page.answer = { resolve, reject };
+    }),
+  };
+  vm.runInNewContext(`${declarations(["answered"])}\n${moduleScript("approvals/ui-approvals.js")}`, env);
+  page.buttons = () => page.approvals.querySelectorAll("button").map(button => button.disabled);
+  // Long after the card came: a press that is too early is for test_approval_press.js.
+  page.press = () => page.approvals.querySelectorAll("button")[0].click({ timeStamp: 60000 });
+  // The server still lists the approval, as core/stream.js reads it.
+  page.snapshot = () => {
+    state.pending = [{ id: "one", summary: "Run a command" }].filter(item => !state.resolved.has(item.id));
+    env.renderApprovals(session, state);
+  };
+  page.snapshot();
+  return page;
+}
+
+(async () => {
+  const refusal = status => page => page.answer.reject({ status });
+  const [gone, gray, ready] = [[], [true, true], [false, false]];
+  // The buttons after the answer, and after a later snapshot that still lists the approval.
+  for (const [name, answer, atOnce, later] of [
+    ["confirmed", page => page.answer.resolve({ ok: true }), gone, gone],
+    ...[404, 409, 410].map(status => [status, refusal(status), gone, ready]),
+    ...[403, 500, 503].map(status => [status, refusal(status), gray, ready]),
+    ["the connection drops", page => page.answer.reject(new TypeError("Failed to fetch")), gray, ready],
+    ["no answer in time", page => page.late?.(), gray, ready],
+  ]) {
+    const page = openApproval();
+    page.press();
+    page.press();
+    assert.deepEqual(page.buttons(), gray, `${name}: the request is open`);
+    answer(page);
+    await new Promise(setImmediate);
+    assert.deepEqual(page.buttons(), atOnce, `${name}: after the answer`);
+    assert.equal(page.state.feedback?.error, atOnce === gray, `${name}: the line`);
+    if (atOnce === gray) page.press();
+    assert.equal(page.sent, 1, `${name}: one request`);
+    page.snapshot();
+    assert.deepEqual(page.buttons(), later, `${name}: after the next snapshot`);
+  }
+  const refused = openApproval();
+  refused.press();
+  refusal(401)(refused);
+  await new Promise(setImmediate);
+  assert.equal(JSON.stringify(refused.signIns), JSON.stringify([["An older one", "Half a message"]]),
+    "the sign-in gets the text of the box");
+  console.log("Only a confirmed decision hides an approval, and a refused one keeps the text of the box.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

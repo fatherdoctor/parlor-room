@@ -16,10 +16,12 @@ import json
 import os
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -27,12 +29,14 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room.onboard import ask_server, attend, join, member_files, paths, permission_rule
 from parlor_room.room.wake_paste import WAKE_LINE
+from parlor_room.terminal_gate import Gate
 from parlor_room.terminal_owner import NO_RECEIPT, NONE, OPEN, OTHER_CONVERSATION, TWO, USED, process_identity
 from test_ask_server import StandIn
 
@@ -133,7 +137,7 @@ class World(unittest.TestCase):
     """One agent in its tmux session, its files, the stand-in server, and what a test asks of the helper."""
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="attend-"))).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="attend-", dir="/tmp"))).resolve()
         self.home, self.sockets, self.links = (self.root / name for name in ("home", "run", "links"))
         for folder in (self.home, self.sockets, self.links):
             folder.mkdir(mode=0o700)
@@ -270,33 +274,43 @@ class World(unittest.TestCase):
 
     # The helper.
 
-    def start_helper(self):
+    def start_helper(self, hold=None):
         """The helper in this process, so that a test can stand in for the account of the server. `end` of the
-        answer ends it as a signal does."""
+        answer ends it as a signal does. With the event `hold` its first look waits for that event, and this call does
+        not wait for the look: `looked` of the answer says when it is over."""
         helper = attend.Helper(AGENT_ID)
         self.addCleanup(helper.close)
         helper.open()
-        first, look = threading.Event(), helper.look
+        look, looked = helper.look, Future()
 
-        def looked():
+        def first_look():
+            del helper.look  # From here on it is the method of the class again.
             try:
+                if hold is not None:
+                    self.assertTrue(hold.wait(WAIT), "the test did not release the first look")
                 look()
-            finally:
-                first.set()
+            except Exception as error:
+                looked.set_exception(error)
+            else:
+                looked.set_result(None)
 
-        helper.look = looked
+        helper.look, helper.looked = first_look, looked
         thread = threading.Thread(target=helper.attend, daemon=True)
         thread.start()
-        # The first look comes by the clock. Late, it can fall into the next step of a test.
-        self.assertTrue(first.wait(WAIT), "the first look did not come")
 
         def end():
             helper.ended.set()
+            if hold is not None:
+                hold.set()
             thread.join(WAIT)
             helper.close()
 
         helper.end = end
         self.addCleanup(end)
+        # The thread looks once at its start. A test that went on before could end and start the agent under that look,
+        # which then writes the files at a moment that the test did not choose.
+        if hold is None:
+            looked.result(timeout=WAIT)
         return helper
 
     def helper_command(self):
@@ -476,6 +490,88 @@ class HelperTests(World):
                               timeout=WAIT)
         self.assertEqual((done.returncode, bool(done.stderr.strip())), (1, True))
         self.assertEqual((list(self.sockets.glob("rivet-*")), self.server.asks), ([], 0))
+
+    def test_an_idle_helper_shows_no_permission_requests_and_takes_their_endpoint_with_it(self):
+        """A producer endpoint is there only for a server of another account. Nothing attaches a producer, so the status
+        stays as it was, and a caller that is not below the agent's program gets no place."""
+        shown, uid = [], os.geteuid()
+        for caller, sockets in ((uid, 2), (uid + 1, 3)):
+            with self.subTest(sockets=sockets), \
+                    patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), caller)):
+                self.put("session.json", {**self.read("session.json"), "caller_uid": caller})
+                helper = self.start_helper()
+                found = list(self.sockets.glob("rivet-*"))
+                self.assertEqual(len(found), sockets)
+                for path in set(found) - {self.write_socket, self.wake_socket}:
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                        channel.settimeout(WAIT)
+                        channel.connect(str(path))
+                        channel.sendall(b'{"type": "register"}\n')
+                        self.assertEqual(channel.recv(1), b"")
+                shown.append(set(self.ask_gate(self.write_socket, type="status")))
+                answer = self.ask_gate(self.write_socket, type="permission_list")
+                self.assertEqual((answer.get("accepted"), "permissions" in answer), (False, False))
+                helper.end()
+                self.assertEqual(list(self.sockets.glob("rivet-*")), [])
+        self.assertEqual(shown[0], shown[1])
+        self.assertNotIn("permissions", shown[0])
+
+    def test_the_link_offers_answers_only_while_the_mark_is_there(self):
+        """For a server of another account: the mark gives the link its field and lets the hook register."""
+        other = os.geteuid() + 1
+        mark = self.folder / attend.PERMISSIONS_MARK
+        with patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), other)):
+            self.put("session.json", {**self.read("session.json"), "caller_uid": other})
+            helper = self.start_helper()
+            path = self.links / f"{AGENT_ID}.json"
+            before = self.link()
+
+            def registers():
+                # The producer stands for the hook: the test's sockets cannot put it below the agent, so its peer is
+                # named as the agent's own process.
+                peer = (helper.gates[0].owner_pid, os.geteuid())
+                with patch("parlor_room.permission_relay.peer_identity", return_value=peer), \
+                        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                    channel.settimeout(WAIT)
+                    channel.connect(f"{self.write_socket}-permission")
+                    channel.sendall(b'{"type": "register"}\n')
+                    return channel.recv(100) == b'{"type": "registered"}\n'
+
+            # Without the mark: no field, no rewrite, no producer.
+            self.assertNotIn("approvals", before)
+            self.assertFalse(registers())
+            mark.write_text("on\n")
+            helper.look()
+            self.assertEqual(self.link(), {**before, "approvals": True})
+            self.assertTrue(registers())
+            written = os.stat(path).st_mtime_ns, os.stat(path).st_ino
+            helper.look()
+            self.assertEqual((os.stat(path).st_mtime_ns, os.stat(path).st_ino), written)
+            # A link that may not send never has it.
+            path.write_text(json.dumps({**before, "send": False, "approvals": True}))
+            helper.look()
+            self.assertEqual(self.link(), {**before, "send": False})
+            path.write_text(json.dumps(before))
+            helper.look()
+            mark.unlink()
+            self.assertFalse(registers())
+            helper.look()
+            self.assertEqual(self.link(), before)
+
+    def test_no_answers_for_a_server_of_the_same_account_or_for_gemini(self):
+        (self.folder / attend.PERMISSIONS_MARK).write_text("on\n")
+        other = os.geteuid() + 1
+        for name, program, caller in (("the same account", "claude", os.geteuid()), ("Gemini CLI", "gemini", other)):
+            with self.subTest(name), \
+                    patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), caller)):
+                self.put("agent.json", {**self.read("agent.json"), "program": program})
+                self.put("session.json", {**self.read("session.json"), "caller_uid": caller, "provider": program})
+                helper = self.start_helper()
+                helper.look()
+                self.assertEqual(sorted(self.sockets.glob("rivet-*")), [self.wake_socket, self.write_socket])
+                self.assertNotIn("approvals", self.link())
+                helper.end()
 
     def test_after_clear_the_helper_follows_the_conversation_and_renews_the_link(self):
         helper = self.start_helper()
@@ -769,9 +865,24 @@ class RelinkTests(World):
                          (False, False, used, [WAKE_LINE]))
 
     def looks_by_hand(self):
-        """No look comes by the clock but the first one of a helper."""
+        """No look comes by the clock but the first one of a helper, which is over when `start_helper` returns. Each look
+        and each input then counts once, so the short limits of the product for tmux, for the server and for a send do not
+        end one on a busy machine: `HelperTests` has the case of a server that is too slow."""
         self.server.then = YES
-        self.enterContext(patch.multiple(attend, LOOK_SECONDS=3600, AWAY_LOOK_SECONDS=3600))
+        self.enterContext(patch.object(attend.Helper, "pause", return_value=None))
+        call = Gate.call
+
+        def patient_call(gate, *words, data=None, timeout=None):
+            return call(gate, *words, data=data, timeout=WAIT)
+
+        self.enterContext(patch.multiple(Gate, call=patient_call, send_seconds=WAIT))
+        self.enterContext(patch.object(ask_server, "ASK_SECONDS", WAIT))
+
+        def wait_for_the_line(handler):
+            select.select([handler.request], [], [], WAIT)
+
+        # A gate gives its caller half a second from the connection to the line. Its clock starts at the line here.
+        self.enterContext(patch.object(socketserver.BaseRequestHandler, "setup", wait_for_the_line))
 
     def test_the_pin_of_a_first_file_outlasts_each_write_and_each_start_of_the_helper(self):
         """The conversation got its file after the registration. The file that was pinned then is the only one, also
@@ -916,6 +1027,68 @@ class RelinkTests(World):
         after = self.three()
         self.assertEqual([row["owner_process"] for row in after.values()], [process] * 3)
         self.assertEqual([after[name]["transcript"] for name in ("session", "link")], [str(self.transcript)] * 2)
+
+    def test_the_link_waits_also_on_a_busy_machine(self):
+        """The same course while the first look of the helper's own thread comes late, and while each answer of the
+        server takes longer than the product waits for it."""
+        look, test, looks = attend.Helper.look, threading.get_ident(), []
+
+        def late_look(helper):
+            own = threading.get_ident() == test
+            if not own:
+                time.sleep(0.5)
+            look(helper)
+            looks.append("test" if own else "helper")
+
+        self.enterContext(patch.object(attend.Helper, "look", late_look))
+        with self.server_is(delay=ask_server.ASK_SECONDS + 0.1):
+            self.test_the_link_waits_for_the_two_files_of_the_owner()
+        # The one look by the clock was over before the test did anything.
+        self.assertEqual((looks[0], looks.count("helper")), ("helper", 1))
+
+    def test_each_delay_of_a_busy_machine_alone_breaks_the_course(self):
+        """The counterpart of the test above: what happens without the wait for the first look, and with the limits of
+        the product for an answer and for a request. Each delay alone breaks one assert of the course, and nothing
+        else differs."""
+        limit, begin = ask_server.ASK_SECONDS, socketserver.BaseRequestHandler.setup
+        self.looks_by_hand()
+        # The first look of the helper's thread comes when the session is back: it writes the three files at once, and
+        # the course wants them as they were before.
+        hold = threading.Event()
+        helper = self.start_helper(hold)
+        before = self.three()
+        self.end_agent()
+        process = self.start_again()
+        self.assertEqual(self.three(), before)
+        hold.set()
+        helper.looked.result(timeout=WAIT)
+        self.assertNotEqual(self.three(), before)
+        self.assertEqual([row["owner_process"] for row in self.three().values()], [process] * 3)
+
+        # An answer of the server that takes longer than the limit is a no: the message is not typed, so the new
+        # conversation gets no file. The same answer with a longer limit is a yes.
+        self.clear("session-b")
+        helper.look()
+        self.transcript = self.project / "session-b.jsonl"
+        with self.server_is(delay=limit + 0.1):
+            for seconds, typed in ((limit, False), (WAIT, True)):
+                with self.subTest(limit=seconds), patch.object(ask_server, "ASK_SECONDS", seconds):
+                    sent = self.send("After the clear.", transcript="new")
+                    self.assertEqual((sent.get("accepted"), self.transcript.exists()), (typed, typed))
+
+        # A caller that is held between its connection and its line gets a no before it asked anything. A gate that
+        # waits for the line is silent until then, and answers it.
+        for name, setup, seconds, early in (("the limit of the product", begin, WAIT, True),
+                                            ("a wait for the line", socketserver.BaseRequestHandler.setup, 0.8, False)):
+            with (self.subTest(name), patch.object(socketserver.BaseRequestHandler, "setup", setup),
+                  socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel):
+                channel.settimeout(WAIT)
+                channel.connect(str(self.write_socket))
+                self.assertEqual(bool(select.select([channel], [], [], seconds)[0]), early)
+                if not early:
+                    channel.sendall(json.dumps({"id": secrets.token_hex(16), "type": "status"}).encode() + b"\n")
+                with channel.makefile("rb") as stream:
+                    self.assertEqual("generation" in json.loads(stream.readline()), not early)
 
     def other_version(self):
         """Another version on the disk ends the helper with status 0, and what keeps it starts the new code."""

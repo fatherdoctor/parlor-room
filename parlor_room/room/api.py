@@ -101,8 +101,10 @@ def snapshot(gates, room_id, role="owner", access=None):
     from . import fanout
     with gates.store.transaction(room_id) as tx:
         writer = routes.permitted(role, "operator")
-        data = {**gates.store.summary(tx), "room": {**describe_room(tx.room), "needs_mention": not fanout.Audience.one(tx)},
-                "removed": gates.members.removed(tx), "offers": offers(tx.room, role)}
+        # No name is needed where a message that names nobody asks somebody (`fanout.Audience.unnamed`).
+        room = {**describe_room(tx.room), "needs_mention": not fanout.Audience.unnamed(tx)}
+        data = {**gates.store.summary(tx), "room": room, "removed": gates.members.removed(tx),
+                "offers": offers(tx.room, role)}
         if writer:
             wakes = gates.wake.summary(tx) or {}
             data.update(allowance=wakes.get("allowance") or {}, automation=wakes.get("automation") or {},
@@ -111,6 +113,20 @@ def snapshot(gates, room_id, role="owner", access=None):
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
     data["people"] = people(access, data["messages"])
+    # The formal name of each member streams here too, so a change of it shows on every open device without a reload.
+    # Outside the room transaction, beside `people`, to keep the lock order. Imported here: the top package reaches
+    # this one through the room modules, so a top import is a circle. An access that names no file chooses nothing,
+    # as a missing file does.
+    from ..settings_api import read_chats
+    chats = read_chats(access) if getattr(access, "path", None) is not None else {}
+    for member in data["members"]:
+        if member.get("session"):
+            chosen = chats.get(member["session"], {}).get("name")
+        elif data["room"].get("form") == "direct":
+            chosen = chats.get(room_id, {}).get("name")
+        else:
+            chosen = None
+        member["list_name"] = chosen or member["label"]
     if not writer:
         data = {key: data[key] for key in VIEWER_KEYS}
     return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
@@ -203,7 +219,8 @@ def send(request):
 def summary(request):
     """What the room's row in the chat list shows while another chat is open. `last_seq` is the newest line that is no
     note, and `last_note` the newest note; each is 0 when there is none. With `after`, the newest line that the device
-    showed, `new` counts the messages after it. `last_at` is the time of the newest message, or None: notes do not count."""
+    showed, `new` counts the messages after it, and `new_to_person` the lines after it that go to the person, notes to
+    the person among them. `last_at` is the time of the newest message, or None: notes do not count."""
     room = queried_room(request)
     after = request.query.get("after", [None])[0]
     if after is not None and not CURSOR.fullmatch(after):

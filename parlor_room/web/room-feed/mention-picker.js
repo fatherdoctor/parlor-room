@@ -4,8 +4,8 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { Face, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
-import { needsMention } from "./row.js";
+import { Face, formalName, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
+import { takesMention } from "./row.js";
 
 const WHOLE_ROOM = ["everyone", "all"];
 const HANDLE = /^[a-z0-9-]{2,24}$/i;
@@ -43,13 +43,14 @@ function memberOrder(snapshot, sessions) {
 
 // A row is { handle, member }, and Everyone has no member.
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
-  if (!mention || !needsMention(null, snapshot)) return [];
+  if (!mention || !takesMention(null, snapshot)) return [];
   const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
     && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
   const { query, token } = mention;
   const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
-  const found = members.filter(member => [member.handle, member.label, member.profile?.name]
+  // A member answers to its handle, its label, its formal name in the chat list and its chat name.
+  const found = members.filter(member => [member.handle, member.label, member.list_name, member.profile?.name]
     .some(value => starts(value, query))).map(member => ({ handle: member.handle, member }));
   const ranks = order ?? memberOrder(snapshot, sessions);
   // A handle that starts with the letters is meant more often than one with such a word inside.
@@ -67,15 +68,17 @@ const rowId = row => `mention-${row.handle}`;
 function Choice({ row, selected, onChoose }) {
   const { member, handle } = row;
   const look = useStore(currentLook);
+  // The first line is the chat name; the second says the formal name when it differs, and the provider words otherwise.
+  const chat = member ? memberName(member) : "Everyone";
+  const formal = member && formalName(member);
   // The press must not take the focus from the text, or the phone keyboard would close.
   return html`
     <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)} data-color=${member?.color}
       onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
       ${member ? html`<${Face} member=${member} state />` : html`<${Face} member=${{ face: groupFace(look) }} />`}
-      <span class="name">${member ? memberName(member) : "Everyone"}${member && html`<span
-        class="visually-hidden">${stateWords(member)}</span>`}</span>
-      <small><span class="handle">@${handle}</span> · <span class="provider">${member ? providerWords(member)
-        : "all at once"}</span></small>
+      <span class="name">${chat}${member && html`<span class="visually-hidden">${stateWords(member)}</span>`}</span>
+      <small><span class="handle">@${handle}</span> · <span class="provider">${member ? (formal && formal !== chat
+        ? formal : providerWords(member)) : "all at once"}</span></small>
     </li>
   `;
 }

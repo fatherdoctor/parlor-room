@@ -47,7 +47,8 @@ for line in sys.stdin:
 
 
 class WakeEndpoint(socketserver.UnixStreamServer):
-    """The wake socket of one agent. It takes every wake and counts it; the test decides when the agent reads."""
+    """The wake socket of one agent. It takes every wake and counts it, and it answers the question `status` of the
+    server, which is no wake; the test decides when the agent reads."""
 
     def __init__(self, path):
         self.wakes = 0
@@ -58,8 +59,13 @@ class WakeEndpoint(socketserver.UnixStreamServer):
 class Wake(socketserver.StreamRequestHandler):
     def handle(self):
         request = json.loads(self.rfile.readline())
-        self.server.wakes += 1
-        self.wfile.write(json.dumps({"id": request["id"], "accepted": True}).encode() + b"\n")
+        if request["type"] == "status":
+            # The look of the server at its helpers is no wake. The answer is that of an endpoint that is well.
+            answer = {"up": True, "available": True, "reason": None}
+        else:
+            self.server.wakes += 1
+            answer = {"accepted": True}
+        self.wfile.write(json.dumps({"id": request["id"], **answer}).encode() + b"\n")
 
 
 @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid() > 0 and process_identity(os.getpid(), os.geteuid()),

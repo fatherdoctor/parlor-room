@@ -2,15 +2,26 @@
 
 import http.client
 import json
+import sqlite3
 import stat
+from contextlib import closing
+from copy import copy
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import settings_api
+from parlor_room import sessions_api, settings_api
+from parlor_room.access import digest
+from parlor_room.routes import Device
+from parlor_room.room import api, members, pipeline, store
 from parlor_room.settings_api import beside
+from parlor_room.site_config import MAX_LINK_LABEL, MAX_LINK_URL, SiteLink
+from test_agent_tokens import TapCase
 from test_logout import REFUSED_ORIGIN, UNAUTHORIZED, ServedCase
+from test_room_catalog import row_of
 from test_room_menu_api import MenuCase as RoomCase
 from test_room_menu_api import ORIGIN
+from test_rooms_api import RoutesCase
 
 
 class ColorTests(ServedCase):
@@ -46,9 +57,7 @@ class ColorTests(ServedCase):
         self.color("warm", self.token)
         with self.access.locked():
             answer = self.in_thread(lambda: self.color("lime", self.other))
-            record = self.access.read()
-            record["sessions"] = record["sessions"][:1]
-            self.access.write(record)
+            self.access.sign_out(digest(self.other))
         self.assertEqual(answer(), UNAUTHORIZED)
         self.assertEqual(self.site(self.token)["color"], "warm")
 
@@ -71,7 +80,227 @@ class ColorTests(ServedCase):
 
 
 
+class LinkTests(ServedCase):
+    handbook = {"label": "Handbook", "url": "https://handbook.example.com/"}
+    builds = {"label": "Builds", "url": "http://builds.example.com/"}
+
+    def save(self, body, token=None):
+        return self.call("POST", "/api/settings/links", token, data=body)
+
+    def site(self, token):
+        code, answer = self.call("GET", "/api/sessions", token)
+        self.assertEqual(code, 200)
+        return answer["site"]
+
+    def test_links_show_in_order_on_every_device_beside_the_configuration(self):
+        configured = {"label": "Help", "url": "https://help.example.com/"}
+        site = replace(self.settings.site, links=(SiteLink(**configured),))
+        with patch.object(self.settings, "site", site):
+            before = self.site(self.token)
+            self.assertEqual(before["links"], [configured])
+            self.assertNotIn("quickLinks", before)
+            base = []
+            for links in ([self.handbook, self.builds], [self.builds, self.handbook], []):
+                body = {"links": links}
+                self.assertEqual(self.save({"base": base, **body}, self.token), (200, body))
+                base = links
+                for token in (self.token, self.other):
+                    expected = {**before, "quickLinks": links} if links else before
+                    self.assertEqual(self.site(token), expected)
+                self.assertEqual(json.loads(beside(self.access, "links").read_text()), body)
+            self.assertEqual(stat.S_IMODE(beside(self.access, "links").stat().st_mode), 0o600)
+            log = self.log.getvalue()
+            self.assertIn('"action":"set_links"', log)
+            for link in (self.handbook, self.builds):
+                self.assertNotIn(link["label"], log)
+                self.assertNotIn(link["url"], log)
+
+    def test_an_old_list_cannot_replace_another_devices_changes(self):
+        original = [self.handbook, self.builds]
+        extra = {"label": "News", "url": "https://news.example.com/"}
+        changed = {**self.handbook, "url": "https://new.example.com/"}
+        self.assertEqual(self.save({"base": [], "links": original}, self.token)[0], 200)
+        for first, second in (
+            ([*original, extra], [self.builds, self.handbook]),
+            ([self.builds], [*original, extra]),
+            ([changed, self.builds], [self.handbook]),
+            ([self.builds, self.handbook], [*original, extra]),
+            ([], [*original, extra]),
+        ):
+            with self.subTest(first=first, second=second):
+                base = self.site(self.token)["quickLinks"]
+                stale = self.site(self.other)["quickLinks"]
+                self.assertEqual(self.save({"base": base, "links": first}, self.token)[0], 200)
+                self.assertEqual(self.save({"base": stale, "links": second}, self.other),
+                                 (409, {"error": "links_changed"}))
+                latest = self.site(self.other).get("quickLinks", [])
+                self.assertEqual(latest, first)
+                self.assertEqual(self.save({"base": latest, "links": original}, self.other)[0], 200)
+
+    def test_a_missing_or_bad_base_cannot_replace_links(self):
+        self.assertEqual(self.save({"base": [], "links": [self.handbook]}, self.token)[0], 200)
+        for body in ({"links": []}, {"base": None, "links": []}, {"base": [{}], "links": []}):
+            with self.subTest(body=body):
+                self.assertEqual(self.save(body, self.other), (422, {"error": "invalid_links"}))
+                self.assertEqual(self.site(self.token)["quickLinks"], [self.handbook])
+
+    def test_only_a_signed_in_owner_changes_links(self):
+        body = {"base": [], "links": [self.handbook]}
+        self.assertEqual(self.save(body), UNAUTHORIZED)
+        self.assertEqual(self.save(body, "x" * 43), UNAUTHORIZED)
+        principal = self.access.principal
+        for role in ("viewer", "operator"):
+            with self.subTest(role=role), patch.object(
+                self.access, "principal", lambda token: replace(principal(token), role=role)
+            ):
+                self.assertEqual(self.save(body, self.token)[0], 403)
+        self.assertFalse(beside(self.access, "links").exists())
+
+    def test_a_device_revoked_while_waiting_changes_nothing(self):
+        self.save({"base": [], "links": [self.handbook]}, self.token)
+        with patch.object(Device, "allowed", return_value=False):
+            self.assertEqual(self.save({"base": [self.handbook], "links": []}, self.other), UNAUTHORIZED)
+        self.assertEqual(self.site(self.token)["quickLinks"], [self.handbook])
+
+    def test_bad_lists_change_nothing(self):
+        self.save({"base": [], "links": [self.handbook]}, self.token)
+        url_values = ("javascript:alert(1)", "data:text/plain,hi", "example.com", "https://user@example.com/",
+                      "https://example.com/a b", "https://example.com\\a", "https://example.com/\na",
+                      "https://example.com/\u202e", "https://example.com/" + "a" * MAX_LINK_URL, 7)
+        rows = [{**self.builds, "url": value} for value in url_values]
+        rows += [{**self.builds, "label": "x" * (MAX_LINK_LABEL + 1)}, {**self.builds, "label": False},
+                 {**self.builds, "extra": True}, "link", [], {"label": "Missing address"}]
+        bodies = [{"links": [self.handbook, row]} for row in rows]
+        bodies += [{"links": [self.builds] * 21}, {"links": None}, {"links": self.builds}, {"links": "links"}, {}]
+        path = beside(self.access, "links")
+        before = path.read_bytes(), path.stat().st_ino
+        for body in bodies:
+            with self.subTest(body=str(body)[:120]):
+                self.assertEqual(self.save({"base": [self.handbook], **body}, self.token),
+                                 (422, {"error": "invalid_links"}))
+                self.assertEqual((path.read_bytes(), path.stat().st_ino), before)
+        self.assertEqual(self.site(self.other)["quickLinks"], [self.handbook])
+
+    def test_a_bad_request_or_a_bad_file_cannot_wipe_the_saved_links(self):
+        broken = {"label": "Broken", "url": "javascript:alert(1)"}
+        self.assertEqual(self.save({"base": [], "links": [self.handbook, self.builds]}, self.token)[0], 200)
+        path = beside(self.access, "links")
+        # One table for both: a save whose `links` or `base` is missing or not a list is refused with no write, and
+        # a stored file with one bad link keeps its good rows for the next save.
+        kept = path.read_bytes(), path.stat().st_ino
+        for body in ({"base": [self.handbook, self.builds]}, {"links": [self.handbook, self.builds]}, {},
+                     {"links": None, "base": [self.handbook, self.builds]},
+                     {"links": self.builds, "base": [self.handbook, self.builds]},
+                     {"links": "links", "base": [self.handbook, self.builds]},
+                     {"links": [self.handbook, self.builds], "base": None},
+                     {"links": [self.handbook, self.builds], "base": self.builds},
+                     {"links": [self.handbook, self.builds], "base": 7}):
+            with self.subTest(body=str(body)[:120]):
+                self.assertEqual(self.save(body, self.token), (422, {"error": "invalid_links"}))
+                self.assertEqual((path.read_bytes(), path.stat().st_ino), kept)
+        self.assertEqual(self.site(self.other)["quickLinks"], [self.handbook, self.builds])
+        # Each row: the stored file, what the page shows, the save, the answer and the file after.
+        for stored, shown, body, answer, after in (
+            # A bad row hides its own row alone, so a stale base cannot write over the good rows.
+            ([self.handbook, broken, self.builds], [self.handbook, self.builds],
+             {"base": [], "links": []}, (409, {"error": "links_changed"}), [self.handbook, broken, self.builds]),
+            # The page shows the good rows, so their list is the base the next save compares against, and the
+            # bad row leaves with the file it was written in.
+            ([self.handbook, broken, self.builds], [self.handbook, self.builds],
+             {"base": [self.handbook, self.builds], "links": [self.builds]}, (200, {"links": [self.builds]}),
+             [self.builds]),
+            # A file of bad rows alone shows none, and a save from an empty base repairs it.
+            ([broken, broken], [], {"base": [], "links": [self.handbook]}, (200, {"links": [self.handbook]}),
+             [self.handbook]),
+            # A stored list beyond the limit shows no row, and the save is refused rather than writing over the
+            # good rows it hides.
+            ([self.handbook] * 21, [], {"base": [], "links": []}, (409, {"error": "links_changed"}),
+             [self.handbook] * 21),
+        ):
+            with self.subTest(stored=str(stored)[:120]):
+                path.write_text(json.dumps({"links": stored}) + "\n")
+                self.assertEqual(self.site(self.token).get("quickLinks", []), shown)
+                self.assertEqual(self.save(body, self.token), answer)
+                self.assertEqual(json.loads(path.read_text()), {"links": after})
+
+    def test_damaged_files_show_no_quick_links(self):
+        # One bad link among good ones shows the good rows, as the table above checks.
+        bad_lists = (None, {}, [self.handbook] * 21)
+        files = [b"", b"{", b"[]", b"{}", b"\xff\xfe", b"[" * 10000]
+        files.extend(json.dumps({"links": value}).encode() for value in bad_lists)
+        path = beside(self.access, "links")
+        for data in files:
+            with self.subTest(data=data[:40]):
+                path.write_bytes(data)
+                self.assertNotIn("quickLinks", self.site(self.token))
+
+
 STANDARD = {"name": None, "look": None, "face": None}
+
+
+class HiddenTests(ServedCase):
+    def hidden(self, chat, value, token=None, **kwargs):
+        return self.call("POST", "/api/settings/hidden", token, data={"chat": chat, "hidden": value}, **kwargs)
+
+    def test_permissions_validation_and_revocation_leave_the_store_unchanged(self):
+        self.assertEqual(self.hidden("demo", True, self.token), (200, {"chat": "demo", "hidden": True}))
+        path = beside(self.access, "hidden")
+        before = path.read_bytes()
+        for chat, value, expected in [("demo", 1, (422, "invalid_hidden")), ("demo", None, (422, "invalid_hidden")),
+                                      ([], True, (404, "unknown_chat")), ("gone", True, (404, "unknown_chat"))]:
+            with self.subTest(chat=chat, value=value):
+                code, body = self.hidden(chat, value, self.token)
+                self.assertEqual((code, body["error"]), expected)
+                self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.hidden("demo", False), UNAUTHORIZED)
+        self.assertEqual(self.hidden("demo", False, self.token, origin="http://other.test"), REFUSED_ORIGIN)
+        principal = self.access.principal
+        for role in ("viewer", "operator"):
+            with patch.object(self.access, "principal", lambda token: replace(principal(token), role=role)):
+                self.assertEqual(self.hidden("demo", False, self.token)[0], 403)
+        with self.access.locked():
+            answer = self.in_thread(lambda: self.hidden("demo", False, self.other))
+            self.access.sign_out(digest(self.other))
+        self.assertEqual(answer(), UNAUTHORIZED)
+        self.assertEqual(path.read_bytes(), before)
+        records = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        record = next(row for row in records if row.get("action") == "set_hidden" and row.get("result") == "accepted")
+        self.assertNotIn("demo", json.dumps(record))
+        self.assertNotIn("Demo", json.dumps(record))
+
+    def test_filter_labels_roles_and_restore_at_saved_place(self):
+        rows = self.settings.static_sessions
+        for name in ("moss", "kite"):
+            row = copy(rows["demo"])
+            row.id, row.label = name, name.title()
+            rows[name] = row
+        self.call("POST", "/api/settings/chat", self.token, data={"chat": "demo", **STANDARD, "name": "Desk"})
+        self.call("POST", "/api/settings/order", self.token, data={"chat": "kite", "before": "demo"})
+        for name in ("moss", "demo", "moss"):
+            self.assertEqual(self.hidden(name, True, self.token)[0], 200)
+        self.assertEqual(settings_api.read_hidden(self.access), ["moss", "demo"])
+        for role in ("owner", "operator", "viewer", "unknown", None):
+            request = SimpleNamespace(settings=self.settings, query={}, device=SimpleNamespace(role=role))
+            answer = sessions_api.list_sessions(request).data
+            self.assertEqual([row["id"] for row in answer["sessions"]], ["kite"])
+            self.assertEqual(answer["site"].get("hidden"),
+                             [{"id": "moss", "label": "Moss"}, {"id": "demo", "label": "Desk"}]
+                             if role == "owner" else None)
+        self.assertEqual(self.call("GET", "/api/sessions", self.other)[1]["site"]["hidden"],
+                         [{"id": "moss", "label": "Moss"}, {"id": "demo", "label": "Desk"}])
+        request.device = None
+        self.assertNotIn("hidden", sessions_api.list_sessions(request).data["site"])
+        self.assertEqual(self.hidden("demo", False, self.token)[0], 200)
+        self.assertEqual(self.hidden("demo", False, self.token)[0], 200)
+        self.assertEqual([row["id"] for row in self.call("GET", "/api/sessions", self.token)[1]["sessions"]],
+                         ["kite", "demo"])
+        moss = rows.pop("moss")
+        self.assertNotIn("hidden", self.call("GET", "/api/sessions", self.token)[1]["site"])
+        rows["moss"] = moss
+        self.assertNotIn("moss", [row["id"] for row in self.call("GET", "/api/sessions", self.token)[1]["sessions"]])
+        rows.pop("moss")
+        self.assertEqual(self.hidden("moss", False, self.token), (200, {"chat": "moss", "hidden": False}))
+        self.assertEqual(settings_api.read_hidden(self.access), [])
 
 
 class ChatTests(ServedCase):
@@ -104,9 +333,7 @@ class ChatTests(ServedCase):
         self.assertEqual(self.give(self.token, name="Other", origin="http://other.test"), REFUSED_ORIGIN)
         with self.access.locked():
             answer = self.in_thread(lambda: self.give(self.other, name="Other"))
-            record = self.access.read()
-            record["sessions"] = record["sessions"][:1]
-            self.access.write(record)
+            self.access.sign_out(digest(self.other))
         self.assertEqual(answer(), UNAUTHORIZED)
         self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
 
@@ -120,11 +347,16 @@ class ChatTests(ServedCase):
         for chat in ("nobody", "", None, 7, ["demo"]):
             with self.subTest(chat=chat):
                 self.assertEqual(self.give(self.token, chat=chat), (404, {"error": "unknown_chat"}))
+        self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
+
+    def test_a_missing_field_leaves_what_was_chosen_while_null_clears_it(self):
+        seeded = {"name": "Night desk", "look": "teal", "face": "owl"}
         for missing in STANDARD:
+            self.assertEqual(self.give(self.token, **seeded)[0], 200)
             body = {"chat": "demo", **{key: None for key in STANDARD if key != missing}}
             with self.subTest(missing=missing):
-                self.assertEqual(self.call("POST", "/api/settings/chat", self.token, data=body)[0], 422)
-        self.assertEqual(self.row(self.token)["given"], {"name": "Night desk"})
+                self.assertEqual(self.call("POST", "/api/settings/chat", self.token, data=body),
+                                 (200, {"chat": "demo", "agent": "demo", "given": {missing: seeded[missing]}}))
 
     def test_a_bad_stored_value_falls_back(self):
         before = self.row(self.token)
@@ -145,16 +377,19 @@ class ChatTests(ServedCase):
 class RoomChatTests(RoomCase):
     """An agent that is in rooms has one icon there and in the list, and two names."""
 
-    def give(self, chat, **values):
+    def post_chat(self, body):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         try:
-            connection.request("POST", "/api/settings/chat", json.dumps({"chat": chat, **STANDARD, **values}), {
+            connection.request("POST", "/api/settings/chat", json.dumps(body), {
                 "Host": "parlor-room.test", "Origin": ORIGIN, "Content-Type": "application/json",
                 "Cookie": f"parlor_room_operator={self.token}"})
             response = connection.getresponse()
             return response.status, json.loads(response.read())
         finally:
             connection.close()
+
+    def give(self, chat, **values):
+        return self.post_chat({"chat": chat, **STANDARD, **values})
 
     def rows(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
@@ -168,28 +403,65 @@ class RoomChatTests(RoomCase):
     def shown(self, room_id="desk"):
         return {member["id"]: member["profile"] for member in self.snapshot(room_id)["members"]}
 
+    def test_hidden_direct_room_and_group_refusal(self):
+        request = SimpleNamespace(settings=self.settings, body={"chat": "solo", "hidden": True},
+                                  device=SimpleNamespace(allowed=lambda: True))
+        hide = settings_api.saving(settings_api.set_hidden)
+        self.assertEqual(hide(request).data, {"chat": "solo", "hidden": True})
+        path = beside(self.settings.access, "hidden")
+        before = path.read_bytes()
+        request.body["chat"] = "desk"
+        refused = hide(request)
+        self.assertEqual((refused.code, refused.data), (422, {"error": "invalid_hidden"}))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(set(self.rows()), {"desk", "claude-a"})
+        request.body = {"chat": "solo", "hidden": False}
+        self.assertEqual(hide(request).code, 200)
+        self.assertIn("solo", self.rows())
+
     def test_the_icon_is_the_one_of_the_room_and_the_names_stay_two(self):
         self.assertEqual(self.call("profile", name="Critic", look="rose", face="owl")[0], 200)
         self.assertEqual(self.rows()["desk"]["members"][0],
-                         {"id": "claude-a", "session": "claude-a", "look": "rose", "face": "owl"})
-        self.assertEqual(self.rows()["claude-a"]["given"], {"look": "rose", "face": "owl"})
+                         {"id": "claude-a", "session": "claude-a", "name": "Critic", "look": "rose", "face": "owl"})
         status, answer = self.give("claude-a", name="Day desk", look="teal", face="frog")
-        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a",
-                                                  "given": {"name": "Day desk", "look": "teal", "face": "frog"}}))
+        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Day desk"}}))
         self.assertEqual(self.shown()["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
-        self.assertEqual(self.shown("solo")["claude-a"], {"name": None, "look": "teal", "face": "frog"})
+        # One chat name over the site: the one-to-one chat holds the name of the room, not the list's.
+        self.assertEqual(self.shown("solo")["claude-a"], {"name": "Critic", "look": "teal", "face": "frog"})
         rows = self.rows()
-        self.assertEqual((rows["claude-a"]["label"], rows["claude-a"]["given"]),
-                         ("Claude desk", {"name": "Day desk", "look": "teal", "face": "frog"}))
-        # A new name in the room leaves the one of the list; standard removes only the icon from the file.
-        self.assertEqual(self.call("profile", name="Judge", look=None, face=None)[0], 200)
+        self.assertEqual((rows["claude-a"]["label"], rows["claude-a"]["given"]), ("Claude desk", {"name": "Day desk"}))
+        # A new name in the room leaves the one of the list.
+        self.assertEqual(self.call("profile", name="Judge", look="teal", face="frog")[0], 200)
         self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Day desk"})
+
+    def test_room_name_writes_every_room_or_none_and_the_formal_name_streams(self):
+        # The site-wide chat name writes every open room the agent is in, and a name another member takes in any of
+        # them refuses all of them before the first write.
+        self.assertEqual(self.give("claude-a", room_name="Critic")[0], 200)
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
+        self.assertEqual(self.give("claude-a", room_name="Planner"), (409, {"error": "name_taken"}))
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
+        # A wrong room name is refused like any other field, and a group room is no agent.
+        self.assertEqual(self.give("claude-a", room_name=7), (422, {"error": "invalid_room_name"}))
+        self.assertEqual(self.give("desk", room_name="Hall"), (422, {"error": "invalid_room_name"}))
+        # The formal name of the chat list streams as `list_name`, so a change shows without a reload.
+        self.assertEqual(self.give("claude-a", name="Day desk")[0], 200)
+        shown = json.loads(api.snapshot(pipeline.real_gates(), "desk", access=self.settings.access))
+        members = {member["id"]: member["list_name"] for member in shown["members"]}
+        self.assertEqual(members, {"claude-a": "Day desk", "planner-b": "Planner"})
+        # A name the person takes refuses like any other taken name, and changes nothing.
+        self.assertEqual(self.request("person", {"name": "Keeper", "look": None, "face": None})[0], 200)
+        self.assertEqual(self.give("claude-a", room_name="Keeper"), (409, {"error": "name_taken"}))
+        self.assertEqual((self.shown()["claude-a"]["name"], self.shown("solo")["claude-a"]["name"]),
+                         ("Critic", "Critic"))
 
     def test_a_direct_room_stands_for_its_member_and_a_group_room_for_nobody(self):
         self.assertEqual(self.give("solo", name="Night shift", face="owl")[0], 200)
         rows = self.rows()
         self.assertEqual((rows["solo"]["label"], rows["solo"]["given"]), ("Solo", {"name": "Night shift"}))
-        self.assertEqual(rows["claude-a"]["given"], {"face": "owl"})
+        self.assertNotIn("given", rows["claude-a"])
         self.assertEqual(self.shown()["claude-a"]["face"], "owl")
         self.assertEqual(self.give("desk", name="Hall"), (422, {"error": "invalid_name"}))
 
@@ -225,6 +497,37 @@ class RoomChatTests(RoomCase):
         self.assertEqual(self.call("remove")[0], 200)
         self.assertEqual(self.give("claude-a", face="owl")[1]["given"], {"face": "owl"})
         self.assertEqual([member["id"] for member in self.rows()["desk"]["members"]], ["planner-b"])
+        self.assertEqual(self.give("claude-a", room_name="Harbor"),
+                         (200, {"chat": "claude-a", "agent": "claude-a", "given": {"room_name": "Harbor"}}))
+        self.assertEqual(self.rows()["claude-a"]["given"], {"room_name": "Harbor"})
+        self.assertEqual(self.post_chat({"chat": "claude-a", "room_name": None}),
+                         (200, {"chat": "claude-a", "agent": "claude-a", "given": {}}))
+        self.assertNotIn("given", self.rows()["claude-a"])
+
+    def test_a_partial_chat_save_keeps_the_other_names_and_face(self):
+        self.assertEqual(self.give("claude-a", name="Formal Z", room_name="Beacon", look="teal", face="owl")[0], 200)
+        status, answer = self.post_chat({"chat": "claude-a", "look": "rose"})
+        self.assertEqual((status, answer), (200, {"chat": "claude-a", "agent": "claude-a", "given": {"name": "Formal Z"}}))
+        self.assertEqual(self.rows()["claude-a"]["given"], {"name": "Formal Z"})
+        for room_id in ("desk", "solo"):
+            self.assertEqual(self.shown(room_id)["claude-a"], {"name": "Beacon", "look": "rose", "face": "owl"})
+
+    def test_set_chat_updates_a_room_where_the_member_was_removed(self):
+        self.assertEqual(self.give("claude-a", room_name="Old")[0], 200)
+        self.assertEqual(self.call("remove")[0], 200)
+        self.assertEqual(self.give("claude-a", room_name="Harbor", look="teal", face="frog")[0], 200)
+        self.assertEqual(self.call("add")[0], 200)
+        self.assertEqual(self.shown("desk")["claude-a"], {"name": "Harbor", "look": "teal", "face": "frog"})
+
+    def test_clearing_a_room_profile_drops_a_saved_room_name(self):
+        rooms = self.settings.rooms
+        self.settings.rooms = ()
+        try:
+            self.assertEqual(self.give("claude-a", room_name="Harbor")[1]["given"], {"room_name": "Harbor"})
+        finally:
+            self.settings.rooms = rooms
+        self.assertEqual(self.call("profile", name=None, look=None, face=None)[0], 200)
+        self.assertNotIn("given", self.rows()["claude-a"])
 
     def test_a_room_that_cannot_be_read_leaves_the_list(self):
         self.assertIn("members", self.rows()["desk"])
@@ -235,3 +538,129 @@ class RoomChatTests(RoomCase):
         # Where its icon belongs is not known now, so nothing is stored in the wrong place.
         self.assertEqual(self.give("claude-a", name="Day desk", face="owl")[0], 503)
         self.assertNotIn("given", self.rows()["claude-a"])
+
+
+class NameQuestionTests(TapCase):
+    """The question for a chat name of a new agent, on a real server that starts with nothing."""
+
+    def given(self, name, device=None):
+        """What a device gets of this agent in the chat list."""
+        status, answer = self.call("/api/sessions", device=device)
+        self.assertEqual(status, 200, answer)
+        return next(row for row in answer["sessions"] if row["id"] == name).get("given", {})
+
+    def asks(self, name):
+        """Whether the chat asks, which must be the same on two devices. The second one signs out again: an account has
+        four devices at most, and each start of the server here adds one."""
+        access = self.settings.access
+        second = access.redeem(access.issue())
+        self.assertIsNotNone(second, "a second device")
+        found = {self.given(name, device).get("ask_name", False) for device in (self.device, second)}
+        access.sign_out(digest(second))
+        self.assertEqual(len(found), 1, "two devices")
+        return found.pop()
+
+    def choose(self, name, /, **values):
+        return self.call("/api/settings/chat", {"chat": name, **values})
+
+    def make(self, label, *names):
+        status, answer = self.call("/api/rooms", {"label": label, "agents": list(names)})
+        self.assertEqual(status, 201, answer)
+        return answer["id"]
+
+    def name_in(self, room_id, name):
+        shown = json.loads(api.snapshot(pipeline.real_gates(), room_id))
+        return next(member["profile"]["name"] for member in shown["members"] if member["id"] == name)
+
+    def test_a_new_agent_is_asked_about_until_it_has_a_name_which_every_room_shows(self):
+        self.link("rivet")
+        self.allow("rivet")
+        self.assertIs(self.asks("rivet"), True)
+        self.start()
+        self.assertIs(self.asks("rivet"), True, "a restart is no answer")
+        self.assertEqual(self.call("/api/send", {"session": "rivet", "text": "Please pitch a name.", "generation": "a" * 32})[0], 200)
+        garden = self.make("Garden", "rivet")
+        self.assertIs(self.asks("rivet"), True, "a new room answers nothing")
+        self.assertIs(self.choose("rivet", face="owl")[1]["given"].get("ask_name"), True, "an icon is no name")
+
+        status, answer = self.choose("rivet", room_name="Pebble", look="rose")
+        self.assertEqual((status, "ask_name" in answer["given"]), (200, False), answer)
+        orchard = self.make("Orchard", "rivet")
+        self.assertEqual([self.name_in(room, "rivet") for room in (garden, orchard)], ["Pebble", "Pebble"])
+        self.assertIs(self.asks("rivet"), False)
+        # The question comes once: also a name that goes again does not bring it back.
+        self.assertEqual(self.choose("rivet", room_name=None)[0], 200)
+        self.start()
+        self.assertIs(self.asks("rivet"), False)
+
+    def test_skip_holds_on_each_device_and_after_a_restart(self):
+        for name in ("rivet", "moss"):
+            self.link(name)
+            self.allow(name)
+        self.assertEqual(self.choose("rivet", name="Night desk")[0], 200)
+        self.assertEqual(self.choose("rivet", skip_name=True),
+                         (200, {"chat": "rivet", "agent": "rivet", "given": {"name": "Night desk"}}))
+        for turn in ("now", "after a restart"):
+            with self.subTest(turn):
+                self.assertEqual((self.asks("rivet"), self.asks("moss")), (False, True))
+                self.assertEqual(self.given("rivet"), {"name": "Night desk"})
+            self.start()
+
+    def test_an_agent_from_before_the_update_is_not_asked_about(self):
+        # What a site of the version before has: the answers of the tap, and a catalog without the new table or no catalog.
+        for rooms in (True, False):
+            with self.subTest(rooms=rooms):
+                name, later = ("rivet", "moss") if rooms else ("kite", "scout")
+                self.link(name)
+                self.allow(name)
+                if rooms:
+                    self.make("Garden", name)
+                self.stop()
+                path = self.folder / "catalog.sqlite"
+                if rooms:
+                    with closing(sqlite3.connect(path)) as connection, connection:
+                        connection.execute("DROP TABLE agent_name_answers")
+                else:
+                    path.unlink(missing_ok=True)
+                self.start()
+                self.assertIs(self.asks(name), False)
+                self.link(later)
+                self.allow(later)
+                self.assertEqual((self.asks(name), self.asks(later)), (False, True), "one that comes later is new")
+
+    def test_only_an_owner_skips_and_only_with_the_exact_request(self):
+        self.link("rivet")
+        self.allow("rivet")
+        garden = self.make("Garden", "rivet")
+        for chat, values in (("rivet", {"skip_name": False}), ("rivet", {"skip_name": 1}), ("rivet", {"skip_name": None}),
+                             ("rivet", {"skip_name": True, "room_name": "Pebble"}), (garden, {"skip_name": True})):
+            with self.subTest(chat=chat, values=values):
+                self.assertEqual(self.choose(chat, **values), (422, {"error": "invalid_skip_name"}))
+        self.assertEqual(self.choose("nobody", skip_name=True)[0], 404)
+        principal = self.settings.access.principal
+        for role in ("viewer", "operator"):
+            with self.subTest(role=role), patch.object(self.settings.access, "principal",
+                                                       lambda token: replace(principal(token), role=role)):
+                self.assertEqual(self.choose("rivet", skip_name=True)[0], 403)
+        self.assertIs(self.asks("rivet"), True)
+
+
+class RoomProfileTests(RoutesCase):
+    blocks = (("orchard", [row_of("moss"), row_of("rivet", profile={"name": "Rivet"})]),)
+
+    def test_partial_room_edits_keep_the_catalog_name(self):
+        garden = self.made()["id"]
+        for name, change in (("Moss", {"look": "rose"}), ("Moss", {"handle": "rivet-alt"}),
+                             ("Rivet", {"look": "rose"})):
+            with self.subTest(name=name, change=change):
+                self.rooms.set_profile("rivet", name, "teal", None)
+                for room_id in (garden, "orchard"):
+                    self.rooms.apply_profile(room_id, "rivet")
+                with store.transaction("orchard") as tx:
+                    self.assertIsNone(members.Profiles.stored(tx)["rivet"]["name"])
+
+                status, answer = self.call("/api/room/profile", {"room": "orchard", "member": "rivet", **change})
+                self.assertEqual(status, 200, answer)
+                snapshot = json.loads(api.snapshot(pipeline.real_gates(), garden))
+                shown = next(member["profile"]["name"] for member in snapshot["members"] if member["id"] == "rivet")
+                self.assertEqual((shown, self.rooms.profile_of("rivet")["name"]), (name, name))

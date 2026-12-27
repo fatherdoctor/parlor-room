@@ -19,6 +19,8 @@ from .site_config import DEFAULT_SITE, DISPLAY_CHOICES, SCHEMA_VERSION, upgrade
 
 SITE_OPTIONS = ("name", "time_zone")
 DEFAULT_PORT = 8447
+# A host of its own: under plain `localhost` every other program of this computer would share the cookie.
+LOCAL_NAME = "parlor.localhost"
 CONFIG_HELP = "the configuration (default: ~/.config/parlor-room/site.json)"
 
 
@@ -46,9 +48,10 @@ def new_config(path, port, access_file):
     if type(port) is not int or not 0 < port < 65536:
         raise ConfigError("The port is a number from 1 to 65535")
     access_file = Path(access_file) if access_file else Path(path).absolute().parent / "access" / "access.json"
+    # The address stays first: `key` and setup take the first loopback host.
     return {"schema": SCHEMA_VERSION, "site": copy.deepcopy(DEFAULT_SITE), "binds": ["127.0.0.1"], "port": port,
-            "clients": ["127.0.0.1/32"], "hosts": [f"127.0.0.1:{port}"], "access_file": str(access_file.absolute()),
-            "sessions": []}
+            "clients": ["127.0.0.1/32"], "hosts": [f"127.0.0.1:{port}", f"{LOCAL_NAME}:{port}"],
+            "sign_in": {"name": LOCAL_NAME}, "access_file": str(access_file.absolute()), "sessions": []}
 
 
 def apply_site(config, answers):
@@ -84,7 +87,7 @@ def prepare_access_folder(access_file):
         folder.mkdir(mode=0o700, parents=True)
 
 
-def run_setup(args, settings_type):
+def run_setup(args, settings_type, *, make_config=new_config):
     # Reopening setup on a refused file would replace settings the owner still needs, so it stops instead.
     try:
         current = read_config(args.config)
@@ -95,7 +98,11 @@ def run_setup(args, settings_type):
         raise ConfigError(f"Refused: {exc}. Run: parlor-room check {args.config}") from exc
     if current is not None and (args.port is not None or args.access_file is not None):
         raise ConfigError("--port and --access-file apply only to a new configuration; edit the file to change them")
-    config = apply_site(current or new_config(args.config, args.port, args.access_file), vars(args))
+    if current is None:
+        current_config = make_config(args.config, args.port, args.access_file)
+    else:
+        current_config = current
+    config = apply_site(current_config, vars(args))
     if current is None and args.config == site_file():
         # Nobody typed this folder, so nobody made it. A refused configuration still leaves nothing behind.
         validated(config, settings_type)
@@ -197,8 +204,24 @@ def report_rooms(settings, config):
               "when this one is private.")
 
 
+def hosts_line(settings):
+    """The sentence for a browser that does not find a name under localhost, or None for another name."""
+    sign_in = settings.site.sign_in
+    if sign_in is None or not sign_in.is_local or sign_in.name == "localhost":
+        return None
+    # Safari leaves the name to the system, and not every macOS knows it (bugs.webkit.org, bug 160504).
+    address = next((bind for bind in settings.binds if bind.version == 4), settings.binds[0])
+    return ("If a browser does not find this name (Safari on an older macOS), add this line to the hosts file of the "
+            f"computer with the browser: {address} {sign_in.name}")
+
+
 def report(settings, config, outcome):
     print(f"{outcome}: site \"{settings.site.name}\", {len(settings.sessions)} session(s)")
+    sign_in = settings.site.sign_in
+    if sign_in is not None:
+        print(f"Address: {sign_in.origin}")
+        if line := hosts_line(settings):
+            print(line)
     print(f"Owner access: {access_readiness(config['access_file'])}")
     if not settings.sessions:
         print("No agents yet. The page offers Add an agent; see the README.")

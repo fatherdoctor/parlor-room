@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 from . import pictures
 from .room.api import refusing
@@ -9,7 +10,7 @@ from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
-from .settings_api import described, kept_order, ordered_rows
+from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden, read_links
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
@@ -17,9 +18,9 @@ from .settings_api import described, kept_order, ordered_rows
 # Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
 # `sent_as`, `hold`). Left out of a summary: `pending`.
 VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary")
-VIEWER_SUMMARY = ("status", "working", "lastActivity")
+VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies")
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
-                   "phase", "context")
+                   "phase", "context", "last_reply")
 # `earlier` is the position of the page before this one: without it the page cannot ask for the next one.
 VIEWER_PAGE = ("events", "earlier")
 # The values that a viewer always gets, whatever the session says.
@@ -54,10 +55,25 @@ def viewer_snapshot(raw):
     return json.dumps(shown, ensure_ascii=True, separators=(",", ":")).encode()
 
 
+def seen_marks(values):
+    """The `seen` marks of a device by chat, from JSON arrays `[chat, id, at]`. One that is not well formed is left out,
+    so one bad mark on a device costs that chat its count and not the whole list."""
+    marks = {}
+    for value in values:
+        try:
+            chat, message_id, at = json.loads(value)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if isinstance(chat, str) and isinstance(message_id, str) and type(at) is int and at >= 0:
+            marks[chat] = (message_id, at)
+    return marks
+
+
 def list_sessions(request):
     include_summary = request.query.get("summary") == ["1"]
     whole = sees_all(request)
     color, given, members = described(request.settings)
+    seen = seen_marks(request.query.get("seen", []))
     rows = []
     for item in request.settings.sessions.values():
         # `kind` tells the page which view an entry of the chat list opens.
@@ -66,7 +82,7 @@ def list_sessions(request):
         if item.id in given:
             row["given"] = given[item.id]
         if include_summary:
-            row["summary"] = item.summary()
+            row["summary"] = item.summary(seen.get(item.id))
         rows.append(row if whole else viewer_row(row))
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.
@@ -78,9 +94,20 @@ def list_sessions(request):
                 for room in open_rooms(request.settings))
     rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
+    hidden = read_hidden(request.settings.access)
+    if hidden:
+        hidden_rows = {row["id"]: row for row in rows if row["id"] in hidden and not chat_group(row)}
+        rows = [row for row in rows if row["id"] not in hidden_rows]
+        if permitted(getattr(getattr(request, "device", None), "role", None), "owner"):
+            names = [{"id": chat, "label": hidden_rows[chat].get("given", {}).get("name", hidden_rows[chat]["label"])}
+                     for chat in hidden if chat in hidden_rows]
+            if names:
+                site["hidden"] = names
     # Only a choice that was made: a site without one answers as it always did.
     if color:
         site["color"] = color
+    if links := read_links(request.settings.access):
+        site["quickLinks"] = links
     if any((person := read_person(request.settings.access)).values()):
         site["person"] = person
     return Response(200, {"sessions": rows, "site": site})
@@ -170,6 +197,29 @@ def send(request):
     return writing(request, act)
 
 
+def change_setting(request):
+    body = request.body
+    keys = ("session", "field", "offer", "choice")
+    if (set(body) != {*keys, "confirmed"} or type(body["confirmed"]) is not bool
+            or any(not isinstance(body[key], str) or not body[key].strip() for key in keys)
+            or body["field"] != "model" or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
+            or len(body["choice"]) > 120 or not body["choice"].isprintable()):
+        raise ValueError("Invalid model change")
+    # From here, before the locks. The page waits 15 seconds, and the change itself can take five.
+    deadline = time.monotonic() + 9
+
+    def act(session):
+        adapter = session.adapter
+        if not session.send_enabled or not getattr(adapter, "supports_settings", False):
+            return {"result": "refused"}
+        session.check_send_health()
+        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline)
+        session.refreshed = 0
+        return {"result": word}
+
+    return writing(request, act)
+
+
 def control(request):
     def act(session):
         action, token, generation = (request.body.get(key) for key in ("action", "token", "generation"))
@@ -187,4 +237,5 @@ ROUTES = {
     ("GET", "/api/history"): Route(handler=history),
     ("POST", "/api/send"): Route(handler=send, action="send"),
     ("POST", "/api/control"): Route(handler=control, action="turn_control"),
+    ("POST", "/api/session-setting"): Route(handler=change_setting, action="session_setting"),
 }

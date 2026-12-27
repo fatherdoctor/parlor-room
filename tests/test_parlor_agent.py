@@ -106,7 +106,7 @@ class FirstInstallTests(unittest.TestCase):
 
     def answers(self):
         messages = self.http("/api/room/history?room=team&before=999999")["messages"]
-        return sorted(message["sender_id"] for message in messages if message["sender_id"] != "operator")
+        return sorted(message["sender_id"] for message in messages if message["role"] != "user")
 
     def test_two_agents_answer_in_a_named_team_chat_also_after_a_restart(self):
         self.helper("page", "--port", str(self.port))
@@ -213,7 +213,8 @@ class FirstInstallTests(unittest.TestCase):
         self.env = {**first, "PARLOR_ROOM_HOME": str(second), "TMUX": inside}
         self.addCleanup(subprocess.run, [TMUX, "-S", str(second / "tmux.sock"), "kill-server"], capture_output=True)
         self.helper("page", "--port", str(port), script=other)
-        self.assertEqual(json.loads((second / "config.json").read_text())["hosts"], [f"localhost:{port}", f"127.0.0.1:{port}"])
+        self.assertEqual(json.loads((second / "config.json").read_text())["hosts"],
+                         [f"localhost:{port}", f"127.0.0.1:{port}", f"parlor.localhost:{port}"])
         self.assertIn(f"tmux -S {second}/tmux.sock attach -t anna", self.helper("start", "anna", str(self.home / "a2"), script=other))
         self.assertEqual(self.state(), before)
         self.assertIn("The agents of this copy end", self.helper("remove", script=other, answer="yes\n"))
@@ -239,7 +240,8 @@ class FirstInstallTests(unittest.TestCase):
         self.helper("page", "--port", str(self.port))
         self.assertIn("not a private address", self.helper("phone", "192.0.2.1", status=1))
         self.assertIn("./scripts/parlor-agent phone", self.helper("link", "phone", status=1))
-        self.assertIn(f"link for a browser on this computer. http://127.0.0.1:{self.port}/", self.link())
+        # The one canonical origin of the site. `phone` takes the name away, and the addresses count again.
+        self.assertIn(f"link for a browser on this computer. http://parlor.localhost:{self.port}/", self.link())
         said = self.helper("phone", "127.0.0.2")
         self.assertIn("The old http address stops working", said)
         self.assertIn(f"the address is https://127.0.0.1:{self.port}. For a link, run ./scripts/parlor-agent link", said)

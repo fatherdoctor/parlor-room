@@ -22,6 +22,23 @@ From the checkout, run `git pull` if you are on a branch. If you checked out a r
 “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
 substituting the release tag you want. Run the new version using your existing site configuration.
 
+### Upgrading from v0.3
+
+The update keeps each browser signed in: the new version converts the access file of 0.3 when it reads it, so each
+sign-in that has not expired goes on working. Restart the server; nothing else is needed to sign in. For passkeys, a
+site from 0.3 also needs a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the
+steps and the lines to add. Going back to 0.3.1 still needs a new link, because 0.3.1 cannot read the file of the
+new version.
+
+### Upgrading from v0.1 or v0.2
+
+All old links and browser sign-ins stop working.
+After restarting, run `./parlor-room key CONFIG ORIGIN` once in your terminal.
+Open the link to sign in as the owner. Each other browser needs a link of its own from `enroll-device`. With passkeys, see
+[Sign-in with passkeys](sign-in.md#coming-from-03), "Coming from 0.3".
+Agent registrations, settings and room history stay. Earlier posts still show “Operator”.
+Restarting clears held sends.
+
 ## Start the room by hand
 
 For an explicit configuration path, first run `./parlor-room setup /path/to/local-config.json`, then
@@ -32,9 +49,29 @@ Keep your configuration and credential state outside this checkout. Use the exam
 
 ## Browser access
 
-From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop without revoking other devices. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
+With [passkeys](sign-in.md) on, `key` and `enroll-device` print a link that makes a passkey, and `key` removes the
+owner's passkeys first, after a question. What follows about links and cookies holds in both cases unless said there.
 
-The room checks the device cookie before it waits for a session lock or the access lock. It reads the access file again whenever the file changes on disk, so a reset takes effect on the next request.
+From an operator terminal, run `./parlor-room key /path/to/local-config.json http://127.0.0.1:8447` to reset access. This revokes old links and cookies. Use `enroll-device` to add a phone or desktop. The session limit below applies when you use the link. The command prints the new link once. Keep the link out of logs. For a remote operator, set `enrollment_uid` to the dedicated account UID. The command then requires that account, including when stdout is not a terminal. System permissions control who can run as that account.
+
+Use `--account ID` when more than one enabled account can receive the link.
+For `key`, only enabled owners qualify. It keeps accounts and grants in a valid file, but replaces a damaged
+file with a single owner. For `enroll-device`, any enabled account qualifies. A new link replaces only that
+person's previous link and expires after ten minutes. Share it privately.
+
+Each account can have four signed-in browsers, and with passkeys eight passkeys. At four, the way of signing in decides:
+
+- **With passkeys**, a sign-in with a passkey, or a new passkey made with a link, is not refused for this limit. The
+  session of the same account with the oldest day of last use ends for it.
+- **With links**, a fifth sign-in gets the same refusal as an expired link. Sign out on another device or revoke it,
+  then retry the same link before it expires.
+
+Devices expire after 30 days. Changes to role, mailbox access or enabled status end that person's links
+and sign-ins immediately.
+
+The room checks the device cookie before it waits for a session lock. On the first use of a device each day,
+it takes the access lock to record the day. If that update fails, it checks the stored cookie again and retries
+the update on a later request. The room reads the access file again whenever it changes on disk.
 
 With a certificate, the port speaks HTTPS only. A browser that still asks with `http://` gets one plain sentence with the new address, and nothing of its request is read as a request.
 
@@ -83,8 +120,7 @@ again.
 
 ## Try a beta, and go back
 
-A clone of `main` is always the last full release. A beta comes only to somebody who asks for its tag. **An upgrade from 0.2.8 to 0.3.0 takes the same steps**,
-and so does the way back.
+A clone of `main` is always the last full release. A beta comes only to somebody who asks for its tag. **An upgrade from 0.3.1 to 0.4.0 takes the same steps.**
 
 1. **Stop Parlor Room and copy its data, before anything else.** Without the copy, start no beta and no upgrade. With the commands of
    [Your first install](first-install.md):
@@ -97,16 +133,13 @@ and so does the way back.
    It holds the configuration, the sign-ins, the settings, the rooms and their pictures, so keep it to yourself: `ls -ld ~/parlor-room-before-beta-*`
    must show `drwx------`. If `cp` reports an error, for example a full disk, delete the unfinished copy and do not go on. With another setup, copy the
    configuration, the folder of the access file, the folder `room_data`, and each room's database with its image folder.
-2. In the clone: `git fetch --tags && git checkout v0.3.1`, or the tag of the beta. Start Parlor Room again. `parlor-room --version` says which one runs.
+2. In the clone: `git fetch --tags && git checkout v0.4.0`, or the tag of the beta. Start Parlor Room again. `parlor-room --version` says which one runs.
+   Each browser stays signed in: see [Upgrading from v0.3](#upgrading-from-v03).
 3. From a beta to the next one or to its release: the same two commands with the tag. No copy has to go back.
 
-**To go back,** stop it, `git checkout v0.2.8`, and start it. 0.2.8 opens the data of 0.3.0 and of its betas as it is: the messages of a configured room are all
-there, also the newer ones. This is different then:
-
-- Rooms that were made on the page do not show. Their files stay in the folder `rooms`, and 0.3.0 shows them again.
-- A room has the name and the agents of the configuration again, and each agent its old `@` name.
-- An agent that was linked with `--room` is refused. Link it again without `--room`.
-- **A configured room that was deleted in 0.3.0 is there again, and empty.** What is written into it does not show in 0.3.0 later.
+**To go back,** first run `parlor-room permissions off` for each agent that you turned it on for: 0.3.1 refuses to use that agent
+otherwise. Then stop Parlor Room, `git checkout v0.3.1`, and start it. The messages of the rooms are all there, also the ones
+from the beta. Each browser needs a new sign-in: run `parlor-room key` once at the computer and open the link. Passkeys do not work in 0.3.1.
 
 To get exactly the state from before, put the copy of step 1 back while Parlor Room stands still. What was written since then is not in it:
 

@@ -97,6 +97,14 @@ test("the picker finds a handle with a hyphen, a label and a chat name, and leav
   assert.deepEqual(found("@agy-c", near), ["agy-c1", "agy-c"], "a longer handle can still follow");
 });
 
+test("the picker finds a member by the formal name of the chat list", async () => {
+  const { choicesFor, mentionAt } = await picker();
+  const named = withMember("claude-a", { list_name: "Review desk" });
+  const found = text => choicesFor(mentionAt(text, text.length), named).map(row => row.handle);
+  assert.deepEqual(found("@review"), ["claude-a"], "a word of the formal name");
+  assert.deepEqual(found("@formal"), [], "a word no name has");
+});
+
 test("recent calls and side menu order rank the matching members", async () => {
   const { choicesFor, mentionAt } = await picker();
   const members = ["rivet", "moss", "kite", "scout", "pebble", "juniper"].map(handle => ({
@@ -147,6 +155,17 @@ test("the keyboard chooses a member, and only the next Enter sends", async () =>
     assert.equal(sends.length, 1);
     assert.equal(sends[0].text, "Hello @claude-a go");
   });
+});
+
+test("a row shows both names when the chat name and the formal name differ", async () => {
+  await withRoom(async ({ page, field, rows, open }) => {
+    await field.focus();
+    await page.keyboard.type("@");
+    await open();
+    assert.equal(await rows.first().locator(".name").textContent(), "Reviewer", "the chat name on the first line");
+    assert.equal(await rows.first().locator(".provider").textContent(), "Formal desk", "the formal name on the second");
+    assert.equal(await rows.nth(1).locator(".provider").textContent(), "Codex agent", "the provider words when they agree");
+  }, { snapshot: withMember("claude-a", { list_name: "Formal desk" }) });
 });
 
 test("the open picker keeps its order while a message arrives", async () => {

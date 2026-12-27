@@ -195,18 +195,56 @@
 .activity-item + .activity-item { margin-block-start: .75rem; }
 .activity-title { margin: 0 0 .25rem; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
 .activity-failed .activity-title, .notice.error { color: var(--error); }
+/* The chip below the last reply of a finished turn: one quiet line of plain text, and the files of its diff when it is
+   open. It takes the place, the caret and the gesture of a line of steps, and it stands 4px below the bubble. */
+.turn-diff { min-width: 0; margin-block: calc(4px - .7rem) 0; }
+.turn-diff:last-child { margin-block-end: 0; }
+.turn-diff summary {
+  display: flex;
+  position: relative;
+  align-items: baseline;
+  list-style: none;
+  cursor: pointer;
+}
+.turn-diff summary::-webkit-details-marker { display: none; }
+@media (pointer: coarse) {
+  .turn-diff summary::after { content: ""; position: absolute; inset: -12px 0; }
+}
+.turn-diff summary .row-meta { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-diff summary:is(:hover, :focus-visible) .row-meta,
+.turn-diff summary:is(:hover, :focus-visible) .activity-caret { color: var(--hover-muted); }
+.turn-diff[open] > summary > .activity-caret::before { content: "▾"; }
+.diff-body { margin: 4px 0 4px var(--transcript-gutter); min-width: 0; }
+.diff-file {
+  margin: 0;
+  color: var(--muted);
+  font-size: .75rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.diff-file + .diff-file { margin-block-start: .25rem; }
+@media (min-width: 44.0625rem) {
+  .turn-diff { margin-block: calc(.5rem - 1.375rem) 0; }
+}
 
 .row-time { user-select: none; }
 /* The time of a line of steps is as quiet as the time of a bubble (.stamp). It stands behind the line, for the pointer, for
    the keyboard and while the line is open. On a phone it waits for a swipe (below). */
 .activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
 .activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
-@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
+@media (min-width: 44.0625rem) {
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
+  /* The text column of a chat and of a room (room-feed/room-feed.css) is the same: 46.25rem without the space at its sides. */
+  .conversation-footer { width: min(100%, 46.25rem + 2 * var(--room-side)); }
+  .events, .status-row:not(.visually-hidden) { width: min(100%, 46.25rem + 2 * var(--room-side) - 2 * var(--scrollbar)); }
+  .events { gap: 1.375rem; }
+  .activity { margin-block: calc(.5rem - 1.375rem); }
+  .pictures:not(:has(+ .copy:empty)) { margin-block-end: .75rem; }
 }
-@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+@media (max-width: 44rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
   .events .activity > summary .row-time {

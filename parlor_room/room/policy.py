@@ -41,6 +41,7 @@ one is `409 stale_revision`.
 | `working_life` | 3,600 to 43,200 seconds, default 14,400 | |
 | `in_order` | `true` asks the members of one message one after another; default `false` | |
 | `order` | `null` (the order of the room), or a list of member IDs for `@everyone` | |
+| `without_name` | `wait` (default), or `wake_everybody`: a message of a person that names nobody asks every member | |
 | `auto_wakes_per_hour` | | `null`, or 1 to 336 |
 
 An `end` that is not later than its `start` is on the next day, so `00:00` to `00:00` is the whole day.
@@ -97,6 +98,8 @@ ROOM_KEYS = {
     "in_order": ("flag", None, False),
     # An ID that is not in the room is skipped, so a member can leave and come back without a change here.
     "order": ("members", 64, None),
+    # What a message of a person that names nobody does (`fanout.Audience`).
+    "without_name": ("word", ("wait", "wake_everybody"), "wait"),
 }
 MEMBER_KEYS = {
     "paused": ("flag", None, False),
@@ -376,12 +379,17 @@ class Rules:
     def describe(self):
         """The key `policy` of the stream snapshot (design, section 4.7, the fixture). The operator's own post
         passes no gate of this module, so `may_send` is true in every preset: a paused room stores the message
-        and asks nobody."""
+        and asks nobody. `active` is the room's own window at this read, as `gate_window` reads it."""
         room = self.room
+        try:
+            active = room["window"] is None or Window.open(room["window"], self.now)
+        except Exception as error:
+            # A window the clock cannot read counts as unreadable, as in `gate_window`.
+            raise Refusal(503, "policy_unavailable") from error
         return {"revision": self.revision, "preset": room["preset"], "paused": room["preset"] == "paused",
-                "window": room["window"], "handoffs": room["handoffs"], "reply_wait": room["reply_wait"],
-                "working_life": room["working_life"], "in_order": room["in_order"], "order": room["order"],
-                "may_send": True, "send_reason": None}
+                "active": active, "window": room["window"], "handoffs": room["handoffs"],
+                "reply_wait": room["reply_wait"], "working_life": room["working_life"], "in_order": room["in_order"],
+                "order": room["order"], "without_name": room["without_name"], "may_send": True, "send_reason": None}
 
 
 class Budget:

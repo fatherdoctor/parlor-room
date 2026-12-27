@@ -340,12 +340,12 @@ class Store:
 
     # The changes of the page. The caller holds `lock` from its look to the end of its change.
 
-    def put(self, row):
-        """Store one answer in one transaction. `503 agents_off` when nothing was stored: every answer is then as it
+    def put(self, *rows):
+        """Store these answers in one transaction. `503 agents_off` when nothing was stored: every answer is then as it
         was before."""
         try:
             self.write([(PUT, (row.agent_id, row.token_sha256, row.owner_uid, row.state, row.handle, int(row.write),
-                               int(row.wake), row.since, row.last_seen))])
+                               int(row.wake), row.since, row.last_seen)) for row in rows])
         except store.DATABASE_ERRORS as error:
             raise No(503, "agents_off", line=self.sentence()) from error
 

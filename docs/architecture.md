@@ -65,12 +65,33 @@ table and the new folders.
 | Module | Files (under `parlor_room/`) | What it owns |
 |---|---|---|
 | **http** | `server.py`, `routes.py` (new), `assets.py` (new) | the HTTP server, headers, the Host, Origin and cookie checks, the static files, the dispatch to a route, the audit line of each write; frozen after A1, with one later change for binary bodies (section 10.3, point 5) |
-| **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control` |
+| **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control`, `/api/session-setting` (an idle Codex session's model) |
 | **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `antigravity_adapter.py` (new), `windows_claude_gate.py` (new), `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
 | **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
-| **access** | `access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | devices, the cookie, the action log, local peer identity verification |
+| **access** | `access.py`, `access_api.py`, `access_history.py`, `devices_api.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | accounts, devices, the cookie, the action log, local peer identity verification |
+| **passkeys** | `passkey.py`, `passkey_api.py`, `passkey_verify.py`, `passkeys_command.py`, `challenges.py`, `touch.py`, `enroll_limit.py` | [sign-in with passkeys](sign-in.md) and the touch for one act |
 | **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
+| **search** | `search/` (new), `transcript_file.py` | `/api/search`: it reads what the page shows, stores nothing |
 | **room** | `room/` (new package, section 4) | the shared room |
+
+**Sessions: the optional fields of an event for file changes and turns (`snapshot.py`, `Event`).** A field that does
+not apply is absent.
+
+| Field | Value | When |
+|---|---|---|
+| `changes` | a list of `{path, added, removed}` | A file change of Claude or Codex finished, and the lines of all its files are known: 1 to 20 files, a path of one printable line of at most 512 characters, whole numbers from 0 to 100,000. A token shape in a path is masked, as in the text of the step. |
+| `diff_unavailable` | `true` | The file change succeeded, but its count cannot be read or passes a limit. There is no `changes` then: a part is never shown as the whole. |
+| `turn_boundary` | `true` | Claude only: a row of a prompt that starts a turn. The text and the picture notice of one prompt both have it. |
+| `mid_turn` | `true` | Claude only: a row of a prompt that a running turn took in, with its picture notice. |
+
+- A failed, declined or unfinished step and a step that changes no file have neither diff field. Gemini has none of
+  the four fields, because its record has no counts.
+- Claude: the counts come from `toolUseResult` of a record with exactly one tool result. An empty patch counts only for
+  a created file. On an overwrite Claude Code also leaves the patch empty when it made no diff, so that is
+  `diff_unavailable`.
+- Codex counts lines starting with `+` or `-` after the first line starting with `@@`, regardless of the change kind.
+  With no hunk marker, it counts every line of an added or deleted file as added or removed, respectively. When the
+  history copy of an item lacks the fields that its live copy had, the event keeps those of the live copy.
 
 ### 3.2 Interface: the route table (`routes.py`)
 
@@ -85,12 +106,12 @@ ROUTES = {
 
 - `handler(request) -> Response`. `request` gives `settings`, `query`, `body` (parsed and size-checked JSON for a
   POST), and `device` (the enrolled device). `Response` gives `code`, `data`, and `audit` (a dict of allowed audit
-  fields, or none). A stream route returns `Stream(generator)`.
+  fields, a tuple of such dicts for one record each, or none). A stream route returns `Stream(generator)`.
 - `server.py` runs its checks first, as in v0.1: Host, Origin on a write, body size, cookie. Only then does it call
   the handler. A handler cannot skip a check, because it never sees a request that failed one. `/api/enroll` stays
   the one route without a cookie, and it stays in `server.py`.
 - `routes.py` builds the table from a fixed tuple of modules: `sessions_api`, `approvals_api`, `settings_api`,
-  `room.api`, `room.settings_api`. A path that two modules name stops the start with an error.
+  `room.api`, `room.settings_api`, `search.api`. A path that two modules name stops the start with an error.
 - The module tuple changes only with a change to this page.
 - **Binary bodies (2026-12-21).** `Route(handler, action, body="json", max_bytes=None, types=())`. With
   `body="bytes"`, `server.py` checks `Content-Length` and `Content-Type` against the route's own `max_bytes` and
@@ -234,7 +255,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 | `wake.py` | the wake controller (the room's `waker`): the wake limit of each member by its kind, the room wake cap, one repeat after 30 minutes, then warn and stop, the fixed banner | `wake_state` | R3 |
 | `wake_ledger.py` | the wake ledger, a file that other wake sources on the same host can share | none (a file) | R3 |
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
-| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6), and `/order` for the answers in order. Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
+| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6), `/order` for the answers in order, and `/without-name` for messages without a name. Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
 | `mutes.py` | mutes: scope, time, the suppressed count, the settings section for mutes | `mutes` | R7 |
 | `service.py` | the start and the end of every room in the server: its member socket and its wakes. `server.py` enters it before the first request; a room that cannot open stops the start | none | R9 |
 
@@ -453,7 +474,7 @@ web/
   core/               store.js  api.js  stream.js  slots.js  legacy-dom.js
   lib/                markdown.js  device-prefs.js  theme.js
   shell/  sessions/  messages/  composer/  approvals/  menu/  settings/
-  room-feed/  room-controls/  room-mute/
+  room-feed/  room-controls/  room-mute/  search/
 ```
 
 Each module folder holds `index.js` (its entry: it registers its slots), its components, and one stylesheet named
@@ -472,6 +493,7 @@ after the folder.
 | **room-feed** | `room-feed/` | new | the room view: feed, sender labels, the menu of a face, mention picker, the room row in the chat list |
 | **room-controls** | `room-controls/` | new | Reply controls, Participants, the room sections of the menu |
 | **room-mute** | `room-mute/` | new | the Mute dialog, the banner, Active mutes |
+| **search** | `search/` | new | the search field of the rail and the drawer, its requests and its results |
 
 ### 5.3 Interface: the store (`core/store.js`)
 

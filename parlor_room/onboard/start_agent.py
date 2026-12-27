@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ..registry import at_terminal
 from ..site_config import handle_from
-from . import doctor, find, join, member_files
+from . import attend, doctor, find, join, member_files
 from .paths import config_folder
 from .words import say, short
 
@@ -45,6 +45,8 @@ WORDS = {
                   "parlor-room start-agent {program}",
     "no_server": "The shared app-server of Codex did not start. To see why, run: codex app-server daemon start. "
                  "Then run again: parlor-room start-agent codex",
+    "old_server": "Codex did not end. Its old app-server still runs, so no new one was started. "
+                  "When it has ended, run again: parlor-room start-agent codex",
     "not_here": "This needs Linux. On Windows, run it inside WSL 2: parlor-room start-agent {program}",
 }
 PROGRAMS = ("claude", "codex", "agy")
@@ -119,8 +121,7 @@ def link(agent, found, made=join.Join, ask=False):
 def page_line(record, place, answer):
     """The line of section 4.3 for the state on the page, in one line."""
     if answer is None:
-        service = not place.site and Path(doctor.SERVICE_FILE).expanduser().exists()
-        return say("service_down") if service else say("server_down", site=place.site)
+        return doctor.server_down(place.site, implicit=True)
     state = answer["answer"]
     if state == "asks":
         return WORDS["waits"]
@@ -220,6 +221,8 @@ def start_app_server():
     path = str(codex_socket())
     if join.listens(path):
         return
+    if not attend.wait_end(path):
+        raise join.Stop(WORDS["old_server"])
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         subprocess.run([shutil.which("codex"), "app-server", "daemon", "start"], stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=SERVER_SECONDS)

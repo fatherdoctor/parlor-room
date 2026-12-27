@@ -61,6 +61,15 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def open_gate(test, room):
+    """The send gate of the agents: a socket of the owner, which nobody asks here."""
+    gate = socket.socket(socket.AF_UNIX)
+    test.addCleanup(gate.close)
+    gate.bind(str(room.root / "gate.sock"))
+    own(room.root / "gate.sock")
+    return gate
+
+
 class TapCase(unittest.TestCase):
     """A site with one grant. `link` writes the link of an agent as `join` does: it asks, with a hash of its own."""
 
@@ -68,11 +77,7 @@ class TapCase(unittest.TestCase):
         # More agents than the four that a grant allows when it names no number.
         self.room = Room(send=True, max_sessions=8)
         self.addCleanup(self.room.temp.cleanup)
-        # The send gate of the agents: a socket of the owner, which nobody asks here.
-        self.gate = socket.socket(socket.AF_UNIX)
-        self.addCleanup(self.gate.close)
-        self.gate.bind(str(self.room.root / "gate.sock"))
-        own(self.room.root / "gate.sock")
+        self.gate = open_gate(self, self.room)
         self.now = [1_800_000_000.0]
         self.count = 0
         self.stack = None
@@ -377,8 +382,9 @@ class StateTests(TapCase):
             self.assertEqual((self.call("/api/send", draft("rivet")), self.send.call_count), ((200, {"ok": True}), 1))
             self.assertEqual(self.tap("powers", "rivet", write=False)[0], 200)
             self.assertEqual((self.call("/api/send", draft("rivet")), self.call("/api/control", stop)), (off, off))
+            actor = self.settings.access.principal(self.device)
             self.assertEqual(self.records()[-1], {"action": "turn_control", "result": "refused", "code": "write_off",
-                                                  "actor_id": "operator", "device_id": digest(self.device)[:12]})
+                                                  "actor_id": actor.account_id, "device_id": actor.device_id})
             # Its owner never gave the power to write.
             self.assertEqual(self.call("/api/send", draft("moss")), off)
             self.assertEqual(self.send.call_count, 1)

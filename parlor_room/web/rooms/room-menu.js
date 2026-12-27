@@ -1,12 +1,13 @@
-// The entries of a group room in the menu "More": Rename, Agents, Answers in order and Delete room
-// (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu, and room-feed/index.js draws the open part in the
-// head or in the view of the room. `act` says which one is open: "rename", "agents", "order", "delete" or null.
+// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Room limits, Unnamed messages and
+// Delete room (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu,
+// and room-feed/index.js draws the open part in the head or in the view of the room. `act` says which one is open: "rename",
+// "agents", "order", "limits", "without-name", "delete" or null.
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
 import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
-import { Face, memberName, text, useMembers } from "../room-feed/members.js";
+import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
 
@@ -82,13 +83,26 @@ function NameForm({ roomId, label, onDone }) {
   const [name, setName] = useState(label);
   const [note, setNote] = useState("");
   const field = useRef(null);
+  const windowBox = useRef(null);
   const sent = useRef(false);
   // The room as it was when the person began, so that a change of another device meanwhile is seen.
   const known = useRef(null);
   useLayoutEffect(() => {
+    const media = window.matchMedia("(min-width: 44.0625rem)");
+    const update = () => {
+      const box = windowBox.current;
+      const focused = document.activeElement;
+      if (box.open) box.close();
+      if (media.matches) box.showModal();
+      else box.show();
+      if (box.contains(focused)) focused.focus({ preventScroll: true });
+    };
+    update();
+    media.addEventListener("change", update);
     field.current.focus();
     field.current.select();
     known.current = readRoom(roomId);
+    return () => media.removeEventListener("change", update);
   }, []);
 
   async function send(next, again = true) {
@@ -132,30 +146,33 @@ function NameForm({ roomId, label, onDone }) {
   }
 
   return html`
-    <form class="name-form name-edit" noValidate onSubmit=${save} onKeyDown=${event => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      // The shell leaves a handled Escape alone and keeps the chat list open.
-      event.preventDefault();
-      onDone();
-    }}>
-      <input type="text" aria-label="Name of the room" autocomplete="off" maxlength="60" ref=${field} value=${name}
-        onInput=${event => setName(event.currentTarget.value)} />
-      ${offer && html`<${Pictures} offer=${offer} chosen=${chosen} onChoose=${setPicked} />`}
-      <p class="refusal" role="alert">${note}</p>
-      <div class="actions">
-        <button type="button" class="secondary" onClick=${onDone}>Cancel</button>
-        <button type="submit" class="primary" disabled=${!name.trim()}>Save</button>
-      </div>
-    </form>
+    <dialog class="room-rename-window desktop-window desktop-compact" ref=${windowBox} aria-label="Rename room"
+      onCancel=${event => { event.preventDefault(); onDone(); }}>
+      <h2 class="room-rename-heading">Rename room</h2>
+      <form class="name-form name-edit" noValidate onSubmit=${save} onKeyDown=${event => {
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        // The shell leaves a handled Escape alone and keeps the chat list open.
+        event.preventDefault();
+        onDone();
+      }}>
+        <input type="text" aria-label="Name of the room" autocomplete="off" maxlength="60" ref=${field} value=${name}
+          onInput=${event => setName(event.currentTarget.value)} />
+        ${offer && html`<${Pictures} offer=${offer} chosen=${chosen} onChoose=${setPicked} />`}
+        <p class="refusal" role="alert">${note}</p>
+        <div class="actions desktop-actions">
+          <button type="button" class="secondary" onClick=${onDone}>Cancel</button>
+          <button type="submit" class="primary" disabled=${!name.trim()}>Save</button>
+        </div>
+      </form>
+    </dialog>
   `;
 }
 
 export function RoomName({ roomId, label, act, setAct }) {
   const renaming = act === "rename";
-  // A hidden title still names the region of the room.
   return html`
     <div class="room-name">
-      <h1 id="room-title" hidden=${renaming} title=${label}>${label}</h1>
+      <h1 id="room-title" title=${label}>${label}</h1>
       ${renaming && html`<${NameForm} roomId=${roomId} label=${label} onDone=${() => {
         setAct(null);
         focusMore();
@@ -164,15 +181,29 @@ export function RoomName({ roomId, label, act, setAct }) {
   `;
 }
 
+// --- The settings of the room in the menu ---
+
+// What a message without a name can do: the word of the server, the words of the choice and the line below them.
+const WITHOUT_NAME = [
+  ["wait", "Wait", "Asks nobody. The agents see it at their next read."],
+  ["wake_everybody", "Wake everybody", "Asks every agent, as @everyone does."],
+];
+
+// An older server says nothing of a setting, and then the page offers no change of it.
+const hasOrder = policy => typeof policy?.in_order === "boolean";
+const hasWithoutName = policy => WITHOUT_NAME.some(([word]) => word === policy?.without_name);
+// The pause and the handoffs belong to the limits of the room: a policy without `active` has no such settings.
+const hasLimits = policy => typeof policy?.active === "boolean";
+
 // --- The menu ---
 
 // The entries of a room. They stand in "More", the one menu of the head (menu/ui-menu.js).
 function Menu({ onChoose }) {
   // Without the routes of the rooms there is nothing to rename or to delete. Agents still brings one back.
   const full = useStore(state => roomsState(state).state === "ready");
-  // An older server says nothing of the order.
-  const ordered = useStore(state => roomsState(state).state !== "none"
-    && typeof state.rooms?.[state.activeId]?.policy?.in_order === "boolean");
+  const ordered = useStore(state => roomsState(state).state !== "none" && hasOrder(state.rooms?.[state.activeId]?.policy));
+  const limits = useStore(state => roomsState(state).state !== "none" && hasLimits(state.rooms?.[state.activeId]?.policy));
+  const unnamed = useStore(state => roomsState(state).state !== "none" && hasWithoutName(state.rooms?.[state.activeId]?.policy));
   const item = (act, words) => html`<button type="button" role="menuitem" key=${act} onClick=${() => {
     // The entry goes with the menu. "More" has the focus before the next part opens, so that it gives the focus back there.
     focusMore();
@@ -184,6 +215,8 @@ function Menu({ onChoose }) {
         ${full && item("rename", "Rename")}
         ${item("agents", "Agents")}
         ${ordered && item("order", "Answers in order")}
+        ${limits && item("limits", "Room limits")}
+        ${unnamed && item("without-name", "Unnamed messages")}
         ${full && item("delete", "Delete room")}
       </div>
       <div role="separator"></div>
@@ -271,6 +304,55 @@ function Agents({ roomId, members, snapshot, onClose }) {
   `;
 }
 
+// --- A dialog that changes a setting of the room ---
+
+// The draft, the save and the refusal line. `current` is the setting as the stream has it: the revision and the fields
+// that `route` takes, under the names of the server. `prepare`, when a route takes fewer keys than the dialog shows, gives
+// the body of one save from the draft and `current`, or null when nothing of the draft is a change of the room.
+function useSettingDraft(roomId, route, current, prepare = null) {
+  const dialog = useRef(null);
+  const sent = useRef(false);
+  // What the person changed, with the revision that it is a change of. Until then the stream decides.
+  const [draft, setDraft] = useState(null);
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const shown = draft ?? current;
+  const edit = part => {
+    // A box or a radio button flips by itself, so the draw puts it back. A change now would go with the dialog.
+    if (sent.current) return setDraft(current => ({ ...current }));
+    setNote("");
+    setDraft({ ...shown, ...part });
+  };
+
+  async function save(event) {
+    event.preventDefault();
+    if (sent.current) return;
+    if (!draft) return dialog.current.close();
+    // Nothing of the draft is a change of the room: the dialog closes, and the room keeps what it has. Before the save
+    // starts, so that a dialog that stays open keeps its way of trying again.
+    const body = prepare ? prepare(draft, current) : draft;
+    if (!body) return dialog.current.close();
+    sent.current = true;
+    setSaving(true);
+    setNote("");
+    try {
+      await ask(route, { room: roomId, ...body });
+      dialog.current?.close();
+    } catch (error) {
+      const stale = error.answer?.error === "stale_revision";
+      // A change of another device ends the draft, so the room as the stream has it shows again.
+      if (stale) setDraft(null);
+      setNote(stale ? "Another device changed this room. This is how it is now."
+        // The server refuses the values themselves, so what the person chose stays for another try.
+        : error.status === 422 ? "The room did not take these values." : refusal(error));
+    }
+    sent.current = false;
+    setSaving(false);
+  }
+
+  return { dialog, sent, shown, edit, save, saving, note, setNote };
+}
+
 // --- Answers in order ---
 
 // As the server reads it: an agent that is not in the list comes after it, in the order of the room.
@@ -280,23 +362,11 @@ function inOrder(members, order) {
 }
 
 function AnswersInOrder({ roomId, members, snapshot, onClose }) {
-  const dialog = useRef(null);
-  const sent = useRef(false);
+  const { revision, in_order, order } = snapshot.policy;
+  const { dialog, sent, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/order", { revision, in_order, order });
   // The button that moved an agent: a browser takes the focus away with the row.
   const pressed = useRef(null);
-  // What the person changed, with the revision that it is a change of. Until then the stream decides.
-  const [draft, setDraft] = useState(null);
-  const [note, setNote] = useState("");
-  const [saving, setSaving] = useState(false);
-  const { revision, in_order: on, order } = snapshot.policy;
-  const shown = draft ?? { revision, on, order };
   const rows = inOrder(members, shown.order);
-  const edit = part => {
-    // The box flips by itself, so the draw puts it back. A change now would go with the dialog.
-    if (sent.current) return setDraft(current => ({ ...current }));
-    setNote("");
-    setDraft({ ...shown, ...part });
-  };
   useLayoutEffect(() => {
     pressed.current?.focus();
     pressed.current = null;
@@ -309,25 +379,6 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
     edit({ order: ids });
   }
 
-  async function save(event) {
-    event.preventDefault();
-    if (sent.current) return;
-    if (!draft) return dialog.current.close();
-    sent.current = true;
-    setSaving(true);
-    setNote("");
-    try {
-      await ask("/api/room/order", { room: roomId, revision: draft.revision, in_order: draft.on, order: draft.order });
-      dialog.current?.close();
-    } catch (error) {
-      const stale = error.answer?.error === "stale_revision";
-      if (stale) setDraft(null);
-      setNote(stale ? "Another device changed this room. This is how it is now." : refusal(error));
-    }
-    sent.current = false;
-    setSaving(false);
-  }
-
   // An end of the list keeps its button, so that the focus stays on it.
   const button = (row, place, step, word) => {
     const end = !rows[place + step];
@@ -337,17 +388,158 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
   return html`
     <${RoomsDialog} dialog=${dialog} title="Answers in order" onClose=${onClose}>
       <form noValidate onSubmit=${save}>
-        <label class="erase"><input type="checkbox" role="switch" checked=${shown.on} aria-disabled=${String(saving)}
-          onChange=${event => edit({ on: event.currentTarget.checked })} /> One agent after another</label>
+        <label class="erase"><input type="checkbox" role="switch" checked=${shown.in_order} aria-disabled=${String(saving)}
+          onChange=${event => edit({ in_order: event.currentTarget.checked })} /> One agent after another</label>
         <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
           message have their own.</p>
-        <ol class="agent-order">${rows.map((row, place) => html`
+        <ol class="agent-order">${rows.map((row, place) => {
+          // The chat name stands on the line, and the formal name beside it when the two differ.
+          const chat = memberName(row);
+          const formal = formalName(row);
+          return html`
           <li key=${row.id} data-agent=${row.id}>
             <${Face} member=${row} />
-            <span class="name">${memberName(row)}</span>
+            <span class="name">${chat}${formal && formal !== chat ? html` <small class="list-name">${formal}</small>` : ""}</span>
             ${button(row, place, -1, "Up")}
             ${button(row, place, 1, "Down")}
-          </li>`)}</ol>
+          </li>`;})}</ol>
+        <p class="refusal" role="alert">${note}</p>
+        <div class="actions">
+          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </${RoomsDialog}>
+  `;
+}
+
+// --- Room limits ---
+
+// The numbers the server takes for the asks between agents: 0 is off, and 1 to 5 are rounds for each of your messages.
+const HANDOFFS = [0, 1, 2, 3, 4, 5];
+
+// The active hours: seven days, a start and an end time, and the zone they are read in. The browser's own zone is the
+// first choice for a person who has not said otherwise.
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const defaultWindow = () => ({ days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: browserZone() });
+
+// Two windows are the same when both are off, or both are on with the same start, end, zone and days (in any order).
+function sameWindow(a, b) {
+  if ((a == null) !== (b == null)) return false;
+  if (a == null) return true;
+  const days = one => JSON.stringify([...one.days].sort((x, y) => x - y));
+  return a.start === b.start && a.end === b.end && a.zone === b.zone && days(a) === days(b);
+}
+
+// Only the keys that the person changed go with the revision, so the server sees one setting and not the other. A draft
+// that differs from nothing sends nothing.
+function limitsBody(draft, current) {
+  const changed = {};
+  for (const key of ["paused", "handoffs"]) if (draft[key] !== current[key]) changed[key] = draft[key];
+  if (!sameWindow(draft.window, current.window)) {
+    changed.window = draft.window ? { ...draft.window, days: [...draft.window.days].sort((one, other) => one - other) } : null;
+  }
+  return Object.keys(changed).length ? { revision: draft.revision, ...changed } : null;
+}
+
+function RoomLimits({ roomId, snapshot, onClose }) {
+  const { revision, paused, handoffs, window } = snapshot.policy;
+  const current = { revision, paused, window, handoffs };
+  const { dialog, shown, edit, save, saving, note, setNote } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
+  const policy = snapshot.policy;
+  const waitMinutes = Math.round((policy.reply_wait ?? 180) / 60);
+  const hoursWords = policy.in_order === true
+    ? ` An ask for one agent waits for the hours for 60 minutes at most and then ends. For a message that asks two or more agents, each is passed over after ${waitMinutes} ${waitMinutes === 1 ? "minute" : "minutes"} and is not woken for that message later.`
+    : ` Its ask waits for the hours for 60 minutes at most and then ends.`;
+  // The words describe the active hours, so the dialog shows them only while the Active hours switch is on.
+  const hoursLine = `Outside these hours no agent is woken and none can answer. Your message is stored at once.${hoursWords}`;
+
+  function toggleDay(day) {
+    if (saving) return;
+    const days = shown.window.days.includes(day) ? shown.window.days.filter(one => one !== day)
+      : [...shown.window.days, day].sort((one, other) => one - other);
+    edit({ window: { ...shown.window, days } });
+  }
+
+  function submit(event) {
+    // A window with no day would wake nobody, so the save waits for a day to be chosen.
+    if (shown.window && shown.window.days.length === 0) {
+      event.preventDefault();
+      setNote("Choose at least one day.");
+      return;
+    }
+    save(event);
+  }
+
+  // The option that stands also says `selected`, so that the number shows on the first draw whatever order the page puts
+  // the value of the select and its options in.
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="Room limits" onClose=${onClose}>
+      <form noValidate onSubmit=${submit}>
+        <div class="room-limits">
+          <label class="erase"><input type="checkbox" role="switch" checked=${shown.paused} aria-disabled=${String(saving)}
+            onChange=${event => edit({ paused: event.currentTarget.checked })} /> Pause the room</label>
+          <p>Nobody is asked while the room is paused, and the agents cannot answer. Open asks end at the save, and ending the
+            pause brings none back. Your messages are still stored.</p>
+          <label class="erase"><input type="checkbox" role="switch" checked=${Boolean(shown.window)} aria-disabled=${String(saving)}
+            onChange=${event => edit({ window: event.currentTarget.checked ? defaultWindow() : null })} /> Active hours</label>
+          ${shown.window && html`
+            <div class="room-limits-days" role="group" aria-label="Active days">
+              ${DAYS.map((name, day) => html`<button type="button" class="secondary" key=${day}
+                aria-pressed=${String(shown.window.days.includes(day))} aria-label=${name}
+                aria-disabled=${String(saving)}
+                onClick=${() => toggleDay(day)}>${name.slice(0, 3)}</button>`)}
+            </div>
+            <div class="room-limits-times">
+              <label class="room-limits-time">Start<input type="time" value=${shown.window.start} aria-disabled=${String(saving)}
+                onChange=${event => edit({ window: { ...shown.window, start: event.currentTarget.value } })} /></label>
+              <label class="room-limits-time">End<input type="time" value=${shown.window.end} aria-disabled=${String(saving)}
+                onChange=${event => edit({ window: { ...shown.window, end: event.currentTarget.value } })} /></label>
+            </div>
+            ${shown.window.start && shown.window.end && shown.window.end <= shown.window.start && html`
+              <p class="room-limits-next">Ends on the next day.</p>`}
+            <label class="room-limits-zone">Time zone<input type="text" value=${shown.window.zone} aria-disabled=${String(saving)}
+              onChange=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })} /></label>
+            ${shown.window.zone !== browserZone() && html`<button type="button" class="secondary" aria-disabled=${String(saving)}
+              onClick=${() => { if (!saving) edit({ window: { ...shown.window, zone: browserZone() } }); }}>Use this device's time zone</button>`}
+            <p>${hoursLine}</p>
+          `}
+          <label class="room-limits-pick">Asks between agents
+            <select value=${String(shown.handoffs)} aria-disabled=${String(saving)}
+              onChange=${event => edit({ handoffs: Number(event.currentTarget.value) })}>
+              ${HANDOFFS.map(one => html`<option key=${one} value=${String(one)}
+                selected=${one === shown.handoffs}>${one ? String(one) : "Off"}</option>`)}
+            </select>
+          </label>
+          <p>An agent that answers can ask another agent with its @ name, at most that many times for each of your messages.</p>
+        </div>
+        <p class="refusal" role="alert">${note}</p>
+        <div class="actions">
+          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </${RoomsDialog}>
+  `;
+}
+
+// --- Unnamed messages ---
+
+function WithoutName({ roomId, snapshot, onClose }) {
+  const { revision, without_name } = snapshot.policy;
+  const { dialog, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/without-name", { revision, without_name });
+  return html`
+    <${RoomsDialog} dialog=${dialog} title="Unnamed messages" onClose=${onClose}>
+      <form noValidate onSubmit=${save}>
+        <div role="radiogroup" aria-labelledby="rooms-dialog-title">${WITHOUT_NAME.map(([word, words, line]) => html`
+          <label class="room-choice" key=${word}>
+            <input type="radio" name="without-name" value=${word} checked=${shown.without_name === word}
+              autofocus=${shown.without_name === word} aria-disabled=${String(saving)}
+              onChange=${() => edit({ without_name: word })} />
+            <span>${words}<small>${line}</small></span>
+          </label>`)}</div>
+        <p>A message that names an agent asks only that agent.</p>
         <p class="refusal" role="alert">${note}</p>
         <div class="actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
@@ -403,13 +595,13 @@ function DeleteRoom({ roomId, label, onClose }) {
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title=${`Delete "${label}"?`} onClose=${onClose}>
+    <${RoomsDialog} dialog=${dialog} title=${`Delete "${label}"?`} question=${true} onClose=${onClose}>
       <p>The room closes for you and its agents. ${erase ? "Its messages are erased for good."
         : "Its messages are moved aside on the server, not erased."}</p>
       <label class="erase"><input type="checkbox" checked=${erase}
         onChange=${event => setErase(event.currentTarget.checked)} /> Remove the messages too</label>
       <p class="refusal" role="alert">${note}</p>
-      <div class="actions">
+      <div class="actions desktop-actions">
         <button type="button" class="secondary" ref=${cancel} onClick=${() => dialog.current.close()}>Cancel</button>
         <button type="button" class="delete" onClick=${remove}>Delete</button>
       </div>
@@ -433,8 +625,14 @@ export function RoomActs({ roomId, label, members, snapshot, act, setAct }) {
     return html`<${Agents} key="agents" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
   }
   // A stream that begins again has no policy for a moment, or none any more.
-  if (act === "order" && typeof snapshot.policy?.in_order === "boolean") {
+  if (act === "order" && hasOrder(snapshot.policy)) {
     return html`<${AnswersInOrder} key="order" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("order")} />`;
+  }
+  if (act === "limits" && hasLimits(snapshot.policy)) {
+    return html`<${RoomLimits} key="limits" roomId=${roomId} snapshot=${snapshot} onClose=${closed("limits")} />`;
+  }
+  if (act === "without-name" && hasWithoutName(snapshot.policy)) {
+    return html`<${WithoutName} key="without-name" roomId=${roomId} snapshot=${snapshot} onClose=${closed("without-name")} />`;
   }
   if (act === "delete") return html`<${DeleteRoom} key="delete" roomId=${roomId} label=${label} onClose=${closed("delete")} />`;
   return null;

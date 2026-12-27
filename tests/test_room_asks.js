@@ -211,6 +211,55 @@ for (const width of [360, 1280]) {
   });
 }
 
+// The owner can choose that a message without a name wakes everybody: the "@" stays and the words say all.
+test("at 1280 px a message without a name asks the whole room while the @ is there", async () => {
+  const alone = { needs_mention: false };
+  const TABLE = [["Hello", "Asks all 4", four, alone], ["@kite", "Asks Kite", four, alone],
+    ["@nobody", "Asks all 4", four, alone], ["Hello", "Asks 3 of 4", change("moss", { state: "offline" }), alone],
+    ["@kite", "Kite is muted", change("kite", { muted: true }), alone], ["Hello", "No one is asked", four, {}]];
+  await withRoom(1280, async ({ page, emit, field, shows }) => {
+    await field.fill("Hello");
+    await emit(four);
+    await shows("No one is asked");
+    for (const [text, words, members, room] of TABLE) {
+      await emit(members, room);
+      if (text !== await field.inputValue()) await field.fill(text);
+      await shows(words);
+    }
+    await emit(four, alone);
+    assert.equal(await page.locator('.room-facts [data-key="wakes"]').getAttribute("title"), "wakes on every message");
+    await page.locator(".asks button").click();
+    await page.locator(".picker li", { hasText: "Everyone" }).waitFor();
+    assert.equal(await page.locator(".picker li").count(), 5, "the four agents and Everyone");
+  });
+});
+
+// The head and the line when the room is outside its active hours: the pause goes first, and a snapshot without the
+// `active` key is an older server that changes nothing. The third argument of `emit` is the policy. One table of like cases.
+test("outside the active hours the head and the line say so", async () => {
+  // The policy, the text, the words of the line (a regex when only the shape matters), and the state in the head.
+  const TABLE = [
+    [{ active: true, paused: false }, "@kite", "Asks Kite", null],
+    [{ active: false, paused: false }, "@kite", /^Asks Kite\b.*not woken now$/, "Outside active hours"],
+    [{ active: false, paused: false }, "Hello", "No one is asked", "Outside active hours"],
+    [{ paused: true, active: false }, "@kite", "Kite is paused", "Paused"],
+    // A pause goes before the hours: a whole-room ask keeps its plain words, with no "not woken now".
+    [{ paused: true, active: false }, "@everyone", "Asks 0 of 4", "Paused"],
+    [{ active: undefined, paused: false }, "@kite", "Asks Kite", null],
+  ];
+  await withRoom(1280, async ({ page, emit, field, shows }) => {
+    for (const [policy, text, words, state] of TABLE) {
+      await emit(four, {}, policy);
+      await field.fill(text);
+      if (words instanceof RegExp) await page.waitForFunction(source => new RegExp(source)
+        .test(document.querySelector(".asks button")?.textContent ?? ""), words.source);
+      else await shows(words);
+      await page.waitForFunction(wanted => (document.querySelector(".room-head .room-state")?.textContent ?? null)
+        === wanted, state);
+    }
+  });
+});
+
 test("a screen reader hears each change once, a second after the last key", async () => {
   await withRoom(1280, async ({ page, field, shows }) => {
     // The test is longer than a stream may be silent. Without a sign of life the reason of the send takes the line.

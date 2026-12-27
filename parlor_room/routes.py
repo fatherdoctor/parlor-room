@@ -11,13 +11,22 @@ from dataclasses import dataclass
 from importlib import import_module
 
 from .access import digest
+from .access_history import ROLES
+from .messages import MessageError
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
-           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api")
-# The one route without a cookie. It stays in server.py, and no module may name it.
+           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
+           "passkey_api", "search.api", "devices_api")
+# The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
+# The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
+# passkey_api names them, and server.py reaches them as it reaches the enrollment. No other route is without a cookie.
+PASSKEY_OPTIONS = "/api/passkey/options"
+PASSKEY_REGISTER = "/api/passkey/register"
+PASSKEY_SIGN_IN = "/api/passkey/sign-in"
+CEREMONIES = (PASSKEY_OPTIONS, PASSKEY_REGISTER, PASSKEY_SIGN_IN)
 
 
 @dataclass(frozen=True)
@@ -27,8 +36,11 @@ class Route:
     action: str | None = None
     # "json", or "bytes" for a POST whose raw body has its own size limit and list of types.
     body: str = "json"
+    # The limit of a bytes route. A ceremony's JSON body has one too, below the limit of every JSON body.
     max_bytes: int | None = None
     types: tuple = ()  # lower case, without parameters
+    # Optional `(request) -> bool | Response` deciding under the access lock whether a touch is needed.
+    touch: Callable | None = None
 
     def __post_init__(self):
         if self.body not in ("json", "bytes"):
@@ -39,20 +51,30 @@ class Route:
             raise ValueError("A bytes route needs max_bytes and a tuple of types")
 
 
-ROLES = ("viewer", "operator", "owner")  # each one may do what the one before it may
 CAPABILITIES = ("read", "write", "administer")  # the columns of the roles, in the order of ROLES
 
-# The minimum role of every route, or None for the one route without a cookie. This is the whole policy: a route
+# The minimum role of every route, or None for the four routes without a cookie. This is the whole policy: a route
 # without a row here is an error (`check_permissions`), so no route is added without a decision about its role.
 PERMISSIONS = {
     ("POST", ENROLL): None,
+    ("POST", PASSKEY_OPTIONS): None,
+    ("POST", PASSKEY_REGISTER): None,
+    ("POST", PASSKEY_SIGN_IN): None,
 
     ("GET", "/api/me"): "viewer",
     ("POST", "/api/logout"): "viewer",
-    ("POST", "/api/devices/revoke"): "viewer",  # the handler: the caller's own device, or the caller is an owner
+    # The handler: the caller's own device, or the caller is an owner. Another person's device needs a touch.
+    ("POST", "/api/devices/revoke"): ("viewer", "touch"),
+    ("POST", "/api/devices/link"): ("viewer", "touch"),
+    ("POST", "/api/passkeys/label"): "viewer",  # the handler: one of the caller's own passkeys
+    ("POST", "/api/passkeys/remove"): ("viewer", "touch"),  # the handler: the caller's own, or the caller is an owner
+    ("POST", "/api/accounts/link"): ("owner", "touch"),
+    ("POST", "/api/passkeys/lost"): ("viewer", "touch"),  # the handler: one of the caller's own passkeys
+    ("POST", "/api/passkeys/lost/clean"): ("viewer", "touch"),  # the handler: a report of the caller's own
     ("GET", "/api/sessions"): "viewer",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",
+    ("GET", "/api/search"): "viewer",
     ("GET", "/api/room/events"): "viewer",
     ("GET", "/api/room/history"): "viewer",
     ("GET", "/api/room/summary"): "viewer",
@@ -65,6 +87,7 @@ PERMISSIONS = {
     ("POST", "/api/send"): "operator",
     ("POST", "/api/control"): "operator",
     ("POST", "/api/decision"): "operator",
+    ("POST", "/api/session-setting"): "operator",
     ("POST", "/api/picture"): "operator",  # a picture waits for a send
     ("GET", "/api/usage"): "operator",
     ("POST", "/api/room/send"): "operator",
@@ -72,25 +95,28 @@ PERMISSIONS = {
     ("POST", "/api/room/nudge"): "operator",
 
     ("GET", "/api/accounts"): "owner",
-    ("POST", "/api/accounts"): "owner",
-    ("POST", "/api/accounts/update"): "owner",
+    ("POST", "/api/accounts"): ("owner", "touch"),
+    ("POST", "/api/accounts/update"): ("owner", "touch"),  # its rule: only when the change gives something
     ("POST", "/api/room/mute"): "owner",
     ("POST", "/api/room/remove"): "owner",
     ("POST", "/api/room/add"): "owner",
     ("POST", "/api/room/profile"): "owner",
     ("POST", "/api/room/order"): "owner",
+    ("POST", "/api/room/limits"): "owner",
+    ("POST", "/api/room/without-name"): "owner",
     # Settings of the site and of its rooms, and what an agent may do.
     ("POST", "/api/room/person"): "owner",
     ("POST", "/api/settings/color"): "owner",
     ("POST", "/api/settings/chat"): "owner",
+    ("POST", "/api/settings/links"): "owner",
     ("GET", "/api/rooms"): "owner",
     ("POST", "/api/rooms"): "owner",
     ("POST", "/api/rooms/rename"): "owner",
     ("POST", "/api/rooms/delete"): "owner",
     ("GET", "/api/agents"): "owner",
-    ("POST", "/api/agents/allow"): "owner",
+    ("POST", "/api/agents/allow"): ("owner", "touch"),
     ("POST", "/api/agents/not-now"): "owner",
-    ("POST", "/api/agents/powers"): "owner",
+    ("POST", "/api/agents/powers"): ("owner", "touch"),  # its rule: only when a switch is turned on
     ("POST", "/api/agents/take-back"): "owner",
 }
 
@@ -113,48 +139,83 @@ def permitted(role, minimum):
     return have is not None and need is not None and have >= need
 
 
+def permission_role(row):
+    """The role word of a PERMISSIONS row, or None when the row has no role."""
+    if isinstance(row, tuple) and len(row) == 2 and row[1] == "touch":
+        return row[0]
+    return row
+
+
+def permission_touch(row):
+    """Whether a PERMISSIONS row names the word `touch`."""
+    return isinstance(row, tuple) and len(row) == 2 and row[1] == "touch"
+
+
 def check_permissions(table):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
-    a role that is none of the three words. Only ENROLL has a row and no route, and only its row is None."""
+    a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
+    rows of the three CEREMONIES, by name: no other route can be without a cookie."""
     def no(key, problem):
         return ValueError(f"The route {key[0]} {key[1]} {problem}")
 
     enroll = ("POST", ENROLL)
-    for key in table:
+    ceremonies = [("POST", path) for path in CEREMONIES]
+    for key in (*table, enroll, *ceremonies):
         if key not in PERMISSIONS:
             raise no(key, "has no row in PERMISSIONS")
-    if enroll not in PERMISSIONS:
-        raise no(enroll, "has no row in PERMISSIONS")
-    for key, role in PERMISSIONS.items():
+    for key, row in PERMISSIONS.items():
         if key == enroll:
-            if role is not None or key in table:
-                raise no(key, "is the one without a cookie: its row is None and it is in no table")
+            if row is not None or key in table:
+                raise no(key, "is the enrollment without a cookie: its row is None and it is in no table")
         elif key not in table:
             raise no(key, "has a row in PERMISSIONS and is in no module")
-        elif _rank(role) is None:
+        elif key in ceremonies:
+            if row is not None:
+                raise no(key, "is a ceremony without a cookie: its row is None")
+        elif _rank(permission_role(row)) is None:
             raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
+        elif permission_touch(row) and (key[0] != "POST" or key[1] == "/api/logout" or table[key].body != "json"):
+            raise no(key, "must use the regular JSON POST dispatcher to require a touch")
 
 
 class Device:
     """The enrolled device that sent a request. It never shows its cookie to a handler.
 
-    The five fields are those of `access.principal` when the request came, read once. They are all None for a cookie
-    that is gone: a sign-out may arrive with one. `allowed()` asks again, so it is the check before a write."""
+    The six fields are those of `access.principal` when the request came, read once. They are all None for a
+    missing or expired cookie and on a cookie-free ceremony. `allowed()` asks again before a write."""
 
-    def __init__(self, access, token):
+    def __init__(self, access, token, *, identify=True, touched=None):
         self.id = digest(token)
+        self._touched = touched  # the credential ID of the touch that came with this request, from `touch.authorize`
         self._access = access
         self._token = token
-        principal = access.principal(token)
+        # Cookie-free ceremonies carry the token for session replacement without updating its last-used date.
+        principal = access.principal(token) if identify else None
         self.device_id = principal and principal.device_id
         self.account_id = principal and principal.account_id
         self.role = principal and principal.role
         self.revision = principal and principal.revision
         self.mail = principal and principal.mail
+        self.mode = principal and principal.mode  # how the site signs in: "link" or "passkey"
 
     def allowed(self):
         """Whether the device is still enrolled now: it can be revoked while a request waits for a lock."""
         return self._access.allows(self._token)
+
+    def replaced_by(self, commit):
+        """Run `commit(previous)` with the cookie that came, and return its answer: a sign-in ends the session that
+        the browser presents in the write of the new one. The handler still never sees the cookie."""
+        return commit(self._token)
+
+    def session_passkey(self):
+        """The passkey that made this session, or None."""
+        return self._access.session_passkey(self._token) if hasattr(self._access, "session_passkey") else None
+
+    def maker(self):
+        """The `by` record of the touch of this request, or None without one."""
+        if not self._touched or not self.account_id or not self.device_id:
+            return None
+        return {"account": self.account_id, "session": self.device_id, "passkey": self._touched}
 
 
 @dataclass(frozen=True)
@@ -165,13 +226,31 @@ class Request:
     device: Device
     raw: bytes | None = None  # the whole body of a bytes route
     content_type: str | None = None  # its declared type, one of the route's `types`; the content is not checked
+    peer: str | None = None  # the address of the connection, for a ceremony only: no header names it
 
 
 @dataclass(frozen=True)
 class Response:
     code: int
     data: dict
-    audit: dict | None = None  # extra audit fields, from the allowed names only
+    # Extra audit fields, from the allowed names only; a tuple of such dicts for one record each.
+    audit: dict | tuple | None = None
+    token: str | None = None  # the value of a new session: server.py sets the cookie, and no body carries it
+    max_age: int | None = None  # cookie Max-Age in seconds when `token` is set; None uses SESSION_SECONDS
+    retry_after: int | None = None  # Retry-After header in seconds, for 429
+
+
+# What a write may raise in the place of an answer; `failure` makes the answer of each.
+FAILURES = (ValueError, RecursionError, OSError, RuntimeError)
+
+
+def failure(exc):
+    """The answer to a write that raised one of FAILURES. Only a MessageError has words for the person."""
+    if isinstance(exc, MessageError):
+        return Response(422, {"error": str(exc)})
+    if isinstance(exc, (ValueError, RecursionError)):
+        return Response(409, {"error": "The input was invalid, disabled, or no longer current"})
+    return Response(503, {"error": "Provider unavailable or delivery unconfirmed"})
 
 
 @dataclass(frozen=True)

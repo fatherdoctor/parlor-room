@@ -11,10 +11,12 @@ const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const [reviewer, planner] = fixture.members;
+// The formal name that claude-a has in the chat list, and none for a runner member of a group room.
+const FORMAL = "Review desk";
 const NONE = { name: null, look: null, face: null };
 // As a server sends them that cannot change it.
-const members = [{ ...reviewer, profile: { name: "Reviewer", look: "teal", face: null } }, { ...planner, profile: NONE }]
-  .map(({ handles, ...member }) => member);
+const members = [{ ...reviewer, list_name: FORMAL, profile: { name: "Reviewer", look: "teal", face: null } },
+  { ...planner, profile: NONE }].map(({ handles, ...member }) => member);
 // As a server sends them that can change the word after the "@".
 const withHandles = members.map(member => ({ ...member, handles: [member.handle] }));
 // Noon, so that it is this day in the time zone of the test.
@@ -23,11 +25,11 @@ const LAST_DAY = Date.UTC(2027, 0, 21, 12) / 1000;
 const juniper = { ...withHandles[0], handle: "juniper", handles: ["juniper", "kite", "scout"],
   reserved: ["kite", "scout"].map(handle => ({ handle, until: LAST_DAY })), profile: { name: "Juniper", look: "teal", face: null } };
 
-async function withRoom(run, { list = members, removed = [], answer = () => ({ json: { profile: NONE } }),
-  viewport = { width: 1280, height: 720 } } = {}) {
+async function withRoom(run, { list = members, removed = [], sessions = [desk], answer = () => ({ json: { profile: NONE } }),
+  viewport = { width: 1280, height: 720 }, hasTouch = false } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport });
+    const page = await browser.newPage({ viewport, hasTouch });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -44,7 +46,7 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
     const sends = [];
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk] } });
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
       if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
         sends.push([pathname, route.request().postDataJSON()]);
         return route.fulfill(await answer(sends.length));
@@ -66,7 +68,8 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
     };
     await run({
       page, emit, sends, dialog, open, face: index => page.locator(page.viewportSize().width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name').nth(index),
-      field: dialog.getByLabel("Name", { exact: true }), offer: dialog.getByRole("button", { name: /^Use @/ }),
+      // The field of the name: "Name in rooms" for a member, and "Name" alone for the person, who has no second name.
+      field: dialog.getByLabel(/^Name( in rooms)?$/), offer: dialog.getByRole("button", { name: /^Use @/ }),
       // Found by what a screen reader hears, with the "@".
       at: dialog.getByRole("textbox", { name: "@ name", exact: true }), button: name => dialog.getByRole("button", { name, exact: true }),
       hasFocus: locator => locator.evaluate(node => node === document.activeElement),
@@ -76,6 +79,34 @@ async function withRoom(run, { list = members, removed = [], answer = () => ({ j
     await browser.close();
   }
 }
+
+test("color choices fit and respond on narrow and wide touch screens", async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1180, height: 820 }]) {
+    await withRoom(async ({ page, dialog, open, face }) => {
+      assert.equal(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches), true);
+      await open(face(1));
+      const colors = dialog.locator(".colors");
+      const choices = colors.locator("button");
+      assert.equal(await choices.count(), 8);
+      if (viewport.width === 390) {
+        const tracks = await colors.evaluate(node => {
+          const { gridTemplateColumns, gridTemplateRows } = getComputedStyle(node);
+          return [gridTemplateColumns.split(" ").length, gridTemplateRows.split(" ").length];
+        });
+        assert.deepEqual(tracks, [4, 2]);
+        for (const choice of await choices.all()) {
+          await choice.tap();
+          assert.equal(await choice.getAttribute("aria-pressed"), "true");
+        }
+      } else {
+        for (const button of await dialog.getByRole("button").all()) {
+          const box = await button.boundingBox();
+          assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+        }
+      }
+    }, { viewport, hasTouch: true });
+  }
+});
 
 test("the dialog sends the three values once, and the room shows them with the next snapshot", async () => {
   let release;
@@ -116,6 +147,51 @@ test("the dialog sends the three values once, and the room shows them with the n
   }, { answer: async () => { await waiting; return { json: { profile: NONE } }; } });
 });
 
+test("an agent with a chat of its own is asked for both names, and a runner member for the name in rooms alone",
+  async () => {
+    await withRoom(async ({ dialog, open, face, field, sends }) => {
+      await open(face(0));
+      const listField = dialog.getByLabel("Name in lists and in its own chat", { exact: true });
+      assert.deepEqual([await listField.inputValue(), await field.inputValue()], [FORMAL, "Reviewer"]);
+      for (const words of ["Shows in the side menu and at the top of its chat.", "Shows on its messages and in a room's member list."]) {
+        assert.ok(await dialog.getByText(words).isVisible(), words);
+      }
+      // Empty fields ask for the values of the configuration: the label of the one of the list, and none of the other.
+      await listField.fill("  ");
+      await field.fill("Reviewer");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "claude-a", list_name: null });
+
+      // A runner member of a group room has no row of the chat list, and so no formal name.
+      await open(face(1));
+      assert.equal(await dialog.locator('[data-part="list-name"]').count(), 0);
+      await field.fill("Critic");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(sends.at(-1)[1], { room: "desk", member: "planner-b", name: "Critic" });
+    });
+  });
+
+test("the formal name prefers the room snapshot over a stale session list, and goes only when changed", async () => {
+  const stale = { id: "claude-a", label: "Stale", kind: "session", given: { name: "Stale" } };
+  await withRoom(async ({ dialog, open, face, button, sends }) => {
+    await open(face(0));
+    const listField = dialog.getByLabel("Name in lists and in its own chat", { exact: true });
+    assert.equal(await listField.inputValue(), "Fresh");
+    await button("Blue").click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[0][1], { room: "desk", member: "claude-a", look: "blue" });
+
+    await open(face(0));
+    await listField.fill("Updated");
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[1][1], { room: "desk", member: "claude-a", list_name: "Updated" });
+  }, { sessions: [stale, desk], list: [{ ...members[0], list_name: "Fresh" }, members[1]] });
+});
+
 test("the @ name is there only with the key handles, and is sent only when it was changed", async () => {
   await withRoom(async ({ page, sends, dialog, open, face, field, at, button }) => {
     await open(face(0));
@@ -141,7 +217,7 @@ test("the @ name is there only with the key handles, and is sent only when it wa
       assert.equal(await at.inputValue(), shown, words);
       await button("Save").click();
       await dialog.waitFor({ state: "detached" });
-      assert.deepEqual(sends[index][1], { room: "desk", member: "planner-b", ...NONE, ...changed }, words);
+      assert.deepEqual(sends[index][1], { room: "desk", member: "planner-b", ...changed }, words);
     }
   }, { list: [members[0], withHandles[1]] });
 });
@@ -174,7 +250,8 @@ test("a typed name offers its short form, and a tap only fills the field", async
 });
 
 test("a refusal shows at its field, keeps the edit and frees Save again", async () => {
-  const cases = [[422, "invalid_name", "name"], [409, "name_taken", "name"], [422, "invalid_handle", "handle"],
+  const cases = [[422, "invalid_name", "name"], [422, "invalid_list_name", "list-name"],
+    [422, "invalid_room_name", "name"], [409, "name_taken", "name"], [422, "invalid_handle", "handle"],
     [409, "handle_taken", "handle"], [422, "invalid_look", "look"],
     [422, "invalid_face", "face"], [503, "policy_unavailable", null]];
   await withRoom(async ({ page, sends, dialog, open, face, field, button }) => {
@@ -233,7 +310,7 @@ for (const width of [360, 1280]) {
       await kite.locator("[role=alert]").filter({ hasText: /\S/ }).waitFor();
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.querySelectorAll(".old-name").length === 1);
-      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", name: "Juniper", look: "teal", face: null, free: "kite" }];
+      const sent = ["/api/room/profile", { room: "desk", member: "claude-a", free: "kite" }];
       assert.deepEqual(sends, [sent, sent], "the present values, and not the edit");
       assert.match(await lines.textContent(), /@scout/);
       assert.equal(await field.inputValue(), "An edit");
@@ -306,19 +383,18 @@ test("the dialog works by keyboard, and Escape and Cancel send nothing and give 
     await field.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body),
-      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue", face: null }]);
+      [{ room: "desk", member: "claude-a", name: "Critic", look: "blue" }]);
   });
 });
 
 test("the offer and the @ name work by keyboard", async () => {
   await withRoom(async ({ page, sends, dialog, open, face, at, offer, button, hasFocus }) => {
     await open(face(0));
-    await dialog.getByLabel("Name", { exact: true }).focus();
+    await dialog.getByLabel("Name in rooms", { exact: true }).focus();
     await page.keyboard.press("Control+A");
     await page.keyboard.type("Juniper the Gardener");
     await offer.waitFor();
-    // "Standard" stands at the end of the line of the name.
-    await page.keyboard.press("Tab");
+    // The offer stands after the field of the name, so one Tab reaches it: the label and its "Standard" come before.
     await page.keyboard.press("Tab");
     assert.equal(await hasFocus(offer), true);
     await page.keyboard.press("Enter");
@@ -333,8 +409,31 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
-      look: "teal", face: null, handle: "juniper-2" }]);
+      handle: "juniper-2" }]);
   }, { list: withHandles });
+});
+
+test("color-only, face-only and unchanged saves send only what changed", async () => {
+  await withRoom(async ({ page, sends, dialog, open, face, button }) => {
+    await open(face(0));
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends, []);
+
+    await open(face(0));
+    await button("Blue").click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[0][1], { room: "desk", member: "claude-a", look: "blue" });
+
+    const other = await page.locator(".room-side .member[data-color]:not([data-role]) .face").nth(1).getAttribute("data-face");
+    const free = other === "owl" ? "frog" : "owl";
+    await open(face(0));
+    await button(other === "owl" ? "Frog" : "Owl").click();
+    await button("Save").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(sends[1][1], { room: "desk", member: "claude-a", face: free });
+  });
 });
 
 test("with eight members on a phone every control is a full target on the page, and only their seven faces are taken", async () => {
@@ -363,8 +462,10 @@ test("with eight members on a phone every control is a full target on the page, 
 
 test("the person's own dialog saves name, color and face, and the room shows them at once", async () => {
   const own = { name: "Juniper", look: "green", face: "fox" };
-  await withRoom(async ({ page, sends, dialog, field, button, hasFocus }) => {
-    const name = page.locator('.message[data-role="operator"] button.name').first();
+  // The name of the person stands at the own message on a phone, and in the list of the members on a wide page.
+  for (const [width, place] of [[390, '.message[data-role="operator"]'], [1280, '.room-side .member[data-role="operator"]']]) await withRoom(async ({
+    page, sends, dialog, field, button, hasFocus }) => {
+    const name = page.locator(`${place} button.name`).first();
     await name.click();
     await dialog.getByRole("heading", { name: "Your name and icon" }).waitFor();
     assert.equal(await button("Curls").getAttribute("aria-pressed"), "true", "the standard face");
@@ -376,15 +477,14 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.deepEqual(sends, [["/api/room/person", own]]);
     assert.equal(await name.textContent(), "Juniper");
     assert.equal(await hasFocus(name), true);
-    for (const place of ['.message[data-role="operator"]', '.room-side .member[data-role="operator"]']) {
-      assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
-    }
+    assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
     await page.locator("#open-menu").click();
     await page.getByRole("menuitem", { name: "Settings" }).click();
+    if (width > 704) await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();
     assert.equal(await field.inputValue(), "Juniper");
-  }, { answer: async () => ({ json: { person: own } }) });
+  }, { answer: async () => ({ json: { person: own } }), viewport: { width, height: 720 } });
 });
 
 test("the dialog of a member that leaves closes for good, and a server that cannot rename gets no entry", async () => {
@@ -400,4 +500,13 @@ test("the dialog of a member that leaves closes for good, and a server that cann
     await page.getByRole("menuitem", { name: "Nudge" }).waitFor();
     assert.equal(await page.getByRole("menuitem", { name: "Name and icon" }).count(), 0);
   });
+});
+
+// The layout of the two name fields (rename.css): a field takes the whole width of its part, its label ends before its
+// button, and the helper text under it stays quiet.
+test("rename.css gives each name field the whole width, and its label the room beside its button", () => {
+  const style = fs.readFileSync(path.join(__dirname, "..", "parlor_room/web/room-feed/rename.css"), "utf8");
+  for (const rule of [".rename .part-head label { flex: 1 1 auto; min-width: 0; }", ".rename .hint { color: var(--muted); font-size: .8125rem; }",
+    '.rename [data-part="list-name"] .field-note { min-block-size: 0; }']) assert.ok(style.includes(rule), rule);
+  assert.match(style, /\.rename input \{[^}]*width: 100%;\s*box-sizing: border-box;/);
 });

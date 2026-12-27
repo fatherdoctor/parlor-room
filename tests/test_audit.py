@@ -38,7 +38,7 @@ class AuditTests(unittest.TestCase):
     def test_actor_fields(self):
         for old_role, new_role in ((None, "viewer"), ("viewer", "operator"), ("operator", "owner"), ("owner", None)):
             fields = dict(actor_id="actor-example", subject_id="subject-example", device_id="device-example",
-                          pair_id="pair-example", old_role=old_role, new_role=new_role)
+                          pair_id="pair-example", old_role=old_role, new_role=new_role, passkey="0a1b2c3d4e5f")
             output = io.StringIO()
             with self.subTest(old_role=old_role, new_role=new_role), \
                     patch("parlor_room.audit._STRICT_FIELDS", True), redirect_stderr(output):
@@ -49,7 +49,10 @@ class AuditTests(unittest.TestCase):
 
     def test_refused_values(self):
         for field, value in (("old_role", "secret-example"), ("new_role", "secret-example"), ("new_role", "Owner"),
-                             ("new_role", ""), ("new_role", ["owner"]), ("key", "secret-example")):
+                             ("new_role", ""), ("new_role", ["owner"]), ("key", "secret-example"),
+                             # A passkey is named by its short public ID only: no credential ID and no key.
+                             ("passkey", "secret-example"), ("passkey", "0a1b2c3d4e5f" * 2),
+                             ("passkey", {"x": "secret-example"})):
             with self.subTest(field=field, value=value):
                 output = io.StringIO()
                 with patch("parlor_room.audit._STRICT_FIELDS", True), redirect_stderr(output):

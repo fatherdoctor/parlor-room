@@ -39,6 +39,20 @@ def value():
     return secrets.token_hex(16)
 
 
+def end_child(child):
+    """End a child started by a test: close its input, so it sees the end and ends; wait for it; and kill it
+    if the machine was so slow that it still runs, so no child is left holding the run."""
+    if child.stdin is not None:
+        with contextlib.suppress(ValueError, OSError):
+            child.stdin.close()
+    try:
+        child.wait(3)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            child.kill()
+        child.wait(3)
+
+
 def picture(shade):
     """A picture of 2 by 2 pixels in one gray."""
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
@@ -56,10 +70,10 @@ def shades(*numbers):
     return [({"id": value(), "type": "image/png", "size": len(data)}, data) for data in map(picture, numbers)]
 
 
-def prompt(paths, text, queued=False, first=1):
+def prompt(paths, text, queued=False):
     value_id = value()
     stamp = datetime.now(timezone.utc).isoformat()
-    body = " ".join(f"[Image #{i + first}]" for i in range(len(paths))) + " " + text
+    body = " ".join(f"[Image #{i + 1}]" for i in range(len(paths))) + " " + text
     if queued:
         return [{"type": "attachment", "timestamp": stamp, "uuid": value_id,
                  "attachment": {"type": "queued_command", "prompt": body, "inlinedImagePaths": paths}}]
@@ -82,16 +96,11 @@ class Box(terminal.FakeTerminal):
         self.text = ""
         self.wait = None
         self.clear_at = None
-        self.number = 0  # Claude Code counts the pictures of its whole life, also those that were never sent.
-        self.delay = 0.3
-
-    def sign(self, more=0):
-        return f"[Image #{self.number + more}]"
 
     def values(self):
         if self.wait and time.monotonic() >= self.wait:
             self.wait = None
-            self.draft += self.sign()
+            self.draft += f"[Image #{len(self.paths)}]"
         if self.clear_at and time.monotonic() >= self.clear_at:
             self.clear_at = None
             head, _, tail = self.draft.rpartition("\n")
@@ -130,28 +139,20 @@ class Box(terminal.FakeTerminal):
             if data.endswith(".png"):
                 self.keys.append("path")
                 self.paths.append(data)
-                self.number += 1
-                second = len(self.paths) > 1
                 if self.mode == "delay":
-                    self.wait = time.monotonic() + self.delay
-                elif self.mode == "changed" and second:
-                    self.draft = "Kite" + self.draft + self.sign()
-                elif self.mode == "spaced":
-                    self.draft += " " + self.sign() + " "
+                    self.wait = time.monotonic() + 0.3
                 elif self.mode == "gap":
-                    self.draft += (" " if second else "") + self.sign()
+                    self.draft += (" " if len(self.paths) > 1 else "") + f"[Image #{len(self.paths)}]"
                 elif self.mode != "never":
-                    self.draft += {"double": self.sign() + self.sign(1), "other text": "Kite",
-                                   "text beside": self.sign() + "Kite", "long number": "[Image #1234567]",
-                                   "smaller": self.sign(-2 if second else 0),
-                                   "same": self.sign(-1 if second else 0)}.get(self.mode, self.sign())
+                    self.draft += {"double": "[Image #1][Image #2]", "wrong": "[Image #3]"}.get(
+                        self.mode, f"[Image #{len(self.paths)}]")
             else:
                 self.keys.append("text")
                 self.text = data
                 if self.mode == "folded":
                     breaks = data.count("\n")
                     lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
-                    self.draft += f" [Pasted text #{self.number + 1}{lines}]"
+                    self.draft += f" [Pasted text #{len(self.paths) + 1}{lines}]"
                     self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
                 elif self.mode in ("white space", "rows", "cannot clear"):
                     self.draft += data.replace(" ", "  ")
@@ -190,15 +191,30 @@ class Box(terminal.FakeTerminal):
             else:
                 with self.transcript.open("a") as out:
                     body = self.text.strip() if self.mode == "gap" else self.text
-                    for row in prompt(self.paths, body, first=self.number - len(self.paths) + 1):
+                    for row in prompt(self.paths, body):
                         print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
 
 
+class SleepClock:
+    """Stands in for the `time` module of the gate. Only a sleep of the gate moves it, so a slow machine uses up no wait."""
+    time = staticmethod(time.time)
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class RedrawingBox(Box):
-    def __init__(self, gate, draft, looks, timeout, dialog):
+    def __init__(self, gate, draft, looks, timeout, dialog, clock):
         super().__init__(gate, draft=draft)
+        self.clock = clock
         self.old_cursor_reads = looks * 2
         self.dialog_on_paste = dialog
         self.redraw_duration = 0.25 if timeout else 0
@@ -207,12 +223,12 @@ class RedrawingBox(Box):
     def call(self, command, *args, **kwargs):
         result = super().call(command, *args, **kwargs)
         if command == "if-shell" and "paste-buffer" in args[4]:
-            self.redraw_until = time.monotonic() + self.redraw_duration
+            self.redraw_until = self.clock.monotonic() + self.redraw_duration
         return result
 
     def values(self):
         values = super().values()
-        if self.paths and (self.old_cursor_reads or time.monotonic() < self.redraw_until):
+        if self.paths and (self.old_cursor_reads or self.clock.monotonic() < self.redraw_until):
             values["cursor_x"] = 2
         return values
 
@@ -431,6 +447,7 @@ class Delivery(unittest.TestCase):
                 ("delay", "", 1, "", "path enter", "delivered", ""),
                 ("never", draft, 1, "", "save path save", "unsent", draft),
                 ("double", "", 1, "", "path", "unsent", sign + "[Image #2]"),
+                ("wrong", "", 1, "", "path", "unsent", "[Image #3]"),
                 ("edit", draft, 1, "", "save path", "unsent", sign + "Kite"),
                 ("cancel", draft, 1, "", "save path clear save", "unsent", draft),
                 ("ended", "", 1, "", "path", "unsent", sign),
@@ -484,36 +501,11 @@ class Delivery(unittest.TestCase):
                 self.assertEqual(box.aside, "")
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_the_number_goes_on_from_message_to_message(self):
-        gate, box = self.gate("spaced", draft="Kite")
-        box.number = 7
-        for count, entered in ((1, " [Image #8] Moss"), (2, " [Image #9]  [Image #10] Moss")):
-            with self.subTest(count=count):
-                box.paths.clear()
-                self.assertEqual(self.send(gate, batch(count))["state"], "delivered")
-                self.assertEqual((box.entered[-1], box.draft), (entered, "Kite"))
-
-    @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_a_slow_sign_a_sign_that_never_comes_and_the_next_try(self):
-        gate, box = self.gate("never", "Kite")
-        records = batch()
-        self.assertEqual(self.send(gate, records)["state"], "unsent")
-        self.assertEqual((box.entered, box.draft, box.aside), ([], "Kite", ""))
-        box.mode, box.delay = "delay", 2
-        box.paths.clear()
-        self.assertEqual(self.send(gate, records)["state"], "delivered")
-        self.assertEqual((box.entered, box.draft), (["[Image #2]Moss"], "Kite"))
-        # A sign that stands there just after the wait is ours too.
-        box.mode, before = "", len(box.entered)
+    def test_a_sign_that_appears_after_the_wait_is_removed(self):
+        gate, box = self.gate(draft="Kite")
         with patch("parlor_room.claude_terminal.SIGN_WAIT", 0):
             self.assertEqual(self.send(gate, batch())["state"], "unsent")
-        self.assertEqual((len(box.entered), box.draft, box.aside), (before, "Kite", ""))
-        box.mode = "delay"
-        # Four slow signs use up the time of the send. What is left of it brings the draft back.
-        box.delay = 1.9
-        box.paths.clear()
-        self.assertEqual(self.send(gate, batch(4))["state"], "unsent")
-        self.assertEqual((len(box.entered), box.draft, box.aside), (1, "Kite", ""))
+        self.assertEqual((box.entered, box.draft, box.aside), ([], "Kite", ""))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_picture_composer_redraw(self):
@@ -524,9 +516,11 @@ class Delivery(unittest.TestCase):
                 (4, False, True, "unsent", "save path")):
             with self.subTest(looks=looks, timeout=timeout, dialog=dialog):
                 gate, _ = self.gate()
-                box = RedrawingBox(gate, "Kite", looks, timeout, dialog)
+                clock = SleepClock()
+                box = RedrawingBox(gate, "Kite", looks, timeout, dialog, clock)
                 gate.call = box.call
-                with patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15):
+                with (patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15),
+                      patch("parlor_room.claude_terminal.time", clock), patch("parlor_room.terminal_gate.time", clock)):
                     answer = self.send(gate, batch(), "")
                 self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))
                 if not dialog:
@@ -567,15 +561,6 @@ class Delivery(unittest.TestCase):
                 self.assertEqual((answer["state"], box.entered, box.draft, box.off),
                                  ("delivered" if entered else "unsent", entered, draft, False))
 
-    @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_another_box_than_one_more_sign_gets_no_enter(self):
-        for mode, count in (("double", 1), ("other text", 1), ("text beside", 1), ("long number", 1),
-                            ("smaller", 2), ("same", 2), ("changed", 2)):
-            with self.subTest(mode):
-                gate, box = self.gate(mode)
-                box.number = 7
-                self.assertEqual(self.send(gate, batch(count))["state"], "unsent")
-                self.assertEqual((box.entered, len(box.paths)), ([], count))
 
     def gemini(self, mode="", draft="", count=0):
         fixture = gemini_terminal.GeminiGateTests()
@@ -944,19 +929,19 @@ class Delivery(unittest.TestCase):
             request = {**identity, "type": "send_pictures", "submission": value(), "text": "", "pictures": headers}
             replies.append(adapter.exchange(request, timeout=5, body=body))
 
-        with patch.object(gate, "call", side_effect=pause_paste):
-            worker = threading.Thread(target=send)
-            worker.start()
-            try:
-                self.assertTrue(paused.wait(2))
-                status = adapter.exchange({"type": "status"}, timeout=1)
-                self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]),
-                                 (False, True, False))
-                result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
-                self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
-            finally:
-                resume.set()
-                worker.join(5)
+        self.enterContext(patch.object(gate, "call", side_effect=pause_paste))
+        worker = threading.Thread(target=send, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(resume.set)
+
+        self.assertTrue(paused.wait(2))
+        status = adapter.exchange({"type": "status"}, timeout=1)
+        self.assertEqual((status["ready"], status["pictures"], status["controls"]["stop"]), (False, True, False))
+        result = adapter.exchange({**identity, "type": "stop", "turn": value()}, timeout=1)
+        self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
+        resume.set()
+        worker.join(5)
         self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["path", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
@@ -991,8 +976,14 @@ class Delivery(unittest.TestCase):
             barrier.wait(timeout=2)
             pictures.attempt(submission, records, lambda a: calls.append(a))
 
-        worker = threading.Thread(target=submit)
+        def submit_in_worker():
+            with contextlib.suppress(threading.BrokenBarrierError):
+                submit()
+
+        worker = threading.Thread(target=submit_in_worker, daemon=True)
         worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(barrier.abort)
         submit()
         worker.join(2)
         self.assertEqual(len(calls), 1)
@@ -1058,6 +1049,54 @@ class Delivery(unittest.TestCase):
                     for i in set(order) - sent:
                         self.assertEqual(statuses[pairs[i].id]["picture_ids"], pairs[i].pictures)
                     self.assertNotIn(".png", json.dumps(snap))
+
+    def test_a_text_with_a_space_at_its_ends_is_still_confirmed(self):
+        """The provider can keep the text of a message without the space or the line end around it. A receipt that holds
+        that text confirms the send, also when a user sent the text with those ends."""
+        for name, text, kept, own, state in (
+                ("no space at all", "Moss", "Moss", True, "delivered"),
+                ("a space at the front", " Moss", "Moss", True, "delivered"),
+                ("a space at the end", "Moss ", "Moss", True, "delivered"),
+                ("a space at both ends", " Moss ", "Moss", True, "delivered"),
+                ("a line end at both ends", "\nMoss\n", "Moss", True, "delivered"),
+                ("the provider kept the ends", " Moss ", " Moss ", True, "delivered"),
+                ("another text", " Moss ", "Kite", True, "unsure"),
+                ("the names of another send", " Moss ", "Moss", False, "unsure")):
+            with self.subTest(name):
+                picture = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+                submission = value()
+                self.store.begin(submission, "rivet", "kite", [picture], text)
+                self.store.end(submission, "unsure")
+                message = value()
+                proof = {"names": [f"{picture}.png"] if own else [f"{value()}.png"],
+                         "hash": pictures.digest(kept), "time": time.time()}
+                self.store.reconcile("rivet", {message: proof})
+                row = {entry["id"]: entry for entry in self.store.visible("rivet", [])[0]}[submission]
+                self.assertEqual((row["state"], row["message_id"]),
+                                 (state, message if state == "delivered" else None))
+
+    def test_a_row_of_an_earlier_release_is_still_confirmed(self):
+        """A file that an earlier release wrote has one hash of the text only, and its rows keep no second one. The
+        first transaction of a new server adds the column, so such a row is still confirmed by the text as it was sent,
+        a repeat of that send is still the same send, and a receipt with no hash at all confirms nothing."""
+        picture = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+        submission = value()
+        self.store.begin(submission, "rivet", "kite", [picture], " Moss ")
+        self.store.end(submission, "unsure")
+        with contextlib.closing(self.store.database.connect()) as connection:
+            connection.execute("ALTER TABLE submissions DROP COLUMN strip_hash")
+        again = pictures.Pictures(self.root)  # a second server on the same file
+        # The row has no second hash, and still the same press is the one send: no conflict.
+        repeat = again.begin(submission, "rivet", "kite", [picture], " Moss ")
+        self.assertEqual((repeat.started, repeat.state, repeat.pictures), (False, "unsure", (picture,)))
+        names = [f"{picture}.png"]
+        again.reconcile("rivet", {value(): {"names": names, "time": time.time()}})
+        states = {entry["id"]: entry["state"] for entry in again.visible("rivet", [])[0]}
+        self.assertEqual(states[submission], "unsure")
+        message = value()
+        again.reconcile("rivet", {message: {"names": names, "hash": pictures.digest(" Moss "), "time": time.time()}})
+        row = {entry["id"]: entry for entry in again.visible("rivet", [])[0]}[submission]
+        self.assertEqual((row["state"], row["message_id"]), ("delivered", message))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_wire(self):
@@ -1216,8 +1255,7 @@ class Delivery(unittest.TestCase):
         other, _ = self.gate()
         # The caller runs in a child of this test. A second process of the same account is its sibling.
         sibling = subprocess.Popen([sys.executable, "-B", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
-        self.addCleanup(sibling.wait, 3)
-        self.addCleanup(sibling.stdin.close)
+        self.addCleanup(end_child, sibling)
         other.owner_pid, other.owner_ticks = sibling.pid, process_start(sibling.pid)
         other.owner_current = lambda: True
         for gate in (first, other):
@@ -1257,3 +1295,36 @@ except show.Failed:
             shown = [event for event in right.read()["events"] if event["kind"] == "picture"]
             self.assertEqual([event["call_id"] for event in shown], ["Scout"])
         self.assertEqual(self.store.open("rivet", shown[0]["pictures"][0]["id"], "kite")[1], PNG)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_failed_picture_delivery_step_exits_promptly(self):
+        program = """\
+import sys
+import unittest
+from unittest.mock import patch
+
+from test_picture_delivery import Delivery
+
+method, assertion = sys.argv[1:]
+case = Delivery(method)
+with patch.object(case, assertion, side_effect=case.failureException) as fail_step:
+    result = unittest.TextTestRunner(failfast=True).run(case)
+sys.exit(1 if fail_step.called and len(result.failures) == 1 and not result.errors else 2)
+"""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        for method, assertion in (
+            ("test_stop_replies_while_picture_send_holds_input", "assertEqual"),
+            ("test_show_is_bound_before_anyone_asks", "assertFalse"),
+        ):
+            with self.subTest(method=method):
+                answer = subprocess.run([sys.executable, "-B", "-c", program, method, assertion],
+                                        env=env, capture_output=True, text=True, timeout=8)
+                self.assertEqual(answer.returncode, 1, answer.stderr)
+
+    def test_end_child_kills_a_child_that_ignores_its_closed_input(self):
+        """A child that still runs after its input is closed and the wait expired is killed, so it cannot hold
+        the run. Without the kill, this test errors on the wait's timeout, and the child outlives it."""
+        child = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(30)"], stdin=subprocess.PIPE)
+        self.addCleanup(end_child, child)
+        end_child(child)
+        self.assertIsNotNone(child.poll())

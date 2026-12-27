@@ -45,6 +45,17 @@ A helper that starts with `used` types nothing.
 **Codex.** The bridge connects again by itself. When the process of `member.json` ended, the helper writes the process
 of the one agent that `find.agents` gives for this thread and this app-server socket, and else nothing.
 
+**The end of an old app-server** (section 8 of that design). Whoever starts an app-server at a socket path calls
+`wait_end` first, a start script as `python3 -m parlor_room.onboard.attend --wait-end PATH`. After the limit nothing may
+be started, and the note `app_server.json` names the old process for the bridge of each agent at that path.
+
+**The permission requests.** When the server runs as another account than the agent, a Claude Code terminal has a
+third socket beside its send gate, for the hook of `claude_permissions.py` (`permission_relay.py`). With one account
+for both there is none, and Gemini CLI has no producer, so it has none either. The relay takes a producer only while
+the mark `permissions.on` is there; it is read at each question, so `permissions off` ends an attached one at the next
+look or list. While the relay is there, the mark is there and the link lets the page send, each look puts
+`"approvals": true` into the link, and takes the field away otherwise.
+
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
 
@@ -75,6 +86,7 @@ from types import SimpleNamespace
 from ..audit import audit
 from ..version import version
 from . import ask_server, member_files, permission_rule
+from .claude_permissions import MARK as PERMISSIONS_MARK
 from .paths import socket_folder
 
 try:
@@ -84,11 +96,13 @@ try:
     from ..claude_terminal import ClaudeGate, ClaudeHandler
     from ..gemini_terminal import GeminiGate, GeminiHandler
     from ..local_socket import clear_socket, unix_server
+    from ..permission_relay import PermissionRelay, ProducerHandler, separated
     from ..pictures import owner_sweeps
     from ..room import cli
     from ..room.wake_first import FirstNote
     from ..room.wake_owner import NO_FILE, ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
-    from ..terminal_owner import AWAY_LOOK_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial, read_registration
+    from ..terminal_owner import (AWAY_LOOK_SECONDS, END_WAIT_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial,
+                                  read_registration)
     from . import find
     HOST = True
 except ImportError:
@@ -97,6 +111,7 @@ except ImportError:
 
 
 POLL_SECONDS = 0.2
+END_LOOK_SECONDS = 0.5  # between two looks at an old app-server that ends
 # So long after the session went away, the looks come each `AWAY_LOOK_SECONDS`.
 AWAY_SECONDS = 60
 # The longest wait of an ending helper for the lock of its files. `join` waits longer than this for the end.
@@ -116,6 +131,7 @@ OTHER_CONSOLE = ("The files of {id} say that the page decides, and the page runs
                  "this account decides for an agent of this account, so the helper does not start. Run: parlor-room join")
 BAD_FILES = "The files of {id} cannot be used ({reason}). Run: parlor-room join"
 IN_USE = "Another program holds a socket of {id} ({reason}). Run: parlor-room join"
+NOT_ENDED = "Codex did not end. Its old app-server still runs at {path}, so no new one may start there."
 
 
 class Refused(Exception):
@@ -245,6 +261,8 @@ if HOST:
 class Helper:
     """The helper of the agent `identifier`. `open` binds the sockets, `attend` serves and looks until `ended` is set,
     and `close` takes the sockets away."""
+
+    permissions = None  # the permission relay of a terminal whose server is another account
 
     def __init__(self, identifier, ended=None):
         self.id = identifier
@@ -385,6 +403,8 @@ class Helper:
                 self.idle_owed = False
                 # A wake that waited for this agent goes out at once.
                 self.gates[1].signal_idle()
+            if self.permissions is not None:
+                self.permissions.look()
         else:
             there = self.thread is None or self.look_codex()
         if there:
@@ -727,8 +747,8 @@ class Helper:
         return row if isinstance(row, dict) and row.get("id") == self.id else None
 
     def renew_link(self, path=None, process=None):
-        """Name the conversation, the process or both in the link, in one rename. True when the link names them
-        after the call. The caller holds `files`."""
+        """Name the conversation, the process or both in the link, and whether the page answers permission requests,
+        in one rename. True when the link says so after the call. The caller holds `files`."""
         target = self.told.get("link")
         if not isinstance(target, str) or os.path.basename(target) != f"{self.id}.json":
             return False
@@ -742,6 +762,11 @@ class Helper:
         if process is not None:
             wanted["owner_process"] = dict(process)
             self.idle_owed = self.idle_owed or row.get("owner_process") != process
+        # The page offers answers only where it may send, and only while the owner of the agent has them on.
+        if self.permissions is not None and self.permissions.is_wanted() and row.get("send") is True:
+            wanted["approvals"] = True
+        else:
+            wanted.pop("approvals", None)
         if wanted == row:
             return True
         row = wanted
@@ -874,6 +899,22 @@ class Helper:
         self.clear_buffers(send)
         self.bind(send.endpoint, kinds[1], gate=send, service_actions=owner_sweeps())
         self.bind(wake.endpoint, WakeHandler, gate=wake)
+        self.open_permissions(send)
+
+    def open_permissions(self, gate):
+        """The private endpoint for a producer of permission requests. The input of the agent does not depend on it, so
+        a path that is in use or too long leaves only this part out. Only Claude Code has a producer."""
+        if self.program != "claude" or not separated(gate.caller_uid, gate.uid):
+            return
+        endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")
+        relay = PermissionRelay(gate, wanted=lambda: os.path.lexists(self.folder / PERMISSIONS_MARK))
+        try:
+            self.bind(endpoint, ProducerHandler, relay=relay)
+            # Only with its socket: the link must not offer answers that no hook can reach.
+            self.permissions = gate.permissions = relay
+            os.chmod(endpoint, 0o600)
+        except OSError as error:
+            audit("permission_producer", "not_bound", code=type(error).__name__)
 
     def clear_buffers(self, gate):
         """Delete the paste buffers of processes that ended. A gate deletes its buffer after each paste; one that
@@ -933,6 +974,9 @@ class Helper:
     def close(self):
         """Take the sockets away and give the lock back."""
         self.closing = True
+        if self.permissions is not None:
+            # First: a producer that stays connected would hold the end of its server.
+            self.permissions.close()
         for server, endpoint, started in self.servers:
             with contextlib.suppress(Exception):
                 if started:
@@ -956,6 +1000,41 @@ class Helper:
         if self.lock is not None:
             os.close(self.lock)
             self.lock = None
+
+
+def note_server(path, process):
+    """Name the old app-server in the folder of each linked agent at this socket path; None takes the note away. The
+    note only puts a word on the row, so a folder that cannot be written changes nothing for the caller."""
+    for folder in member_files.private_folders():
+        held = (member_files.read_private(folder / "session.json") or {}).get("app_socket")
+        if not isinstance(held, str) or os.path.realpath(held) != os.path.realpath(path):
+            continue
+        with contextlib.suppress(OSError):
+            if process is None:
+                (folder / bridge.SERVER_NOTE).unlink(missing_ok=True)
+            else:
+                member_files.put(folder / bridge.SERVER_NOTE, process)
+
+
+def wait_end(path):
+    """Wait until no app-server answers at this socket path and the one that did has ended. True: the path is free.
+    False: `END_WAIT_SECONDS` are over, and the caller must start nothing."""
+    path = str(path)
+    end = time.monotonic() + END_WAIT_SECONDS
+    process = None
+    while True:
+        # A server can close its socket first and end later: a process that is known is waited for by itself.
+        if not member_files.is_alive(process):
+            answers, process = bridge.server_at(path)
+            if not answers:
+                note_server(path, None)
+                return True
+        left = end - time.monotonic()
+        if left <= 0:
+            if process is not None:
+                note_server(path, process)
+            return False
+        time.sleep(min(END_LOOK_SECONDS, left))
 
 
 def add_arguments(commands):
@@ -1000,11 +1079,23 @@ def run(args):
 
 
 def main(argv=None):
-    """`python3 -m parlor_room.onboard.attend ID`, the same as `parlor-room attend ID`."""
+    """`python3 -m parlor_room.onboard.attend ID`, the same as `parlor-room attend ID`. With `--wait-end PATH` it only
+    waits for the end of the app-server at that socket path: status 0 when the path is free, else 1."""
     import argparse
     parser = argparse.ArgumentParser(prog="parlor-room attend", description="The helper of one linked agent.")
-    parser.add_argument("id", metavar="ID")
-    return run(parser.parse_args(argv))
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("id", metavar="ID", nargs="?")
+    what.add_argument("--wait-end", metavar="PATH", help="wait for the end of the app-server at this socket path")
+    args = parser.parse_args(argv)
+    if args.wait_end is None:
+        return run(args)
+    if not HOST:
+        print(NO_HOST, file=sys.stderr)
+        return 1
+    if wait_end(args.wait_end):
+        return 0
+    print(NOT_ENDED.format(path=args.wait_end), file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
