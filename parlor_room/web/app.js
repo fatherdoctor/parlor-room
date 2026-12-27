@@ -9,11 +9,12 @@ import { initConnection } from "./core/stream.js";
 import { startLooks } from "./looks.js";
 import { setSessionStatus } from "./messages/ui-messages.js";
 import { modules } from "./modules.js";
-import { accessRequired, endSession, loadSessions,refreshSessionSummaries } from "./sessions/ui-sessions.js";
+import { accessRequired, endSession, loadSessions, refreshSessionSummaries } from "./sessions/ui-sessions.js";
 import { mountView } from "./shell/index.js";
 
 // True once `loadMe` let the page start.
 let personAnswered = false;
+let sessionsLoaded = false;
 
 // A link works once, and a program that looks at links for a person must not use it up. So only the press goes on. The server
 // tells nobody the name of its site before the sign-in, so the question has the name of the page.
@@ -58,15 +59,29 @@ async function start() {
   return enter();
 }
 
+function retryStart() {
+  setTimeout(() => {
+    if (identityEnded()) return;
+    if (document.hidden) retryStart();
+    else void enter();
+  }, 3000);
+}
+
 async function enter() {
   try {
     // Who is there comes first. Nothing of a conversation is asked for before the answer.
-    await loadMe();
-    watchMe(endSession);
-    personAnswered = true;
-    showPasskeyNote();
+    if (!personAnswered) {
+      await loadMe();
+      watchMe(endSession);
+      personAnswered = true;
+      showPasskeyNote();
+    }
     const answer = await request("/api/sessions");
-    if (!identityEnded()) loadSessions(answer);
+    if (!identityEnded()) {
+      setNotice("");
+      loadSessions(answer);
+      sessionsLoaded = true;
+    }
   } catch (error) {
     if (identityEnded()) return undefined;
     if (error.status === 401) {
@@ -76,7 +91,8 @@ async function enter() {
       return enter();
     }
     setSessionStatus("offline", "Parlor Room unavailable");
-    setNotice("Could not load sessions. Refresh to try again.", true);
+    setNotice("Could not load sessions. Trying again shortly.", true);
+    retryStart();
   }
   return undefined;
 }
@@ -93,9 +109,9 @@ answerUpcalls({
     signedOut();
     endSession();
   },
-  // A page that comes into view and the button "Chats" ask for the list, also while nobody is known yet.
+  // Until the first list loads, startup owns the request even when the page comes into view.
   async refreshSessionSummaries() {
-    if (personAnswered && !identityEnded()) await refreshSessionSummaries();
+    if (sessionsLoaded && !identityEnded()) await refreshSessionSummaries();
   },
 });
 
