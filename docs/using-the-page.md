@@ -192,8 +192,13 @@ at the latest, and its place then says "Picture removed". "Picture not available
 Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
 calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
 line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says
-"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". Click or tap the line to open or close it: it shows every step and its
+"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". While helper calls run the line names them instead of the tool: "Working · 2 helper calls running". A call of a helper under the pointer says "Works with a helper". When no step followed the last reply, the same number stands on the working row under that reply: "Working · 1 helper call running". Only a Claude chat shows the number. A helper that has answered leaves the count, and a turn whose start the page has not seen has no number. Click or tap the line to open or close it: it shows every step and its
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
+
+Below the last reply of a finished turn that changed lines stands one more quiet line: "Diff +140 −12", the lines
+added and removed. Click or tap it to see each file, the last two parts of its path and its own numbers; the whole path
+is its title. A turn that changed no line shows no chip, and neither does a turn that still runs, one with a question
+that waits, or one whose start the history has cut: **Load earlier** brings the last of them back.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
@@ -281,8 +286,10 @@ removed before the send.
 
 ## Session details
 
-On a wide page, read-only chips under the composer show the project, branch, model, effort, and
-permission mode. The dot at the name shows the connection. The chips come from a `context` object in the
+On a wide page, one quiet row under the composer shows the project, branch, model, effort, and permission mode. Each
+value stands with a small line icon of its own: a folder, a fork, a chip, a dial and a shield. The work of the project
+stands at the left and the session at the right; a value with too little room ends in three dots, and its title holds
+the whole of it. The dot at the name shows the connection. The chips come from a `context` object in the
 session snapshot, or in the session description. Each value must be a string of 120 characters or fewer. The
 page leaves out a missing or other value.
 
@@ -296,6 +303,15 @@ permission mode, and it knows only the branch from the start of the thread, so n
 session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
 and a row that is cut or covered by a menu gives none of them.
 
+A Codex session that may take messages offers its models. Press **Model** in the row under the composer: a small list
+stands right above it, and the model of now is marked. Choose another and the page asks the session. The old value stays until the
+session reports the new one; then the line says "Now: " with that model. A press while the session works says "Wait
+until the agent finishes." and asks nothing. After a press the line says "Asked the session. Waiting for its answer.",
+and then "The change was not made.", "No answer. Look at the value here or in the terminal.", or, when no report ever
+comes, after 15 seconds "The session did not report a change. Look in the terminal.". A viewer sees no such list, and
+no other value changes on the page: the effort, the mode and the branch stay as the session reports them.
+
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
-to open **Connection details**, which lists every value in full.
+to open **Connection details**, which lists every value in full. There the **Model** row opens the same choices under
+the value, and gives the same lines.
