@@ -17,6 +17,7 @@ const NOTES = {
   invalid_agent: "Only an agent can have a trophy.",
   invalid_id: "Reload the page and try again.",
   invalid_kind: "Reload the page and try again.",
+  invalid_trophy: "This trophy cannot be saved, because the ID of its agent or giver is not allowed.",
   too_many: "The file of the trophies is full, so no new one can be given.",
   already_given: "The trophy before this one was given after all. Press again to give this one too.",
   trophy_moved: "This trophy has moved on, so it stays a win on record.",
