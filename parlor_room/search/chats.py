@@ -22,24 +22,24 @@ SECONDS = 5   # the time of one answer, shared by its chats
 
 def search_chats(settings, query, chat=None):
     """The answer of a search as the page gets it: in one chat, or in every chat of the list. KeyError: no such chat."""
-    chats = _chats(settings, chat)
     end = time.monotonic() + SECONDS
-    read = []  # `(ID, hits, whether all was read)` of every chat that was searched, in the order of `chats`
-    for place, (identifier, search) in enumerate(chats, 1):
-        # Each chat gets what is left of the time, divided by the chats that are not searched yet, so a chat that
-        # takes less leaves its share to the ones after it. A deadline is never before now.
+    chats = _chats(settings, chat)
+    # `(ID, session or None for a room, hits, whether all was read)` of every chat, in the order of `chats`
+    read = []
+    for place, (identifier, session, search) in enumerate(chats, 1):
         now = time.monotonic()
-        deadline = max(now, now + (end - now) / (len(chats) - place + 1))
+        if now >= end:
+            read.append((identifier, session, (), False))  # the time is used: no read starts, the chat stays unread
+            continue
+        # Each chat gets what is left of the time, divided by the chats that are not searched yet, so a chat that
+        # takes less leaves its share to the ones after it.
+        deadline = now + (end - now) / (len(chats) - place + 1)
         try:
             found, whole = search(query, deadline)
         except (*ENDED, Refusal):
-            read.append((identifier, (), False))  # a chat that cannot be read gives no hit and stays unread
-            continue
-        read.append((identifier, found, whole))
-    # An agent can be taken back and a room deleted while the search runs, so both places are read again and every
-    # hit and every ID of a chat that is not there any more goes out of the answer.
-    here = _listed(settings)
-    kept = [item for item in read if item[0] in here]
+            found, whole = (), False  # a chat that cannot be read gives no hit and stays unread
+        read.append((identifier, session, found, whole))
+    kept = _still_listed(settings, read)
     rows = [_row(where, hit) for where, found, _ in kept for hit in found]
     rows.sort(key=_newest)
     more, unread = len(rows) > MAX_HITS, []
@@ -54,14 +54,14 @@ def search_chats(settings, query, chat=None):
 
 
 def _chats(settings, chat=None):
-    """The chats to search, each as `(ID, search)`: the rooms first, since they are quick, and then the sessions of
-    the list. With `chat`, that one alone, and `KeyError` when the list holds no such chat."""
+    """The chats to search, each as `(ID, session or None for a room, search)`: the rooms first, since they are quick,
+    and then the sessions of the list. With `chat`, that one alone, and `KeyError` when the list holds no such chat."""
     rooms = [room for room in open_rooms(settings) if chat is None or room.id == chat]
     sessions = [(key, session) for key, session in settings.sessions.items() if chat is None or key == chat]
     if chat is not None and not rooms and not sessions:
         raise KeyError(chat)
-    return ([(room.id, partial(search_room, room.id)) for room in rooms]
-            + [(key, partial(_search_of(session), session)) for key, session in sessions])
+    return ([(room.id, None, partial(search_room, room.id)) for room in rooms]
+            + [(key, session, partial(_search_of(session), session)) for key, session in sessions])
 
 
 def _search_of(session):
@@ -69,9 +69,22 @@ def _search_of(session):
     return search_transcript if isinstance(session.adapter, TranscriptAdapter) else search_pages
 
 
-def _listed(settings):
-    """The IDs that the list holds now: the sessions of `settings.sessions` and the open rooms. Nothing else."""
-    return {room.id for room in open_rooms(settings)} | set(settings.sessions)
+def _still_listed(settings, read):
+    """The `(ID, hits, whether all was read)` of the chats that the list holds now.
+
+    An agent can be taken back, a room deleted and a session replaced under its ID while the search runs, so both
+    places are read again. A chat that is gone goes out of the answer. A session that is another object now was not
+    searched itself: the hits of the old one go, and the ID stays as an unread chat."""
+    rooms, sessions = {room.id for room in open_rooms(settings)}, settings.sessions
+    kept = []
+    for identifier, session, found, whole in read:
+        if session is None:
+            if identifier in rooms:
+                kept.append((identifier, found, whole))
+        elif identifier in sessions:
+            same = sessions[identifier] is session
+            kept.append((identifier, found, whole) if same else (identifier, (), False))
+    return kept
 
 
 def _newest(row):
