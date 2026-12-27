@@ -42,11 +42,13 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
 
         close() { this.closed = true; }
       };
-      // The checks that run once a minute, so that no test waits for one.
+      // Keep the periodic checks available so tests can run them without waiting.
       window.everyMinute = [];
+      window.refreshChats = [];
       const { setInterval: real } = window;
       window.setInterval = (callback, ms, ...rest) => {
         if (ms === 60000) window.everyMinute.push(callback);
+        if (ms === 10000) window.refreshChats.push(callback);
         return real(callback, ms, ...rest);
       };
     }, channel);
@@ -60,6 +62,11 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
         if (pathname.startsWith("/api/")) tab.asked.push(pathname);
         await server.wait[pathname];
         const answer = () => {
+          if (pathname === server.firstFailure) {
+            server.firstFailure = null;
+            return null;
+          }
+          if (server.answers?.[pathname]) return server.answers[pathname];
           if (pathname === "/api/enroll") {
             Object.assign(server, { me: server.enrolls, signedIn: true });
             return { json: { ok: true } };
@@ -170,6 +177,19 @@ test("a refused person gets the sign-in screen, and a server without the route g
   }
 });
 
+test("startup recovers from a failed request without reloading", async () => {
+  for (const path of ["/api/me", "/api/sessions"]) {
+    await withBrowser(async ({ server, open }) => {
+      server.firstFailure = path;
+      const tab = await open();
+      await tab.page.locator("#notice").waitFor({ state: "visible" });
+      await tab.connected();
+      assert.equal(tab.loads, 1, path);
+      assert.equal(await tab.page.locator("#notice").isVisible(), false, path);
+    });
+  }
+});
+
 test("on focus another identity empties the page, and anything else changes nothing", async () => {
   const cases = [
     ["another account", person({ account: "moss" }), true],
@@ -206,6 +226,32 @@ test("a signed-in page with no chat still ends on a 401", async () => {
     await tab.focus();
     await until(() => tab.loads === 2, "the page loads again");
   });
+});
+
+test("a refused chat-list refresh closes an open message when no chat is selected", async () => {
+  const title = "A note";
+  const body = "Some words for later.";
+  await withBrowser(async ({ server, open }) => {
+    server.sessions = [];
+    server.answers = {
+      "/api/mail": { json: { pairs: [{ id: "desk", label: "Desk" }] } },
+      "/api/mail/list": { json: { rows: [{ id: "note", title }] } },
+      "/api/mail/item": { json: { title, body } },
+      "/api/passkey/options": { json: { purpose: "sign-in", canonical_origin: origin } },
+    };
+    const { page } = await open(`${origin}/`);
+    await page.locator("#open-menu").click();
+    await page.getByRole("menuitem", { name: "Mail" }).click();
+    await page.getByRole("button", { name: title }).click();
+    const message = page.getByText(body);
+    await message.waitFor({ state: "visible" });
+
+    server.signedIn = false;
+    server.me = refused(401);
+    await page.evaluate(() => Promise.all(window.refreshChats.map(refresh => refresh())));
+    await page.getByRole("button", { name: "Sign in with a passkey" }).waitFor({ state: "visible" });
+    assert.equal(await message.count(), 0);
+  }, { me: person({ mode: "passkey", mail: [{ id: "desk", label: "Desk" }] }) });
 });
 
 test("a sign-out in one tab empties the other one", async () => {

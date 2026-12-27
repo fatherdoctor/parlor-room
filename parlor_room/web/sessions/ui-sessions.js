@@ -10,6 +10,7 @@ import {
 } from "../core/legacy-dom.js";
 import { createSlice, getState } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
+import { closeView } from "../core/view.js";
 import { browserSession } from "../lib/device-prefs.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
@@ -98,6 +99,7 @@ function unsentTexts() {
 
 // The server refused this browser: the sign-in screen offers every unsent text. They are read before anything is dropped.
 export function accessRequired(text) {
+  closeView();
   showSignIn(unsentTexts(), text);
 }
 
