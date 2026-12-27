@@ -426,8 +426,9 @@ no stored file; of a photo only the way it is turned stays.
 | `files.sqlite` beside the access file, and `images/files.sqlite/` for the files | The files that the page sends (at most 20 MB each), with the name, the start of a text and what became of each send | The account of the server; a signed-in page sees the name, the size and the start of a text. No route gives the file back | 60 minutes without a send, else 30 days. All together 1 GiB: the oldest over a day go first. The start of the text goes with the file |
 | `files/` in the folder of the agent's account above | The files for its agents, each as `files/<id>/<name>` | That account | 30 days, removed as the pictures are. All together 1 GiB |
 
-Folders have the mode `0700` and files `0600`. No file is made before the first picture. A device has at most 8 pictures
-that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
+Folders have the mode `0700` and files `0600`. No file is made before the first picture or the first file. A device has at most 8 pictures
+that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes. The limits of 8 waiting and 20 in 10 minutes
+count for files too.
 
 **Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in and at the
 session, before and after the read: a session that was removed or replaced meanwhile gives nothing (the server sees an `unlink` within about a second). The picture must belong
@@ -448,7 +449,8 @@ a symbolic link.
 
 **One send.** The ID of a send is on the disk before a byte leaves. The same ID again gives its state and starts nothing, also
 after a restart, which turns every open send into "not sure". Only the person can send such a one again; it is then a
-new send with copies of the pictures.
+new send with copies of the pictures. A file send can also be repeated while its state is still "asked": a good send
+of a file stays "asked" until the transcript shows its line, and that line can stay away.
 
 ## Per-turn runner
 
