@@ -5,7 +5,9 @@ import json
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -145,8 +147,8 @@ class PreparationTests(unittest.TestCase):
         self.bindings = []
         auth = None
         for number in range(protocol.MAX_CHATS_PER_GRANT):
-            code = self.hosts.issue_code(self.host, "claude", chat=f"chat-{number}")
-            body = {"code": code, "provider": "claude", "label": "Lab", "release": "test",
+            value = self.hosts.issue_code(self.host, "claude", chat=f"chat-{number}")
+            body = {"code": value, "provider": "claude", "label": "Lab", "release": "test",
                     "protocol": {"low": 1, "high": 1}}
             if not self.bindings:
                 body["key"] = self.key  # the first enrollment presents the key; the rest prove it with the auth
@@ -176,6 +178,9 @@ class PreparationTests(unittest.TestCase):
     def test_preparation_is_once_per_accepted_snapshot_and_no_read_prepares(self):
         made = []
         real = hub_module.prepare
+        preparing = Event()
+        resume = Event()
+        update = self.large(0)
 
         def counted(snapshot):
             # The work runs with no lock held: the hub's lock is free at this moment, and this direct path
@@ -183,11 +188,14 @@ class PreparationTests(unittest.TestCase):
             self.assertTrue(self.hub._lock.acquire(blocking=False))
             self.hub._lock.release()
             made.append(snapshot)
+            if snapshot is update:
+                preparing.set()
+                self.assertTrue(resume.wait(5))
             return real(snapshot)
 
-        with patch.object(hub_module, "prepare", counted):
-            for number, binding in enumerate(self.bindings):
-                self.hub.put_state(binding, "b" * 32, 1, self.large(number), True)
+        self.enterContext(patch.object(hub_module, "prepare", counted))
+        for number, binding in enumerate(self.bindings):
+            self.hub.put_state(binding, "b" * 32, 1, self.large(number), True)
         self.assertEqual(len(made), protocol.MAX_CHATS_PER_GRANT)  # once per accepted snapshot
 
         made.clear()
@@ -210,7 +218,19 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(len(rows), protocol.MAX_CHATS_PER_GRANT)
         self.assertEqual(rows[0]["summary"]["newReplies"], protocol.MAX_EVENTS - 1)
         self.assertEqual(rows[0]["summary"]["working"], True)
-        self.assertEqual(made, [])  # the list holds no lock for work it does not do
+        self.assertEqual(made, [])
+
+        # A list can also read all sixteen held rows while another snapshot is being prepared.
+        with patch.object(self.hub, "_mono", return_value=12), ThreadPoolExecutor(max_workers=2) as pool:
+            writer = pool.submit(self.hub.put_state, self.bindings[0], "b" * 32, 2, update, True)
+            try:
+                self.assertTrue(preparing.wait(5))
+                reader = pool.submit(sessions_api.list_sessions, request)
+                self.assertEqual(len(reader.result(timeout=3).data["sessions"]), len(self.bindings))
+                self.assertEqual(len(made), 1)
+            finally:
+                resume.set()
+            self.assertEqual(writer.result(timeout=5), 2)
 
 
 if __name__ == "__main__":

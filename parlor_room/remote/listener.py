@@ -362,7 +362,7 @@ def _request(service, secure, peer):
                 body = _checked(target, raw)
                 # The browser artifacts of one snapshot are prepared once here, outside any lock, and the
                 # write below keeps them as they are.
-                prepared = hub.prepare(body["snapshot"]) if target == protocol.STATE else None
+                prepared = hub.prepare(body["snapshot"], projected=True) if target == protocol.STATE else None
                 with service.hosts.transaction():
                     if service._stopped.is_set():
                         return

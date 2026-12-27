@@ -113,8 +113,7 @@ class Hub:
                 raise protocol.Refused("rate_limited", _wait(moment - held["at"], protocol.SNAPSHOT_SECONDS))
             if held is None and len(self._snapshots) >= protocol.MAX_SITE_CHATS:
                 raise protocol.Refused("chat_limit")
-            self._snapshots[binding] = {"n": n, "snapshot": _copy(snapshot), "owner_alive": owner_alive,
-                                        "at": moment, **prepared}
+            self._snapshots[binding] = {"n": n, "owner_alive": owner_alive, "at": moment, **prepared}
             return n
 
     def newest(self, binding):
@@ -194,14 +193,14 @@ class Hub:
             del self._snapshots[binding]
 
 
-def prepare(snapshot):
-    """The browser artifacts of one snapshot: the projected row with its activity and last reply, the summary
-    row of the chat list, and the serialized bytes. `put_state` makes them once for a snapshot it accepts and
-    keeps them with its row; the listener may make them ahead of the write, outside its store lock. A read
-    never prepares again. The cleaning of text is the projection alone (`display_text`), and it changes
-    nothing on an already-cleaned projection, so the listener's checked body may be projected again here.
-    The artifacts are built from the projection alone, so they alias nothing of the input."""
-    result = protocol.project_snapshot(snapshot)
+def prepare(snapshot, *, projected=False):
+    """Copy the stored snapshot and build the browser row, summary and bytes before taking either lock.
+
+    The listener supplies the projection already checked by the state validator. Direct hub calls project
+    their own copy before preparing the browser artifacts.
+    """
+    stored = _copy(snapshot)
+    result = dict(stored) if projected else protocol.project_snapshot(stored)
     result.pop("delivery", None)  # the remote row never carries a delivery of its own
     # The family's rule for a chat served to a remote host, the one `local_chats` applies too: a picture row
     # never crosses - not in the bytes, the activity, the last reply or the new-reply count.
@@ -215,7 +214,7 @@ def prepare(snapshot):
     summary = {"status": result["status"], "working": result["phase"] == "busy", "pending": 0,
                "lastActivity": result["last_activity"], "lastReply": result["last_reply"]}
     data = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
-    return {"result": result, "summary": summary, "bytes": data}
+    return {"snapshot": stored, "result": result, "summary": summary, "bytes": data}
 
 
 def _contact(moment, now, wall, release):

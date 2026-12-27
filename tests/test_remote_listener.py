@@ -678,13 +678,13 @@ class LockTests(unittest.TestCase):
             observed = []
             real_prepare = hub_module.prepare
 
-            def traced_prepare(snapshot):
+            def traced_prepare(snapshot, **options):
                 # No store transaction is open and the hub's lock is free: the work runs without either.
                 self.assertFalse(depth)
                 self.assertTrue(service.hub._lock.acquire(blocking=False))
                 service.hub._lock.release()
                 observed.append("prepare")
-                return real_prepare(snapshot)
+                return real_prepare(snapshot, **options)
 
             real_checked = listener._checked
 
@@ -695,13 +695,15 @@ class LockTests(unittest.TestCase):
 
             with (patch.object(Hosts, "transaction", traced_transaction),
                   patch.object(hub_module, "prepare", traced_prepare),
-                  patch.object(listener, "_checked", traced_checked)):
+                  patch.object(listener, "_checked", traced_checked),
+                  patch.object(protocol, "project_snapshot", wraps=protocol.project_snapshot) as project):
                 status, headers, body = exchange(
                     harness.port, request("POST", protocol.STATE, state_body("chat-one"),
                                           headers=auth_headers()))
             # The binding check and the write still land: the request is accepted under the lock taken again.
             self.assertEqual((status, json.loads(body)), (200, {"ok": True, "n": 1}))
             self.assertEqual(observed, ["parse", "prepare"])
+            project.assert_called_once()
 
     def change_while_parsing(self, harness, route, raw, change):
         """One authenticated request whose body is parsed just before `change` runs, between the two locks."""
