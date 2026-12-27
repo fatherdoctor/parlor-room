@@ -574,8 +574,11 @@ class Session:
                             rows = [self.keep_generated(call, data)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
-                    except (OSError, RuntimeError, ValueError, pictures.Refusal):
+                    except pictures.Refusal:
                         self.failed_pictures.add((call, receipt))
+                    except (OSError, RuntimeError, ValueError):
+                        # The next snapshot retries when the gate fails to return a usable reply.
+                        pass
                 if rows:
                     event.update(kind="picture", text=rows[0]["caption"])
                     event.pop("summary", None)

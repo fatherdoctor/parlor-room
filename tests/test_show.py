@@ -1,5 +1,5 @@
-"""`parlor-room show` as a real process, with a stand-in for the gate of the session. The process of this test plays the
-agent. All pictures and sessions are invented."""
+"""`parlor-room show` as a real process, with a stand-in for the gate of the session, and one picture that an agent
+showed in the chat. The process of this test plays the agent. All pictures and sessions are invented."""
 
 import io
 import json
@@ -13,12 +13,14 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from parlor_room import pictures
 from parlor_room.main import main
 from parlor_room.pictures import Owner
+from parlor_room.sessions import Session
 from parlor_room.terminal_owner import process_identity
+from parlor_room.transcript import GateUnreachable
 
 from test_pictures import GIF, JPEG_WITH_PLACE
 from test_room_images import JPEG, chunk, png
@@ -131,6 +133,60 @@ class ShowTests(unittest.TestCase):
             main(["show", str(self.folder / "none")])
         self.assertEqual(ended.exception.code, 2)
         self.assertTrue(said.getvalue().startswith("parlor-room show: "), said.getvalue())
+
+
+class ShownPictureTests(unittest.TestCase):
+    """One picture that an agent showed in the chat, as `Session.decorate_pictures` redeems it from the gate."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.session = Session({"id": "rivet", "label": "Rivet", "provider": "claude",
+                                "transcript": str(self.root / "view")}, pictures.Pictures(self.root))
+
+    def test_only_a_refusal_stops_a_picture_from_appearing_on_the_next_view(self):
+        data = png()
+        request_id = "request"
+        accepted = json.dumps({"id": request_id, "accepted": True, "size": len(data), "caption": "chart"}).encode()
+        refused = json.dumps({"id": request_id, "accepted": False}).encode() + b"\n"
+        cases = (
+            ("timeout", TimeoutError(), True),
+            ("unreachable gate", GateUnreachable(), True),
+            ("empty reply", b"", True),
+            ("malformed reply", b"{\n", True),
+            ("incomplete header", accepted, True),
+            ("incomplete picture", accepted + b"\n" + data[:-1], True),
+            ("gate refusal", refused, False),
+            ("picture refusal", pictures.no_picture(), False),
+        )
+        for index, (name, failure, appears) in enumerate(cases):
+            with self.subTest(case=name):
+                receipt = f"{index:032x}"
+                replies = iter((failure, accepted + b"\n" + data))
+
+                def picture(receipt, call):
+                    reply = next(replies)
+                    if isinstance(reply, Exception):
+                        raise reply
+                    channel = Mock()
+                    channel.makefile.return_value = io.BytesIO(reply)
+                    result = pictures.read_reply(channel, request_id)
+                    return result["data"], result["caption"]
+
+                def look():
+                    view = {"events": [{"id": "e1", "kind": "tool", "role": "system", "tool_result": True,
+                                        "call_id": "call-1", "text": f"Shown in the chat: {receipt} chart"}]}
+                    self.session.decorate_pictures(view, False)
+                    return view["events"][0]
+
+                self.session.adapter.picture = picture
+                first = look()
+                self.assertEqual(first["kind"], "tool")
+                self.assertFalse(first.get("pictures"))
+                second = look()
+                self.assertEqual(second["kind"], "picture" if appears else "tool")
+                self.assertEqual(len(second.get("pictures", [])), int(appears))
+                if appears:
+                    self.assertEqual(second["text"], "chart")
 
 
 if __name__ == "__main__":

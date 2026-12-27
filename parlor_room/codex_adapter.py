@@ -587,11 +587,14 @@ class CodexAdapter:
             command = approval_field(params.get("command"), 2048)
             cwd = approval_field(params.get("cwd"), 512)
             if command and cwd:
-                return f"Command: {command}\nDirectory: {cwd}"
+                # A token in the command or in the directory must not reach the browser while the prompt waits.
+                return mask_text(f"Command: {command}\nDirectory: {cwd}")
             return None
         if params.get("grantRoot"):
             return None
-        return self._changes.get((params["turnId"], params["itemId"]))
+        # The detail holds the path and the diff of the change; a finished tool step shows those same two, so both
+        # are masked the same way.
+        return mask_text(self._changes.get((params["turnId"], params["itemId"])))
 
     def _event(self, message):
         method, params = message["method"], message.get("params")

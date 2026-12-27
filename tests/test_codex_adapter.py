@@ -244,10 +244,42 @@ class CodexAdapterTests(unittest.TestCase):
                     self.assertEqual((rows[name]["text"], rows[name].get("summary")), (text, summary))
 
     def test_an_approval_prompt_shows_the_exact_command_with_a_token_shape(self):
+        # Every character of the command stays, except that the token shape is hidden while the prompt waits.
         value = "gh" + "p_" + "x" * 40
         self.socket.next_read_events = [started(), approval_event(command=f"echo {value}")]
         self.assertEqual(self.adapter.snapshot()["pending"][0]["summary"],
-                         f"Command: echo {value}\nDirectory: /test")
+                         f"Command: echo {MASKED}\nDirectory: /test")
+
+    def test_a_pending_file_change_prompt_hides_a_token_shape(self):
+        value = "gh" + "p_" + "x" * 40
+        note = f"before {value} after"
+        hidden = f"before {MASKED} after"
+        change = {"path": "/test/file", "diff": note, "kind": {"type": "update"}}
+        file_item = {"id": "file-1", "type": "fileChange", "changes": [change]}
+        file_approval = {"id": "files-1", "method": "item/fileChange/requestApproval",
+                         "params": {"threadId": THREAD, "itemId": "file-1", "turnId": "turn-1"}}
+        started_item = {"method": "item/started", "params": {
+            "threadId": THREAD, "turnId": "turn-1", "item": file_item}}
+        cases = (
+            # The prompt of the change, and the finished step of the same text.
+            ("the prompt", [], [started(), started_item, file_approval], True),
+            ("the finished step", [{"item": {**file_item, "status": "completed"}}], [], False),
+        )
+        for name, history, events, prompt in cases:
+            self.adapter.close()
+            self.socket.history, self.socket.next_read_events = history, events
+            with self.subTest(case=name):
+                view = self.adapter.snapshot()
+                summaries = [row["summary"] for row in view["pending"]]
+                shown = "\n".join([*summaries, *(row["text"] for row in view["events"])])
+                self.assertIn(hidden, shown)
+                self.assertNotIn(value, shown)
+                if prompt:
+                    self.assertEqual(len(summaries), 1)
+                    self.assertIn(hidden, summaries[0])
+                else:
+                    self.assertEqual(summaries, [])
+                    self.assertEqual([row["text"] for row in view["events"]], [f"/test/file\n{hidden}"])
 
     def test_a_partial_token_row_of_the_history_stays_until_the_history_has_the_whole_step(self):
         value = "gh" + "p_" + "x" * 40
