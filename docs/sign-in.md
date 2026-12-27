@@ -102,9 +102,9 @@ Untick what you want to keep, then:  [Remove what is ticked]  ->  your touch
 The list cannot remove a person's only passkey. An owner can turn off another person's access in **People**.
 
 The list keeps 100 acts of each person. At the limit only an act with nothing left to take back falls out; when there
-is none, a new gift is refused until you take back a right that you gave, remove a passkey that you no longer use, or
-older entries run out after 30 days. Taking a right away always happens, even when it cannot be written down. The site
-keeps up to 16 reports per person for up to 30 days each.
+is none, a new gift, such as a new link, is refused until you take back a right that you gave, remove a passkey that
+you no longer use, or older entries run out, which can take up to about 60 days. Taking a right away always happens,
+even when it cannot be written down. The site keeps up to 16 reports per person for up to 30 days each.
 
 **No other passkey is available.** An owner can run `parlor-room key` at the host terminal, adding
 `--account ID` if multiple owners are enabled. Confirm to remove that owner's passkeys and sign them out
@@ -142,6 +142,11 @@ The update changes no sign-in: links work as before until you turn passkeys on.
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
 its role with no touch. The passkeys are kept, and so are the sign-ins that they made.
 
+Turning them on again needs a new passkey, and an account holds eight at most. So before you switch passkeys off, make
+sure that the owner who will turn them on again has a free slot: remove an unused passkey under **Settings**,
+**Devices**, which lists passkeys only while they are on. Or use another enabled owner with room, with
+`parlor-room passkeys on --account ID`.
+
 To turn them on again, run `parlor-room passkeys on`, open the link and make a new passkey. The same device can make it,
 also when it has a passkey for this site already. The device may then replace its old passkey with the new one. The old
 one stays in the list under **Settings**, **Devices** until you remove it there. Turning passkeys back on ends every sign-in
@@ -168,11 +173,11 @@ The way back at the terminal needs no sharing and stays as it is: `parlor-room k
 
 A browser gives a passkey only for a name on a secure page. These can have one:
 
-- `http://parlor.localhost:8447` is the default for a new site. Interactive setup tries ports 8447 through 8457
-  in order unless you choose one with `--port`. Use the address setup prints, on the computer of Parlor Room
-  or through `ssh -L` with the same port on both ends. If the browser cannot find the name, setup says which line
-  to add to the hosts file. A configured name of `localhost` or a name ending in `.localhost` requires loopback
-  addresses in `binds` and `clients`.
+- `http://parlor.localhost:8447` is the default for a new site. Setup takes the first free port from 8447 through
+  8457. To choose the port of a new site, run `parlor-room setup --yes --port 8450` with your number. Use the
+  address setup prints, on the computer of Parlor Room or through `ssh -L` with the same port on both ends. If the
+  browser cannot find the name, setup says which line to add to the hosts file. A configured name of `localhost`
+  or a name ending in `.localhost` requires loopback addresses in `binds` and `clients`.
 - A real name with HTTPS and a certificate that the browser trusts. Set `sign_in.name` to the lowercase domain
   name and include it as the host of an entry in `hosts`. Use that address to sign in.
 
