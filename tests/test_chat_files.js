@@ -11,7 +11,7 @@ const { serveApp, web } = require("./web_source.js");
 const origin = "http://localhost";
 const policy = /"Content-Security-Policy", "([^"]+)"/.exec(
   fs.readFileSync(path.join(__dirname, "../parlor_room/server.py"), "utf8"))[1];
-const sessions = [["rivet", "Rivet", "claude"], ["moss", "Moss", "codex"], ["juno", "Juno", "gemini"]]
+const sessions = [["rivet", "Rivet", "claude"], ["moss", "Moss", "codex"], ["kite", "Kite", "gemini"]]
   .map(([id, label, provider]) => ({ id, label, provider, send: true }));
 const MIB = 1024 * 1024;
 const KINDS = ["txt", "md", "csv", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp"];
@@ -340,7 +340,7 @@ test("the + and its picker follow what the session takes, and a Gemini that take
     assert.equal(await plus(page).count(), 0);
     assert.equal(await hand(page, [{ name: "notes.txt", content: "x" }]), false);
 
-    await open("juno");
+    await open("kite");
     await emit(snapshot({ pictures: false, files: undefined }));
     let pickers = 0;
     page.on("filechooser", () => pickers++);
