@@ -35,6 +35,8 @@ class ScriptedWebSocket:
         self.queue = []
         self.outcomes = {}  # method: "refused", "lost" or a result of its own
         self.closed = False
+        self.opaque = False  # The cursors are no counts, and any other cursor is refused.
+        self.defers = False  # The server knows `deferImages`; an older one ignores it.
 
     def send(self, message):
         self.writes.append(message)
@@ -53,9 +55,18 @@ class ScriptedWebSocket:
             response = {"thread": {"id": self.return_thread, "status": {"type": self.status}, **self.settings}}
         elif method in {"thread/items/list", "thread/turns/list"}:
             source = self.history if method == "thread/items/list" else self.turns
-            start = int(message["params"].get("cursor", 0))
+            mark = "at-" if self.opaque else ""
+            cursor = message["params"].get("cursor", f"{mark}0")
+            if not cursor.startswith(mark):
+                self.responses.append({"id": message["id"], "error": {"code": -32602, "message": "invalid cursor"}})
+                return
+            start = int(cursor.removeprefix(mark))
             end = start + message["params"]["limit"]
-            response = {"data": source[start:end], "nextCursor": str(end) if end < len(source) else None}
+            rows = source[start:end]
+            if self.defers and message["params"].get("deferImages"):
+                rows = [{**row, "item": {key: value for key, value in row["item"].items() if key != "result"}}
+                        for row in rows]
+            response = {"data": rows, "nextCursor": f"{mark}{end}" if end < len(source) else None}
         elif method == "model/list":
             response = {"data": []}
         elif method == "thread/queue/list":
@@ -702,9 +713,11 @@ class FrameLimitTests(unittest.TestCase):
         self.turns = []
         self.outcomes = {}
         self.fakes = []
+        self.server = {}  # more attributes of each fake server
 
         def stand_in(path, owner_uid=None):
             fake = ScriptedWebSocket(path)
+            vars(fake).update(self.server)
             fake.history, fake.turns, fake.outcomes = self.history, self.turns, self.outcomes
             self.fakes.append(fake)
             return fake
@@ -759,8 +772,53 @@ class FrameLimitTests(unittest.TestCase):
         self.assertEqual((view["status"], view["send"]), ("Working", True))
         self.assertEqual([(row["id"], row["kind"], row["text"]) for row in view["events"]],
                          [("after", "message", "Older line"), (TOO_LARGE_ID, "notice", TOO_LARGE_TEXT)])
-        self.assertEqual(self.asks()[:4], [(40, None), (10, None), (1, None), (40, "1")])
-        self.assertEqual(len(self.fakes), 4)
+        # The second ask for one item is the one without its picture, which this older server ignores.
+        self.assertEqual(self.asks(), [(40, None), (10, None), (1, None), (1, None), (40, "1")])
+        self.assertEqual(len(self.fakes), 5)
+
+    def test_an_item_over_the_limit_is_passed_whatever_the_cursors_are(self):
+        def message(name):
+            return {"turnId": "turn-1", "item": {"id": name, "type": "agentMessage", "text": name}}
+
+        huge = {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration",
+                                             "result": "x" * (MAX_FRAME + 1_000_000)}}
+        line = (TOO_LARGE_ID, TOO_LARGE_TEXT)
+        placed = ("huge", TOO_LARGE_TEXT)
+        old, new = ("old", "old"), ("new", "new")
+        middle, first = [message("new"), huge, message("old")], [huge, message("old")]
+        # An older server with opaque cursors gives no way past the item: the walk ends with the line.
+        for name, server, history, expected in (
+                ("counts", {}, middle, [old, line, new]),
+                ("counts, without pictures", {"defers": True}, middle, [old, placed, new]),
+                ("opaque, without pictures", {"opaque": True, "defers": True}, middle, [old, placed, new]),
+                ("opaque, the first item", {"opaque": True, "defers": True}, first, [old, placed]),
+                ("opaque, an older server", {"opaque": True}, middle, [line, new]),
+                ("opaque, an older server, the first item", {"opaque": True}, first, [line])):
+            with self.subTest(name):
+                self.adapter.close()
+                self.server, self.history = server, history
+                view = self.adapter.snapshot()
+                self.assertEqual((view["status"], view["send"]), ("Working", True))
+                self.assertEqual([(row["id"], row["text"]) for row in view["events"]], expected)
+
+    def test_a_large_item_at_the_end_of_a_page_does_not_end_the_history(self):
+        now = int(time.time())
+        self.turns = [{"id": "turn-1", "status": "completed", "startedAt": now - 3 * 3600}]
+        self.history = [{"turnId": "turn-1", "item": {"id": f"message-{n}", "type": "agentMessage", "text": "Example"}}
+                        for n in range(82)]
+        self.history.insert(79, {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration",
+                                                              "result": "x" * (MAX_FRAME + 1_000_000)}})
+        for name, server in (("the place is not known", {}), ("the place is known", {"defers": True})):
+            with self.subTest(name):
+                self.adapter.close()
+                self.server = server
+                view = self.adapter.snapshot()
+                page = self.adapter.earlier_page(view["generation"], view["earlier"])
+                rows = page["events"] + view["events"]
+                self.assertEqual([row["id"] for row in rows if row["kind"] == "message"],
+                                 [f"message-{n}" for n in reversed(range(82))])
+                self.assertEqual([row["text"] for row in rows if row["kind"] == "notice"], [TOO_LARGE_TEXT])
+                self.assertIsNone(page["earlier"])
 
     def test_a_frame_over_the_limit_closes_the_connection_it_poisoned(self):
         huge = "x" * (MAX_FRAME + 1_000_000)
@@ -771,7 +829,7 @@ class FrameLimitTests(unittest.TestCase):
                          [("after", "message"), (TOO_LARGE_ID, "notice")])
         # The status read and each page over the limit ended on a connection that `_drop` then closes; the
         # connection that read the last fitting page is the one left open.
-        self.assertEqual([fake.closed for fake in self.fakes], [True, True, True, False])
+        self.assertEqual([fake.closed for fake in self.fakes], [True, True, True, True, False])
 
     def test_a_frame_limit_recovery_keeps_the_generation(self):
         huge = "x" * (MAX_FRAME + 1_000_000)
@@ -797,6 +855,36 @@ class FrameLimitTests(unittest.TestCase):
                 self.assertEqual(view["status"], "Working")
                 self.assertTrue(view["send"])
                 self.assertEqual([row["id"] for row in view["events"]], ["one"])
+
+    def test_a_failed_history_keeps_the_rows_and_the_draft(self):
+        self.history = [{"turnId": "turn-1", "item": {"id": "one", "type": "agentMessage", "text": "Hello"}}]
+        items, turns = "thread/items/list", "thread/turns/list"
+        for status, method, outcome in (("idle", items, "lost"), ("idle", items, "refused"),
+                                        ("active", items, "lost"), ("active", turns, "lost")):
+            with self.subTest(status=status, method=method, outcome=outcome):
+                self.adapter.close()
+                self.outcomes.clear()
+                self.server = {"status": status}
+                first = self.adapter.snapshot()
+                self.outcomes[method] = outcome
+                for _ in range(2):
+                    view = self.adapter.snapshot()
+                    # The page can send only with a generation, and a new one makes the typed text an old draft.
+                    self.assertEqual([view[key] for key in ("status", "send", "generation", "events")],
+                                     [first[key] for key in ("status", "send", "generation", "events")])
+                if status == "idle":
+                    self.assertEqual(self.adapter.send("Sample", first["generation"]), "turn")
+                    with self.assertRaises(RuntimeError):
+                        self.adapter.earlier_page(first["generation"], "one")
+                    self.assertEqual(self.adapter.snapshot()["generation"], first["generation"])
+
+    def test_a_thread_that_is_gone_after_a_failed_history_is_unavailable(self):
+        self.server = {"status": "idle"}
+        self.adapter.snapshot()
+        self.outcomes["thread/items/list"] = "lost"
+        self.server = {"status": "notLoaded"}  # for the connection after the failed read
+        view = self.adapter.snapshot()
+        self.assertEqual((view["status"], view["send"]), ("Codex unavailable", False))
 
     def test_a_second_too_large_item_steps_a_numeric_cursor(self):
         huge = "x" * (MAX_FRAME + 1_000_000)

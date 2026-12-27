@@ -154,12 +154,14 @@ class SnapshotLimitTests(unittest.TestCase):
         result = self.trim({"events": [large, item("new", "Example")], "earlier": None}, page=True)
         self.assertEqual(result["earlier"], "new")
 
-    def test_a_notice_is_never_the_page_cursor(self):
-        line = {"id": TOO_LARGE_ID, "kind": "notice", "role": "system", "text": TOO_LARGE_TEXT}
-        # The large older item is dropped, so the oldest kept item is the notice. Its id is not a position the
-        # adapter can page from, so the cursor is the oldest kept item that is a real one.
-        result = self.trim(state([item("a", "x" * 3000), line, item("b", "Example")]), page=True)
-        self.assertEqual(result["earlier"], "b")
+    def test_a_notice_is_the_page_cursor_only_with_the_id_of_a_real_item(self):
+        # The large older item is dropped, so the oldest kept item is the notice. An id of our own is not a position
+        # the adapter can page from, so the cursor is then the oldest kept item that is a real one.
+        for name, cursor in ((TOO_LARGE_ID, "b"), (f"{TOO_LARGE_ID}-1", "b"), ("picture-item", "picture-item")):
+            with self.subTest(name):
+                line = {"id": name, "kind": "notice", "role": "system", "text": TOO_LARGE_TEXT}
+                result = self.trim(state([item("a", "x" * 3000), line, item("b", "Example")]), page=True)
+                self.assertEqual(result["earlier"], cursor)
 
 
 class LargeHistory:

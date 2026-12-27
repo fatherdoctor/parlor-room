@@ -72,14 +72,14 @@ class ReconnectTest(unittest.TestCase):
                    {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}}]
         self.first.history = self.second.history = history
         fakes = []
-        for _ in range(3):
+        for _ in range(4):
             fake = ScriptedWebSocket("/fixture")
             fake.history, fake.turns = history, [{"id": "turn-1", "status": "inProgress"}]
             fakes.append(fake)
         with patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=fakes):
             view = self.adapter.snapshot()
         self.assertEqual([any(row.get("method") == "initialize" for row in fake.writes) for fake in fakes],
-                         [True, True, True], "each smaller page asked on a connection of its own")
+                         [True] * 4, "each smaller page, and the item without its picture, on a connection of its own")
         self.assertEqual(view["generation"], self.old, "a recovery from a frame limit is not a new conversation")
         self.assertEqual([(row["id"], row["kind"]) for row in view["events"]],
                          [("after", "message"), (TOO_LARGE_ID, "notice")])

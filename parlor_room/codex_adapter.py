@@ -33,7 +33,9 @@ MAX_FRAME = 4 * 1024 * 1024
 MAX_EVENTS = 80
 # The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
 PAGE_LIMITS = (40, 10, 1)
-# One item that no page can carry, as a short line at its place in the history.
+# One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
+# the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
+TOO_LARGE_TYPE = "tooLargeToShow"
 TOO_LARGE_ID = "picture-too-large"
 TOO_LARGE_TEXT = "A picture that is too large to show here"
 
@@ -163,14 +165,22 @@ def keep_diff(event, other):
 
 
 def step_past(cursor):
-    """The cursor just past the one item at `cursor`, or None when the cursor names no place to step from. A cursor
-    that names a place is a count of items, and the app-server's own cursors have this form; an opaque cursor cannot
-    be stepped, so a read that meets one ends there."""
+    """The cursor just past the one item at `cursor`, or None when the cursor names no place to step from. This is
+    for a server that gives nothing about an item too large (`CodexAdapter._past_large`) and whose cursors are counts
+    of items. The start has no cursor, so its step is a guess that the server can refuse."""
     if cursor is None:
         return "1"
     if isinstance(cursor, str) and cursor.isdigit():
         return str(int(cursor) + 1)
     return None
+
+
+def large_row(row):
+    """The history row of an item that is too large to show: its place and its turn, without its content."""
+    item = row.get("item") if isinstance(row, dict) else None
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+        return TOO_LARGE
+    return {"turnId": row.get("turnId"), "item": {"id": item["id"], "type": TOO_LARGE_TYPE}}
 
 
 # Seconds without a new try after the list of models did not come.
@@ -386,6 +396,15 @@ class CodexAdapter:
         self._ws = None
         self._reopen = True
 
+    def _keep_view(self, generation, events):
+        """After a failed read of the history: when it closed the connection, the next connect still belongs to this
+        conversation, and `events` stay to be shown. A new generation would make the text in the message box an old
+        draft at each failed read."""
+        if self._ws is None and generation is not None:
+            self._generation = generation
+            self._events = OrderedDict(events)
+            self._reopen = True
+
     def _call(self, method, params, *, check_connection=True):
         try:
             if check_connection:
@@ -468,6 +487,8 @@ class CodexAdapter:
                         self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
                 except (ValueError, OSError, pictures.Refusal):
                     pass
+        elif item_type == TOO_LARGE_TYPE:
+            kind, text = "notice", TOO_LARGE_TEXT
         elif item_type == "agentMessage":
             role, kind, text = "assistant", "message", raw.get("text")
         elif item_type in TOOLS:
@@ -654,17 +675,38 @@ class CodexAdapter:
             if len(self._turn_times) > 2 * MAX_EVENTS:
                 self._turn_times.pop(next(iter(self._turn_times)))
 
+    def _past_large(self, params):
+        """The rows for the one item at this cursor that no frame can carry, and the cursor just past it or None.
+
+        The app-server can give the item without the data of its pictures, and with it the item's ID, its turn and
+        the next cursor, whatever the form of its cursors. An older server ignores or refuses `deferImages`, and an
+        item can be large without a picture: then only a cursor that is a count can be stepped."""
+        try:
+            result = self._call("thread/items/list", {**params, "limit": 1, "deferImages": True})
+        except RuntimeError as exc:
+            if not isinstance(exc, CodexRejected) and not isinstance(exc.__cause__, FrameTooLarge):
+                raise
+            return [TOO_LARGE], step_past(params.get("cursor"))
+        rows, cursor = result.get("data"), result.get("nextCursor")
+        if not isinstance(rows, list):
+            raise RuntimeError("App-server returned an invalid history page")
+        return [large_row(row) for row in rows], cursor if isinstance(cursor, str) and cursor else None
+
     def _pages(self, method, **options):
         params = {"threadId": self.thread_id, "sortDirection": "desc", "limit": PAGE_LIMITS[0], **options}
         seen = set()
         limits = list(PAGE_LIMITS)
+        guessed = False  # The cursor is a count of `step_past`, not one that the app-server gave.
         while True:
             while limits:
                 params["limit"] = limits[0]
                 try:
                     result = self._call(method, params.copy())
+                    guessed = False
                     break
                 except RuntimeError as exc:
+                    if guessed and isinstance(exc, CodexRejected):
+                        return  # This server does not count its items: what was read stays.
                     if not isinstance(exc.__cause__, FrameTooLarge):
                         raise
                     # The call already closed the connection; the next ask connects again and asks the same
@@ -672,15 +714,16 @@ class CodexAdapter:
                     del limits[0]
             else:
                 # Even one item does not fit a frame. A turn page ends here: its turns keep their place-less
-                # timing. An item page shows a short line at the item's place, and when the cursor names a place
-                # the walk steps past the item; otherwise the history ends here and what was read stays.
+                # timing. An item page shows a short line at the item's place, and the walk goes on past it.
                 if method != "thread/items/list":
                     return
-                yield [TOO_LARGE]
-                stepped = step_past(params.get("cursor"))
-                if stepped is None or stepped in seen:
+                rows, cursor = self._past_large(params)
+                yield rows
+                if cursor is None or cursor in seen:
                     return
-                params["cursor"] = stepped
+                guessed = rows == [TOO_LARGE]
+                seen.add(cursor)
+                params["cursor"] = cursor
                 limits = list(PAGE_LIMITS)
                 continue
             rows = result.get("data")
@@ -734,7 +777,10 @@ class CodexAdapter:
                     # One item that no frame can carry: a short line at its place, and the rest of the page still
                     # reads. While a `before` read has not reached its position, the line is not part of it.
                     if looking_for is None and len(events) < MAX_EVENTS:
-                        item_id = TOO_LARGE_ID if not toos else f"{TOO_LARGE_ID}-{len(toos)}"
+                        # The page drops a row whose ID it already has, so each history page has IDs of its own.
+                        item_id = TOO_LARGE_ID if before is None else f"{TOO_LARGE_ID}-{before}"
+                        if toos:
+                            item_id += f"-{len(toos)}"
                         toos.add(item_id)
                         events[item_id] = {"id": item_id, "kind": "notice", "role": "system",
                                            "text": TOO_LARGE_TEXT}
@@ -760,8 +806,13 @@ class CodexAdapter:
                     if stamp is None:
                         continue
                     if before is not None or stamp < cutoff:
-                        if stamp >= week:
-                            earlier = next(reversed(events))
+                        places = [item_id for item_id in events if item_id not in toos]
+                        if stamp >= week and places:
+                            # A line without a place is no position to read on from. The lines after the oldest
+                            # real row go to the next page, which starts just past that row.
+                            earlier = places[-1]
+                            while next(reversed(events)) != earlier:
+                                events.popitem()
                         break
                 if isinstance(turn_id, str):
                     if self._turn_times.get(turn_id, TurnTiming()).duration_seconds is None:
@@ -772,8 +823,6 @@ class CodexAdapter:
             break
         while len(self._turn_times) > 2 * MAX_EVENTS:
             self._turn_times.pop(next(iter(self._turn_times)))
-        if earlier is not None and earlier in toos:
-            earlier = None
         if looking_for is not None:
             raise ValueError("The history position is no longer available")
         times.update((turn_id, timing) for turn_id, timing in self._turn_times.items()
@@ -789,7 +838,12 @@ class CodexAdapter:
             if (not generation or generation != self._generation or self._status() not in {"active", "idle"}
                     or generation != self._generation):
                 raise ValueError("The conversation changed")
-            events, earlier, times, newer_replies = self._history(before)
+            known = {**self._events, **self._live}
+            try:
+                events, earlier, times, newer_replies = self._history(before)
+            except RuntimeError:
+                self._keep_view(generation, known)
+                raise
             if generation != self._generation:
                 raise ValueError("The conversation changed")
             return {"events": display_events(events, times, newer_replies), "earlier": earlier}
@@ -1058,12 +1112,21 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
+                generation, known_times = self._generation, dict(self._turn_times)
+                known = {**self._events, **self._live}
                 try:
                     self._events, earlier, times, _ = self._history()
                 except RuntimeError:
-                    # A failed history is not an unavailable thread: the status and the send box stay. The events
-                    # are what the connection left; a connection that dropped leaves none.
-                    earlier, times = None, {}
+                    # A failed history is not an unavailable thread: the status, the send box and the rows of the
+                    # last read stay. A lost connection opens again here, because the page can only send with a
+                    # generation; the thread itself must still answer.
+                    earlier, times = None, known_times
+                    if self._ws is None:
+                        self._keep_view(generation, known)
+                        status = self._status()
+                        if status not in {"active", "idle"}:
+                            self._disconnect()
+                            raise RuntimeError("The registered Codex thread is not loaded") from None
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
                     more_live_text = (stored["role"] == live["role"] == "assistant"
@@ -1082,12 +1145,14 @@ class CodexAdapter:
                 status = "unavailable"
                 self._pending.clear()
             turn = None
+            events = {**self._events, **self._live}
             if status == "active":
+                generation = self._generation
                 try:
                     turn = self._active_turn()
+                    events = {**self._events, **self._live}
                 except (ValueError, RuntimeError):
-                    pass
-            events = {**self._events, **self._live}
+                    self._keep_view(generation, events)
             result: Snapshot = {
                 "events": display_events(events, times),
                 "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()],

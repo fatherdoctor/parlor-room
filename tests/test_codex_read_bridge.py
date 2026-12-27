@@ -235,9 +235,10 @@ class CodexBridgeTests(unittest.TestCase):
                              [("after", "Older line"), (TOO_LARGE_ID, TOO_LARGE_TEXT)])
             # A failed history never turns the live thread into "Codex unavailable" through the bridge.
             provider.outcomes["thread/items/list"] = "lost"
-            result = self.client.snapshot()
+            before, result = result, self.client.snapshot()
             self.assertEqual(result["status"], "Working")
             self.assertTrue(result["send"])
+            self.assertEqual((result["generation"], result["events"]), (before["generation"], before["events"]))
 
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
