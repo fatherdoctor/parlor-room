@@ -61,6 +61,6 @@ def upload(request):
 
 
 ROUTES = {
-    ("POST", "/api/file"): Route(handler=upload, action="file", body="bytes", max_bytes=files.MAX_BYTES + MAX_LINE,
-                                 types=("application/octet-stream",)),
+    ("POST", "/api/file"): Route(handler=upload, action="file", body="bytes", max_bytes=files.MAX_BYTES,
+                                 max_line=MAX_LINE, types=("application/octet-stream",)),
 }

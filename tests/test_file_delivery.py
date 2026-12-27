@@ -23,7 +23,7 @@ from test_codex_adapter import THREAD, ScriptedWebSocket
 
 from parlor_room import files, pictures, sessions_api
 from parlor_room.claude_terminal import ClaudeHandler
-from parlor_room.codex_read_bridge import SnapshotRequest
+from parlor_room.codex_read_bridge import SnapshotRequest, open_bridge
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
@@ -445,6 +445,46 @@ class Codex(Case):
             with self.assertRaises(ValueError):
                 session.adapter.put_file(wrong, record, DATA)
         self.assertFalse(self.kept(record).exists())
+
+    def aged(self):
+        """A copy of 31 days in the folder of the agent's account."""
+        path = Path(files.OwnFiles().keep(value(), NAME, DATA))
+        old = time.time() - 31 * 24 * 3600
+        os.utime(path, (old, old))
+        return path
+
+    def gone(self, path):
+        limit = time.monotonic() + 5
+        while path.exists() and time.monotonic() < limit:
+            time.sleep(0.01)
+        self.assertFalse(path.exists())
+
+    def test_the_bridge_removes_an_old_copy_without_a_new_file(self):
+        path = self.aged()
+        server = self.enterContext(open_bridge({
+            "read_socket": str(self.root / "bridge"), "caller_uid": os.getuid(), "thread": THREAD,
+            "app_socket": str(self.root / "socket")}))
+        self.addCleanup(server.adapter.close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        self.gone(path)
+
+    def test_the_server_removes_an_old_copy_of_a_direct_connection_at_its_start_and_each_hour(self):
+        path = self.aged()
+        server = Server(Settings({
+            "bind": "127.0.0.1", "port": 0, "hosts": ["parlor-room.test"], "clients": ["127.0.0.1/32"],
+            "access_file": str(self.root / "access.json"),
+            "sessions": [{"id": "rivet", "provider": "codex", "label": "Rivet", "thread": THREAD,
+                          "socket": str(self.root / "socket"), "send": True}]}))
+        self.addCleanup(server.server_close)
+        self.assertFalse(path.exists())
+        path = self.aged()
+        server.looking, server.swept = True, time.monotonic() - pictures.SWEEP_SECONDS
+        self.addCleanup(setattr, server, "looking", False)
+        server.service_actions()
+        self.gone(path)
 
 
 if __name__ == "__main__":

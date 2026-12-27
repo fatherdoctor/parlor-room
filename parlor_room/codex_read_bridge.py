@@ -839,6 +839,8 @@ def open_bridge(config, send_switch=None, wake_switch=None):
     server.send_switch = send_switch
     server.wake = wake
     server.adapter = adapter
+    # The bridge writes pictures and files for Codex as this account, and no gate has to run beside it.
+    server.service_actions = pictures.owner_sweeps()
     return server
 
 

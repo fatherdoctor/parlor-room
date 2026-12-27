@@ -271,32 +271,37 @@ class OwnFiles:
         """Write one file, checked again here, and return its path. The same bytes a second time change nothing."""
         if not pictures.is_id(file_id):
             raise ValueError("The ID of a file is 32 hex digits")
+        import fcntl  # here, as in `pictures.journal`
+
         checked(name, data)
         path = str(self.root / "files" / file_id / name)
         # The longest form of the line. The folder is from the environment of the account, so it is checked too.
         if not path.isprintable() or '"' in path or len(reference(path, "claude")) > MAX_REFERENCE:
             raise ValueError("The folder of the files cannot stand in one line of a message")
         os.makedirs(self.root.parent, mode=0o700, exist_ok=True)
-        self.sweep(incoming=len(data), keeping=file_id)
-        with private_folder(self.root, create=True) as root, private_folder("files", root, create=True) as files, \
-                private_folder(file_id, files, create=True) as folder:
-            present = [entry for entry in os.listdir(folder) if not pictures.TEMPORARY_NAME.fullmatch(entry)]
-            if present:
-                if present != [name] or held(folder, name, len(data)) != data:
-                    raise ValueError("The ID has another file")
-                return path
-            temporary = f"tmp-{secrets.token_hex(16)}"
-            try:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-                with os.fdopen(os.open(temporary, flags, 0o600, dir_fd=folder), "wb") as target:
-                    target.write(data)
-                    target.flush()
-                    os.fsync(target.fileno())
-                os.rename(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
-                os.fsync(folder)
-            finally:
-                with suppress(FileNotFoundError):
-                    os.unlink(temporary, dir_fd=folder)
+        with private_folder(self.root, create=True) as root, private_folder("files", root, create=True) as files:
+            # Several helpers of one account write here. From the look at the total to the end of the write only one
+            # may go on, or two files that fit alone pass the limit together. The close of the folder ends the lock.
+            fcntl.flock(files, fcntl.LOCK_EX)
+            self.sweep(incoming=len(data), keeping=file_id)
+            with private_folder(file_id, files, create=True) as folder:
+                present = [entry for entry in os.listdir(folder) if not pictures.TEMPORARY_NAME.fullmatch(entry)]
+                if present:
+                    if present != [name] or held(folder, name, len(data)) != data:
+                        raise ValueError("The ID has another file")
+                    return path
+                temporary = f"tmp-{secrets.token_hex(16)}"
+                try:
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                    with os.fdopen(os.open(temporary, flags, 0o600, dir_fd=folder), "wb") as target:
+                        target.write(data)
+                        target.flush()
+                        os.fsync(target.fileno())
+                    os.rename(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+                    os.fsync(folder)
+                finally:
+                    with suppress(FileNotFoundError):
+                        os.unlink(temporary, dir_fd=folder)
         # The message names this path, so this account must be able to open it before anything is sent.
         if Path(path).read_bytes() != data:
             raise ValueError("The path has another file")

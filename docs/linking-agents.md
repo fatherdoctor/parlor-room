@@ -488,14 +488,14 @@ The helper checks the file again and keeps it as `files/<id>/<name>` in its
 [picture folder](#show-a-picture-in-the-chat), with folders of mode `0700` and a file of mode `0600`. Then an ordinary
 text message goes to the agent: your question, an empty line and one line with the path. Claude Code sees
 
-    Attached file: @"/home/robin/.local/state/parlor-room/pictures/files/0123456789abcdef0123456789abcdef/shelf-plan.pdf" (sent from the chat)
+    Attached file: @"/home/rivet/.local/state/parlor-room/pictures/files/0123456789abcdef0123456789abcdef/shelf-plan.pdf" (sent from the chat)
 
 and Codex sees the same line without the `@`. Your message on the page shows the question and the file, not the
 path. The path can stand in a step of the agent, because the page shows what each tool got.
 
-A running gate of the account removes a file after 30 days, at its start and then once an hour. Each new file does the
-same. When the files would pass 1 GiB, the oldest that are over a day old go first; when the new one still does not fit,
-it is refused.
+A running gate or Codex bridge of the account, or the server when it runs under that account, removes a file after
+30 days, at its start and then once an hour. Each new file does the same. When the files would pass 1 GiB, the oldest
+that are over a day old go first; when the new one still does not fit, it is refused.
 
 Nothing widens what the program may do: no folder is added to the ones it may read and no rule is written. The program
 decides by its own rules whether it reads the file, so it may ask first, and Codex needs a tool of its own for PDF and

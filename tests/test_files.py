@@ -10,6 +10,7 @@ import time
 import tracemalloc
 import unittest
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
@@ -351,6 +352,30 @@ class OwnFilesTests(Case):
             self.age(first, DAY + 1)
             self.own.keep(f"{3:032x}", "a.txt", b"cc")
             self.assertEqual((first.exists(), second.exists()), (False, True))
+
+    def test_two_writers_at_once_do_not_pass_the_limit_together(self):
+        both, results, real = threading.Barrier(2), [], files.OwnFiles.sweep
+
+        def sweep(own, **fields):
+            real(own, **fields)
+            # Without a lock both writers meet here, after the look at the total and before a write.
+            with suppress(threading.BrokenBarrierError):
+                both.wait(0.5)
+
+        def write(number):
+            try:
+                results.append(files.OwnFiles(self.root).keep(f"{number:032x}", "a.txt", b"aaa"))
+            except Refusal as refusal:
+                results.append(refusal.error)
+
+        with patch.object(files, "TOTAL_BYTES", 4), patch.object(files.OwnFiles, "sweep", sweep):
+            writers = [threading.Thread(target=write, args=(number,)) for number in (1, 2)]
+            for writer in writers:
+                writer.start()
+            for writer in writers:
+                writer.join(10)
+        self.assertEqual((len(results), results.count("files_full")), (2, 1))
+        self.assertEqual(len(list(self.root.glob("files/*/a.txt"))), 1)
 
     def test_the_sweep_of_a_gate_reaches_the_files(self):
         path = Path(self.own.keep(CLIENT, "a.txt", b"a"))

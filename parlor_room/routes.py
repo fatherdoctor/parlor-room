@@ -39,6 +39,9 @@ class Route:
     # The limit of a bytes route. A ceremony's JSON body has one too, below the limit of every JSON body.
     max_bytes: int | None = None
     types: tuple = ()  # lower case, without parameters
+    # The longest first line that a bytes route takes before its content, with its end. `max_bytes` is then the limit of
+    # the content alone, and the server refuses a longer one after that line.
+    max_line: int = 0
     # Optional `(request) -> bool | Response` deciding under the access lock whether a touch is needed.
     touch: Callable | None = None
 

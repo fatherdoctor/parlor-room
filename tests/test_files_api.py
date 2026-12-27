@@ -84,8 +84,11 @@ class FileRouteTests(unittest.TestCase):
                 ("a name that is no UTF-8", 422, {"data": b"%ff.txt\ntext", "whole": True}),
                 ("a line end in the name", 422, {"name": "a.txt\nb"}),
                 ("a name that never ends", 422, {"data": b"a" * 700 + b".txt\ntext", "whole": True}),
-                ("no bytes", 422, {"data": b""}), ("one byte too many", 413, {"data": bytes(20 * 1024 * 1024 + 1)}), ("another field", 422, {"extra": "&type=text"}),
+                ("no bytes", 422, {"data": b""}), ("another field", 422, {"extra": "&type=text"}),
                 ("a session that takes no send", 409, {"session": "moss"}),
+                # Only the name comes: the server refuses before it reads the content.
+                ("one byte too many", 413,
+                 {"data": b"", "length": str(len(quote(NAME)) + 1 + 20 * 1024 * 1024 + 1)}),
                 # The server refuses by the declared length alone, so the body never comes.
                 ("too many bytes", 413, {"data": b"", "whole": True, "length": str(20 * 1024 * 1024 + 602)})):
             with self.subTest(name):
@@ -94,6 +97,10 @@ class FileRouteTests(unittest.TestCase):
                 self.assertNotIn("secret-plan", json.dumps(answer))
         self.assertFalse(self.list.exists())
         self.assertNotIn("secret-plan", self.log.getvalue())
+
+    def test_a_file_of_exactly_the_limit_is_kept(self):
+        status, answer = self.upload(b"a" * (20 * 1024 * 1024))
+        self.assertEqual((status, answer["size"]), (200, 20 * 1024 * 1024))
 
     def test_write_off_under_a_tap(self):
         tap = type("Tap", (), {"write": False})

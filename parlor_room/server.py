@@ -216,6 +216,8 @@ class Server(ThreadingHTTPServer):
         self.swept = time.monotonic()
         self.keep_pictures(pictures.of(settings.access).start)
         self.keep_files(files.of(settings.access).start)
+        # A direct Codex connection writes its copies as this account, and no gate has to run there.
+        pictures.owner_sweeps()()
 
     def service_actions(self):
         """`serve_forever` calls this about twice a second."""
@@ -229,6 +231,8 @@ class Server(ThreadingHTTPServer):
             # On a thread of its own, because this one accepts the connections.
             threading.Thread(target=self.keep_pictures, args=(pictures.of(self.settings.access).sweep,), daemon=True).start()
             threading.Thread(target=self.keep_files, args=(files.of(self.settings.access).sweep,), daemon=True).start()
+            # A new step sweeps at its first call.
+            threading.Thread(target=pictures.owner_sweeps(), daemon=True).start()
 
     def server_close(self):
         # A server that could not bind closes too, before it has looked.
@@ -623,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def upload(self, url, route, principal):
         """Check, read and handle the body of a bytes route. The length, the type and a free slot are checked before the read."""
-        length = self.declared_length(route.max_bytes)
+        length = self.declared_length(route.max_line + route.max_bytes)
         if length is None:
             return Response(413, {"error": "body_too_large"}, audit={"code": "body_too_large"})
         content_type = self.headers.get_content_type()
@@ -633,7 +637,10 @@ class Handler(BaseHTTPRequestHandler):
             return Response(503, {"error": "Too many uploads"}, audit={"code": "too_many_uploads"})
         # Held until the handler is done with the bytes, not only while they arrive.
         try:
-            request = self.checked_request(url, raw=self.raw_body(length), content_type=content_type)
+            raw = self.raw_body(length, route)
+            if raw is None:
+                return Response(413, {"error": "body_too_large"}, audit={"code": "body_too_large"})
+            request = self.checked_request(url, raw=raw, content_type=content_type)
             # The read can take long enough for the device to be revoked or its role to change. The device was
             # made after the read, so its fields are the look of now.
             refusal = self.moved(principal, request.device, route)
@@ -657,7 +664,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(lengths[0])
         return length if 0 < length <= limit else None
 
-    def raw_body(self, length):
+    def raw_body(self, length, route):
+        """The bytes of the body, or None when its first line shows that the content after it is over the limit."""
         # A signed-in upload that holds one of the upload slots is past the read phase: no new connection closes it.
         if not self.server.cancel_deadline():
             raise ValueError("The request body is incomplete")
@@ -665,6 +673,12 @@ class Handler(BaseHTTPRequestHandler):
         pieces = []
         left = length
         try:
+            if route.max_line:
+                pieces.append(self.rfile.readline(min(route.max_line, left)))
+                left -= len(pieces[0])
+                # The declared length holds the line too, so only now the size of the content is known.
+                if left > route.max_bytes:
+                    return None
             while left:
                 piece = self.rfile.read(min(UPLOAD_PIECE, left))
                 if not piece:
