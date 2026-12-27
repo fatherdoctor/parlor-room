@@ -21,7 +21,7 @@ function linkHost(address) {
 
 // What reads as a host in the words of a link: what follows "://", or a name with a dot or four numbers where a word can
 // start. The rest of that word is its path.
-const NAMED_HOST = /(?::\/\/((?:\[[0-9a-f:.]+\]|[\p{L}\p{M}\p{N}._-]*[\p{L}\p{M}\p{N}])(?::\d+)?)|(?:^|\/\/|[^\p{L}\p{M}\p{N}_.@/-])((?:(?:[\p{L}\p{M}\p{N}-]+\.)+(?:xn--[a-z\d-]+|\p{L}[\p{L}\p{M}]+)|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?))\S*/giu;
+const NAMED_HOST = /(?::\/\/((?:\[[0-9a-f:.]+\]|[\p{L}\p{M}\p{N}._-]*[\p{L}\p{M}\p{N}])(?::\d+)?)|(?:^|\/\/|[^\p{L}\p{M}\p{N}_.@/-])((?:(?:[\p{L}\p{M}\p{N}-]+\.)+(?:xn--[a-z\d-]+|\p{L}[\p{L}\p{M}]+)|(?:\d{1,3}\.){3}\d{1,3})(?::\d+)?))[^\s,;]*/giu;
 
 function namesOtherHost(words, address) {
   const { host, protocol } = new URL(address);

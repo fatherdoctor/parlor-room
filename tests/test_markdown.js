@@ -76,6 +76,7 @@ for (const [what, words, address, link] of [
   ['words as text', 'the guide', plainAddress, { title: 'example.org' }],
   ['another address as text', plainAddress, 'https://pebble.example:8443/path', { title: 'pebble.example:8443', shown: true }],
   ['a user name before the host', 'example.org', withUser, { title: 'pebble.example', shown: true }],
+  ['another host after a comma', 'example.org,pebble.example', plainAddress, { title: 'example.org', shown: true }],
   ['another host in a sentence', 'see example.org/path now', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
   ['another host with a port', 'http://localhost:8080/', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
   ['four numbers', '192.0.2.1', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
