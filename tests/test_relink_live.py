@@ -163,9 +163,10 @@ class Relinked(live.House):
             self.allow(f"claude-{name}")
         if names:
             agents = [f"claude-{name}" for name in names]
+            self.step = "the page makes the room"
             status, room = self.http("POST", "/api/rooms", {"label": "Garden", "agents": agents})
             if status != 201:
-                raise AssertionError(room)
+                raise AssertionError(f"{status} {room}\n{self.witness()}")
             self.room = room["id"]
 
     def close(self):
@@ -311,7 +312,7 @@ class Relinked(live.House):
         status, answer = self.http("POST", "/api/room/send",
                                    {"room": self.room, "text": text, "client_msg_id": secrets.token_hex(16)})
         if status != 200:
-            raise AssertionError(answer)
+            raise AssertionError(f"{status} {answer}\n{self.witness()}")
         for name in names:
             self.asked[name] += 1
             self.until(lambda name=name: self.answers(name) == self.asked[name], f"{name} did not answer once",
@@ -475,7 +476,8 @@ class RelinkLiveTests(unittest.TestCase):
                 break
             ended += 1
             house.step = f"the helper of rivet is ended for the {ended}. time, and its parent has not given up"
-            self.assertLessEqual(ended, 6, "the helper is started without an end")
+            if ended > 6:  # Asked first: the witness probes the sockets, so it is made for a failure alone.
+                self.fail(f"the helper is started without an end\n{house.witness()}")
             os.kill(helpers[0].pid, signal.SIGKILL)
             house.until(lambda pid=helpers[0].pid: member_files.read_stat(pid) is None, "the helper did not end")
         house.shows("claude-rivet", SENTENCES["no_helper"])
