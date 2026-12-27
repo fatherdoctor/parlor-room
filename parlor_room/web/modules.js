@@ -16,8 +16,9 @@ import * as mail from "./mail/index.js";
 import * as usage from "./usage/index.js";
 import * as onboard from "./onboard/index.js";
 import * as search from "./search/index.js";
+import * as trophies from "./trophies/index.js";
 
 export const modules = Object.freeze([
   settings, menu, messages, approvals, shell, composer, sessions, roomFeed, rooms, access, hosts, mail, usage, onboard,
-  search,
+  search, trophies,
 ]);

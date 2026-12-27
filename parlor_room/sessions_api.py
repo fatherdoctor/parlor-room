@@ -12,13 +12,14 @@ from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
 from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden, read_links
+from .trophies_api import shown as trophies_of
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
 # not reach a viewer: one that a session or an adapter adds later is shown only when it is added here too.
 # Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
 # `sent_as`, `hold`). Left out of a summary: `pending`.
-VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary", "host")
+VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary", "trophies", "host")
 VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies")
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
                    "phase", "context", "last_reply")
@@ -77,6 +78,7 @@ def list_sessions(request):
     whole = sees_all(request)
     color, given, members = described(request.settings)
     seen = seen_marks(request.query.get("seen", []))
+    trophies = trophies_of(request.settings)
     rows = []
     local = request.settings.sessions
     rooms = tuple(open_rooms(request.settings))
@@ -85,8 +87,11 @@ def list_sessions(request):
         # `kind` tells the page which view an entry of the chat list opens.
         try:
             row = {**item.description(), "kind": "session"}
+            # What the person chose for the list. The label stays the one of the configuration.
             if item.id in given:
                 row["given"] = given[item.id]
+            if item.id in trophies:
+                row["trophies"] = trophies[item.id]
             if include_summary:
                 row["summary"] = item.summary(seen.get(item.id))
         except (OSError, ValueError, RuntimeError):
@@ -100,6 +105,7 @@ def list_sessions(request):
     # `members` has their colors and faces, so that the list draws each agent as its room does.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),
+                 **({"trophies": trophies[room.id]} if room.id in trophies else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
                 for room in rooms)
     rows = ordered_rows(rows, kept_order(request.settings, rows))

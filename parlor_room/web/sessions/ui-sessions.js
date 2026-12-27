@@ -67,7 +67,7 @@ function markChoice(choosing) {
 }
 
 const { signInAgain } = upcalls("signInAgain");
-answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
+answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions, trophiesChanged });
 
 export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
   closeStream();
@@ -236,7 +236,7 @@ function validSessions(rows) {
 
 // Every part of the page says the name that the person gave. `standard` keeps the label of the configuration.
 function named(row, standard, given) {
-  return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard });
+  return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard, trophies: row.trophies ?? null });
 }
 
 // The server has a new name or icon for a row of the list (names.js), which shows them at once. Only keys present in
@@ -259,6 +259,14 @@ function chatNamed(id, patch, { given, agent }) {
   sessions = [...sessions];
   publishSessions();
   renderSessions();
+}
+
+// A trophy was given or taken away (trophies/window.js), or it is not sure. The list is read again and not taken from the
+// answer of the change, because the answers of two changes can come in the other order.
+function trophiesChanged() {
+  namedAt = performance.now();
+  refreshAfterMove = true;
+  refreshMovedList();
 }
 
 function showOrder() {

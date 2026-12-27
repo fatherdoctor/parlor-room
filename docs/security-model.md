@@ -105,7 +105,7 @@ with a route that has no row there.
 
 | Route | Role | A touch | What it does |
 |---|---|---|---|
-| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings; only an owner gets the names of hidden rows |
+| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings and the trophies of each agent; every viewer gets the reason of a trophy and the label of the account that gave it; only an owner gets the names of hidden rows |
 | `GET /api/events` | viewer | No | Streams one session; a viewer gets no open approvals and no controls |
 | `GET /api/history` | viewer | No | Gives an earlier page of one session |
 | `GET /api/search` | viewer | No | Searches the chats of the list ("Search" below) |
@@ -158,6 +158,8 @@ with a route that has no row there.
 | `POST /api/settings/order` | owner | No | Moves one row of the chat list |
 | `POST /api/settings/hidden` | owner | No | Hides an agent's row of the chat list, or shows it again |
 | `POST /api/settings/links` | owner | No | Saves the quick links of the side menu |
+| `POST /api/trophies/give` | owner | No | Gives an agent a trophy, with one line why that everyone can read |
+| `POST /api/trophies/take` | owner | No | Takes one trophy away |
 
 **The accounts and the agents.**
 
@@ -525,6 +527,12 @@ and owner role, then checks revocation again under the access lock before it rea
 leaves a `set_hidden` audit record without the chat ID. Hidden agent rows leave the list for every role; only an owner
 gets the names of hidden rows that are linked now. Hiding is presentation only: it changes no access, stream, grant,
 room or conversation. An absent saved ID can still be restored.
+
+Only a signed-in owner gives a trophy (`POST /api/trophies/give`) or takes one away (`POST /api/trophies/take`). No
+command, no member socket and no job can do it, so an agent cannot give itself one. Both routes pass the same checks
+and leave a `trophy_give` or `trophy_take` audit record without the agent, the trophy or the reason. Every signed-in
+device sees the trophies of the agents in its list: the reason, the date and the label of the account that gave it. A
+trophy changes no access, grant or message.
 
 With `POST /api/room/person` an owner changes how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
 

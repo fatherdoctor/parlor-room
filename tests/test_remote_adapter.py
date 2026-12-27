@@ -35,7 +35,7 @@ class RemoteAdapterTests(unittest.TestCase):
                                 "timestamp": 900, "secret": "hidden"}],
                             "earlier": "hidden", "controls": {"stop": "hidden"}}, True)
         self.service = SimpleNamespace(hosts=self.hosts, hub=self.hub)
-        access = SimpleNamespace(locked=contextlib.nullcontext)
+        access = SimpleNamespace(locked=contextlib.nullcontext, path=os.path.join(self.tmp.name, "access.json"))
         self.settings = SimpleNamespace(sessions={}, all_sessions={}, remote_service=self.service, access=access,
                                         site=SimpleNamespace(description=dict))
         for name, value in (("open_rooms", ()), ("described", (None, {}, {})), ("read_person", {}),

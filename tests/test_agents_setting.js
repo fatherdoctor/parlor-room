@@ -38,7 +38,7 @@ async function main() {
   const entries = [
     { id: "one", label: "Friendly one" },
     { id: "direct", kind: "room", form: "direct", label: "Friendly two", members: [{ id: "two" }] },
-    { id: "three", label: "Friendly three" },
+    { id: "three", label: "Friendly three", host: { id: "h1", label: "Bench", state: "connected" } },
     { id: "unknown", kind: "room", form: "direct", label: "Unknown", members: [] },
     { id: "group", kind: "room", label: "Group", members: [{ id: "one" }] },
   ];
@@ -51,9 +51,11 @@ async function main() {
   const buttons = row => row.all(node => node.localName === "button" && node.textContent !== "Hide from the list");
   const hideButton = row => row.all(node => node.localName === "button" && node.textContent === "Hide from the list")[0];
   assert.deepEqual(rows().map(row => row.firstChild.textContent), entries.slice(0, 4).map(row => row.label));
-  assert.deepEqual(rows().map(row => buttons(row).slice(3).map(button => button.textContent)),
+  assert.deepEqual(rows().map(row => buttons(row).slice(4).map(button => button.textContent)),
     [["Take back"], ["Take back"], [], []]);
-  buttons(rows()[0])[3].fire("click"); buttons(rows()[1])[3].fire("click");
+  assert.deepEqual(rows().map(row => buttons(row).some(button => button.textContent === "Trophies")), [true, true, false, true],
+    "no trophies for an agent of another host");
+  buttons(rows()[0])[4].fire("click"); buttons(rows()[1])[4].fire("click");
   await settle();
   const descriptions = rows().slice(0, 2).map(row => buttons(row).at(-1).getAttribute("aria-describedby"));
   assert(descriptions[0] && descriptions[1] && descriptions[0] !== descriptions[1]);
