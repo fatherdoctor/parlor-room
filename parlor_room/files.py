@@ -34,7 +34,8 @@ OPEN_TYPES = {"odt": "text", "ods": "spreadsheet", "odp": "presentation"}
 MAX_BYTES = 20 * pictures.MIB
 TOTAL_BYTES = 1024 * pictures.MIB
 MAX_NAME, MAX_NAME_BYTES = 120, 200
-MAX_QUESTION = 7000
+# A question and the line of its file fit into what a transcript shows of one message (`transcript.MAX_TEXT`).
+MAX_QUESTION = 4800
 PREVIEW_CHARS = 4000
 MAX_ENTRIES = 5000  # of a zip
 MAX_REFERENCE = 1000
@@ -354,6 +355,11 @@ def receive(stream, header):
 def reference(path, provider):
     mention = "" if provider == "codex" else "@"
     return f'Attached file: {mention}"{path}" (sent from the chat)'
+
+
+def shown(text):
+    """`split` of the text of an event. Claude Code puts line ends around a text that it records as pasted."""
+    return split(text.strip("\n")) if isinstance(text, str) else None
 
 
 def split(text):

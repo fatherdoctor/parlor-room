@@ -490,7 +490,8 @@ class Pictures:
             return [], {}
         with self.transaction() as work:
             recent = [dict(row) for row in work.execute(
-                "SELECT id, state, message_id FROM submissions WHERE session = ? ORDER BY rowid DESC LIMIT 256", (session,))]
+                "SELECT id, state, message_id, created_at FROM submissions"
+                " WHERE session = ? ORDER BY rowid DESC LIMIT 256", (session,))]
             for row in recent:
                 if row["state"] == "unsure":
                     row["picture_ids"] = self.bound(work, row["id"])

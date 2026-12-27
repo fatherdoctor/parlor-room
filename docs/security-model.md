@@ -127,6 +127,7 @@ with a route that has no row there.
 | `POST /api/control` | operator | No | Stops the turn that the page shows |
 | `POST /api/decision` | operator | No | Accepts or declines one approval request of a session |
 | `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
+| `POST /api/file` | operator | No | Uploads one file that waits for a send to a session; no route gives it back |
 | `POST /api/room/send` | operator | No | Posts one message in a room as the operator |
 | `POST /api/room/image` | operator | No | Uploads one image for a message in a room |
 | `POST /api/room/nudge` | operator | No | Asks for one more wake of a member that has an unread ask |
