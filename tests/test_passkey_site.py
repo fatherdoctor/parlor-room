@@ -114,11 +114,15 @@ class PasskeyStoryTests(Agents):
 
         # 2. The mode-change link: the first passkey and its proof turn passkeys on.
         cookies = self.version_2_file("owner")
+        row = next(row for row in self.access.read()["devices"] if row["account"] == "moss")
         with running:
             status, line = self.command("on")
         self.assertEqual((status, self.access.mode()), (0, "link"))
         phone = self.new_device({"link": line}, "kite", 1)[1]
         self.assertEqual((self.access.mode(), self.me(cookies["kite"])[0]), ("passkey", 401))
+        self.assertEqual(self.me(cookies["moss"])[0], 401)  # That write ends the sign-in of the second person too.
+        # A file can still hold such a session, as one written before 0.5 does: put it back. It reads and gives nothing.
+        self.access.change(lambda data: data["devices"].append(row))
         self.assertEqual(self.me(cookies["moss"])[0], 200)
         status, body = self.call(ADD, {}, cookie=cookies["moss"])[:2]
         self.assertEqual((status, body["error"]), (403, "passkey_needed"))

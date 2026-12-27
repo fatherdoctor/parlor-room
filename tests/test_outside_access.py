@@ -62,9 +62,15 @@ class OutsideAccessTest(unittest.TestCase):
         link = self.access.mode_change_link()
         self.check("incomplete setup", PASSKEYS_OFF, (kite, PASSKEYS_OFF), (moss, PASSKEYS_OFF))
 
+        row = next(row for row in self.access.read()["devices"] if row["account"] == "moss")
         owner = self.prove(link, "cred-0")
-        self.check("the owner's proof", None, (owner, "kite"), (kite, SIGNED_OUT), (moss, SIGN_IN_AGAIN))
-        self.assertTrue(self.access.allows(moss))  # The link cookie survives for everything else.
+        self.check("the owner's proof", None, (owner, "kite"), (kite, SIGNED_OUT), (moss, SIGNED_OUT))
+        self.assertFalse(self.access.allows(moss))
+
+        # A file can still hold a session from a link in passkey mode, as one written before 0.5 does: put it back.
+        self.access.change(lambda data: data["devices"].append(row))
+        self.check("a session from a link", None, (owner, "kite"), (moss, SIGN_IN_AGAIN))
+        self.assertTrue(self.access.allows(moss))  # It counts for everything but sharing.
 
         proved = self.prove(self.access.issue(account="moss"), "cred-1")
         self.check("the operator's proof", None, (owner, "kite"), (proved, "moss"), (moss, SIGNED_OUT))

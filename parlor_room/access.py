@@ -517,7 +517,7 @@ class Access:
         `pending` is the `challenges.Pending` of the proof and `passkey` the judged record of that credential, with
         the counter and the backup state of the proof. One write stores the passkey with the link's `by`, uses the
         link up and makes the device, and adds the act to the history when a touch made the link. A `mode-change` link
-        sets the mode `passkey` in that same write."""
+        sets the mode `passkey` in that same write, and ends every sign-in that has no passkey."""
         if self._refused():
             return None
         with self.locked():
@@ -531,13 +531,16 @@ class Access:
             if ((pending.account, pending.revision, pending.purpose) != (who, link["revision"], purpose)
                     or held >= MAX_PASSKEYS or any(row["id"] == passkey["id"] for row in record["passkeys"])):
                 return None
-            # Read before the sessions of the account can go: the look at the link above saw that it stands.
+            # Read before the sessions can go: the look at the link above saw that it stands.
             asked = next((row["passkey"] for row in record["devices"]
                           if link["by"] != TERMINAL and row["id"] == link["by"]["session"]), None)
             if purpose == "mode-change":
                 record["sign_in"] = {"mode": "passkey", "changed": now, "by": link["by"]}
-            if purpose == "mode-change" or not held:
-                # The owner's old cookies end with the mode, and those of any account with its first passkey.
+                # The mode ends every sign-in that has no passkey, of every account. A session that a passkey made is
+                # its own, and it stays.
+                record["devices"] = [row for row in record["devices"] if row["passkey"] is not None]
+            if not held:
+                # The first passkey of an account ends every sign-in that account had.
                 record["devices"] = [row for row in record["devices"] if row["account"] != who]
             # An account has one link at most: this uses it up.
             record["invitations"] = [row for row in record["invitations"] if row["account"] != who]

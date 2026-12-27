@@ -101,12 +101,15 @@ class PasskeysTest(unittest.TestCase):
         cookie = self.register(link, "cred-0")
         self.assertEqual(self.access.principal(cookie).mode, "passkey")
         self.assertFalse(self.access.allows(self.cookie))
-        self.assertEqual(self.access.principal(moss).mode, "passkey")  # Another account's cookie lives on.
+        self.assertFalse(self.access.allows(moss))  # Another account's cookie from a link ends in that write too.
         # Used up, a `session` link, and a new `passkey` link.
         for dead in (link, waiting, self.access.issue(account=self.owner)):
             self.assertIsNone(self.access.redeem(dead))
         with self.assertRaises(ValueError):
             self.access.issue(account=self.owner, purpose="session")
+        moss = self.register(self.access.issue(account="moss"), "cred-1")
+        self.assertEqual(self.access.principal(moss).mode, "passkey")
+        self.assertTrue(self.access.allows(cookie))
 
         good = self.stored()
         for change in ({"mode": "other"}, {"by": 5}):
@@ -197,8 +200,8 @@ class PasskeysTest(unittest.TestCase):
 
     def test_sign_in_preserves_a_different_accounts_session(self):
         self.add_moss()
-        other = self.access.redeem(self.access.issue(account="moss"))
         self.turn_on()
+        other = self.register(self.access.issue(account="moss"), "cred-1")
         seen = self.access.passkey("cred-0")
         cookie = self.access.store_sign_in(seen, {"count": 1, "backed_up": False}, previous=other)
         self.assertEqual(self.access.principal(cookie).account_id, self.owner)
@@ -207,7 +210,11 @@ class PasskeysTest(unittest.TestCase):
     def test_the_first_passkey_of_an_account_ends_its_old_cookies(self):
         self.add_moss()
         old = self.access.redeem(self.access.issue(account="moss"))
+        row = next(row for row in self.stored()["devices"] if row["account"] == "moss")
         owner = self.turn_on()
+        self.assertFalse(self.access.allows(old))
+        # A file can still hold such a row in passkey mode, as one written before 0.5 does: put it back.
+        self.access.change(lambda data: data["devices"].append(row))
         self.assertTrue(self.access.allows(old))
         first = self.register(self.access.issue(account="moss"), "cred-1")
         self.assertFalse(self.access.allows(old))
