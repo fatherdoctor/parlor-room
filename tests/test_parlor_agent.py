@@ -273,6 +273,33 @@ class FirstInstallTests(unittest.TestCase):
             self.assertEqual(answer.status, 200)
         self.assertFalse((self.base / "https/ca.key").exists())
 
+    def test_a_certificate_run_that_breaks_off_changes_no_file(self):
+        self.helper("page", "--port", str(self.port))
+        https, stub, calls = self.base / "https", self.home / "bin/openssl", self.home / "calls"
+
+        def files():
+            return {str(path.relative_to(https)): path.is_file() and path.read_bytes() for path in https.rglob("*")}
+
+        for earlier in (False, True):
+            if earlier:
+                (https / "ca.key").write_text("left by an older version")
+                self.helper("phone", "127.0.0.2")
+                self.assertNotIn("ca.key", files())
+            before = files()
+            self.assertEqual(bool(before), earlier)
+            for broken in (1, 2, 3):
+                with self.subTest(earlier=earlier, broken=broken):
+                    # The real program writes its files, and then this call says that it failed.
+                    calls.write_text("")
+                    stub.write_text(f'#!/bin/sh\necho call >> "{calls}"\nPATH=/usr/bin:/bin\nopenssl "$@"\n'
+                                    f'[ "$(wc -l < "{calls}")" -ne {broken} ]\n')
+                    stub.chmod(0o700)
+                    self.assertIn("openssl says", self.helper("phone", "127.0.0.3", status=1, answer="yes\n"))
+                    self.assertEqual(len(calls.read_text().splitlines()), broken)
+                    self.assertEqual(files(), before)
+            stub.unlink()
+            self.assertIn("The page runs", self.helper("page"))
+
     def test_a_tmux_session_of_the_person_is_left_alone(self):
         self.helper("page", "--port", str(self.port))
         self.tmux("new-session", "-d", "-s", "ben", "sleep 600")
