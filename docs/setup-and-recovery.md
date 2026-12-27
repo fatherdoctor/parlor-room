@@ -24,9 +24,11 @@ substituting the release tag you want. Run the new version using your existing s
 
 ### Upgrading from v0.3
 
-The update signs out each browser once: the old access file is not converted. After the update, restart the server,
-run `parlor-room key` once at the computer and open the link to sign in again. For passkeys, a site from 0.3 also needs
-a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps and the lines to add.
+The update keeps each browser signed in: the new version converts the access file of 0.3 when it reads it, so each
+sign-in that has not expired goes on working. Restart the server; nothing else is needed to sign in. For passkeys, a
+site from 0.3 also needs a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the
+steps and the lines to add. Going back to 0.3.1 still needs a new link, because 0.3.1 cannot read the file of the
+new version.
 
 ### Upgrading from v0.1 or v0.2
 
@@ -132,7 +134,7 @@ A clone of `main` is always the last full release. A beta comes only to somebody
    must show `drwx------`. If `cp` reports an error, for example a full disk, delete the unfinished copy and do not go on. With another setup, copy the
    configuration, the folder of the access file, the folder `room_data`, and each room's database with its image folder.
 2. In the clone: `git fetch --tags && git checkout v0.4.0-beta.1`. Start Parlor Room again. `parlor-room --version` says which one runs.
-   Each browser signs in again: see [Upgrading from v0.3](#upgrading-from-v03).
+   Each browser stays signed in: see [Upgrading from v0.3](#upgrading-from-v03).
 3. The next beta and the release: the same two commands with their tag. No copy has to go back.
 
 **To go back,** first run `parlor-room permissions off` for each agent that you turned it on for: 0.3.1 refuses to use that agent
