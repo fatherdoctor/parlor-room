@@ -287,29 +287,58 @@ class AccessApiTests(unittest.TestCase):
         self.assertEqual(self.access.record, before)
         self.assertIs(self.call(ACCOUNTS, "kite")[1]["can_add"], False)
 
+    @staticmethod
+    def forget_answers():
+        passkeys_command._proved.clear()
+        passkeys_command._answers.clear()
+
+    def link_mode_request(self):
+        """A request of Kite on a site whose configuration has a name for passkeys."""
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        settings = Settings({
+            "bind": "127.0.0.1", "port": 0, "hosts": ["parlor.localhost:8447"],
+            "clients": ["127.0.0.1/32"], "sign_in": {"name": "parlor.localhost"},
+            "access_file": str(Path(folder) / "access.json"), "sessions": [],
+        })
+        settings.access = self.access
+        return routes.Request(settings=settings, query={}, body=None,
+                              device=routes.Device(self.access, self.values["kite"]))
+
     def test_me_reports_passkey_status_in_link_mode(self):
-        self.addCleanup(passkeys_command._proved.clear)
-        with tempfile.TemporaryDirectory() as folder:
-            settings = Settings({
-                "bind": "127.0.0.1", "port": 0, "hosts": ["parlor.localhost:8447"],
-                "clients": ["127.0.0.1/32"], "sign_in": {"name": "parlor.localhost"},
-                "access_file": str(Path(folder) / "access.json"), "sessions": [],
-            })
-            settings.access = self.access
-            request = routes.Request(settings=settings, query={}, body=None,
-                                     device=routes.Device(self.access, self.values["kite"]))
-            for missing, proves, expected in (
-                    (NO_PASSKEY_NAME, True, "name_needed"),
-                    (NO_OPENSSL.format(path=DEFAULT_OPENSSL), True, "openssl_needed"),
-                    (None, False, "openssl_needed"),
-                    (None, True, "ready")):
-                passkeys_command._proved.clear()
-                with (self.subTest(expected=expected, missing=missing, proves=proves),
-                      patch.object(passkeys_command, "passkeys_missing", return_value=missing),
-                      patch.object(passkeys_command, "openssl_proves", return_value=proves)):
-                    response = self.send(ME, request)
-                    self.assertEqual((response.code, response.data["mode"], response.data["passkey_status"]),
-                                     (200, "link", expected))
+        self.addCleanup(self.forget_answers)
+        request = self.link_mode_request()
+        for missing, proves, expected in (
+                (NO_PASSKEY_NAME, True, "name_needed"),
+                (NO_OPENSSL.format(path=DEFAULT_OPENSSL), True, "openssl_needed"),
+                (None, False, "openssl_needed"),
+                (None, True, "ready")):
+            self.forget_answers()
+            with (self.subTest(expected=expected, missing=missing, proves=proves),
+                  patch.object(passkeys_command, "passkeys_missing", return_value=missing),
+                  patch.object(passkeys_command, "openssl_proves", return_value=proves)):
+                response = self.send(ME, request)
+                self.assertEqual((response.code, response.data["mode"], response.data["passkey_status"]),
+                                 (200, "link", expected))
+
+    def test_two_requests_close_together_start_openssl_once(self):
+        self.addCleanup(self.forget_answers)
+        request = self.link_mode_request()
+        for fit, proves, expected in ((True, True, "ready"), (True, False, "openssl_needed"),
+                                      (False, True, "openssl_needed")):
+            self.forget_answers()
+            with (self.subTest(fit=fit, proves=proves),
+                  patch("parlor_room.site_config.openssl_is_fit", return_value=fit) as version,
+                  patch.object(passkeys_command, "openssl_proves", return_value=proves) as proof):
+                found = [self.send(ME, request).data["passkey_status"] for _ in range(2)]
+                self.assertEqual(found, [expected] * 2)
+                self.assertEqual((version.call_count, proof.call_count), (1, int(fit)))
+                # When the time is over, the next request looks again and sees what has changed.
+                version.return_value = not fit
+                proof.return_value = True
+                with patch.object(passkeys_command, "ANSWER_SECONDS", 0):
+                    self.assertEqual(self.send(ME, request).data["passkey_status"],
+                                     "openssl_needed" if fit else "ready")
+                self.assertEqual(version.call_count, 2)
 
     def test_me_lists_passkeys_and_marks_this_session(self):
         with tempfile.TemporaryDirectory() as folder:

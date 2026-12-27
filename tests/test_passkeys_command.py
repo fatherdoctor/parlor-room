@@ -12,7 +12,9 @@ import re
 import socket
 import tempfile
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -285,19 +287,45 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.stored()["sign_in"]["mode"], "passkey")
         self.assertFalse(self.access.allows(session), "the owner's old sessions end with the mode")
 
+    @staticmethod
+    def forget_answers():
+        passkeys_command._proved.clear()
+        passkeys_command._answers.clear()
+
     def test_the_status_for_a_page_asks_for_no_person(self):
         settings = Settings(json.loads(self.site.read_text()))
-        passkeys_command._proved.clear()  # Another test of the same process can have left the path.
-        self.addCleanup(passkeys_command._proved.clear)
+        self.forget_answers()  # Another test of the same process can have left the path.
+        self.addCleanup(self.forget_answers)
         for missing, proves, word in ((NO_PASSKEY_NAME, True, "name_needed"),
                                       (NO_OPENSSL.format(path=DEFAULT_OPENSSL), True, "openssl_needed"),
                                       (None, False, "openssl_needed"), (None, True, "ready")):
+            self.forget_answers()
             with (self.subTest(word, missing=missing, proves=proves),
                   patch.object(passkeys_command, "need_person", side_effect=NoPerson("no person")),
                   patch.object(passkeys_command, "passkeys_missing", return_value=missing),
                   patch.object(passkeys_command, "openssl_proves", return_value=proves)):
                 found, sentence = passkeys_command.readiness(settings)
                 self.assertEqual((found, sentence is None), (word, word == "ready"))
+
+    def test_requests_at_one_moment_share_one_look_at_each_path(self):
+        self.forget_answers()
+        self.addCleanup(self.forget_answers)
+        config = json.loads(self.site.read_text())
+        other = "/nonexistent/openssl"
+        sites = [Settings(config), Settings({**config, "sign_in": {**config["sign_in"], "openssl": other}})]
+        looked = []
+
+        def slow_look(path):
+            looked.append(path)
+            time.sleep(0.1)  # The other requests come while this one still looks.
+            return path != other
+
+        with (patch("parlor_room.site_config.openssl_is_fit", side_effect=slow_look),
+              patch.object(passkeys_command, "openssl_proves", return_value=True),
+              ThreadPoolExecutor(6) as pool):
+            answers = list(pool.map(passkeys_command.readiness, sites * 3))
+        self.assertEqual([word for word, _ in answers], ["ready", "openssl_needed"] * 3)
+        self.assertEqual(sorted(looked), sorted([DEFAULT_OPENSSL, other]))
 
     def test_the_known_signatures_and_the_local_names(self):
         with openssl_of_root(), contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its audit record.
