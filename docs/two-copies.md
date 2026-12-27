@@ -17,11 +17,12 @@ export PARLOR_ROOM_HOME=~/.config/parlor-next
 ```
 
 Steps 3 to 8 of the first install work from here, with your port. The folder holds all of this copy, also a tmux server: plain
-`tmux ls` shows only the everyday agents. Inside a tmux of yours, leave an agent with **Ctrl-b** two times and then **d**.
+`tmux ls` shows the everyday copy and your own sessions, and nothing of the second copy. Inside a tmux of yours, leave an
+agent with **Ctrl-b** two times and then **d**.
 
 - Run `page` and `link` yourself: version 0.3 gives a sign-in link to a person at a terminal, never to an agent.
-- Without the line, version 0.3 refuses the folder of another clone, and prints the line. **Version 0.2 does not refuse:**
-  never run its `parlor-agent` from a second clone. If you moved your only copy, answer `yes` once.
+- Without the line, version 0.3 refuses the folder of another clone, and prints the line. If you moved your only copy,
+  answer `yes` once. **Version 0.2 does not refuse:** never run its `parlor-agent` from a second clone.
 
 ## What to know about the two
 
