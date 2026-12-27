@@ -36,7 +36,8 @@ function placeStamps(bodies) {
   const places = bodies.map(body => {
     const stamp = body.querySelector(".stamp"), copy = body.querySelector(".copy");
     if (!stamp || !copy) return null;
-    const end = endOfText(copy), words = document.createRange();
+    // The box of a file stands below the text, so the last line is not the end of the bubble.
+    const end = body.querySelector(".file-box") ? null : endOfText(copy), words = document.createRange();
     words.selectNodeContents(stamp);
     const start = stamp.getBoundingClientRect().right - words.getBoundingClientRect().width;
     return [stamp, end && end.right + GAP <= start ? "line" : "tap"];

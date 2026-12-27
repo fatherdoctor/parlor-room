@@ -171,6 +171,52 @@ The pictures stand over the text of a message. A picture that the agent shows is
 a picture for the large view; the close button, Escape and the back key close it. The server removes a picture after 30 days
 at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap tries again.
 
+### Files
+
+In a chat with one agent that takes files, choose one with the **+**, paste it or drop it onto the box. A room takes no
+files. The kinds are plain text (`.txt`), Markdown (`.md`), CSV (`.csv`), PDF (`.pdf`) and the office files `.docx`,
+`.xlsx`, `.pptx`, `.odt`, `.ods` and `.odp`, each at most 20 MB. A message holds one file, never together with pictures.
+It needs a question about the file, of at most 4,800 characters. The agent gets the file under its own name; nothing
+renames or converts it.
+
+Before the send, the file waits above the text with its name, its size and **Remove**. A text file also shows its number
+of lines, when the page read all of it, and its first 4,000 characters. **Everyone who can read this chat can see the
+name of the file, and the content of a text file**, so leave out anything secret. After the send, your question has a box
+with the name and the size; for a text file it opens to show the first 4,000 characters. There is no download, and the
+page never opens a file or makes a link of it.
+
+The box can also say what the agent does first:
+
+- "The agent may ask in its terminal before it reads this file." Claude Code, for a PDF, an office file or a text over
+  200 KB. Answer in the terminal.
+- "The agent needs a tool on its computer to read this kind of file." Codex, for a PDF or an office file.
+
+A Gemini chat takes no file yet. Where it takes no pictures either, the **+** says "This agent takes no pictures or
+files yet."
+
+A file that cannot be added has its own box, "NAME was not added", with the reason. Choose another file or select **Go on
+without a file**; until then your question does not go.
+
+| Reason | What to do |
+| --- | --- |
+| "Only text, Markdown, CSV, PDF and office files can be added." | The end of the name is none of those above |
+| "Its name has a character that cannot be sent." | Rename it: no `"`, `/`, `\` or unseen character, no dot, dash or space at the start, no space at the end, and not over 120 characters (200 bytes) |
+| "It is 25 MB. A file can be 20 MB at most." | Send a smaller file |
+| "It is empty." | The file has no bytes |
+| "It is not plain text." | A text, Markdown or CSV file is UTF-8 with no control characters |
+| "It cannot be read here." | The browser could not read the file |
+
+The server checks the whole file again at the send. It can then say under the message "Not sent." with a reason from the
+table, or "Its content does not fit its name, or it is protected.": a PDF or office file is not what its name says, or an
+office file has a password or macros. "The file did not reach the agent. Nothing was sent." covers the other failures, for example too many uploads in
+a short time or no room for the file; one press tries again. "Not sent. The file is lost. Tap to get the text back" means
+that a reload came before the server had the file: add it again.
+
+The marks are those of every message, and an uncertain send is as with pictures: sending it once more takes two presses,
+it uses the file already uploaded, and if both arrive, each has its own bubble. "Not sent once more. Look whether the
+first one arrived." means that the server knows by now what became of the first one. A file that is never sent leaves the
+server after an hour. A sent one leaves after 30 days at the latest: the name stays, and its box says "File removed".
+
 ### Steps between messages
 
 Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool

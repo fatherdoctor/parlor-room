@@ -4,6 +4,7 @@ import json
 import time
 
 from .match import Hit, MAX_HITS
+from .. import files
 
 
 MAX_PAGES = 25   # each page makes the app-server walk from the newest item again, so the cost grows with each one
@@ -33,6 +34,9 @@ def search_pages(session, query, deadline):
             text = event.get("text")
             if event.get("kind") != "message" or not isinstance(text, str) or not text:
                 continue
+            # An older page comes from the adapter: the line that names a file, with its path, is no text to find.
+            if event.get("role") == "user" and (found := files.shown(text)):
+                text = found[0]
             preview = query.find(text)
             if preview is None:
                 continue
