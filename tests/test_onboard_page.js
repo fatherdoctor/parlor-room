@@ -46,7 +46,7 @@ async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse
       };
       Object.defineProperty(navigator, "clipboard", { value: { writeText: async words => { window.copied = words; } } });
     });
-    const server = { agents: structuredClone(agents), chats, rooms: [], posts: [], asked: 0, reads: 0, signedIn };
+    const server = { agents: structuredClone(agents), chats, rooms: [], hidden: [], posts: [], asked: 0, reads: 0, signedIn };
     const find = id => server.agents.find(agent => agent.id === id);
     const does = {
       allow: ({ agent, handle, write, wake }) => Object.assign(find(agent), { state: "allowed", handle, write, wake }),
@@ -78,7 +78,7 @@ async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse
       if (pathname === "/api/sessions") {
         server.reads += 1;
         if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "sign in" } });
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [...server.chats,
+        return route.fulfill({ json: { site: { name: "Example site", hidden: server.hidden }, sessions: [...server.chats,
           ...listed().map(({ id, label, can_write: send }) => ({ id, label, provider: "claude", kind: "session", send })),
           ...server.rooms.map(({ id, label }) => ({ id, label, kind: "room", form: "group", room_kind: "local" }))] } });
       }
@@ -426,6 +426,40 @@ function laterTests() {
       assert.equal(await list.locator('[data-session="claude-kite"]').count(), 0);
       assert.equal(await page.locator("dialog[open]").count(), 0);
     }, { agents: [allowedOf("Kite")] });
+  });
+
+  test("the row of an agent in Settings is short, and its buttons stand in one line", async () => {
+    for (const width of [360, 390, 1180, 2560]) {
+      await withPage(async ({ page, server }) => {
+        const phone = width < 700;
+        server.hidden = [{ id: "claude-moss", label: "Moss" }];
+        await page.locator("#session-list, #mobile-session-list").getByText("Rivet").first().waitFor({ state: "attached" });
+        await page.evaluate(() => document.getElementById("open-settings").click());
+        const dialog = page.locator("#settings-dialog");
+        if (!phone) await dialog.getByRole("button", { name: "Agents", exact: true }).click();
+        const row = dialog.locator(".agents-setting-row", { hasText: "Rivet" });
+        await row.getByRole("button", { name: "Remove access" }).waitFor();
+        await dialog.getByRole("button", { name: "Show", exact: true }).waitFor();
+        const seen = await row.evaluate(node => {
+          const box = item => item.getBoundingClientRect().toJSON();
+          const actions = node.querySelector(".agents-setting-actions");
+          const title = node.parentNode.querySelector("h4");
+          return { row: box(node), face: box(node.querySelector(".face")), name: box(node.querySelector(".agents-setting-name")),
+            buttons: [...actions.querySelectorAll("button")].map(box), cut: actions.scrollWidth - actions.clientWidth,
+            gap: box(title.nextElementSibling.querySelector("span")).top - box(title).bottom };
+        });
+        const say = `${width} px: ${JSON.stringify(seen)}`;
+        assert.equal(seen.buttons.length, 4, say);
+        assert.ok(seen.buttons.every(({ top }) => Math.abs(top - seen.buttons[0].top) < 1), say);
+        assert.ok(seen.cut <= 0, say);
+        assert.ok(Math.abs(seen.gap - 8) <= 1, say);
+        if (phone) {
+          assert.ok(seen.row.height <= 104, say);
+          assert.ok(seen.buttons.every(({ height }) => height >= 44), say);
+          assert.ok(seen.buttons[0].top >= seen.name.bottom && seen.buttons[0].left >= seen.name.left - 1, say);
+        } else assert.ok(Math.abs(seen.row.height - seen.face.height) <= 1, say);
+      }, { width, agents: [allowedOf("Rivet")] });
+    }
   });
 
   test("a chat says that its agent does not run, and has the switch while the page may not write", async () => {

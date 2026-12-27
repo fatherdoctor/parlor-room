@@ -136,16 +136,23 @@
     margin-inline: calc(clamp(2px, 20vw - 70px, 1rem) - 1rem);
     padding-block: 4px;
   }
+  /* Each button lies over three columns: its words, and a space on each side that takes what the line has left, up to 8px.
+     So a wide font makes the spaces smaller, and neither breaks the line nor makes the letters smaller. The last column
+     is the rest of the line. */
   .agents-setting-actions {
+    display: grid;
     grid-column: 1 / -1;
+    grid-template-columns: repeat(4, minmax(0, 8px) auto minmax(0, 8px)) minmax(0, 1fr);
     margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap));
-    column-gap: clamp(.5px, 5vw - 17.5px, 4px);
   }
   .agents-setting-row .agents-setting-actions > button {
+    grid-column: span 3;
     min-inline-size: 0;
     border-inline-width: 0;
-    padding-inline: clamp(0px, 4.5vw - 16.2px, 8px);
+    padding-inline: 0;
   }
+  /* The question has a line of its own, and its words do not make the columns above it wider. */
+  .agents-setting-actions > .remove-access-question { grid-column: 1 / -1; inline-size: 0; min-inline-size: 100%; }
 }
 
 @media (width < 44.0625rem), (any-pointer: coarse) {
@@ -160,7 +167,7 @@
 /* A narrow window of a wide page, or large text, has no room for all in one line: the buttons go below the name. */
 .agents-setting { container-type: inline-size; }
 @media (min-width: 44.0625rem) {
-  @container (width < 36rem) {
+  @container (width < 35rem) {
     .agents-setting-row { grid-template-columns: minmax(0, 1fr) auto; padding-block: 4px; }
     .agents-setting-actions { grid-column: 1 / -1; margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap)); }
   }
