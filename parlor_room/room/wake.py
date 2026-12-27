@@ -7,7 +7,8 @@ The rules are those of the room design, section 6.3. One row of `wake_state` bel
     outside                                             (a handoff in a room whose waker is a mailbox)
     cancelled                                           (`triggers.py` writes it when the trigger ends)
 
-One attempt is one member and all of its triggers that wait for a wake. Its gate order is
+One attempt is one member and all of its triggers that wait for a wake; of a runner, the oldest ones that one call
+can answer (`RUNNER_ASKS`). Its gate order is
 `pipeline.wake_attempt`; this module plans the attempt and gives the pipeline the record, the request and the
 outcome. `sending` is committed before the endpoint is asked, so a room that stops in between finds the row at
 its next start, records `uncertain` and asks nobody. Idea only, no code taken: agent-outbox, `store.py` (MIT), a
@@ -46,6 +47,8 @@ NOTE_SECONDS = 5
 # A wake is open until the member reads, and for this long at most. A `sending` row that is older has no
 # attempt behind it any more.
 OPEN_SECONDS = 60
+# One call of a runner answers so many asks, the oldest first (`runner.MAX_TRIGGERS`).
+RUNNER_ASKS = 8
 # One repeat, then the stop. A runner gets no repeat.
 REPEAT_AFTER = 30 * 60
 STOP_AFTER = 15 * 60
@@ -318,9 +321,26 @@ class Pass:
         record = self.roster.get(member_id)
         if record is None:
             return []
+        return self.covered(record, self.waiting().get(member_id, ()))
+
+    def covered(self, record, mine):
+        """Those of the member's triggers that one attempt covers. A runner gets its oldest asks, as many as one call
+        answers. The others keep no row or stay `deferred`, so the next attempt covers them."""
         live = Plan.kind(record) == "live"
-        return [(trigger, row) for trigger, row in self.waiting().get(member_id, ())
-                if Plan.covers(row, live, self.now)]
+        cover = [(trigger, row) for trigger, row in mine if Plan.covers(row, live, self.now)]
+        return cover if live else sorted(cover, key=lambda pair: pair[0]["trigger_seq"])[:RUNNER_ASKS]
+
+    def missed(self, member_id, mine):
+        """A runner says that it is idle, so no call of it will read an ask that is `sent` and still unread: that ask
+        waits for a wake again. `woken` stays, so this wake is automatic. Returns the triggers with their rows as they
+        are now."""
+        asked = Tables.asked(self.tx)
+        for trigger, row in mine:
+            newest = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
+            if row is not None and row["state"] == "sent" and Tables.unread(self.tx, member_id, newest):
+                Rows.put(self.tx, trigger, "deferred", reason=None, earliest=None, attempt_id=None, borrowed=0,
+                         at=self.now)
+        return [(trigger, Rows.get(self.tx, trigger["trigger_id"])) for trigger, _ in mine]
 
     def stopped(self):
         """A member got its repeat and did not answer: the room stopped waking it."""
@@ -404,14 +424,18 @@ class Pass:
         if record is None:
             return None
         live = Plan.kind(record) == "live"
+        if not live and member_id in self.nudged:
+            mine = self.missed(member_id, mine)
         mine = self.ends(record, mine)
-        cover = [(trigger, row) for trigger, row in mine if Plan.covers(row, live, self.now)]
+        cover = self.covered(record, mine)
         if not any(self.due(member_id, row) for _, row in cover):
             return None
         opened = self.open_wake(member_id, mine)
         if opened is not None:
-            # No second request: the read that the open wake causes returns the new trigger too.
-            for trigger, row in cover:
+            # No second request: the read that the open wake causes returns the new trigger too. The call of a runner
+            # takes only as many as it has places left.
+            joined = sum(row is not None and row["attempt_id"] == opened for _, row in mine)
+            for trigger, row in cover if live else cover[:max(0, RUNNER_ASKS - joined)]:
                 if row is None:
                     Rows.put(tx, trigger, "sent", attempt_id=opened, borrowed=1, woken=1, at=self.now)
             return None
@@ -744,13 +768,13 @@ def consider(room_id, seq):
 
 def nudge(room_id, member_id, by_operator=False):
     """An `idle` note arrived: look at that member's waiting wake now. A member with no waiting wake gets
-    nothing.
+    nothing, except a runner with an ask that was `sent` and that it did not read (`Pass.missed`).
 
     With `by_operator` the operator asks for one more wake (`Nudge`), and the answer says what happens, before any
     endpoint is asked: `{"state": "sent"}` when the controller was asked for a wake, `{"state": "busy"}`,
     `{"state": "nothing"}` when no ask is unread, or `{"state": "later", "retry_after": seconds}`. A mute or a pause
     refuses with 409 and its word, and a member that cannot be woken with `503 unavailable`. An `idle` note never
-    sets it: a member must not cause a second wake for itself.
+    sets it: a member must not cause a second wake with the operator's cause for itself.
     """
     if by_operator:
         return Nudge.press(room_id, member_id)

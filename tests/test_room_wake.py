@@ -768,6 +768,44 @@ class ReminderTests(WakeCase):
         self.assertEqual(self.summary()["automation"], automation())
 
 
+class RunnerTests(WakeCase):
+    """A runner answers at most eight asks in one call, and it gets no repeat."""
+
+    def end_asks(self):
+        with store.transaction("desk") as tx:
+            triggers.cancel(tx, {"all": True}, "stopped")
+        self.asked.clear()
+        self.now += wake.OPEN_SECONDS
+
+    def test_one_wake_covers_eight_asks_and_the_ninth_gets_the_next_one(self):
+        for early in (9, 1):  # so many asks before the wake, and the others while it is open
+            with self.subTest(early=early):
+                asks = [self.ask(f"@planner-b question {number}", "runner-7") for number in range(early)]
+                self.tick()
+                asks += [self.ask(f"@planner-b question {number}", "runner-7") for number in range(early, 9)]
+                self.tick(5)
+                states = self.states()
+                self.assertEqual([states.get(ask) for ask in asks], ["sent"] * 8 + [None])
+                self.read("runner-7")
+                self.tick(5, nudged=("runner-7",))
+                self.assertEqual((len(self.asked), self.asked[-1]["sending"]), (2, asks[8:]))
+                self.end_asks()
+
+    def test_an_idle_note_brings_one_more_wake_for_a_runners_ask_that_is_unread(self):
+        for member_id, handle, read, causes in (("runner-7", "planner-b", False, ["operator", "auto"]),
+                                                ("runner-7", "planner-b", True, ["operator"]),
+                                                ("claude-a", "claude-a", False, ["operator"])):
+            with self.subTest(member=member_id, read=read):
+                self.ask(f"@{handle} please plan", member_id)
+                self.tick()
+                if read:
+                    self.read(member_id)
+                self.tick(20, nudged=(member_id,))
+                self.tick(20)
+                self.assertEqual(self.causes(), causes)
+                self.end_asks()
+
+
 # The answers that the tests in `test_room_wake_restart.py` take from here.
 OFFER = endpoint.Offered("refused", "busy", None, True)
 UNKNOWN = Answer("refused", "unknown", written=True)
