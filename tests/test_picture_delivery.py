@@ -361,11 +361,11 @@ class Delivery(DeliveryRig):
                 ("two pictures of one message", False, "", 2, 2, "", "Kite", "path path text enter",
                  ["[Image #3][Image #4]Kite"], "delivered", "", ""),
                 # The second paste shows the number that the first paste already showed, so the box holds one sign
-                # twice and is not what two pictures look like: the send does not go out.
-                ("a sign that the terminal shows twice", False, "repeat", 2, 1, "", "Kite", "path path",
-                 [], "unsent", "attached", "[Image #1][Image #1]"),
-                ("a number that the session showed", False, "same", 1, 1, "[Pasted text #1]", "Kite", "save path",
-                 [], "unsent", "attached", "[Image #1]"),
+                # twice and is not what two pictures look like: the send does not go out, and the signs are cleared.
+                ("a sign that the terminal shows twice", False, "repeat", 2, 1, "", "Kite", "path path clear",
+                 [], "unsent", "", ""),
+                ("a number that the session showed", False, "same", 1, 1, "[Pasted text #1]", "Kite",
+                 "save path clear save", [], "unsent", "", "[Pasted text #1]"),
                 ("a sign that a later step leaves", True, "cancel", 1, 0, "", "Kite", "path text enter path text clear",
                  ["[Image #1]Moss"], "unsent", "", "")):
             with self.subTest(name):

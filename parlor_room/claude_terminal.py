@@ -662,7 +662,7 @@ class PictureSend:
             time.sleep(min(0.025, max(0, until - time.monotonic())))
         raise PictureWaitExpired
 
-    def paste(self, value, wanted, wait=TEXT_WAIT):
+    def paste(self, value, wanted, wait=TEXT_WAIT, picture=False):
         gate = self.gate
         name = "parlor-" + secrets.token_hex(8)
         gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
@@ -686,7 +686,8 @@ class PictureSend:
             self.expect(wanted, (self.ours, plain, f"{self.ours} {value}"), wait)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
-            # can add white space, and a path can stay a path. Any other box is not ours, and `cleanup` leaves it alone.
+            # can add white space, and a path can stay a path. The one sign of a pasted picture is ours with any number.
+            # Any other box is not ours, and `cleanup` leaves it alone.
             seen = None
             try:
                 if isinstance(error, PictureWaitExpired):
@@ -694,7 +695,7 @@ class PictureSend:
                 else:
                     box = self.look()[0]
                 fits = wanted(box) if callable(wanted) else any(shows(box, value) for value in wanted)
-                if fits or bare(box) in (bare(self.ours), bare(plain)):
+                if fits or bare(box) in (bare(self.ours), bare(plain)) or (picture and self.new_sign(-1)(box)):
                     seen = box
             finally:
                 self.ours = seen
@@ -749,7 +750,7 @@ class PictureSend:
             for path in pictures.checked_paths(attempt):
                 if not path.isprintable():
                     return False
-                self.paste(path, self.new_sign(number), SIGN_WAIT)
+                self.paste(path, self.new_sign(number), SIGN_WAIT, picture=True)
                 number = shown_number(self.ours)
             if message:
                 before = self.ours
