@@ -26,9 +26,14 @@ second runner that names the same folder does not start.
 
 ## Connect the runner to a room
 
-1. As the runner account, sign in to the provider CLI. Create the room credential with
-   `parlor-room member token /home/agent-b/.config/parlor-room/desk.token`. Give the console administrator
-   the printed hash and keep the file in the runner account.
+1. As the runner account, sign in to the provider CLI. Make the parent folder of the room credential first, because
+   the command that writes the credential does not create it:
+
+       mkdir -p -m 0700 /home/agent-b/.config/parlor-room
+       parlor-room member token /home/agent-b/.config/parlor-room/desk.token
+
+   Give the console administrator the printed hash and keep the file in the runner account. If the shell does not
+   find `parlor-room`, run `./parlor-room` in the checkout.
 2. The administrator adds a member to the room's configuration block, using a `runner` object with `id`, `label`,
    `provider` and the runner account's numeric `uid`. Set the member's `handle`, `token_sha256` (the printed hash)
    and `wake_socket` (the runner's `endpoint`). See [the room configuration](configuration.md#the-room) for the
@@ -39,13 +44,15 @@ second runner that names the same folder does not start.
    Use the console's `agent_socket` for a group room and its `member_socket` for a direct room.
 4. Arrange socket access in both directions. Use an existing runner-owned endpoint folder with a group shared
    with the console and mode `2750`, so the runner socket inherits the group. The runner socket has mode `0660`.
-   The runner account also needs permission to traverse the console socket's folder and connect to that socket.
-   For a group room, set `agent_socket` to a path in a console-owned folder accessible to the runner; its default
-   may be in a private folder. See [the socket setup](configuration.md#the-rooms-of-the-page).
+   The console's socket also has mode `0660`. Put it in a console-owned folder with a group that the console and
+   runner accounts are both in, and mode `2750`, so that the socket gets this group and the runner can connect.
+   For a group room, set `agent_socket` to a path in such a folder; its default may be in a private folder. Restart
+   a process after you add its account to a group. See [the socket setup](configuration.md#the-rooms-of-the-page).
 5. Write the runner configuration and enable file below and start the runner. On the console, run
-   `parlor-room check CONFIG` and restart `parlor-room serve CONFIG`. Open the room in the chat list and send a
-   message naming the runner with `@handle`, using its configured handle. Check the access mode before trying:
-   the shipped read-only version list is empty.
+   `parlor-room check CONFIG` and restart `parlor-room serve CONFIG`. Open the room in the chat list; if the list
+   is not shown, select **Chats** (the three bars) first. Send a message naming the runner with `@handle`, using
+   its configured handle. Sending needs the role Operator or Owner; a Viewer can only read. Check the access mode
+   before trying: the shipped read-only version list is empty.
 
 ## Runner configuration file
 
@@ -122,7 +129,9 @@ room has no **Stop** button for a runner.
   that cause is allowed.
 - **Process-tree timeout.** The launcher runs in its own session and process group and starts the CLI as its child
   in that group, with `cwd` set to `<state_dir>/work` and a minimal environment (`PATH`, `HOME` and `CODEX_HOME`
-  from the runner's own environment when present, and `LANG=C.UTF-8`). On timeout, a stop request or runner
+  from the runner's own environment when present, and `LANG=C.UTF-8`). `command` is an absolute path, but a CLI
+  that is a script also needs its interpreter, such as `node`, on `PATH`. A service often has a shorter `PATH` than
+  your shell, so set it where you start the runner. On timeout, a stop request or runner
   exit, the launcher sends `SIGTERM` to the process group and tracked descendants, gives surviving processes
   up to 5 seconds to exit, then sends `SIGKILL` to survivors.
 - **Prompt and state caps.** Prompts are capped at 256 KiB. The runner trims the oldest feed items without a protected
