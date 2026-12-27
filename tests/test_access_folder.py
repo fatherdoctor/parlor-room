@@ -32,7 +32,7 @@ class AccessFolderTest(unittest.TestCase):
         self.assertIs(access.private(), False)
         self.assertIs(access.allows(self.token), False)
         self.assertIsNone(access.redeem(self.key))
-        for call in (access.issue, access.rotate):
+        for call in (access.issue, lambda: access.issue(reset=True)):
             with self.assertRaises(ValueError) as caught:
                 call()
             self.assertEqual(str(caught.exception), REFUSAL)

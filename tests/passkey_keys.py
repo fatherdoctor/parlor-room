@@ -1,0 +1,91 @@
+"""Generate disposable test keys. Keep their private parts in memory.
+
+`openssl_of_root` lets the system `openssl` pass as a program of root, and `openssl_of_another` shows it as such a sandbox
+does, so that a test which uses both proves on every computer that it works there.
+"""
+
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from parlor_room import passkey_verify
+from parlor_room.passkey_verify import DEFAULT_OPENSSL, ES256
+
+_PROGRAM_AND_FOLDERS = frozenset(map(str, (Path(DEFAULT_OPENSSL), *Path(DEFAULT_OPENSSL).parents)))
+
+
+class _RootOwned(type(Path())):
+    """A path that names root as the owner of the system `openssl` and its folders. The rest of the look is real."""
+
+    def lstat(self):
+        status = super().lstat()
+        if str(self) not in _PROGRAM_AND_FOLDERS:
+            return status
+        return SimpleNamespace(st_mode=status.st_mode, st_uid=0)
+
+
+def openssl_of_root():
+    """For a test that needs a working `openssl`: in some sandboxes the files of root show another owner.
+
+    Use it as a context manager or a decorator. Only the look of `passkey_verify` changes, and only while it is on.
+    """
+    return patch.object(passkey_verify, "Path", _RootOwned)
+
+
+def openssl_of_another():
+    """The sandbox itself: `os.stat` and `os.lstat` show the system `openssl` and its folders as files of account 65534.
+
+    It holds for this process only, so a program that a test starts enters it again, together with `openssl_of_root`.
+    """
+    def shown(look):
+        def changed(path, *args, **options):
+            status = look(path, *args, **options)
+            if str(path) not in _PROGRAM_AND_FOLDERS:
+                return status
+            fields = {name: getattr(status, name) for name in dir(status) if name.startswith("st_")}
+            return SimpleNamespace(**{**fields, "st_uid": 65534})
+
+        return changed
+
+    return patch.multiple(os, stat=shown(os.stat), lstat=shown(os.lstat))
+
+
+def _openssl(*args, data=b"", inherited=()):
+    return subprocess.run([DEFAULT_OPENSSL, *args], input=data, pass_fds=inherited,
+                          capture_output=True, check=True).stdout
+
+
+def _item(data, offset):
+    size = data[offset + 1]
+    offset += 2
+    if size & 128:
+        width = size & 127
+        size = int.from_bytes(data[offset:offset + width], "big")
+        offset += width
+    return data[offset:offset + size], offset + size
+
+
+def generate_key(algorithm):
+    args = ("-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256") if algorithm == ES256 else (
+        "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048")
+    private = _openssl("genpkey", *args)
+    if algorithm == ES256:
+        raw = _openssl("pkey", "-pubout", "-outform", "DER", data=private)
+        public = {"x": raw[-64:-32], "y": raw[-32:]}
+    else:
+        raw = _openssl("rsa", "-RSAPublicKey_out", "-outform", "DER", data=private)
+        values, _ = _item(raw, 0)
+        modulus, offset = _item(values, 0)
+        exponent, _ = _item(values, offset)
+        public = {"n": int.from_bytes(modulus, "big"), "e": int.from_bytes(exponent, "big")}
+    return private, public
+
+
+def sign(private, message):
+    from parlor_room.passkey_verify import _input_pipe
+
+    with _input_pipe(private) as descriptor:
+        return _openssl("dgst", "-sha256", "-sign", f"/dev/fd/{descriptor}",
+                        data=message, inherited=(descriptor,))

@@ -6,24 +6,35 @@ import { useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
+import { News } from "../room-feed/news.js";
 import { html } from "../vendor/preact-htm.js";
 import { adjacentMove, roomGroup, useRowGesture } from "./arrange.js";
 import { canName, openNames, useAgents, useRoomPictures } from "./names.js";
+import { unseen } from "./seen.js";
 
 const chatStatusLabels = {
   ready: "Connected", working: "Working", approval: "Waiting for approval",
   offline: "Unreachable", connecting: "Connecting…",
 };
 
-// Only the current chat has a stream, so only its own state is live. The others show the last summary.
+// The word of the state, beside the dot for the eye and on the dot for a screen reader. A session that is away has a word
+// of its own; its reason stands in the conversation.
+function statusWord([kind, text]) {
+  if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
+  if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
+  return chatStatusLabels[kind];
+}
+
+// The kind and the text of `sessionStatus`. Only the current chat has a stream, so only its own state is live. The
+// others show the last summary.
 function rowStatus(entry, state, current) {
-  if (current) return sessionStatus(state, entry.label)[0];
+  if (current) return sessionStatus(state, entry.label);
   const { summary } = entry;
-  if (!summary) return "connecting";
+  if (!summary) return ["connecting", chatStatusLabels.connecting];
   return sessionStatus({
     connection: "connected", status: summary.status, controls: { active: summary.working },
     pendingCount: summary.pending,
-  }, entry.label)[0];
+  }, entry.label);
 }
 
 function rowTime(entry, state, current) {
@@ -33,18 +44,24 @@ function rowTime(entry, state, current) {
 }
 
 // What a session's row shows. index.js puts it in the slot `list-row:session`.
+// The name holds the first line alone; the second line holds the dot with the word that it carries as its text for a
+// screen reader, then the time of the last activity (sessions.css). A long word ends with "…" before the time, so the
+// time keeps its place beside an unread number.
 export function SessionRow({ entry, state, current, agent }) {
-  const kind = rowStatus(entry, state, current);
+  const status = rowStatus(entry, state, current);
+  const word = statusWord(status);
   const date = rowTime(entry, state, current);
   return html`
     ${agent && html`<${Face} member=${agent} />`}
     <span class="session-name" title=${entry.label}><strong>${entry.label}</strong></span>
-    <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
-          title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status">
-      <span class="status-dot" data-state=${kind} aria-hidden="true"></span>
-      <span>${chatStatusLabels[kind]}</span>
+      <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
+      <span class="state-word" aria-hidden="true">${word}</span>
+      <span class="time-sep" hidden=${!date} aria-hidden="true">·</span>
+      <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
+            title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     </span>
+    <${News} forYou=${unseen(entry)} />
   `;
 }
 

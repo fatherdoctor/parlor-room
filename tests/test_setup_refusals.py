@@ -60,13 +60,13 @@ class SetupRefusalTests(unittest.TestCase):
     def test_new_setup_uses_the_default_port(self):
         self.setup_site()
         config = json.loads(self.path.read_text())
-        self.assertEqual((config["port"], config["hosts"]), (8447, ["127.0.0.1:8447"]))
+        self.assertEqual((config["port"], config["hosts"]), (8447, ["127.0.0.1:8447", "parlor.localhost:8447"]))
 
     def test_new_setup_uses_the_port_and_access_file_given(self):
         access = self.root / "other" / "access.json"
         self.setup_site("--port", 9000, "--access-file", access)
         config = json.loads(self.path.read_text())
-        self.assertEqual((config["port"], config["hosts"]), (9000, ["127.0.0.1:9000"]))
+        self.assertEqual((config["port"], config["hosts"]), (9000, ["127.0.0.1:9000", "parlor.localhost:9000"]))
         self.assertEqual(config["access_file"], str(access))
 
     def test_restore_leaves_a_valid_file_alone(self):

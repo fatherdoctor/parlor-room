@@ -1,6 +1,7 @@
 /* The session list, the header bar and its icons, and the status dot. */
-/* Every row of the list has one form: the picture, then the name with the time of the last message, then the state with
-   the dot. Agents and rooms alike, so they have one height and one left edge. */
+/* Every row of the list has one form: the picture, the name alone on the first line, and on the second the state with
+   its dot and the time of the last activity, with any news at the end of the line. Agents and rooms alike, so they
+   have one height and one left edge. A wide page keeps the same two lines in the rail, in the block below. */
 .session-button {
   --face: 2.5rem;
   display: grid;
@@ -26,22 +27,15 @@
 }
 
 .session-button > .face { grid-row: 1 / span 2; grid-column: 1; align-self: center; }
-/* A long name ends with "…" and leaves the time its place. The title has the whole of it. */
-.session-name { grid-column: 2; grid-row: 1; min-width: 0; }
+/* A long name ends with "…" and has the whole first line beside the face. The title has the whole of it. */
+.session-name { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
 .session-button strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-list-time {
-  grid-column: 3;
-  grid-row: 1;
-  color: var(--muted);
-  font-size: .75rem;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
+/* The second line: the dot, the word of the state, and the time of the last activity after a "·". A long word ends
+   with "…" before the time, so the time never loses its place to the words beside it. */
 .session-list-status {
   display: flex;
   align-items: center;
-  gap: .4rem;
+  gap: .3rem;
   grid-column: 2 / -1;
   grid-row: 2;
   min-width: 0;
@@ -49,10 +43,58 @@
   font-size: .77rem;
   font-weight: 480;
 }
-.session-list-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The count of a room stands at the end of the second line. */
-.session-button:has(> :is(.unread, .new-notes)) .session-list-status { padding-inline-end: 2rem; }
+.session-list-status > :is(.state-word, .room-list-line) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-list-status > .time-sep { flex: none; }
+.session-list-time {
+  flex: none;
+  color: var(--muted);
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.room-list-state { display: none; }
+/* With news the second line stops before the last column, so the number or the dot takes column 3 with the exact
+   column gap of the row. */
+.session-button:has(> :is(.unread, .new-notes)) .session-list-status { grid-column: 2; }
 .session-button > .unread { border-radius: 999px; }
+
+/* A wide page: the rail keeps the same two lines as the drawer, with a smaller face and text. Every rule below is
+   for the rail alone, so the drawer of a phone keeps its own sizes. */
+@media (min-width: 44.0625rem) {
+  .workspace { grid-template-columns: 15.5rem minmax(0, 1fr); }
+  .rail .session-button {
+    --face: 2rem;
+    position: relative;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    column-gap: .5rem;
+    row-gap: .1rem;
+    min-height: 3.125rem;
+    padding: .4rem .65rem;
+    border-width: 0;
+  }
+  .rail .session-button > .face { grid-row: 1 / span 2; grid-column: 1; align-self: center; }
+  .rail .session-name { font-size: .8125rem; }
+  .rail .session-name strong { font-weight: 400; }
+  .rail .session-list-status { font-size: .6875rem; gap: .25rem; }
+  /* The dot stands beside the word of the state on the second line, as it does in the drawer. */
+  .rail .status-dot { inline-size: .45rem; block-size: .45rem; }
+  /* The kind and the count of a room ("Shared · 2 agents") are hidden from the eye only: a screen reader still has them. */
+  .rail .room-list-line { display: contents; }
+  .rail .room-list-line > [aria-hidden] { display: none; }
+  .rail .room-list-state { display: block; }
+  /* Something new in a room, at the right end of the second line: the number of the lines for you, or a dot for
+     other talk. */
+  .rail .session-button > :is(.unread, .new-notes) {
+    grid-column: 3;
+    grid-row: 2;
+    align-self: center;
+    justify-self: end;
+    margin: 0;
+  }
+  .rail .session-button > .new-notes { inline-size: .5rem; block-size: .5rem; background: var(--accent); }
+  .rail .list-heading { padding-inline: .65rem; font-size: .75rem; font-weight: 500; }
+}
 
 /* No chat is chosen: the pane beside the list asks for one. ui-sessions.js sets the mark. */
 .workspace[data-fresh] :is(.conversation-footer, .status-row, #status-dot, #usage) { display: none; }
@@ -83,6 +125,53 @@
 }
 .quick-links a:hover { background: var(--raised); text-decoration: underline; }
 .quick-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* A wide page: a link has the text size of a chat's name above it, and one line's height, as it has no second line. A
+   finger keeps its 44 px. */
+@media (min-width: 44.0625rem) {
+  .rail .quick-links a { min-height: 2.25rem; padding-block: .375rem; font-size: .8125rem; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  .rail .quick-links a { min-height: var(--tap); }
+}
+
+/* The part "Quick links" of Settings. */
+.link-rows { margin: .5rem 0 0; padding-inline-start: 1.25rem; overflow-wrap: anywhere; }
+.link-rows > li { padding-block: .5rem .1rem; border-block-end: 1px solid var(--line); }
+/* A long address is cut after two lines. Change shows all of it. */
+.link-address {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: .85rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* The words of the first button stand on the line of the name, and the four fit beside each other on a phone. */
+.link-actions { display: flex; flex-wrap: wrap; margin-inline-start: calc(-.4rem - var(--tap-edge)); }
+.link-actions > button { padding-inline: .4rem; }
+.link-actions > [aria-disabled="true"] { opacity: .55; }
+.link-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(12rem, 40%)), 1fr));
+  gap: .5rem;
+  margin-block-start: .75rem;
+}
+.link-form > label { display: grid; gap: .25rem; min-width: 0; }
+.link-form input {
+  inline-size: 100%;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+.link-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.link-form > :is(.refusal, .link-actions) { grid-column: 1 / -1; }
+/* The line is there before its text, so that a screen reader says it. Empty, it takes back the gap. */
+.link-form > .refusal:empty { margin-block-start: -.5rem; }
 
 .conversation {
   display: grid;

@@ -1,6 +1,7 @@
 /* New room, and the menu of a room: the layout. The colors are the tokens of shell/app.css or of the look. */
 
-/* The heading of the rooms in the chat list, with its button at the right end. A phone has only the plus. */
+/* The heading of the rooms in the chat list. On a phone it has the button, a plus at its right end. A wide page has a row
+   above the list instead (at the end of this file). */
 .list-heading:has(> .new-room) { display: flex; flex-wrap: wrap; align-items: center; column-gap: .5rem; padding-inline-end: 0; }
 .new-room {
   margin-inline-start: auto;
@@ -9,12 +10,13 @@
   color: var(--accent);
   font-size: inherit;
 }
-.new-room > .plus { display: none; font-size: 1.35rem; line-height: 1; }
+.new-room > .plus { font-size: 1.35rem; line-height: 1; }
+.new-room-row { display: none; }
 .rooms-line { flex: 1 0 100%; min-inline-size: 0; font-weight: 400; overflow-wrap: anywhere; }
 
 /* The name has the whole title when nothing stands beside it. A long one ends with "…" (h1 in sessions/sessions.css). */
 .room-name { display: flex; align-items: center; min-width: 0; }
-.room-name:is(:only-child, :has(> .name-edit)) { grid-column: 1 / -1; }
+.room-name:only-child { grid-column: 1 / -1; }
 .name-edit { flex: 1 1 auto; min-width: 0; }
 /* The pictures of the room below its name: one row, or more at a large text size. */
 .room-pictures { --face: 2rem; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; margin-block-start: .4rem; }
@@ -71,18 +73,67 @@ label.agent-row, .erase { cursor: pointer; }
 .agent-note:not(:empty) { padding-block-end: .5rem; }
 .agent-note[data-refused] { color: var(--error); }
 .erase { display: flex; align-items: center; gap: .5rem; min-block-size: max(2.75rem, 44px); }
+.rooms-dialog [role="radiogroup"] { margin-block-end: .75rem; }
+.room-choice { display: flex; align-items: center; gap: .75rem; min-block-size: max(2.75rem, 44px); padding-block: .25rem; cursor: pointer; }
+.rooms-dialog input[type="radio"] { flex: none; inline-size: 1.35rem; block-size: 1.35rem; accent-color: var(--accent); }
+.room-choice > span { display: grid; min-inline-size: 0; }
+.room-choice small { color: var(--muted); }
 .agent-order { margin: .5rem 0 0; padding: 0; list-style: none; }
 .agent-order > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .5rem; padding-block: .25rem; }
 .agent-order .name { min-width: 0; overflow-wrap: anywhere; }
 .agent-order [aria-disabled="true"] { opacity: .5; cursor: default; }
 
+/* Room limits: the pause, the active hours, then the number of asks between agents. Each has its own line of words under it. */
+.room-limits { display: grid; gap: .25rem; }
+.room-limits > p { margin: 0; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+.room-limits-pick { display: grid; gap: .25rem; min-inline-size: 0; margin-block-start: .5rem; color: var(--text); font-size: 1rem; }
+/* A phone has 360 px, so the select takes the width of its label and never more, and a finger has 44 px on it. */
+.room-limits-pick > select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+}
+.room-limits-pick > select[aria-disabled="true"] { color: var(--muted); cursor: default; }
+
+/* The active hours: a row of day buttons, the two times beside each other, and the zone below them. */
+.room-limits-days { display: flex; flex-wrap: wrap; gap: .35rem; }
+.room-limits-days > button { min-inline-size: 44px; min-block-size: 44px; padding-inline: .5rem; border: 2px solid transparent; }
+.room-limits-days > [aria-pressed="true"] { border-color: var(--accent); background-color: var(--current); }
+.room-limits-times { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block-start: .5rem; }
+.room-limits-time { display: grid; gap: .25rem; min-inline-size: 0; color: var(--text); font-size: 1rem; }
+.room-limits-time > input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .5rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+}
+.room-limits-zone { display: grid; gap: .25rem; min-inline-size: 0; margin-block-start: .5rem; color: var(--text); font-size: 1rem; }
+.room-limits-zone > input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: max(2.75rem, 44px);
+  padding: .45rem .75rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--page);
+  color: var(--text);
+}
+.room-limits-zone + button { min-block-size: max(2.75rem, 44px); max-inline-size: 100%; margin-block-start: .5rem; white-space: normal; overflow-wrap: anywhere; }
+
 .room > .no-agents { padding-inline: var(--room-edge); }
 
-@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+@media (max-width: 44rem) {
   /* The name is edited in the width of the head. */
   .room-head:has(.name-edit) > .face-row { display: none; }
-  .new-room > .words { display: none; }
-  .new-room > .plus { display: inline; }
   /* A sheet from below, above the keyboard when it is open. */
   .room-dialog.rooms-dialog {
     --foot: max(1rem, var(--corner-bottom));
@@ -91,6 +142,51 @@ label.agent-row, .erase { cursor: pointer; }
     max-width: none;
     max-height: calc(var(--visible-height, 100%) - 2rem);
     margin: 0;
-    padding: 1rem var(--sheet-side) var(--foot);
+    padding: 1rem max(1rem, var(--corner-x)) var(--foot);
   }
+}
+
+/* The side menu of a wide page: the site's name, New room, the chats, and the foot (settings/settings.css). Only the chats
+   scroll, so none of them is ever behind the foot. */
+@media (min-width: 44.0625rem) {
+  .rail { display: flex; flex-direction: column; overflow: hidden; padding-block-end: var(--corner-bottom); }
+  /* The scrollbar stands at the edge of the menu, not beside the rows. */
+  .rail-chats { flex: 1 1 0; min-block-size: 0; overflow: auto; margin-inline: -.9rem; padding: 0 .9rem .9rem; }
+
+  /* The mark and the plus stand on the column of the faces. */
+  #session-rail > .wordmark { gap: .5rem; padding-inline: .65rem; font-size: .8125rem; font-weight: 600; }
+  .rail .mark { width: 1.375rem; height: 1.375rem; border-radius: .375rem; font-size: .5625rem; letter-spacing: 0; }
+  .new-room { display: none; }
+  .new-room-row {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    inline-size: 100%;
+    block-size: 2rem;
+    min-block-size: 0;
+    margin-block-end: .5rem;
+    padding: 0 .65rem;
+    border: 0;
+    border-radius: .75rem;
+    background-color: transparent;
+    color: var(--text);
+    font-size: .8125rem;
+    font-weight: 400;
+    text-align: start;
+  }
+  .new-room-row:hover:not(:disabled) { background-color: var(--raised); }
+  .new-room-row > .plus { flex: none; inline-size: 1.5rem; font-size: 1.25rem; line-height: 1; text-align: center; }
+}
+
+@media (max-width: 44rem) {
+  .room-name:has(.name-edit) { grid-column: 1 / -1; }
+  .room-name:has(.name-edit) > h1, .room-rename-heading { display: none; }
+  .room-rename-window[open] { display: contents; }
+}
+@media (min-width: 44.0625rem) {
+  .room-rename-heading { margin-block-end: .75rem; }
+  .new-room-dialog .name-form > .actions { position: static; margin-block-end: 0; padding-block-end: 0; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  :is(.room-rename-window, .new-room-dialog, .rooms-dialog.desktop-question) button { min-width: 44px; min-height: 44px; }
 }

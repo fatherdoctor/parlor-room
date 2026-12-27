@@ -49,7 +49,7 @@ globalThis.document = {
   createTextNode: text => new Node(null, text),
 };
 
-const { css, declarations, moduleScript, web } = require("./web_source.js");
+const { css, declarations, web } = require("./web_source.js");
 const page = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The body is not indented: it is one script that needs a function only to wait for the imports.
@@ -73,11 +73,14 @@ const activeState = { connection: "connected", status: "Connected", lastActivity
 const states = new Map([["a", activeState]]);
 let selected;
 const linkSections = { "quick-links": new Node("nav"), "mobile-quick-links": new Node("nav") };
+let own = [];
 const env = {
   html, render, ChatList, QuickLinks,
   document: globalThis.document,
   moveChat() {},
   quickLinks: [],
+  ownLinks: () => own,
+  applySiteLinks: site => { own = site?.quickLinks ?? []; },
   element: id => linkSections[id],
   active: sessions[0],
   lists: [rail, drawer],
@@ -104,17 +107,34 @@ for (const list of [rail, drawer]) {
     [["Studio Planning"], ["Release Desk"], ["Evening Review"], ["Claude"]], "the name stands alone");
   assert.deepEqual(rowsOf(list).map(button => button.children[0].attributes.class), ["face", "face", "face", "face"]);
   const [first, second, third, fourth] = rowsOf(list);
-  assert.deepEqual([first, second, third, fourth].map(button => parts(button)[2].children[1].textContent),
+  // The second line holds the dot, the word of the state, a "·" and the time of the last activity, in that order.
+  const line = button => parts(button)[1].children;
+  assert.deepEqual([first, second, third, fourth].map(button =>
+    line(button).map(node => node.attributes.class)),
+    [["status-dot", "state-word", "time-sep", "session-list-time"], ["status-dot", "state-word", "time-sep",
+      "session-list-time"], ["status-dot", "state-word", "time-sep", "session-list-time"],
+    ["status-dot", "state-word", "time-sep", "session-list-time"]]);
+  assert.equal(line(first)[3].parentNode, parts(first)[1], "the time stands inside the status, after the word");
+  assert.deepEqual([first, second, third, fourth].map(button => line(button)[1].textContent),
     ["Connected", "Waiting for approval", "Unreachable", "Working"]);
-  assert.deepEqual([first, second, third, fourth].map(button => parts(button)[2].children[0].attributes["data-state"]),
+  assert.deepEqual([first, second, third, fourth].map(button => line(button)[0].attributes["data-state"]),
     ["ready", "approval", "offline", "working"]);
   const activity = new Date(activeState.lastActivity * 1000);
-  assert.equal(parts(first)[1].dateTime, activity.toISOString());
-  assert.equal(parts(first)[1].textContent, rowClock.format(activity));
-  assert.equal(parts(first)[1].title, rowDate.format(activity));
-  assert.equal(parts(first)[1].hidden, false);
-  assert.equal(parts(second)[1].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
-  assert.equal(parts(third)[1].hidden, true);
+  assert.equal(line(first)[3].dateTime, activity.toISOString());
+  assert.equal(line(first)[3].textContent, rowClock.format(activity));
+  assert.equal(line(first)[3].title, rowDate.format(activity));
+  assert.equal(line(first)[3].hidden, false);
+  assert.equal(line(first)[2].hidden, false, "the separator stands between the word and the time");
+  assert.equal(line(second)[3].dateTime, new Date(sessions[1].summary.lastActivity * 1000).toISOString());
+  assert.equal(line(third)[3].hidden, true);
+  assert.equal(line(third)[2].hidden, true, "the separator hides with the time");
+  // The dot of the state carries its text for a screen reader: the word that the row shows beside it. The word stands for
+  // the eye alone, so that a state is read once.
+  assert.deepEqual([first, second, third, fourth].map(button => {
+    const [dot, text] = line(button);
+    return [dot.attributes.role, dot.attributes["aria-label"], text.attributes["aria-hidden"]];
+  }), [["img", "Connected", "true"], ["img", "Waiting for approval", "true"], ["img", "Unreachable", "true"],
+    ["img", "Working", "true"]]);
   assert.deepEqual(rowsOf(list).map(button => button.attributes["aria-current"]), ["true", "false", "false", "false"]);
   assert.deepEqual(rowsOf(list).map(button => button.attributes["data-session"]), ["a", "b", "c", "d"]);
   assert.deepEqual([first.tag, first.type, first.attributes.class], ["button", "button", "session-button"]);
@@ -127,11 +147,11 @@ const [first] = rowsOf(rail);
 activeState.connection = "stalled";
 env.renderSessions();
 assert.equal(rowsOf(rail)[0], first);
-assert.equal(parts(first)[2].children[1].textContent, "Unreachable");
+assert.equal(parts(first)[1].children[1].textContent, "Unreachable");
 activeState.connection = "connected";
 activeState.pending = [{}];
 env.renderSessions();
-assert.equal(parts(first)[2].children[1].textContent, "Waiting for approval");
+assert.equal(parts(first)[1].children[1].textContent, "Waiting for approval");
 assert.equal(env.sessionStatus(activeState, "Studio Planning")[0], "approval");
 
 // A linked agent gets a row and a removed one loses it; the other rows stay in place and keep their focus.
@@ -141,8 +161,27 @@ env.sessions = [sessions[1], sessions[2], { id: "e", label: "Night Desk", provid
 env.renderSessions();
 assert.deepEqual(rowsOf(rail).map(button => button.attributes["data-session"]), ["b", "c", "e", "d"]);
 for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equal(rowsOf(rail)[index], button);
-assert.equal(parts(rowsOf(rail)[2])[2].children[1].textContent, "Connecting…", "no summary yet");
+assert.equal(parts(rowsOf(rail)[2])[1].children[1].textContent, "Connecting…", "no summary yet");
 assert.equal(moves, 0);
+
+// A session that is away: its row says so, from the summary and, when it is the current one, from its own state.
+for (const [status, connection, kind, word] of [
+  ["Reconnecting…", "connected", "connecting", "Reconnecting…"],
+  ["Night Desk did not come back. Its session does not run.", "connected", "offline", "Did not come back"],
+  ["Reconnecting…", "disconnected", "offline", "Unreachable"],
+]) {
+  const away = { id: "away", label: "Night Desk", provider: "codex", summary: { status } };
+  states.set("away", { connection, status });
+  env.sessions = [away];
+  for (const active of connection === "connected" ? [sessions[0], away] : [away]) {
+    env.active = active;
+    env.renderSessions();
+    for (const list of [rail, drawer]) {
+      const [dot, text] = parts(rowsOf(list)[0])[1].children;
+      assert.deepEqual([dot.attributes["data-state"], text.textContent], [kind, word], `${status} ${connection}`);
+    }
+  }
+}
 
 // The slots: a row shows every component of its kind's slot, by order, and nothing of the other kind.
 const given = [];
@@ -159,8 +198,8 @@ env.active = room;
 env.renderSessions();
 for (const list of [rail, drawer]) {
   assert.deepEqual(rowsOf(list).map(button => parts(button).map(node => node.tag)),
-    [["span", "time", "span", "em"], ["span", "time", "span", "em"], ["b"]]);
-  assert.equal(parts(rowsOf(list)[0])[3].textContent, "Note a");
+    [["span", "span", "em"], ["span", "span", "em"], ["b"]]);
+  assert.equal(parts(rowsOf(list)[0])[2].textContent, "Note a");
   const row = rowsOf(list)[2];
   assert.equal(row.textContent, "Side Table");
   assert.equal(row.attributes["aria-current"], "true");
@@ -192,8 +231,7 @@ Object.assign(env, {
 });
 env.loadSessions({ sessions: [], site: { links: [
   { label: "Team handbook", url: "https://handbook.example.com/" },
-  { label: "<b>Builds</b>", url: "http://builds.example.com/status" },
-] } });
+], quickLinks: [{ label: "<b>Builds</b>", url: "http://builds.example.com/status" }] } });
 for (const section of sections) {
   assert.equal(section.hidden, false);
   const [heading, ...links] = section.children;
@@ -220,7 +258,7 @@ for (const site of [{ links: [] }, {}, undefined]) {
 
 // Menu button markup and CSS replace the back arrow and support a collapsible desktop rail.
 const html = fs.readFileSync(path.join(web, "index.html"), "utf8");
-assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/aside>/);
+assert.match(html, /id="session-list"><\/nav>\s*<nav [^>]*id="quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<div class="rail-foot">[\s\S]*?<\/aside>/);
 assert.match(html, /id="mobile-session-list"><\/nav>\s*<nav [^>]*id="mobile-quick-links"[^>]* hidden><\/nav>\s*<\/div>\s*<\/dialog>/);
 assert.match(html, /<aside class="rail" id="session-rail">/);
 assert.match(html, /id="open-sessions"[^>]*aria-expanded="false"[^>]*><span class="menu-bars"/);
@@ -233,6 +271,16 @@ assert.match(styles, /\.menu-bars\b/);
 assert.doesNotMatch(styles, /\.back-arrow\b/);
 assert.doesNotMatch(styles, /\.mobile-menu\b/);
 assert.match(styles, /\.workspace:has\(>\s*\.rail\[hidden\]\)/);
+// The rail keeps the two lines of the drawer: the dot stands beside the state word on the second line, and the time
+// keeps its place even when news stands at the end of it. The old overlay, hidden-word and clipped-time rules are gone.
+assert.match(styles, /\.rail \.session-button \{[^}]*grid-template-rows: auto auto;/);
+assert.match(styles, /\.rail \.session-list-status \{ font-size: \.6875rem; gap: \.25rem; \}/);
+assert.doesNotMatch(styles, /box-shadow: 0 0 0 2px var\(--panel\)/);
+assert.doesNotMatch(styles, /\.rail \.session-list-status > \.status-dot/);
+// With news the words keep the time beside them: the second line stops before the last column, and no rule hides
+// the time when the number stands there.
+assert.match(styles, /\.session-button:has\(> :is\(\.unread, \.new-notes\)\) \.session-list-status \{ grid-column: 2; \}/);
+assert.doesNotMatch(styles, /\.rail \.session-button:has\(> :is\(\.unread, \.new-notes\)\) > \.session-list-time/);
 
 function makeEventTarget() {
   const listeners = new Map();
@@ -297,10 +345,8 @@ function makeChatListEnv({ mobile }) {
     querySelector: selector => selector === "dialog[open]" && openDialog ? sessionDrawer : null,
   };
 
-  const PHONE = vm.runInNewContext(moduleScript("shell/phone.js") + "\nPHONE");
   const chatEnv = {
-    PHONE,
-    window: { matchMedia: query => (assert.equal(query, PHONE), media) },
+    window: { matchMedia: query => (assert.equal(query, "(max-width: 44rem)"), media) },
     document: doc,
     drawer: sessionDrawer,
     rail: sessionRail,

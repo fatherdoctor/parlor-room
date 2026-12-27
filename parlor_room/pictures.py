@@ -78,7 +78,9 @@ SCHEMA = (
         UNIQUE (session, device, client_id),
         UNIQUE (submission, place))""",
     # `pictures` holds the IDs that the request named, in their order: `unsent` frees the pictures, and the same request
-    # must still be known afterwards.
+    # must still be known afterwards. The statement below is not the whole of that table: `add_strip_hash` gives
+    # `submissions` one more column, `strip_hash`, the hash of the text without the space or the line end around it. A
+    # provider can keep the text so, so a receipt confirms the send by either hash.
     """CREATE TABLE IF NOT EXISTS submissions (
         id TEXT PRIMARY KEY,
         session TEXT NOT NULL,
@@ -93,6 +95,15 @@ SCHEMA = (
         UNIQUE (session, message_id))""",
     "CREATE INDEX IF NOT EXISTS picture_messages ON pictures(session, message_id)",
 )
+
+
+def add_strip_hash(connection):
+    """Give `submissions` the column of the hash of the text without the ends around it. The first transaction of every
+    process calls this; the check below is what keeps it from altering a table that already has the column. The rows
+    written before keep no second hash."""
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(submissions)")}
+    if "strip_hash" not in columns:
+        connection.execute("ALTER TABLE submissions ADD COLUMN strip_hash TEXT")
 
 
 def no_picture():
@@ -254,8 +265,10 @@ class Pictures:
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 work.now = self.clock()
-                for statement in () if self.ready else SCHEMA:
-                    connection.execute(statement)
+                if not self.ready:
+                    for statement in SCHEMA:
+                        connection.execute(statement)
+                    add_strip_hash(connection)
                 self.expire(work)
                 yield work
                 connection.commit()
@@ -416,12 +429,13 @@ class Pictures:
                 "SELECT * FROM pictures WHERE session = ? AND message_id = ? ORDER BY origin, place", (session, message_id))]
 
     def reconcile(self, session, evidence):
-        """Match a receipt by every bound name, including copies made by an explicit second send."""
+        """Match a receipt by every bound name and by the text, as it was sent or without the ends around it, including
+        copies made by an explicit second send."""
         if not evidence or not self.exists():
             return
         with self.transaction() as work:
             pending = {}
-            rows = work.execute("""SELECT p.*, s.created_at AS asked, s.text_hash FROM pictures p
+            rows = work.execute("""SELECT p.*, s.created_at AS asked, s.text_hash, s.strip_hash FROM pictures p
                 JOIN submissions s ON s.id = p.submission WHERE s.session = ? AND s.state = 'unsure'
                 ORDER BY s.id, p.place""", (session,))
             for row in rows:
@@ -434,8 +448,12 @@ class Pictures:
             stamp = proof.get("time")
             if type(stamp) not in (int, float) or stamp > self.clock() + 2:
                 continue
+            given = proof.get("hash")
             for submission, group in pending.items():
-                if (group[0]["asked"] - 2 <= stamp and proof.get("hash") == group[0]["text_hash"]
+                # Either hash confirms: a provider can keep the text without the space or the line end around it. A row
+                # written before the column came has no second hash, and no text equals None.
+                if (group[0]["asked"] - 2 <= stamp and isinstance(given, str)
+                        and given in (group[0]["text_hash"], group[0]["strip_hash"])
                         and proof.get("names") == [self.file_name(row) for row in group]):
                     with suppress(Refusal):
                         self.end(submission, "delivered", message)
@@ -499,7 +517,10 @@ class Pictures:
                 self.bind(work, submission_id, session, device, picture_ids)
             else:
                 self.copy(work, submission_id, session, device, picture_ids, again)
-            row = {"id": submission_id, "direction": "person", "state": "asked", "created_at": work.now, **request}
+            # Both hashes go in: a provider can keep the text without the space or the line end around it. `request`
+            # stays without the second one, so that a repeat of a row of an earlier file still compares.
+            row = {"id": submission_id, "direction": "person", "state": "asked", "created_at": work.now,
+                   "strip_hash": digest(text.strip()), **request}
             work.execute(f"INSERT INTO submissions ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                          tuple(row.values()))
             return Submission(submission_id, "asked", True, self.bound(work, submission_id))

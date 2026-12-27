@@ -404,6 +404,8 @@ def phone(address=None):
     config.update(binds=["127.0.0.1", address], hosts=[f"{host}:{config['port']}" for host in names],
                   clients=["127.0.0.1/32", str(ipaddress.ip_network(f"{address}/24", strict=False))],
                   certificate=str(KEYS / "page.crt"), private_key=str(KEYS / "page.key"))
+    # The page now goes by its addresses, also outside this computer. The name of setup is for this computer only.
+    config.pop("sign_in", None)
     save_config(CONFIG, config, Settings)
     serve(config)
     if moved:

@@ -17,8 +17,11 @@ from uuid import UUID
 
 from . import pictures as media
 from .local_socket import peer_uid
-from .snapshot import SHORTENED, Snapshot, session_context, shown_answer, transcript_detail
+from .masking import mask_text
+from .snapshot import (SHORTENED, DecisionRefused, Snapshot, file_changes, line_count, session_context, shown_answer,
+                       transcript_detail)
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
+from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 
 
 MAX_TAIL = 256 * 1024
@@ -27,10 +30,6 @@ MAX_HISTORY_SCAN = 4 * MAX_TAIL
 # bound the reading itself: one record with its pictures, and all picture text of one snapshot or page.
 MAX_RECORD = 12 * 1024 * 1024
 MAX_PICTURE_SCAN = 48 * 1024 * 1024
-# How far back a gate looks for the prompt of the latest turn: one turn with many tool results is long.
-MAX_TURN_SCAN = 64 * 1024 * 1024
-# `(id, text)` of no turn.
-NO_TURN = (None, None)
 # The text of finished blocks that an adapter keeps in memory between two snapshots.
 MAX_HELD = 2 * MAX_HISTORY_SCAN
 # The last bytes of a transcript, compared at the next read: did it only grow?
@@ -43,7 +42,26 @@ PICTURE_NOTICE = "Image not shown"
 PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
 # How many uncertain sends the server asks the gate of Gemini about at once. The answer must fit in 1024 bytes.
 MAX_ASKED = 8
+# The longest answer of the send gate, its line end included. Only the answer to `permission_list` may be longer.
+MAX_GATE_REPLY = 1024
+MAX_PERMISSION_LIST = 72 * 1024
 TURN_DURATION = object()
+# The permission requests that the page can show, by tool: the sentence of the card and the name of its main part.
+PERMISSION_TOOLS = {
+    "Bash": ("Claude Code asks to run a command.", "Command"),
+    "Write": ("Claude Code asks to write a file.", "File"),
+    "Edit": ("Claude Code asks to change a file.", "File"),
+    "WebFetch": ("Claude Code asks to read a web page.", "Address"),
+    "WebSearch": ("Claude Code asks to search the web.", "Search for"),
+}
+PERMISSION_CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}]
+PERMISSION_WORDS = {"allow": "allowed", "deny": "denied"}
+# The lines about answered requests, which every snapshot carries: how many, how much text, how long the list is still
+# asked about one whose answer is unsure, and how long the line of one is.
+MAX_ANSWERED_LINES = 20
+MAX_ANSWERED_TEXT = 64_000
+UNSURE_SECONDS = 60
+MAX_SHORT = 120
 MAX_EVENTS = 80
 MAX_TEXT = 6000
 RECEIPT_MARGIN = 5
@@ -176,6 +194,11 @@ class DisplayRow(NamedTuple):
     call_id: str | None = None
     failed: bool = False
     tool_result: bool = False
+    # The optional fields of `snapshot.Event` with the same names.
+    changes: list | None = None
+    diff_unavailable: bool = False
+    turn_boundary: bool = False
+    mid_turn: bool = False
 
 
 # Claude Code marks a long paste, or one of several lines, for the model. The marks are not a part of the message.
@@ -283,9 +306,40 @@ def proofs(records):
     return result
 
 
+def claude_diff(row):
+    """The diff fields of `DisplayRow` for the one successful tool result of this record; {} when it changed no file.
+
+    The form is that of FileEditOutput and FileWriteOutput (https://code.claude.com/docs/en/agent-sdk/typescript). An
+    empty patch is normal for a created file. On any other write it can also mean that Claude Code made no diff (a file
+    that is too large, or a diff that took too long), so the count is unknown there."""
+    result = row.get("toolUseResult")
+    if not isinstance(result, dict):
+        return {}
+    kind, patch = result.get("type"), result.get("structuredPatch")
+    # Other tools record a `filePath` too, such as the one of a plan.
+    if "structuredPatch" not in result and not (kind in ("create", "update") and "filePath" in result):
+        return {}
+    changes = None
+    if patch == [] and kind == "create" and isinstance(result.get("content"), str):
+        changes = file_changes([(result.get("filePath"), line_count(result["content"]), 0)])
+    elif patch and isinstance(patch, list) and all(
+            isinstance(hunk, dict) and isinstance(hunk.get("lines"), list)
+            and all(isinstance(line, str) for line in hunk["lines"]) for hunk in patch):
+        signs = [line[:1] for hunk in patch for line in hunk["lines"]]
+        changes = file_changes([(result.get("filePath"), signs.count("+"), signs.count("-"))])
+    return {"changes": changes} if changes else {"diff_unavailable": True}
+
+
+def starts_turn(rows):
+    """Mark the rows of a prompt: its messages and the notice of its pictures, but no other notice."""
+    return [row._replace(turn_boundary=True) if row.kind == "message" or row.text == PICTURE_NOTICE else row
+            for row in rows]
+
+
 def display(row):
     if not claude_hidden(row) and claude_queued(row) and (data := picture_prompt(row)):
-        return [*claude_text_event("user", data[0]), DisplayRow("notice", "system", PICTURE_NOTICE)]
+        rows = [*claude_text_event("user", data[0]), DisplayRow("notice", "system", PICTURE_NOTICE)]
+        return [entry._replace(mid_turn=True) for entry in rows]
 
     message = row.get("message", row)
     if claude_peer(row) and not (row.get("isSidechain") or row.get("isCompactSummary")):
@@ -295,7 +349,7 @@ def display(row):
     taken_in = claude_queued_text(row)
     if taken_in is not None:
         # The person wrote it while a turn ran, and the turn took it in.
-        return [DisplayRow("message", "user", shown_answer(taken_in, MAX_TEXT))]
+        return [DisplayRow("message", "user", shown_answer(taken_in, MAX_TEXT), mid_turn=True)]
     queued = claude_queued(row)
     if queued and queued[0] == "peer" and not (row.get("isSidechain") or row.get("isCompactSummary")):
         body = transcript_detail(queued[1])
@@ -311,10 +365,12 @@ def display(row):
     if role != row["type"]:
         return []
     if isinstance(content, str):
-        return claude_text_event(role, content)
+        rows = claude_text_event(role, content)
+        return starts_turn(rows) if role == "user" else rows
     if not isinstance(content, list):
         return []
     events = []
+    results = sum(isinstance(block, dict) and block.get("type") == "tool_result" for block in content)
     pictures = role == "user" and any(isinstance(block, dict) and block.get("type") == "image" for block in content)
     for block in content:
         if not isinstance(block, dict):
@@ -352,11 +408,14 @@ def display(row):
             if not body and isinstance(content, list) and any(
                     isinstance(part, dict) and part.get("type") == "image" for part in content):
                 body = PICTURE_NOTICE
+            # `toolUseResult` belongs to the record, so with two results nothing says whose it is.
+            diff = claude_diff(row) if results == 1 and not block.get("is_error") else {}
             events.append(DisplayRow("tool", "system", body or label, label if body else "",
-                                     call_id=call_id, failed=bool(block.get("is_error")), tool_result=True))
+                                     call_id=call_id, failed=bool(block.get("is_error")), tool_result=True, **diff))
     if pictures:
         events.append(DisplayRow("notice", "system", PICTURE_NOTICE))
-    return events
+    # A record with the result of a tool belongs to the turn that runs.
+    return starts_turn(events) if role == "user" and not results else events
 
 
 def input_text(value):
@@ -840,107 +899,6 @@ def complete_lines_backwards(source, end, scan, blocks=None):
         yield 0, stop, suffix
 
 
-class ReadOnce:
-    """Read blocks without retaining or changing them. Stop needs the exact prompt for draft cleanup."""
-
-    def __init__(self, floor):
-        self.floor = floor
-
-    def read(self, source, start, end):
-        if end < self.floor:
-            return None
-        source.seek(start)
-        chunk = source.read(end - start)
-        if len(chunk) != end - start:
-            return None
-        return chunk, [start + found.start() for found in re.finditer(rb"\n", chunk)]
-
-
-class LatestTurn:
-    """`(id, text)` of the prompt that started the latest turn of a transcript, also when it stands far back.
-
-    The first look reads backwards from the end until a row decides, at most MAX_TURN_SCAN bytes. The answer is kept
-    with the identity of the file and the place read so far, so the next look reads only the rows that came since then.
-    `decide` takes one row as bytes and gives `(id, text)`, NO_TURN for a row that ends the turn, or None for a row that
-    says nothing about it."""
-
-    def __init__(self, decide):
-        self.decide = decide
-        self.forget()
-
-    def forget(self):
-        self.key, self.through, self.mark, self.turn = None, 0, b"", NO_TURN
-        self.size, self.changed = 0, None
-
-    def read(self, source):
-        info = os.fstat(source.fileno())
-        key = info.st_dev, info.st_ino
-        changed = info.st_mtime_ns, info.st_ctime_ns
-        if key == self.key and info.st_size == self.size and changed == self.changed:
-            return self.turn
-        if (key != self.key or info.st_size < self.size
-                or info.st_size == self.size
-                or ReadBefore.end_of(source, self.size) != self.mark):
-            self.forget()
-        end = self.complete_end(source, info.st_size)
-        floor = min(end, max(self.through, info.st_size - MAX_TURN_SCAN))
-        # Without a word in the new rows the turn from before goes on, but only when all of them were read.
-        whole = floor == self.through
-        turn = self.turn if whole else NO_TURN
-        for line in self.rows_back(source, floor, end):
-            found = self.decide(line)
-            if found is not None:
-                turn = found
-                break
-        mark = ReadBefore.end_of(source, info.st_size)
-        if os.fstat(source.fileno()).st_size < info.st_size:
-            # The file got shorter during the read.
-            self.forget()
-            return NO_TURN
-        self.key, self.through, self.mark, self.turn = key, end, mark, turn
-        self.size, self.changed = info.st_size, changed
-        return turn
-
-    def complete_end(self, source, size):
-        """The place after the last complete row. `through` when no row is complete since then."""
-        end, floor = size, max(self.size, size - MAX_TURN_SCAN)
-        while end > floor:
-            start = max(floor, end - MAX_TAIL)
-            source.seek(start)
-            at = source.read(end - start).rfind(b"\n")
-            if at >= 0:
-                return start + at + 1
-            end = start
-        return self.through
-
-    @staticmethod
-    def rows_back(source, floor, end):
-        """Every complete row that lies between `floor` and `end`, newest first.
-        `complete_lines_backwards` passes over a very long row; here it is read, because it can be a prompt."""
-        def long_rows(start, stop):
-            source.seek(start)
-            return reversed(source.read(stop - start).split(b"\n")[:-1])
-
-        # One byte more: the newline before the floor shows that a row starts there.
-        scan = HistoryScan(end - floor + bool(floor), MAX_TURN_SCAN + MAX_TAIL)
-        edge = end  # The start of the oldest row so far.
-        for offset, stop, line in complete_lines_backwards(source, end, scan, ReadOnce(floor)):
-            if floor <= stop + 1 < edge:
-                yield from long_rows(stop + 1, edge)
-                edge = stop + 1
-            if offset < floor:
-                break
-            yield line
-            edge = offset
-        if edge > floor:
-            start = max(0, floor - 1)
-            source.seek(start)
-            lines = source.read(edge - start).split(b"\n")
-            # Include the first row only if it starts at byte zero. Otherwise the preceding newline, when
-            # present, makes the first complete row the second element.
-            yield from reversed(lines[int(floor > 0):-1])
-
-
 def _process_start_owned(pid, uid):
     if uid is not None:
         try:
@@ -949,6 +907,33 @@ def _process_start_owned(pid, uid):
         except OSError:
             return None
     return process_start(pid)
+
+
+def permission_card(entry):
+    """`(pending entry, short line)` for one entry of `permission_list`, or None. An entry is taken as a whole or not at
+    all: a card with a part or a choice less would be another question."""
+    if not isinstance(entry, dict) or set(entry) - {"cut"} != {"id", "context", "choices"}:
+        return None
+    identifier, context, cut = entry["id"], entry["context"], entry.get("cut", False)
+    if (not isinstance(identifier, str) or not re.fullmatch("[0-9a-f]{32}", identifier)
+            or "cut" in entry and cut is not True or not isinstance(context, dict) or next(iter(context), None) != "Tool"
+            or not all(isinstance(value, str) for value in context.values())
+            or context["Tool"] not in PERMISSION_TOOLS):
+        return None
+    summary, main = PERMISSION_TOOLS[context["Tool"]]
+    # What is not all there can only be denied.
+    choices = PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
+    whole = context.get(main, "").strip()
+    if entry["choices"] != choices or not whole:
+        return None
+    short = whole.splitlines()[0].rstrip()
+    if short != whole or len(short) > MAX_SHORT:
+        short = short[:MAX_SHORT - 1] + "\u2026"
+    card = {"id": identifier, "summary": summary, "choices": [dict(choice) for choice in choices],
+            "parts": [{"name": name, "text": value} for name, value in context.items() if name != "Tool"]}
+    if cut:
+        card["cut"] = True
+    return card, short
 
 
 class GateUnreachable(OSError, RuntimeError):
@@ -974,6 +959,8 @@ class TranscriptAdapter:
         self.path = Path(path)
         # The path that `follow` named; `adopt` makes it the path of this adapter.
         self.wanted = self.path
+        # `relink` gave another owner process, and `adopt` has not started the new view yet.
+        self.renewed = False
         # This adapter has opened the file of its path. A file that was there and is gone has moved; one that was
         # never there is a conversation with no message yet.
         self.existed = False
@@ -1003,6 +990,12 @@ class TranscriptAdapter:
         # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
         self.stop_offer = None
         self.stop_shown = False
+        self.supports_approvals = provider == "claude" and bool(input_socket)
+        # The permission requests, each `(pending entry, short line)` by ID: `asked` were shown and have no end yet,
+        # `offered` are in the last snapshot, and only those take a decision.
+        self.asked = {}
+        self.offered = {}
+        self.answered = {}  # ID -> (the line of `Snapshot.answered`, the choice that went out), oldest first
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
@@ -1048,26 +1041,41 @@ class TranscriptAdapter:
         conversation with a new view, so a draft, a receipt and a Stop of the old one are refused."""
         self.wanted = Path(path)
 
+    def relink(self, owner_process):
+        """The same agent runs the same conversation in another process: its session started again. The registry
+        calls this for a registration whose pinned process alone changed, after it saw that the process lives. The
+        process counts at once, for the caller check of a room. The next call of the adapter starts a new view, so a
+        draft, a receipt and a Stop of the old process are refused. Nothing happens when the adapter has that
+        process from its gate already (`refresh_owner`)."""
+        if owner_process != self.owner_process:
+            self.owner_process = {"pid": owner_process["pid"], "start_ticks": owner_process["start_ticks"]}
+            self.renewed = True
+
     def adopt(self):
-        """Go to the path that `follow` named. Every call that reads or sends starts with it, under the session's
-        lock."""
-        path = self.wanted
-        if path == self.path:
+        """Go to the path that `follow` named, and to the process that `relink` named. Every call that reads or
+        sends starts with it, under the session's lock."""
+        path, renewed = self.wanted, self.renewed
+        if path == self.path and not renewed:
             return
-        self.path = path
-        self.existed = False
+        self.renewed = False
         self.generation = None
         self.view = None
         self.context = {}
-        self.before = ReadBefore()
         self.stop_offer = None
         self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
+        self.end_queue()
+        if path == self.path:
+            # The same file goes on: what was read of it stays, and a late look still finds its text there.
+            return
+        self.path = path
+        self.asked, self.offered, self.answered = {}, {}, {}
+        self.existed = False
+        self.before = ReadBefore()
         # A late look would read the new file for a text that went to the old conversation.
         self.late = None
         self.follow_file = None
-        self.end_queue()
         for sent in self.followed:
             sent.over = True
 
@@ -1120,7 +1128,7 @@ class TranscriptAdapter:
                     if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
-                    sent.see(row, self.provider, f"{info.st_ino}:{step}:0")
+                    sent.see(row, self.provider, event_id(info, step))
                     if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
                         break
 
@@ -1134,6 +1142,7 @@ class TranscriptAdapter:
         self.pictures = False
         self.picture_evidence = {}
         self.picture_messages = {}
+        self.offered = {}
         self.adopt()
         self.expire_warning()
         prefetched_gate = None
@@ -1210,6 +1219,7 @@ class TranscriptAdapter:
         stop = None
         self.stop_shown = False
         status = "View only. Send from the terminal."
+        gate = None
         if self.input_socket:
             try:
                 gate = prefetched_gate if prefetched_gate is not None else self.exchange({"type": "status"}, timeout=0.7)
@@ -1255,20 +1265,25 @@ class TranscriptAdapter:
                     if gate.get("reason") == "unknown" and self.provider == "gemini":
                         status += " " + str(gate.get("detail") or "The reviewed Gemini screen could not be verified.")
             except TimeoutError:
+                gate = None
                 status = "Terminal status is slow."
                 self.check_receipt_deadline(None)
             except (OSError, RuntimeError, ValueError) as exc:
                 if isinstance(exc, GateUnreachable):
                     # Before update_owner, which would end the receipt without the late watch.
                     self.end_unreachable_receipt()
+                gate = None
                 self.update_owner(None)
                 status = "Terminal unavailable."
                 self.check_receipt_deadline(None)
         if not self.owner_current():
             return self.moved()
-        result = {"events": events, "pending": [], "status": status,
+        pending = self.permission_requests(gate)
+        result = {"events": events, "pending": pending, "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                   "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+        if self.answered:
+            result["answered"] = [dict(line) for line, _ in self.answered.values()]
         if self.pictures:
             result["pictures"] = True
         if self.context:
@@ -1278,6 +1293,50 @@ class TranscriptAdapter:
             # can be stopped is not over, also while a question is open in it and the look gives no phase.
             result["controls"] = {"active": True, "queued": [], "more": False, "stop": stop, "run": None}
         return result
+
+    def permission_requests(self, gate):
+        """The pending cards of this snapshot. `gate` is the status of the send gate, or None when it gave none. With no
+        list there are no cards, and what is known of the shown requests stays for the next look."""
+        # Only Claude Code: the gate of another agent has a relay too, and the page does not know its questions.
+        if gate is None or not self.supports_approvals or not self.registered_input:
+            return []
+        now = time.time()
+        # A request that was shown can have ended after the owner or the producer went, so the list is asked then too.
+        if (gate.get("permissions") is not True and not self.asked
+                and not any(line["word"] == "unsure" and now - line["at"] < UNSURE_SECONDS
+                            for line, _ in self.answered.values())):
+            return []
+        try:
+            reply = self.exchange({"type": "permission_list"}, timeout=0.7)
+        except (OSError, RuntimeError, ValueError, RecursionError):
+            return []
+        entries, closed = reply.get("permissions"), reply.get("closed")
+        if (reply.get("accepted") is not True or reply.get("owner_generation") != self.owner_generation
+                or not isinstance(entries, list) or not isinstance(closed, dict)):
+            return []
+        for card, short in filter(None, map(permission_card, entries)):
+            self.offered[card["id"]] = self.asked[card["id"]] = card, short
+        for identifier in [identifier for identifier in self.asked if identifier not in self.offered]:
+            card, short = self.asked.pop(identifier)
+            if closed.get(identifier) == "expired":
+                self.keep_answer(card, short, "expired")
+        for identifier, (line, choice) in list(self.answered.items()):
+            if line["word"] == "unsure" and closed.get(identifier) == "applied":
+                line["word"] = PERMISSION_WORDS[choice]
+            elif line["word"] == "unsure" and closed.get(identifier) == "gone":
+                del self.answered[identifier]  # The terminal was first.
+        return [card for card, _ in self.offered.values()]
+
+    def keep_answer(self, card, short, word, choice=None, at=None):
+        line = {"id": card["id"], "word": word, "summary": card["summary"], "short": short, "parts": card["parts"],
+                "at": int(time.time() if at is None else at)}
+        if card.get("cut"):
+            line["cut"] = True
+        self.answered[card["id"]] = line, choice
+        while (len(self.answered) > MAX_ANSWERED_LINES
+               or sum(len(part["text"]) for kept, _ in self.answered.values()
+                      for part in kept["parts"]) > MAX_ANSWERED_TEXT):
+            del self.answered[next(iter(self.answered))]
 
     def parsed(self, line, offset, info=None):
         """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
@@ -1299,11 +1358,13 @@ class TranscriptAdapter:
         if self.provider == "gemini" and info is not None and row.get("media") and (message := gemini_message_id(self.path, row, info)):
             # It names the message and proves nothing: only the gate can compare the copies.
             proof = PicturePrompt(None, None, message, "", 0, None)
-        return recorded, self.format.step(row, offset), self.format.display(row), context, proof
+        rows = [item._replace(text=mask_text(item.text)) if item.kind == "tool" else item
+                for item in self.format.display(row)]
+        return recorded, self.format.step(row, offset), rows, context, proof
 
     def history(self, source, info, end, *, paging=False, before=None):
         cutoff = time.time() - 2 * 60 * 60
-        week = time.time() - 7 * 86400
+        week = time.time() - HISTORY_SECONDS
         newest_first = []
         self.picture_messages = {}
         records = []
@@ -1366,7 +1427,7 @@ class TranscriptAdapter:
                     newest_first.reverse()
                     return newest_first, cursor if recorded is not None and recorded >= week else None
                 seen.add((step, index))
-                event = {"id": f"{info.st_ino}:{step}:{index}", "kind": entry.kind,
+                event = {"id": event_id(info, step, index), "kind": entry.kind,
                          "role": entry.role, "text": entry.text}
                 if isinstance(proof, PicturePrompt) and (entry.role == "user" or entry.text == PICTURE_NOTICE):
                     self.picture_messages[event["id"]] = proof.message
@@ -1380,6 +1441,9 @@ class TranscriptAdapter:
                     event["failed"] = True
                 if entry.tool_result:
                     event["tool_result"] = True
+                for key in ("changes", "diff_unavailable", "turn_boundary", "mid_turn"):
+                    if value := getattr(entry, key):
+                        event[key] = value
                 if entry.kind == "message":
                     if entry.role == "assistant" and duration is not None:
                         event["duration_seconds"] = duration
@@ -1403,12 +1467,9 @@ class TranscriptAdapter:
         self.adopt()
         if not self.owner_current() or not self.view or generation != self.view:
             raise ValueError("The conversation changed")
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(self.path, flags), "rb") as source:
-            info = os.fstat(source.fileno())
-            if (not stat.S_ISREG(info.st_mode) or not info.st_nlink
-                    or (self.owner_uid is not None and info.st_uid != self.owner_uid)
-                    or f"{info.st_dev}:{info.st_ino}" != self.generation or not 0 < end <= info.st_size):
+        source, info = open_transcript(self.path, self.owner_uid)
+        with source:
+            if f"{info.st_dev}:{info.st_ino}" != self.generation or not 0 < end <= info.st_size:
                 raise ValueError("The transcript changed")
             source.seek(end - 1)
             if source.read(1) != b"\n" and not raw_position:
@@ -1548,7 +1609,36 @@ class TranscriptAdapter:
         return self.delivery
 
     def decide(self, approval_id, decision):
-        raise ValueError("Answer in the terminal")
+        """Answer a request that the last snapshot showed: one `permission_answer`, never a second one. It returns when
+        the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
+        self.adopt()
+        if approval_id not in self.offered:
+            raise DecisionRefused("closed")
+        card, short = self.offered[approval_id]
+        if decision not in [choice["id"] for choice in card["choices"]]:
+            raise ValueError("This choice was not offered")
+        del self.offered[approval_id]
+        # The confirmation can come after the next reply of the agent, and the line belongs before that one.
+        at = time.time()
+        try:
+            reply = self.exchange({"type": "permission_answer", "permission": approval_id, "choice": decision,
+                                   "owner_generation": self.owner_generation}, timeout=3.5)
+        except GateUnreachable as exc:
+            raise RuntimeError("Terminal unavailable") from exc  # Nothing left.
+        except (OSError, RuntimeError, ValueError, RecursionError):
+            reply = {}
+        word = reply.get("result")
+        if word == "applied" and reply.get("accepted") is True:
+            del self.asked[approval_id]
+            self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, at)
+        elif word in ("gone", "unavailable", "stale"):
+            raise DecisionRefused("closed")
+        elif word == "off":
+            raise DecisionRefused("disabled")
+        else:
+            del self.asked[approval_id]
+            self.keep_answer(card, short, "unsure", decision, at)
+            raise DecisionRefused("unsure")
 
     def control(self, action, token, generation, message=None):
         """Stop the turn that the last snapshot offered: one request to the gate, never a second one.
@@ -1610,16 +1700,19 @@ class TranscriptAdapter:
                 channel.shutdown(socket.SHUT_WR)
             if request["type"] == "picture":
                 return media.read_reply(channel, request_id)
+            limit = MAX_PERMISSION_LIST if request["type"] == "permission_list" else MAX_GATE_REPLY
             receipt = bytearray()
-            while b"\n" not in receipt and len(receipt) < 1024:
+            while b"\n" not in receipt and len(receipt) < limit:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("The operator input gate did not reply")
                 channel.settimeout(remaining)
-                chunk = channel.recv(1024 - len(receipt))
+                chunk = channel.recv(limit - len(receipt))
                 if not chunk:
                     break
                 receipt.extend(chunk)
+            if limit == MAX_PERMISSION_LIST and len(receipt) >= limit and not receipt.endswith(b"\n"):
+                raise RuntimeError("The list of permission requests is larger than 72 KiB")
             result = json.loads(receipt) if receipt.endswith(b"\n") else None
         if not isinstance(result, dict) or result.get("id") != request_id:
             raise RuntimeError("The operator input gate did not return a matching receipt")

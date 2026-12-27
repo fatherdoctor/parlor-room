@@ -28,7 +28,7 @@ function snapshotOf(room, extra = {}) {
 
 // `refuse(path, body, count)` gives the answer of a request that the fake does not do.
 async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss], chats = [chat], refuse = () => null,
-  added = () => ({}), takes = true } = {}) {
+  added = () => ({}), takes = true, site = {} } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -68,6 +68,12 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
         return { json: { in_room: false } };
       },
       "/api/room/order": ({ in_order, order }) => ({ json: { policy: { ...fixture.policy, in_order, order } } }),
+      // A save carries the room, the revision and only the keys that changed, so the answer keeps the rest of the policy.
+      "/api/room/limits": body => {
+        const { room, revision, ...changed } = body;
+        return { json: { policy: { ...fixture.policy, ...changed } } };
+      },
+      "/api/room/without-name": ({ without_name }) => ({ json: { policy: { ...fixture.policy, without_name } } }),
       "/api/settings/chat": ({ chat: id, face }) => {
         find(id).given = face ? { face } : {};
         return { json: { chat: id, agent: null, given: find(id).given } };
@@ -77,7 +83,7 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") {
         server.reads += 1;
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [...server.chats, ...server.rooms.map(entryOf)] } });
+        return route.fulfill({ json: { site: { name: "Example site", ...site }, sessions: [...server.chats, ...server.rooms.map(entryOf)] } });
       }
       if (pathname === "/api/room/summary" && server.gone.has(new URL(route.request().url()).searchParams.get("room"))) {
         return route.fulfill({ status: 410, json: { error: "room_deleted" } });
@@ -104,7 +110,8 @@ async function withPage(run, { width = 1280, rooms = [], agents = [rivet, moss],
     const list = page.locator(width === 360 ? "#mobile-session-list" : "#session-list");
     const tools = {
       page, server, emit, list, dialog: page.locator("dialog.rooms-dialog[open]"),
-      button: list.getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "More", exact: true }),
+      // A phone has the button in the heading of the list, a wide page in a row above the list.
+      button: (width === 360 ? list : page.locator("#session-rail")).getByRole("button", { name: "New room" }), dots: page.getByRole("button", { name: "More", exact: true }),
       entries: page.getByRole("menu").getByRole("group", { name: "Room" }).getByRole("menuitem"),
       // The page skips a refresh while another one runs, so this asks until the list was read.
       refresh: async () => {
@@ -137,48 +144,104 @@ async function until(check, words) {
   }
 }
 
-// --- The heading ---
+// --- The button ---
 
 for (const width of WIDTHS) {
-  test(`at ${width} px the heading and its button stand with no room, inside the list`, async () => {
+  test(`at ${width} px the heading and the button stand with no room, each at its place`, async () => {
     await withPage(async ({ page, list, button, showList }) => {
       await showList();
       await button.waitFor();
+      assert.equal(await button.count(), 1);
       assert.equal(await list.getByRole("heading", { name: /^Rooms/ }).count(), 1);
       const [box, around] = [await button.boundingBox(), await list.boundingBox()];
-      assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
-      assert.ok(Math.abs(box.x + box.width - around.x - around.width) <= 1, "at the right end");
-      assert.equal(await button.locator(".words").isVisible(), width === 1280, "a phone has only the plus");
+      if (width === 360) {
+        assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+        assert.ok(Math.abs(box.x + box.width - around.x - around.width) <= 1, "at the right end");
+        assert.equal((await button.textContent()).trim(), "+", "a phone has only the plus");
+      } else {
+        const name = await page.locator(".wordmark").boundingBox();
+        assert.equal(Math.round(box.height), 32, "2rem");
+        assert.ok(name.y + name.height <= box.y && box.y + box.height <= around.y, "between the name of the site and the chats");
+        assert.ok(Math.abs(box.x - around.x) <= 1 && Math.abs(box.width - around.width) <= 1, "as wide as the rows");
+      }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }, { width });
   });
 }
 
-test("the button of a site without any session stays when the list is drawn", async () => {
-  await withPage(async ({ server, button, refresh, list, hasFocus }) => {
-    await button.focus();
-    const first = await button.elementHandle();
-    await refresh();
-    server.chats = [chat];
-    await refresh();
-    await list.locator('[data-session="demo"]').waitFor();
-    assert.equal(await button.evaluate((node, before) => node === before, first), true);
-    assert.equal(await hasFocus(button), true);
-  }, { chats: [] });
+for (const width of WIDTHS) {
+  test(`at ${width} px the button of a site without any session stays when the list is drawn`, async () => {
+    await withPage(async ({ server, button, refresh, list, showList, hasFocus }) => {
+      await showList();
+      await button.focus();
+      const first = await button.elementHandle();
+      await refresh();
+      assert.equal(await hasFocus(button), true);
+      server.chats = [chat];
+      await refresh();
+      await list.locator('[data-session="demo"]').waitFor({ state: "attached" });
+      assert.equal(await first.evaluate(node => node.isConnected), true);
+      // On a phone the first chat opens and closes the list, and the focus goes with it.
+      if (width !== 360) assert.equal(await hasFocus(button), true);
+    }, { width, chats: [] });
+  });
+
+  test(`at ${width} px a chat and a room that come leave the button its focus, and the order is right`, async () => {
+    await withPage(async ({ page, server, list, button, refresh, showList, hasFocus }) => {
+      await showList();
+      await button.focus();
+      server.chats = [chat, { ...chat, id: "late", label: "Late chat" }];
+      server.rooms = [garden];
+      await refresh();
+      // The note of the order says nothing here, so a person sees and hears nothing of it.
+      await until(() => list.evaluate(node => [...node.children]
+        .filter(item => item.getAttribute("role") !== "status" || item.textContent)
+        .map(item => item.dataset.session ?? item.dataset.group).join() === "agents,demo,late,rooms,r-1a2b3c4d"), "the order");
+      assert.equal(await hasFocus(button), true);
+    }, { width });
+  });
+}
+
+// --- The foot of the side menu ---
+
+test("on a wide page the foot has the person and the gear, and a long list scrolls above it", async () => {
+  const chats = [chat, ...Array.from({ length: 40 }, (_, index) => ({ ...chat, id: `demo-${index}`, label: `Demo chat ${index}` }))];
+  // The name that the person chose, and how high the foot is at each text size.
+  for (const [site, name, size, height] of [[{}, "You", "standard", 44], [{ person: { name: "Juniper", look: null, face: "owl" } }, "Juniper", "large", 55]]) {
+    await withPage(async ({ page, list, hasFocus }) => {
+      await page.evaluate(word => { document.documentElement.dataset.textSize = word; }, size);
+      const foot = page.locator(".rail-foot"), gear = foot.getByRole("button", { name: "Settings" });
+      await foot.getByText(name, { exact: true }).waitFor();
+      if (site.person) assert.equal(await foot.locator(".face").getAttribute("data-face"), "owl");
+      const last = list.locator("[data-session]").last();
+      await last.scrollIntoViewIfNeeded();
+      const [box, row, face, person, wheel] = await Promise.all([foot, last, foot.locator(".face"), foot.getByText(name, { exact: true }), gear]
+        .map(node => node.boundingBox()));
+      assert.deepEqual([Math.round(box.x), Math.round(box.y + box.height), Math.round(box.height)], [0, 740, height], "at the lower left");
+      assert.ok(row.y + row.height <= box.y, `the last chat is above the foot: ${JSON.stringify([row, box])}`);
+      assert.ok(face.x + face.width <= person.x && person.x + person.width <= wheel.x, "the face, the name, the gear");
+      assert.equal(await page.locator(".rail-foot .usage-ring").count(), 0, "no number, no ring");
+
+      await gear.click();
+      const dialog = page.locator("#settings-dialog[open]");
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await hasFocus(gear), true);
+      await page.locator("#open-menu").click();
+      assert.equal(await page.getByRole("menuitem", { name: "Settings", exact: true }).isVisible(), true, "the menu keeps its entry");
+    }, { chats, site });
+  }
 });
 
-test("a chat and a room that come leave the button its focus, and the order is right", async () => {
-  await withPage(async ({ page, server, button, refresh, hasFocus }) => {
-    await button.focus();
-    server.chats = [chat, { ...chat, id: "late", label: "Late chat" }];
-    server.rooms = [garden];
-    await refresh();
-    // The note of the order says nothing here, so a person sees and hears nothing of it.
-    await page.waitForFunction(() => [...document.querySelector("#session-list").children]
-      .filter(node => node.getAttribute("role") !== "status" || node.textContent)
-      .map(node => node.dataset.session ?? node.dataset.group).join() === "agents,demo,late,rooms,r-1a2b3c4d");
-    assert.equal(await hasFocus(button), true);
-  });
+test("a phone has no foot and no row above the list, also where the list is the page", async () => {
+  await withPage(async ({ page, button }) => {
+    await page.evaluate(() => { location.hash = ""; });
+    await page.locator(".workspace[data-fresh]").waitFor();
+    await page.locator("#session-rail .new-room").waitFor();
+    assert.equal(await button.count(), 0, "the drawer is closed");
+    for (const part of [".rail-foot", ".new-room-row"]) assert.equal(await page.locator(part).isVisible(), false, part);
+  }, { width: 360, chats: [chat, { ...chat, id: "late", label: "Late chat" }] });
 });
 
 test("what the answer of GET /api/rooms does to the button", async () => {
@@ -197,6 +260,7 @@ test("what the answer of GET /api/rooms does to the button", async () => {
       } else {
         await page.waitForTimeout(200);
         assert.deepEqual(await list.locator("h2, .new-room").allTextContents(), ["Agents"]);
+        assert.equal(await button.count(), 0);
       }
     }, { refuse: what => what === "GET" ? answer : null });
   }
@@ -225,6 +289,7 @@ for (const width of WIDTHS) {
       const box = await dialog.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 740, JSON.stringify(box));
       if (width === 360) assert.ok(box.y + box.height >= 739 && box.width === 360, "a sheet from below");
+      else assert.equal(Math.round(box.width), 544, "a compact desktop window");
 
       assert.equal(await create.isDisabled(), true);
       await dialog.getByLabel("Name", { exact: true }).fill(" Garden ");
@@ -248,6 +313,17 @@ test("with no linked agent the list is one line with a link to the docs", async 
       assert.equal(await dialog.getByRole("checkbox").count(), 0);
     }, { agents });
   }
+});
+
+test("the agent list shows the formal name, and the chat name beside the @ name when they differ", async () => {
+  await withPage(async ({ dialog, button }) => {
+    await button.click();
+    const row = id => dialog.locator(`[data-agent="${id}"]`);
+    assert.equal(await row("rivet").locator(".name").textContent(), "Review desk", "the formal name");
+    assert.equal(await row("rivet").locator("small").first().textContent(), "Rivet · @rivet", "the chat name and the @ name");
+    assert.equal(await row("moss").locator(".name").textContent(), "Moss", "the one name when they agree");
+    assert.equal(await row("moss").locator("small").first().textContent(), "@moss");
+  }, { agents: [{ ...rivet, list_name: "Review desk", profile: { name: "Rivet", look: null, face: null } }, moss] });
 });
 
 test("a refusal is one sentence, and the dialog keeps the name and the ticks", async () => {
@@ -452,6 +528,16 @@ for (const width of WIDTHS) {
   });
 }
 
+test("the order list holds the formal name beside the chat name when they differ", async () => {
+  await withPage(async ({ emit, dialog, choose }) => {
+    const members = snapshotOf(trio).members.map(member => member.id === "rivet" ? { ...member, list_name: "Review desk" } : member);
+    await emit(snapshotOf(trio, { members }));
+    await choose("Answers in order");
+    assert.equal(await dialog.locator('.agent-order [data-agent="rivet"] .name').textContent(), "Rivet Review desk");
+    assert.equal(await dialog.locator(".agent-order .list-name").count(), 1, "the others keep the one name");
+  }, { rooms: [trio] });
+});
+
 test("a refused save of the order keeps it, and a change of a second device shows how it is now", async () => {
   const answers = [{ status: 503, json: { error: "policy_unavailable" } }, { status: 409, json: { error: "stale_revision" } }];
   await withPage(async ({ server, emit, dialog, choose }) => {
@@ -512,8 +598,216 @@ test("a server without the order has no entry for it", async () => {
     await emit(withPolicy({ in_order: undefined }));
     await dots.click();
     await entries.first().waitFor();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Room limits", "Unnamed messages", "Delete room"]);
   }, { rooms: [trio] });
+});
+
+for (const width of WIDTHS) {
+  test(`at ${width} px the choice for messages without a name is sent once, and only when saved`, async () => {
+    await withPage(async ({ page, server, emit, dialog, choose }) => {
+      const wait = dialog.getByRole("radio", { name: /^Wait/ }), wake = dialog.getByRole("radio", { name: /^Wake everybody/ });
+      await emit(withPolicy({}));
+      await choose("Unnamed messages");
+      assert.equal(await wait.isChecked(), true);
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+      await wake.check();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await dialog.waitFor({ state: "detached" });
+      await choose("Unnamed messages");
+      await wake.check();
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(server.posts, [["/api/room/without-name", { room: garden.id, revision: 7, without_name: "wake_everybody" }]]);
+      await emit(withPolicy({ revision: 8, without_name: "wake_everybody" }));
+      await choose("Unnamed messages");
+      assert.equal(await wake.isChecked(), true);
+    }, { width, rooms: [trio] });
+  });
+}
+
+test("a stale choice shows the room as it is, and a server without the setting has no entry", async () => {
+  await withPage(async ({ server, emit, dialog, dots, entries, choose }) => {
+    await emit(withPolicy({}));
+    await choose("Unnamed messages");
+    await dialog.getByRole("radio", { name: /^Wake everybody/ }).check();
+    await emit(withPolicy({ revision: 8 }));
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await dialog.getByRole("alert").filter({ hasText: "Another device changed this room." }).waitFor();
+    assert.equal(await dialog.getByRole("radio", { name: /^Wait/ }).isChecked(), true);
+    await dialog.getByRole("radio", { name: /^Wake everybody/ }).check();
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts.map(([, { revision }]) => revision), [7, 8]);
+    await emit(withPolicy({ without_name: undefined }));
+    await dots.click();
+    await entries.filter({ hasText: "Delete room" }).waitFor();
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Delete room"]);
+  }, { rooms: [trio], refuse: (what, body) => what === "/api/room/without-name" && body.revision === 7
+    ? { status: 409, json: { error: "stale_revision" } } : null });
+});
+
+// --- Room limits ---
+
+for (const width of WIDTHS) {
+  test(`at ${width} px the pause of the room goes alone, by keyboard only, in a dialog that fits`, async () => {
+    await withPage(async ({ page, server, emit, dialog, dots, choose, hasFocus }) => {
+      const box = dialog.getByRole("switch", { name: "Pause the room" });
+      await emit(withPolicy({}));
+      await choose("Room limits");
+      assert.equal(await hasFocus(box), true, "the first control of the dialog has the focus");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the page does not scroll sideways");
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nor does the dialog");
+      for (const control of await dialog.locator(".room-limits > label, .room-limits select").all()) {
+        assert.ok((await control.boundingBox()).height >= 44, "a finger has 44 px on it");
+      }
+      await page.keyboard.press("Space");
+      assert.equal(await box.isChecked(), true);
+      await dialog.getByRole("button", { name: "Save" }).focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor({ state: "detached" });
+      await until(() => hasFocus(dots), "More has the focus again");
+      assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, paused: true }]]);
+    }, { width, rooms: [trio] });
+  });
+
+  test(`at ${width} px the asks between agents go alone, and nothing is sent when nothing changed`, async () => {
+    await withPage(async ({ page, server, emit, dialog, choose }) => {
+      const pick = dialog.locator(".room-limits select"), save = () => dialog.getByRole("button", { name: "Save" }).click();
+      const close = () => dialog.waitFor({ state: "detached" });
+      await emit(withPolicy({}));
+      await choose("Room limits");
+      assert.equal(await pick.inputValue(), "0", "off is what the room has");
+      assert.equal(await dialog.locator(".room-limits option:checked").textContent(), "Off");
+      // A choice that is put back the way it was is no change, and its save sends nothing either.
+      await pick.selectOption("4");
+      await pick.selectOption("0");
+      await save();
+      await close();
+      for (const leave of ["Save", "Cancel", "Escape"]) {
+        await choose("Room limits");
+        if (leave === "Escape") await page.keyboard.press("Escape");
+        else await dialog.getByRole("button", { name: leave }).click();
+        await close();
+      }
+      assert.deepEqual(server.posts, [], "nothing changed, so nothing is sent");
+      await choose("Room limits");
+      await pick.selectOption("3");
+      await save();
+      await close();
+      assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, handoffs: 3 }]]);
+    }, { width, rooms: [trio] });
+  });
+}
+
+test("a refused change of the limits stays, a stale one goes, and two presses are one request", async () => {
+  const answers = [{ status: 422, json: { error: "handoffs_over" } }, { status: 409, json: { error: "stale_revision" } }];
+  await withPage(async ({ server, emit, dialog, choose }) => {
+    const pick = dialog.locator(".room-limits select"), save = dialog.getByRole("button", { name: "Save" });
+    const said = words => dialog.getByRole("alert").filter({ hasText: words }).waitFor();
+    await emit(withPolicy({}));
+    await choose("Room limits");
+    await pick.selectOption("3");
+    await save.click();
+    await said("The room did not take these values.");
+    assert.equal(await pick.inputValue(), "3", "what the person chose stays for another try");
+    await emit(withPolicy({ revision: 8, handoffs: 1 }));
+    assert.equal(await pick.inputValue(), "3", "a change that is not saved stays");
+    await save.click();
+    await said("Another device changed this room.");
+    assert.equal(await pick.inputValue(), "1", "and then the room as the stream has it");
+    await emit(withPolicy({ revision: 9, handoffs: 4 }));
+    await until(async () => await pick.inputValue() === "4", "an untouched dialog follows the stream");
+    await pick.selectOption("5");
+    await save.evaluate(node => { node.click(); node.click(); });
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts.map(([, body]) => [body.revision, body.handoffs]), [[7, 3], [7, 3], [9, 5]], "two presses, one request");
+  }, { rooms: [trio], refuse: what => what === "/api/room/limits" ? answers.shift() : null });
+});
+
+test("a server that says nothing of the limits has no entry for them", async () => {
+  await withPage(async ({ emit, dots, entries }) => {
+    await emit(withPolicy({ active: undefined }));
+    await dots.click();
+    await entries.first().waitFor();
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
+  }, { rooms: [trio] });
+});
+
+test("at 360 px the active hours are set, refused with no day, and saved", async () => {
+  await withPage(async ({ page, server, emit, dialog, choose }) => {
+    const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const hours = dialog.getByRole("switch", { name: "Active hours" });
+    const day = name => dialog.getByRole("group", { name: "Active days" }).getByRole("button", { name, exact: true });
+    const start = dialog.getByLabel("Start", { exact: true }), end = dialog.getByLabel("End", { exact: true });
+    const save = dialog.getByRole("button", { name: "Save", exact: true });
+    await emit(withPolicy({}));
+    await choose("Room limits");
+    await hours.click();
+    for (const name of ["Tuesday", "Thursday", "Friday"]) await day(name).click();
+    await start.fill("17:00");
+    await end.fill("09:00");
+    await dialog.getByText("Ends on the next day.").waitFor();
+    for (const name of ["Monday", "Wednesday"]) await day(name).click();
+    await save.click();
+    await dialog.getByRole("alert").filter({ hasText: "Choose at least one day." }).waitFor();
+    assert.deepEqual(server.posts, [], "no day is no request");
+    await day("Monday").click();
+    await day("Wednesday").click();
+    await start.fill("09:00");
+    await end.fill("17:00");
+    const boxes = await dialog.locator(".room-limits-days button, .room-limits-times input, .room-limits-zone input")
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    assert.ok(boxes.every(box => box.width >= 44 && box.height >= 44), JSON.stringify(boxes));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await save.click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7,
+      window: { days: [0, 2], start: "09:00", end: "17:00", zone } }]]);
+  }, { width: 360, rooms: [trio] });
+});
+
+test("stored active hours keep their zone, and the switch off sends null", async () => {
+  await withPage(async ({ page, server, emit, dialog, choose }) => {
+    const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    const other = zone === "UTC" ? "America/New_York" : "UTC";
+    await emit(withPolicy({ window: { days: [1, 3], start: "08:00", end: "20:00", zone: other } }));
+    await choose("Room limits");
+    assert.equal(await dialog.getByRole("switch", { name: "Active hours" }).isChecked(), true);
+    assert.equal(await dialog.getByLabel("Start", { exact: true }).inputValue(), "08:00");
+    assert.equal(await dialog.getByLabel("End", { exact: true }).inputValue(), "20:00");
+    assert.equal(await dialog.getByLabel("Time zone", { exact: true }).inputValue(), other);
+    const days = dialog.getByRole("group", { name: "Active days" });
+    assert.equal(await days.getByRole("button", { name: "Tuesday", exact: true }).getAttribute("aria-pressed"), "true");
+    assert.equal(await days.getByRole("button", { name: "Wednesday", exact: true }).getAttribute("aria-pressed"), "false");
+    await dialog.getByRole("button", { name: "Use this device's time zone" }).click();
+    assert.equal(await dialog.getByLabel("Time zone", { exact: true }).inputValue(), zone);
+    await dialog.getByRole("switch", { name: "Active hours" }).click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, window: null }]]);
+  }, { rooms: [trio] });
+});
+
+test("the active hours words follow the order policy", async () => {
+  for (const [policy, words] of [
+    [{ in_order: true, reply_wait: 180 }, /one agent waits for the hours for 60 minutes.*passed over after 3 minutes/],
+    [{ in_order: true, reply_wait: 60 }, /passed over after 1 minute and is not woken/],
+    [{ in_order: false }, /Its ask waits for the hours for 60 minutes at most and then ends\./],
+  ]) {
+    await withPage(async ({ emit, dialog, choose }) => {
+      await emit(withPolicy(policy));
+      await choose("Room limits");
+      // Wait for the dialog: count() does not auto-wait, and an empty dialog would pass the guard below for the wrong reason.
+      await dialog.waitFor();
+      // The fixture policy has no window, so the words stay away until the Active hours switch is on.
+      assert.equal(await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).count(), 0);
+      await dialog.getByRole("switch", { name: "Active hours" }).click();
+      const line = await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).textContent();
+      assert.match(line, words);
+      if (policy.in_order !== true) assert.doesNotMatch(line, /passed over after/);
+    }, { rooms: [trio] });
+  }
 });
 
 // --- Rename and Delete ---
@@ -610,6 +904,11 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
       const box = dialog.getByRole("checkbox", { name: "Remove the messages too" });
       await choose("Delete room");
       await dialog.getByText("moved aside on the server, not erased").waitFor();
+      const question = await dialog.boundingBox();
+      assert.equal(Math.round(question.width), 440);
+      assert.ok(Math.abs(question.x + question.width / 2 - 640) < 2);
+      assert.deepEqual(await dialog.locator(".actions button").allTextContents(), ["Cancel", "Delete"]);
+      assert.equal(await hasFocus(dialog.getByRole("button", { name: "Cancel" })), true);
       await box.click();
       await dialog.getByText("erased for good").waitFor();
       await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -650,11 +949,12 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
     await list.getByText("Rooms", { exact: true }).waitFor();
     assert.equal(await button.count(), 0);
     await dots.click();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
   }, { rooms: [garden], takes: false });
-  await withPage(async ({ page, list }) => {
+  await withPage(async ({ page, list, button }) => {
     await page.waitForTimeout(200);
     assert.deepEqual(await list.locator("h2, .new-room").allTextContents(), ["Agents"]);
+    assert.equal(await button.count(), 0);
   }, { takes: false });
 });
 
@@ -731,7 +1031,7 @@ for (const width of [360, 768, 1440]) {
       const box = selector => page.locator(selector).evaluate(node => ({ ...node.getBoundingClientRect().toJSON(),
         cut: node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === "ellipsis" }));
       const [title, faces, more] = [await box("#room-title"), await box(".face-row"), await box("#open-menu")];
-      // On a wide desktop the column has the members, and the faces take no room.
+      // From 50rem on the column has the members, and the faces take no room.
       assert.ok(title.cut && (width < 800 ? faces.left - title.right <= 9 && faces.right <= more.left
         : faces.width === 0 && title.right <= more.left), JSON.stringify([title, faces, more]));
 
@@ -740,21 +1040,21 @@ for (const width of [360, 768, 1440]) {
       await dots.focus();
       await page.keyboard.press("Enter");
       await entries.first().waitFor();
-      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Delete room"]);
+      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
       const line = await page.getByRole("menu").getByRole("separator").boundingBox();
       const last = await entries.last().boundingBox(), next = await page.locator("#open-text-size").boundingBox();
       assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
       // The arrows go through both groups and around.
       assert.equal(await hasFocus(entries.first()), true);
-      for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowDown");
+      for (let step = 0; step < 6; step++) await page.keyboard.press("ArrowDown");
       assert.equal(await hasFocus(page.locator("#open-text-size")), true);
-      for (let step = 0; step < 5; step++) await page.keyboard.press("ArrowUp");
+      for (let step = 0; step < 7; step++) await page.keyboard.press("ArrowUp");
       assert.equal(await hasFocus(page.locator("#app-menu button").last()), true);
       await page.keyboard.press("Escape");
       await entries.first().waitFor({ state: "hidden" });
       assert.equal(await hasFocus(dots), true, "Escape in the menu");
 
-      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Delete room", dialog]]) {
+      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Room limits", dialog], ["Unnamed messages", dialog], ["Delete room", dialog]]) {
         await choose(name);
         await part.waitFor();
         assert.equal(await entries.first().isVisible(), false, name);
@@ -795,4 +1095,26 @@ test("on a phone Rename has room beside four agents", async () => {
     }));
     assert.ok(form.left <= cancel.left && cancel.right <= save.left && save.right <= form.right, JSON.stringify([form, cancel, save]));
   }, { width: 360, rooms: [garden] });
+});
+
+test("room rename keeps one draft through viewport changes and snapshots", async () => {
+  await withPage(async ({ page, choose, emit, dots, hasFocus }) => {
+    await choose("Rename");
+    const dialog = page.locator(".room-rename-window");
+    const field = page.getByRole("textbox", { name: "Name of the room" });
+    await field.fill("Orchard draft");
+    assert.equal(await dialog.evaluate(node => node.matches(":modal")), true);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.waitForFunction(() => !document.querySelector(".room-rename-window").matches(":modal"));
+    assert.equal(await page.locator(".name-edit").count(), 1);
+    assert.equal(await field.inputValue(), "Orchard draft");
+    await emit(snapshotOf(garden));
+    assert.equal(await field.inputValue(), "Orchard draft");
+    await page.setViewportSize({ width: 1280, height: 740 });
+    await page.waitForFunction(() => document.querySelector(".room-rename-window").matches(":modal"));
+    assert.equal(await field.inputValue(), "Orchard draft");
+    await page.keyboard.press("Escape");
+    await field.waitFor({ state: "detached" });
+    assert.equal(await hasFocus(dots), true);
+  }, { rooms: [garden] });
 });

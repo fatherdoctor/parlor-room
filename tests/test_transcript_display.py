@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from parlor_room.codex_adapter import CodexAdapter
+from parlor_room.masking import MASKED
 from parlor_room.transcript import Receipt, TranscriptAdapter, display, display_gemini
 
 
@@ -143,6 +144,92 @@ class TranscriptDisplayTests(unittest.TestCase):
             "An earlier reply": None, "Final reply": 0.393, "Invalid duration": None, "No duration": None, "Instant reply": 0,
         })
 
+    def claude_history(self, *records):
+        """The events of these records. Paging must give the same ones."""
+        now = datetime.now(timezone.utc).isoformat()
+        payload = "".join(json.dumps({"timestamp": now, **row}) + "\n" for row in records).encode("utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "example.jsonl"
+            path.write_bytes(payload)
+            with path.open("rb") as source:
+                info = os.fstat(source.fileno())
+                rows, _ = TranscriptAdapter(path).history(source, info, len(payload))
+                paged, _ = TranscriptAdapter(path).history(source, info, len(payload), paging=True)
+        self.assertEqual(paged, rows)
+        return rows
+
+    def test_a_finished_file_change_of_claude_carries_its_counts(self):
+        def edit(path="/work/a.py"):
+            return {"filePath": path, "structuredPatch": [{"oldStart": 1, "lines": [" same", "-old", "+new", "+more"]}]}
+
+        def write(kind, content, **more):
+            return {"type": kind, "filePath": "/work/a.py", "content": content, "structuredPatch": [], **more}
+
+        def counts(added, removed, path="/work/a.py"):
+            return {"changes": [{"path": path, "added": added, "removed": removed}]}
+
+        unknown = {"diff_unavailable": True}
+        done = {"type": "tool_result", "tool_use_id": "call", "content": "Done"}
+        two_hunks = {"filePath": "/work/a.py", "structuredPatch": [{"lines": ["-a", "--- b"]}, {"lines": ["+++ c"]}]}
+        token = "gh" + "p_" + "x" * 40
+        for name, result, blocks, expected in (
+                ("a patch", edit(), [done], counts(2, 1)),
+                ("two hunks, with lines that look like a header", two_hunks, [done], counts(1, 2)),
+                ("the block says that it is no error", edit(), [{**done, "is_error": False}], counts(2, 1)),
+                ("a created file", write("create", "one\n\nthree"), [done], counts(3, 0)),
+                ("a created file with a last line break", write("create", "one\ntwo\n"), [done], counts(2, 0)),
+                ("a created file with no text", write("create", ""), [done], counts(0, 0)),
+                ("an overwrite with no diff", write("update", "one", originalFile=None), [done], unknown),
+                ("a failed result", edit(), [{**done, "is_error": True}], {}),
+                ("two results in one record", edit(), [done, {**done, "tool_use_id": "other"}], {}),
+                ("a patch that is no list", {**edit(), "structuredPatch": "text"}, [done], unknown),
+                ("a hunk with no lines", {**edit(), "structuredPatch": [{}]}, [done], unknown),
+                ("a path that is no text", edit(path=7), [done], unknown),
+                ("a path of two lines", edit(path="/work\n/a.py"), [done], unknown),
+                ("a path of 512 characters", edit(path="p" * 512), [done], counts(2, 1, "p" * 512)),
+                ("a path of 513 characters", edit(path="p" * 513), [done], unknown),
+                ("a token in a path", edit(path=f"/work/{token}"), [done], counts(2, 1, f"/work/{MASKED}")),
+                ("100,000 lines", write("create", "\n" * 100_000), [done], counts(100_000, 0)),
+                ("100,001 lines", write("create", "\n" * 100_001), [done], unknown),
+                ("the path of another tool", {"filePath": "/work/plan.md", "plan": "text"}, [done], {}),
+                ("a text for a result", "Error", [done], {})):
+            with self.subTest(name):
+                rows = self.claude_history({"type": "user", "toolUseResult": result,
+                                            "message": {"role": "user", "content": blocks}})
+                self.assertEqual(len(rows), len(blocks))
+                for row in rows:
+                    self.assertEqual({key: row[key] for key in ("changes", "diff_unavailable") if key in row}, expected)
+                    self.assertNotIn("turn_boundary", row)
+        self.assertEqual(self.claude_history({"type": "user", "isSidechain": True, "toolUseResult": edit(),
+                                              "message": {"role": "user", "content": [done]}}), [])
+
+    def test_claude_marks_the_prompts_that_start_a_turn_and_those_that_a_turn_took_in(self):
+        def said(content, role="user"):
+            return {"type": role, "message": {"role": role, "content": content}}
+
+        def queued(prompt, **more):
+            return {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, **more}}
+
+        words, image = {"type": "text", "text": "Hello"}, {"type": "image", "source": "fixture"}
+        pictures = {"inlinedImagePaths": ["/work/a.png"]}
+        starts, taken_in = {"turn_boundary": True}, {"mid_turn": True}
+        for name, record, expected in (
+                ("a text", said("Hello"), [("Hello", starts)]),
+                ("a text block", said([words]), [("Hello", starts)]),
+                ("a text with an image", said([words, image]), [("Hello", starts), ("Image not shown", starts)]),
+                ("an image alone", said([image]), [("Image not shown", starts)]),
+                ("a queued text", queued("Hello"), [("Hello", taken_in)]),
+                ("a queued text with an image", queued("[Image #1] Hello", **pictures),
+                 [("Hello", taken_in), ("Image not shown", taken_in)]),
+                ("a queued image alone", queued("[Image #1]", **pictures), [("Image not shown", taken_in)]),
+                ("a stopped turn", said("[Request interrupted by user]"), [("[Request interrupted by user]", {})]),
+                ("the image of a tool", said([{"type": "tool_result", "content": [image]}]), [("Image not shown", {})]),
+                ("a peer", {**said("Hello"), "origin": {"kind": "peer"}}, [("Hello", {})]),
+                ("a reply", said("Hello", "assistant"), [("Hello", {})])):
+            with self.subTest(name):
+                self.assertEqual([(row["text"], {key: row[key] for key in ("turn_boundary", "mid_turn") if key in row})
+                                  for row in self.claude_history(record)], expected)
+
     def test_transcript_owner_refreshes_from_authenticated_gate_after_restart(self):
         from unittest.mock import patch
         from parlor_room.transcript import process_start
@@ -198,6 +285,42 @@ class TranscriptDisplayTests(unittest.TestCase):
                 moved = adapter.snapshot()
             self.assertEqual(moved["status"], "Session moved. Ask the administrator to reconnect it.")
             self.assertFalse(moved["send"])
+
+    def test_claude_tool_steps_mask_token_shapes_and_keep_messages(self):
+        now = datetime.now(timezone.utc)
+        value = ("gh" + "p_") + "x" * 40
+        records = [
+            ("user", f"Person wrote {value}"),
+            ("assistant", [
+                {"type": "text", "text": f"Agent wrote {value}"},
+                {"type": "tool_use", "id": "call-bash", "name": "Bash",
+                 "input": {"command": f"curl -H 'Authorization: Bearer {value}' https://example.test"}},
+                {"type": "tool_use", "id": "call-edit", "name": "Edit",
+                 "input": {"path": "cfg.txt", "body": f"line1\n{value}\nline3"}},
+            ]),
+            ("user", [
+                {"type": "tool_result", "tool_use_id": "call-bash", "is_error": False,
+                 "content": [{"type": "text", "text": f"returned {value}"}]},
+            ]),
+        ]
+        payload = "".join(json.dumps({"type": role, "timestamp": now.isoformat(),
+                                      "message": {"role": role, "content": content}}) + "\n"
+                          for role, content in records).encode("utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mask.jsonl"
+            path.write_bytes(payload)
+            with path.open("rb") as source:
+                rows, _ = TranscriptAdapter(path).history(source, os.fstat(source.fileno()), len(payload))
+        by_kind = [(row["kind"], row["role"], row.get("summary", ""), row["text"]) for row in rows]
+        self.assertEqual(by_kind[0], ("message", "user", "", f"Person wrote {value}"))
+        self.assertEqual(by_kind[1], ("message", "assistant", "", f"Agent wrote {value}"))
+        self.assertEqual(by_kind[2][0:3], ("tool", "system", "Bash"))
+        self.assertIn(MASKED, by_kind[2][3])
+        self.assertNotIn(value, by_kind[2][3])
+        self.assertEqual(by_kind[3][0:3], ("tool", "system", "Edit"))
+        self.assertIn(f"\\n{MASKED}\\n", by_kind[3][3])
+        self.assertNotIn(value, by_kind[3][3])
+        self.assertEqual(by_kind[4], ("tool", "system", "Tool result", f"returned {MASKED}"))
 
 
 if __name__ == "__main__":

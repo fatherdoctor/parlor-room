@@ -223,9 +223,9 @@ one Claude Code is open in a plain terminal, as most people have it.
 
 **The page with no agent.** The heading **Add your first agent**, and three steps. Step 1: "Open a new terminal window
 on the computer where Parlor Room runs, in the folder of your work." Step 2: a dark box with `parlor-room start-agent
-claude` and "Copy"; three small buttons above it change the word to `codex` or `agy`. Step 3: "It asks here to
-join.", with a slow pulse. The card takes its place within 2 seconds. Below the steps a small link, "Other ways to link
-an agent", opens `docs/linking-agents.md`. "Add another agent" under the list opens this view again.
+claude` and "Copy"; three small buttons above it change the word to `codex` or `agy`. Under it: "It runs already?
+`parlor-room join`, in any terminal of that computer." Step 3: "It asks here to join.", with a slow pulse. The card
+takes its place within 2 seconds. "Add another agent" under the list opens this view again.
 
 **The words on the page** are "read", "write" and "wake". A power that is off shows where the person looks, as the
 switch itself: in the dim box of a chat, and in "New room" as "Garden is not woken in team chats" with its switch.
@@ -240,7 +240,7 @@ link "Something does not work?" use the same sentences.
 |---|---|
 | A configuration exists and is valid | `No site yet. Run: parlor-room setup` |
 | The server runs and answers on its port | `Parlor Room does not run. Run: parlor-room serve` (or the `systemctl --user` line) |
-| The port is free or ours | `Port 8447 belongs to another program. Run: parlor-room setup --port 8448` |
+| The port is free or ours | Stop the other program, or edit the configuration file named by `doctor` to change `port` and the port in each entry in `hosts`. |
 | A device is signed in | `No browser is signed in. Run: parlor-room key` |
 | The folders are private (without it, rooms are off) | `<folder> can be read by others. Run: chmod 700 <folder>` |
 | Each agent: its process is alive, and the helper runs for it | `Shop was started again. Run: parlor-room join` in its terminal |

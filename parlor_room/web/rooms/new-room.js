@@ -1,10 +1,12 @@
-// "New room": its button in the heading of the chat list, its dialog, and the list of agents that the room's own menu shows
-// too (docs/designs/rooms-from-the-page.md, section 11). This file knows no page element, so the room's view can import it
-// in a test without a page; index.js connects it.
+// "New room": its button, its dialog, and the list of agents that the room's own menu shows too
+// (docs/designs/rooms-from-the-page.md, section 11). On a phone the button stands in the heading of the chat list, on a
+// wide page in a row above the list. This file looks for no page element when it is imported, so the room's view can import
+// it in a test without a page; index.js connects it.
+import { exchange } from "../core/api.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
-import { Face, memberName, text, useMembers } from "../room-feed/members.js";
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
+import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { beginRoom } from "./first-line.js";
 
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
@@ -27,24 +29,13 @@ const offered = ({ state, takes }) => state === "off" || (state === "ready" && t
 export const canMakeRooms = (state = getState()) => can("administer", state) && offered(roomsState(state));
 export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
 
-// A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this module
-// asks by itself. The error has `status` and the whole `answer`.
-export async function ask(path, body) {
-  const options = { cache: "no-store", credentials: "same-origin" };
-  if (body !== undefined) {
-    options.method = "POST";
-    options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify(body);
-  }
-  const response = await fetch(path, options);
-  let answer = null;
-  try {
-    answer = await response.json();
-  } catch {
-    // A 204 has no body, and a refusal can come from a proxy.
-  }
-  if (response.ok) return answer;
-  throw Object.assign(new Error("Parlor Room request failed"), { status: response.status, answer: answer ?? {} });
+// A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this one has
+// its own error, with `status` and the whole `answer`. `words` name an act that can need a touch, as for `request`.
+export function ask(path, body, words) {
+  return exchange(path, body, words, ({ response, answer, line }) => {
+    if (response.ok) return answer;
+    throw Object.assign(new Error(line ?? "Parlor Room request failed"), { status: response.status, answer: answer ?? {} });
+  });
 }
 
 // A refusal in one sentence. `nameOf` gives the name of an agent by its ID.
@@ -109,9 +100,25 @@ export async function refreshUntil(done) {
   return check();
 }
 
-// --- The heading ---
+// --- The button ---
+
+function openNewRoom(event) {
+  // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
+  event.currentTarget.focus();
+  change({ open: true });
+}
+
+// The row above the chat list. rooms.css shows it on a wide page only. Why it is dim stands in the heading "Rooms" too.
+function NewRoomRow() {
+  const { state, line } = useStore(roomsState);
+  const off = state === "off";
+  return useStore(canMakeRooms) && html`
+    <button type="button" class="new-room-row" title=${off ? line : undefined} aria-haspopup="dialog" disabled=${off}
+      onClick=${openNewRoom}><span class="plus" aria-hidden="true">+</span>New room</button>`;
+}
 
 // What stands in the heading "Rooms" of the chat list. room-feed/row.js makes the heading and puts it in its place.
+// Its button is there for a phone; on a wide page rooms.css hides it.
 export function RoomsHeading() {
   const { state, line, pending } = useStore(roomsState);
   const makes = useStore(canMakeRooms);
@@ -119,11 +126,7 @@ export function RoomsHeading() {
   return html`
     <span>Rooms</span>
     ${makes && html`<button type="button" class="new-room" title="New room" aria-label="New room"
-      aria-haspopup="dialog" disabled=${off} onClick=${event => {
-        // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
-        event.currentTarget.focus();
-        change({ open: true });
-      }}><span class="words">New room</span><span class="plus" aria-hidden="true">+</span></button>`}
+      aria-haspopup="dialog" disabled=${off} onClick=${openNewRoom}><span class="plus" aria-hidden="true">+</span></button>`}
     ${makes && (off ? line : pending) && html`<span class="rooms-line">${off ? line : pending}</span>`}
   `;
 }
@@ -131,10 +134,10 @@ export function RoomsHeading() {
 // --- The parts that both dialogs use ---
 
 // `dialog` is a ref of the caller, who closes it. The browser gives the focus back to the button that opened it.
-export function RoomsDialog({ dialog, title, onClose, children }) {
+export function RoomsDialog({ dialog, title, onClose, children, compact = false, question = false }) {
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   return html`
-    <dialog class="room-dialog rooms-dialog" ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
+    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
       <h2 id="rooms-dialog-title">${title}</h2>
       ${children}
     </dialog>
@@ -153,10 +156,15 @@ export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
   return html`<div role="list">${rows.map(row => {
     const on = ticked.has(row.id);
     const box = isLinked(row) || on;
+    // The formal name stands on the line; the chat name joins the small line when it differs, beside the "@ handle".
+    const formal = formalName(row);
+    const chat = memberName(row);
+    const showChat = Boolean(chat && chat !== formal);
     const words = html`
       <${Face} member=${row} />
-      <span class="name">${memberName(row)}</span>
-      ${text(row.handle) && html`<small>@${row.handle}</small>`}
+      <span class="name">${formal}</span>
+      ${(showChat || text(row.handle)) && html`<small>${[showChat && chat, text(row.handle) && `@${row.handle}`]
+        .filter(Boolean).join(" · ")}</small>`}
       ${text(row.line) && html`<small class="agent-line">${row.line}</small>`}`;
     const note = notes[row.id];
     return html`
@@ -253,7 +261,7 @@ function NewRoomDialog() {
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title="New room" onClose=${() => change({ open: false })}>
+    <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}>
       <form class="name-form" noValidate onSubmit=${create}>
         <label for="new-room-name">Name</label>
         <input id="new-room-name" type="text" autocomplete="off" maxlength=${MAX_LABEL} value=${name}
@@ -264,7 +272,7 @@ function NewRoomDialog() {
             : state === "ready" && html`<p>The agents could not be read. Close this and try again.</p>`}
         </div>
         <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
-        <div class="actions">
+        <div class="actions desktop-actions">
           <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
           <button type="submit" class="primary" disabled=${!label || !chosen.length} onClick=${event => {
             // The second press of a double click sends nothing, also when the first one was refused at once.
@@ -293,6 +301,11 @@ function DeletedDialog({ name, unsent }) {
 export function NewRoom() {
   const { open, deleted } = useStore(roomsState);
   const makes = useStore(state => can("administer", state));
+  // index.js draws this once, when the page starts, and the row has its own place in the side menu.
+  useLayoutEffect(() => {
+    const place = document.getElementById("rail-new-room");
+    if (place) render(html`<${NewRoomRow} />`, place);
+  }, []);
   // It does not come back by itself with the right.
   useLayoutEffect(() => { if (open && !makes) change({ open: false }); }, [open, makes]);
   if (deleted !== null) return html`<${DeletedDialog} ...${deleted} />`;

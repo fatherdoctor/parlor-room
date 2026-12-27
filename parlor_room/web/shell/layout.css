@@ -14,8 +14,8 @@
   --corner-y: 0px;
   /* A phone on its side can have a safe area at one side only. The smaller one counts, for the corners of the other. */
   --corner-side: max(0px, var(--corner-x) - min(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
-  /* A button already has some space above it in the bar. */
-  --corner-top: max(0px, var(--corner-above) - (var(--bar-height) - var(--tap)) / 2 - env(safe-area-inset-top, 0px));
+  /* A button already has some space above it in the bar, but not in the low bar of a wide page. */
+  --corner-top: max(0px, var(--corner-above) - max(0px, (var(--bar-height) - var(--tap)) / 2) - env(safe-area-inset-top, 0px));
   --corner-bottom: max(var(--corner-y), env(safe-area-inset-bottom, 0px));
   /* In a tab the message box lies on the keyboard while somebody types. */
   --corner-typing: 0px;
@@ -58,8 +58,7 @@
 }
 .active-view-body { min-height: 0; }
 
-@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
-  :root { --sheet-side: max(1rem, var(--corner-x), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)); }
+@media (max-width: 44rem) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .history { --events-end: .4rem; }
@@ -70,7 +69,7 @@
     margin: 0;
     width: min(84vw, 22rem);
     max-width: none;
-    height: var(--visible-height, 100dvh);
+    height: 100dvh;
     max-height: none;
     padding: 0;
   }
@@ -115,7 +114,7 @@
   }
 }
 
-/* The read-only session details under the composer: desktop only, where there is room for them. */
+/* The session details under the composer: desktop only, where there is room for them. */
 .composer-context {
   display: none;
   flex-wrap: wrap;
@@ -135,14 +134,34 @@
   border: 1px solid var(--line);
   border-radius: 999px;
 }
+.composer-context li:has(> button) { padding: 0; border: 0; }
+.composer-context li > button {
+  min-block-size: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: .15rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+.composer-context li > button:hover .chip-value { color: var(--accent); }
 .chip-label { flex: none; }
 .chip-value { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
-   chips show under it. The transcript, the status row and the footer share one 50rem column; a classic
+   chips show under it. The transcript, the status row and the footer share one column of 46.25rem, as a room does; a classic
    scrollbar has its place on both sides of the history and of a room (--scrollbar), so it pushes nothing off that column. */
-@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
+@media (min-width: 44.0625rem) {
   .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
+  /* The buttons are higher than the bar: they keep their target, and the bar keeps its height. */
+  .topbar { padding-block: var(--corner-top) 0; }
+  .topbar > :is(.icon-button, #usage, .menu-anchor) { margin-block: calc((var(--bar-height) - var(--tap)) / 2); }
+  /* A phone on its side is this wide too. */
   .conversation-footer { padding-bottom: max(.85rem, var(--corner-bottom)); }
   .rail {
     padding-block: var(--corner-top) max(.9rem, var(--corner-bottom));
@@ -155,16 +174,3 @@
 
 .composer textarea:focus-visible { outline: none; }
 .composer:focus-within { border-color: var(--accent); }
-
-/* Keep the touch targets, but give the space around them to the transcript. */
-@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
-  :root { --bar-height: var(--tap); }
-  .conversation > .topbar { padding-block: var(--corner-top) 0; }
-  .topbar .app-menu {
-    max-height: calc(var(--visible-height, 100dvh) - var(--bar-height) - var(--corner-top) - env(safe-area-inset-top, 0px) - var(--corner-bottom) - 1rem);
-    overflow: auto;
-  }
-  .events { gap: .35rem; padding-block: .25rem; }
-  .events, .conversation-footer, .status-row:not(.visually-hidden) { width: 100%; }
-  .message .copy > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-inline-size: none; }
-}

@@ -91,8 +91,8 @@ test("desktop: one column, the chips under the composer, the same layout for eve
     assert.deepEqual(layouts[1], layouts[0]);
     assert.deepEqual(layouts[2], layouts[0]);
 
-    // A provider that gives fewer details shows fewer chips in the same place: one row instead of two, with the
-    // same start and the same bottom edge.
+    // A provider that gives fewer details shows fewer chips in the same place: one row as before, with the same start
+    // and the same bottom edge.
     await emit(page, { context: { model: "example-model-2" } });
     await page.waitForFunction(() => document.querySelectorAll("#composer-context li").length === 1);
     const fewer = await layout(page);

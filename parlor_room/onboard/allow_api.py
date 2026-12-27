@@ -6,9 +6,12 @@ change asks the device again under the access lock. No verb of the member socket
 agent gives itself a power. The role for all five is owner; this version has one role, and every signed-in device
 has it.
 
-A change is one transaction of `onboard.powers`. It leaves one audit record with the ID of the agent and, as
-`code`, what counts after it (`write_wake`, `write`, `wake` or `none`) or the word of the refusal. No handle, no
-label and no folder goes there. The ID of a request that names no agent of the site is free text, and stays out.
+A change is one transaction of `onboard.powers`; "Allow" may name several agents, and then it is all of them or none.
+It leaves one audit record for each agent with its ID and, as `code`, what counts after it (`write_wake`, `write`,
+`wake` or `none`), or one record with the word of the refusal. No handle, no label and no folder goes there. The ID of
+a request that names no agent of the site is free text, and stays out.
+
+In passkey mode "Allow" and a power turned on need a touch first (design sign-in.md, section 8). Taking away is free.
 
 An agent of another account has the powers that its own owner gave it with its link. The page takes one away, and
 `409 owner_says_no` is the answer to a switch that would give one.
@@ -177,14 +180,15 @@ def take_back(request, held, look, tap):
     return replace(held.rows[tap.agent_id], state="taken_back", since=now, last_seen=now)
 
 
-def renew_rooms(settings, agent_id):
-    """The rooms of the agent take its record as it is now: with or without it, and with or without its wake socket."""
+def renew_rooms(settings, agent_ids):
+    """The rooms of these agents take their records as they are now: with or without each, and with or without its wake
+    socket."""
     owner = catalog.usable(settings)
     if owner is None:
         return
     with owner.lock:
         for row in list(owner.rows.values()):
-            if row.state == "open" and any(agent_id == other for other, _ in row.agents):
+            if row.state == "open" and any(other in agent_ids for other, _ in row.agents):
                 try:
                     owner.renew(row.id)
                 except (KeyError, Refusal):
@@ -192,10 +196,21 @@ def renew_rooms(settings, agent_id):
                     continue
 
 
-def change(act):
-    """The route of one change. `act(request, held, look, tap)` gives the row to store, or None when nothing changes."""
+def entries(body):
+    """The agents of one "Allow" for several, each in the form of the request for one."""
+    listed = body["agents"]
+    if (set(body) != {"agents"} or not isinstance(listed, list) or not listed
+            or not all(isinstance(entry, dict) for entry in listed)):
+        raise Refusal(422, "invalid_setting")
+    return listed
+
+
+def change(act, several=False):
+    """The route of one change. `act(request, held, look, tap)` gives the row to store, or None when nothing changes.
+    With `several` the body may name a list of agents as `agents`: each is judged as one, before anything is stored."""
     def handler(request):
         settings, held, audit = request.settings, request.settings.powers, {}
+        listed = several and "agents" in request.body
         try:
             # As for a send: the device can be revoked while the request waits, and nothing changes then.
             with settings.access.locked():
@@ -204,35 +219,60 @@ def change(act):
                 with held.lock:
                     look = held.look()
                     need(look)
-                    agent_id = request.body.get("agent")
-                    tap = look.taps.get(agent_id) if isinstance(agent_id, str) else None
-                    if tap is None or tap.asks is None:
-                        raise Refusal(404, "unknown_agent")
-                    # Only now: the name of an unknown agent is free text, and the audit record holds none.
-                    audit["member_id"] = agent_id
-                    row = act(request, held, look, tap)
-                    if row is not None:
-                        held.put(row)
+                    named, rows, handles = [], [], set()
+                    for body in entries(request.body) if listed else [request.body]:
+                        audit.clear()
+                        agent_id = body.get("agent")
+                        tap = look.taps.get(agent_id) if isinstance(agent_id, str) else None
+                        if tap is None or tap.asks is None:
+                            raise Refusal(404, "unknown_agent")
+                        # Only now: the name of an unknown agent is free text, and the audit record holds none.
+                        audit["member_id"] = agent_id
+                        if agent_id in named:
+                            raise Refusal(422, "invalid_setting")
+                        named.append(agent_id)
+                        row = act(replace(request, body=body), held, look, tap)
+                        if row is not None:
+                            # Nothing is stored yet, so the look does not show what an earlier entry takes.
+                            if row.handle is not None and row.handle in handles:
+                                raise Refusal(409, "handle_taken")
+                            handles.add(row.handle)
+                            rows.append(row)
+                    if listed:
+                        audit.clear()  # A failure of the store is about no one agent.
+                    if rows:
+                        held.put(*rows)
                         look = held.look()
+                    records, answers = [], []
+                    for agent_id in named:
                         tap = look.taps.get(agent_id)
                         if tap is None or tap.asks is None:
                             raise Refusal(404, "unknown_agent")
-                    audit["code"] = counted(tap)
-                    answer = {"agent": described(settings, held, look, tap)}
-                if row is not None:
+                        records.append({"member_id": agent_id, "code": counted(tap)})
+                        answers.append(described(settings, held, look, tap))
+                if rows:
                     # After the lock of the answers: the catalog asks for them itself.
-                    renew_rooms(settings, agent_id)
+                    renew_rooms(settings, {row.agent_id for row in rows})
         except Refusal as refusal:
             response = refusal_response(refusal)
+            if listed and "member_id" in audit:
+                response = replace(response, data={**response.data, "refused": audit["member_id"]})
             return replace(response, audit={**audit, **response.audit})
-        return Response(200, answer, audit=audit)
+        if listed:
+            return Response(200, {"agents": answers}, audit=tuple(records))
+        return Response(200, {"agent": answers[0]}, audit=records[0])
     return handler
+
+
+def gives_power(request):
+    """Whether the body turns a switch on, which needs a touch. Turning off never does."""
+    return any(request.body.get(key) is True for key in SWITCHES)
 
 
 ROUTES = {
     ("GET", "/api/agents"): Route(handler=list_agents),
-    ("POST", "/api/agents/allow"): Route(handler=change(allow), action="agent_allow"),
+    ("POST", "/api/agents/allow"): Route(handler=change(allow, several=True), action="agent_allow"),
     ("POST", "/api/agents/not-now"): Route(handler=change(not_now), action="agent_not_now"),
-    ("POST", "/api/agents/powers"): Route(handler=change(set_powers), action="agent_powers"),
+    ("POST", "/api/agents/powers"): Route(handler=change(set_powers), action="agent_powers", touch=gives_power),
     ("POST", "/api/agents/take-back"): Route(handler=change(take_back), action="agent_take_back"),
 }

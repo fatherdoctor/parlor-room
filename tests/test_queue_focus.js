@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
@@ -51,8 +53,8 @@ function openComposer() {
     crypto, source: null, sessions: [active], drawer: { close() {} },
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     setTimeout: (act, ms) => timers.push([act, ms]), clearTimeout() {},
-    renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {},
-    renderContextChips() {},
+    renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {}, clearLinks() {},
+    renderContextChips() {}, signInAgain() {}, document: { querySelectorAll: () => [] }, signedOutShown: false,
     element: id => elements[id] ?? {},
     textElement: (tag, text) => ({ tag, text }),
     renderFooter() { env.syncComposer(); env.showDraftRecovery(state); },
@@ -207,10 +209,13 @@ async function test() {
 }
 
 async function testSentCopies() {
+  // renderEvents moves a chip with its group on an append, and reads the turns and the names of the calls, from
+  // transcript-view.js; the rest are declarations of the page's own scripts.
+  const view = fs.readFileSync(path.join(__dirname, "../parlor_room/web/messages/transcript-view.js"), "utf8");
   const sentCode = outbox + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
     "logBlockReason", "syncComposer", ...SEND,
-  ]);
+  ]) + declarations(["isToolStep", "isToolResult", "toolName", "EDIT_CALLS", "isPromptBoundary", "provenStart", "turnStarts", "turnLive", "turnChips", "groupDiff", "shownChips"], view);
   const primary = { id: "codex", label: "Codex", send: true };
   const other = { id: "claude", label: "Claude", send: true };
   const state = {

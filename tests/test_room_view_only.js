@@ -81,7 +81,7 @@ const EXPECTED = {
     empty: ["Write to Claude desk", "Write to Planner"], noAgents: [] },
   owner: { newRoom: 1, arrange: 2, holds: 1, viewOnly: 0, box: 1, roomMenu: 1, headFaces: 2, agentName: 1, ownName: 1, pitch: 1,
     entries: ["Nudge", "Mute", "Name and icon", "Remove from room"],
-    empty: ["Ask them to pitch", "Name them yourself", "Skip"], noAgents: ["Agents"] },
+    empty: ["Write to Claude desk", "Write to Planner"], noAgents: ["Agents"] },
 };
 
 for (const width of [360, 1280]) {
@@ -91,10 +91,12 @@ for (const width of [360, 1280]) {
         await emit(talk);
         await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
         const count = selector => page.locator(selector).count();
-        if (role === "owner") await page.locator("#session-list .new-room").waitFor({ state: "attached" });
+        if (role === "owner") {
+          for (const place of ["#session-list .new-room", "#rail-new-room button"]) await page.locator(place).waitFor({ state: "attached" });
+        }
         else await page.waitForTimeout(200);
         const found = {
-          newRoom: await count("#session-list .new-room"), arrange: await count("#session-list [aria-keyshortcuts]"),
+          newRoom: await count(width < 800 ? "#session-list .new-room" : "#rail-new-room button"), arrange: await count("#session-list [aria-keyshortcuts]"),
           holds: await namedFromList(page),
           viewOnly: await page.getByText("View only", { exact: true }).count(), box: await count(".room .composer"),
           roomMenu: await roomGroup(page), headFaces: await count(width < 800 ? ".face-row button" : '.room-side .member[data-color]:not([data-role]) button.name'),
@@ -160,11 +162,13 @@ const namedFromList = async page => {
   return opened;
 };
 const CONTROLS = [
-  ["New room", page => page.locator("#session-list .new-room").click(), ".rooms-dialog[open]"],
+  ["New room", page => page.locator("#rail-new-room button").click(),".rooms-dialog[open]"],
   ["the menu of the room", page => page.locator("#open-menu").click(), '[role=group][aria-label="Room"]'],
   ["Rename of the room", page => roomEntry(page, "Rename"), ".name-edit"],
   ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
   ["Answers in order", page => roomEntry(page, "Answers in order"), "dialog[open]"],
+  ["Room limits", page => roomEntry(page, "Room limits"), "dialog[open]"],
+  ["Unnamed messages", page => roomEntry(page, "Unnamed messages"), "dialog[open]"],
   ["Delete room", page => roomEntry(page, "Delete room"), "dialog[open]"],
   ["the menu of a face", faceMenu, "dialog.member-menu[open]"],
   ["the name of an agent in the room", async page => {
@@ -173,13 +177,17 @@ const CONTROLS = [
   }, NAMING],
   ["the name of an agent in the list", page => page.locator('#session-list [data-session="moss"]').click({ button: "right" }), NAMING],
   ["the colors in Settings", page => menuEntry(page, "Settings"), "#settings-dialog .color-sets"],
-  ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING],
+  // A wide page has the own name only in the list of the members.
+  ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING, 390],
+  ["the own name, from the list of the members", page => page.locator('.room-side .member[data-role="operator"] button.name').click(), NAMING],
   ["the own name in Settings", async page => {
     await menuEntry(page, "Settings");
+    await page.getByRole("navigation", { name: "Settings sections" })
+      .getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice").click();
   }, `${NAMING}, .person-choice`],
 ];
-for (const [name, open, gone] of CONTROLS) {
+for (const [name, open, gone, width = 1280] of CONTROLS) {
   test(`${name} closes when the right goes, and does not come back by itself`, async () => {
     await withRoom("owner", async ({ page, emit }) => {
       const become = async role => {
@@ -188,18 +196,20 @@ for (const [name, open, gone] of CONTROLS) {
       };
       await emit(talk);
       await page.locator('.feed [data-seq="3"]').waitFor({ state: "attached" });
-      await page.locator("#session-list .new-room").waitFor();
+      // A phone has the list behind a button.
+      const listed = () => page.locator("#rail-new-room button").waitFor({ state: width < 800 ? "attached" : "visible" });
+      await listed();
       await open(page);
       await page.locator(gone).first().waitFor();
       await become("viewer");
       await page.waitForFunction(selector => !document.querySelector(selector), gone);
       await become("owner");
-      await page.locator("#session-list .new-room").waitFor();
+      await listed();
       await page.waitForTimeout(100);
       // The part of an open Settings is there again with the right. A dialog, a menu and a field are not. The menu More stays open as the person left it, and shows the entries of the room again.
       const dialogs = gone.split(", ").filter(selector => !/color-sets|person-choice|aria-label="Room"/.test(selector));
       for (const selector of dialogs) assert.equal(await page.locator(selector).count(), 0, selector);
-    });
+    }, { width });
   });
 }
 
@@ -207,7 +217,8 @@ test("who is no owner any more has no New room and no Name and icon", async () =
   await withRoom("owner", async ({ page, emit }) => {
     await emit(talk);
     await page.evaluate(async value => (await import("/core/me.js")).setMe(value), personOf("operator"));
-    await page.locator("#session-list .new-room").waitFor({ state: "detached" });
+    // The row of a wide page, and the button of a phone in the heading.
+    await page.waitForFunction(() => !document.querySelector("#rail-new-room button, #session-list .new-room"));
     await page.evaluate(() => { location.hash = "#s=moss"; });
     await page.locator("#session-title", { hasText: "Moss" }).waitFor();
     await page.locator("#open-menu").click();

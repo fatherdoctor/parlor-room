@@ -80,8 +80,13 @@ async function deviceSetting(page, colorScheme, expectedScheme = colorScheme) {
 async function choose(page, value) {
   await page.click("#open-menu");
   await page.click("#open-theme");
-  await page.selectOption("#theme", value);
-  await page.click("#theme-dialog button");
+  if (await page.locator("#theme").isVisible()) {
+    await page.selectOption("#theme", value);
+    await page.locator("#theme-dialog form button").click();
+  } else {
+    await page.locator(`#theme-dialog [role="radio"]`).filter({ hasText: new RegExp(`^${value}$`, "i") }).click();
+    await page.keyboard.press("Escape");
+  }
 }
 
 test("each device keeps its own theme across reloads, and System follows the device", async () => {
@@ -121,4 +126,48 @@ test("each device keeps its own theme across reloads, and System follows the dev
   } finally {
     await browser.close();
   }
+});
+
+
+test("wide choices support keyboard navigation and return focus to More", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const { page } = await openDevice(browser, "light", { width: 1180, height: 820 });
+    for (const [opener, dialog] of [["#open-theme", "#theme-dialog"], ["#open-text-size", "#text-size-dialog"]]) {
+      await page.click("#open-menu");
+      await page.click(opener);
+      const panel = page.locator(dialog);
+      const selected = panel.locator('[role="radio"][aria-checked="true"]');
+      assert.equal(await selected.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press("End");
+      assert.equal(await panel.locator('[role="radio"]').last().getAttribute("aria-checked"), "true");
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await panel.locator('[role="radio"]').first().getAttribute("aria-checked"), "true");
+      const box = await panel.boundingBox();
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1180 && box.y + box.height <= 820);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => document.activeElement.id === "open-menu");
+    }
+  } finally { await browser.close(); }
+});
+
+test("wide chooser rows scale and keep touch targets", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const hasTouch of [false, true]) {
+      const context = await browser.newContext({ viewport: { width: 1180, height: 820 }, hasTouch });
+      await context.route(`${origin}/**`, route => serveApp(route, new URL(route.request().url()).pathname));
+      const page = await context.newPage();
+      await page.goto(origin);
+      await page.click('#open-menu');
+      await page.click('#open-theme');
+      const row = page.locator('#theme-dialog [role="radio"]').first();
+      assert.equal(await row.evaluate(node => getComputedStyle(node).fontSize), '14px');
+      const box = await row.boundingBox();
+      assert.ok(box.height >= (hasTouch ? 44 : 32));
+      await page.evaluate(() => { document.documentElement.dataset.textSize = 'extra-large'; });
+      assert.equal(await row.evaluate(node => getComputedStyle(node).fontSize), '21px');
+      await context.close();
+    }
+  } finally { await browser.close(); }
 });

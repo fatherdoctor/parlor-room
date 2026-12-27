@@ -19,9 +19,9 @@ LEAST = ("viewer", None, "invented")
 WHOLE = ("operator", "owner")
 
 ROW = {"id", "label", "provider", "send", "approvals", "multiline", "kind", "given"}
-SUMMARY = {"status", "working", "lastActivity"}
+SUMMARY = {"status", "working", "lastActivity", "lastReply"}
 SNAPSHOT = {"events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
-            "phase", "context"}
+            "phase", "context", "last_reply"}
 UNAVAILABLE = {"events", "pending", "status", "send", "generation", "last_activity"}
 PAGE = {"events", "earlier"}
 
@@ -50,7 +50,7 @@ def new_session():
         session = Session({"id": "demo", "label": "Moss", "provider": "fake", "send": True, "approvals": True})
     description, summary = session.description, session.summary
     session.description = lambda: {**description(), **INVENTED}
-    session.summary = lambda: {**summary(), **INVENTED}
+    session.summary = lambda seen=None: {**summary(seen), **INVENTED}
     return session, adapter
 
 
@@ -90,6 +90,27 @@ class RoleFormTests(unittest.TestCase):
                     self.assertEqual((row["send"], row["approvals"], row["invented"]), (True, True, "value"))
                     if summary:
                         self.assertEqual((row["summary"]["pending"], row["summary"]["invented"]), (1, "value"))
+
+    def test_a_bad_seen_mark_costs_only_its_own_count(self):
+        good = json.dumps(["demo", "e0", 0])
+        bad = ["x", "[" * 100_000, "7", json.dumps(["demo", "e0"]), json.dumps(["demo", 1, 0]),
+               json.dumps(["demo", "e1", True]), json.dumps(["demo", "e1", -1]), json.dumps(["demo", "e1", 1.5])]
+        for marks, count in ((bad, None), ([*bad, good, *bad], 1)):
+            session, _ = new_session()
+            data = sessions_api.list_sessions(self.ask("viewer", session, summary=["1"], seen=marks)).data
+            self.assertEqual(data["sessions"][0]["summary"].get("newReplies"), count)
+
+    def test_the_count_of_new_replies(self):
+        def event(value, at=None, kind="message", role="assistant"):
+            return {"id": value, "kind": kind, "role": role, "text": "", **({"timestamp": at} if at else {})}
+        events = [event("a", 10), event("b", 20), event("s", 30, "step"), event("n", 30, "notice", "system"),
+                  event("u", 30, role="user"), event("p", 40, "picture", "tool"), event("c")]
+        for seen, count in ((("a", 0), 3), (("b", 0), 2), (("c", 0), 0), (("gone", 10), 2), (("gone", 40), 0)):
+            with self.subTest(seen=seen):
+                self.assertEqual(sessions.new_replies(events, *seen), count)
+        session, adapter = new_session()
+        adapter.snapshot = lambda: {**FakeProvider().snapshot(), "generation": None}
+        self.assertNotIn("lastReply", session.summary(("e1", 0)))
 
     def test_the_stream_of_a_viewer(self):
         for role in LEAST:

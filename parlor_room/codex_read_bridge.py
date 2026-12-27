@@ -18,6 +18,10 @@ A room from before sends no key and does not read the answer's key: it would see
 runs. So the bridge offers the turn once. A plain wake of the operator that comes within `OFFER_SECONDS` after an
 offer that nobody took goes to the queue as before: such a room loses one look (5 seconds) and nothing else. A
 bridge from before never gets the key, because it never offers.
+
+**The reason of `health`** (docs/designs/relink-after-a-restart.md, section 8). `old_server`: the process of the note
+`app_server.json` answers at the app-server socket. The note lies beside the member file, and `onboard/attend.py`
+writes it. `not_open`: Codex answers, and the thread is not loaded in it. The bridge never loads one. Else None.
 """
 
 import argparse
@@ -35,9 +39,11 @@ from pathlib import Path
 
 from . import pictures
 from .audit import audit
-from .codex_adapter import CodexAdapter, CodexRejected
-from .local_socket import clear_socket, peer_uid, unix_server
+from .codex_adapter import TOO_LARGE_ID, CodexAdapter, CodexRejected
+from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
+from .masking import mask_text
 from .messages import MAX_JSON, validate_message
+from .onboard import member_files
 from .snapshot import SHORTENED, Snapshot, session_context
 
 try:
@@ -57,6 +63,12 @@ SIZE_NOTICE = {"id": "history-size-limit", "kind": "notice", "role": "system",
 CUT_MARK = f"\n{SHORTENED}"
 
 CLOCK = time.time
+
+# The private note in the folder of an agent that names the old app-server which did not end.
+SERVER_NOTE = "app_server.json"
+# The reasons of a `health` answer, beside None.
+OLD_SERVER = "old_server"
+NOT_OPEN = "not_open"
 
 # The only text a wake ever adds to the queue. It is the constant of `room/wake_paste.py` (design section 4.7),
 # written again here because an adapter imports no room file but `wake_stamp`; a test holds the two equal.
@@ -160,10 +172,11 @@ def snapshot_bytes(data, limit, page=False):
             elif budget < 0:
                 notice = []
     trimmed = dict(data, events=notice + kept)
-    # With no older item dropped, the adapter's own cursor is still the right one.
+    # With no older item dropped, the adapter's own cursor is still the right one. The line of an item whose ID is not
+    # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one.
     if rows and rows[0] > 0:
-        first = events[rows[0]]
-        if isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+        first = next((events[i] for i in rows if not str(events[i].get("id")).startswith(TOO_LARGE_ID)), None)
+        if first is not None and isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
             trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 
@@ -173,17 +186,39 @@ def check_endpoint(path, uid):
         raise ValueError("Configure an absolute endpoint and an unprivileged peer UID")
 
 
+def server_at(path):
+    """`(whether something answers at this socket path, its process)`. The process is None when it is not known."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(path)
+            pid, _ = peer_identity(probe)
+        except (BlockingIOError, TimeoutError):
+            return True, None  # It listens, and its queue of callers is full.
+        except (OSError, ValueError):
+            return False, None
+    seen = member_files.read_stat(pid)
+    return True, None if seen is None else {"pid": pid, "start_ticks": seen[1]}
+
+
 class HealthCodexAdapter(CodexAdapter):
+    supports_settings = False
+
     def __init__(self, socket_path, thread_id, *args, allow_wake=False, **kwargs):
         super().__init__(socket_path, thread_id, *args, **kwargs)
         # Its own flag: `allow_send` and `allow_controls` neither set it nor follow it.
         self.allow_wake = allow_wake is True
+        self.health_reason = None  # the word of the last `health_available`
 
     def health_available(self):
         """Use the existing metadata read without fetching turns or a snapshot."""
         with self._lock:
+            self.health_reason = None
             try:
-                return self._status() in {"active", "idle"}
+                status = self._status()
+                if status == "notLoaded":
+                    self.health_reason = NOT_OPEN
+                return status in {"active", "idle"}
             except (OSError, RuntimeError, ValueError, RecursionError):
                 self._disconnect()
                 return False
@@ -399,10 +434,18 @@ def wake_request(request):
             and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
+def mask_tools(events):
+    """The events with the text of each tool step masked: a bridge from before does not mask. The rest stays as it is."""
+    return [dict(event, text=mask_text(event["text"]))
+            if isinstance(event, dict) and event.get("kind") == "tool" and "text" in event else event
+            for event in events]
+
+
 class CodexBridgeAdapter:
     multiline = True
     queued_input = True
     supports_approvals = False
+    supports_settings = False
 
     def __init__(self, path, owner_uid):
         check_endpoint(path, owner_uid)
@@ -442,8 +485,8 @@ class CodexBridgeAdapter:
                 or not isinstance(data.get("status"), str)
                 or (data.get("generation") is not None and not isinstance(data["generation"], str))):
             raise ValueError("The Codex snapshot is invalid")
-        result = Snapshot(events=data["events"], pending=[], status=data["status"], send=data.get("send") is True,
-                          generation=data.get("generation"), delivery=None)
+        result = Snapshot(events=mask_tools(data["events"]), pending=[], status=data["status"],
+                          send=data.get("send") is True, generation=data.get("generation"), delivery=None)
         self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
         if self.pictures:
             result["pictures"] = True
@@ -464,6 +507,7 @@ class CodexBridgeAdapter:
         page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
         if not isinstance(page.get("events"), list):
             raise ValueError("History unavailable")
+        page["events"] = mask_tools(page["events"])
         self.read_pictures(page)
         return page
 
@@ -619,7 +663,16 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             self.count_snapshot_error()
         return {"up": True, "codex_available": available,
                 "last_event_time": getattr(self.server, "last_event_time", None),
-                "error_count": getattr(self.server, "snapshot_errors", 0)}
+                "error_count": getattr(self.server, "snapshot_errors", 0),
+                "reason": OLD_SERVER if self.old_server() else self.server.adapter.health_reason}
+
+    def old_server(self):
+        """True only while exactly the process of the note answers at the app-server socket."""
+        member_file = getattr(getattr(self.server, "wake", None), "member_file", None)
+        if member_file is None:
+            return False
+        noted = member_files.checked_process(member_files.read_private(Path(member_file).with_name(SERVER_NOTE)))
+        return member_files.is_alive(noted) and server_at(self.server.adapter.socket_path)[1] == noted
 
     def snapshot_state(self):
         try:

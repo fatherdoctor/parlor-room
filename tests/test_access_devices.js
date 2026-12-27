@@ -32,8 +32,10 @@ const everybody = {
 };
 
 // The section in a document of its own, after the person opened Settings. `answers` holds the status of each sign-out.
-async function start(role, { devices = own(), answers = [], list = everybody } = {}) {
+// `more` is added to the person, and `link` is the answer to "Add a device".
+async function start(role, { devices = own(), answers = [], list = everybody, more = {}, link } = {}) {
   const doc = fakeDocument([["button", "open-settings"], ["button", "elsewhere"], ["div", "host"]]);
+  doc.createElementNS = (space, tag) => new FakeNode(tag);
   doc.removeEventListener = (type, callback) => { doc.listeners[type] = doc.listeners[type].filter(item => item !== callback); };
   doc.activeElement = doc.body;
   FakeNode.prototype.focus = function focus() { doc.activeElement = this; };
@@ -47,6 +49,7 @@ async function start(role, { devices = own(), answers = [], list = everybody } =
     fetch: async (url, options) => {
       asked.push(options.body ? [url, JSON.parse(options.body)] : [url]);
       if (url === "/api/accounts") return { ok: Boolean(list), status: list ? 200 : 503, json: async () => list ?? {} };
+      if (url === "/api/devices/link") return { ok: true, status: 200, json: async () => link };
       const status = await answers.shift();
       if (!status) throw new TypeError("No connection");
       return { ok: status === 200, status, json: async () => ({}) };
@@ -55,7 +58,7 @@ async function start(role, { devices = own(), answers = [], list = everybody } =
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
   const { DevicesSetting } = await load("access/devices.js");
-  setMe(person(role, devices));
+  setMe({ ...person(role, devices), ...more });
   const host = doc.getElementById("host");
   render(html`<${DevicesSetting} />`, host);
   await settle();
@@ -182,6 +185,38 @@ test("after a row goes the focus is on its neighbor, or where the person went", 
   await settle();
   assert.equal(page.rows().length, 2, "an old answer brings no row back");
   await page.end();
+});
+
+test("the link for a new device has a code to scan above it, which goes with it", async () => {
+  const { qrCells } = await load("access/qr.js");
+  // A narrow page: the link stands in the section and not in a window of its own.
+  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  try {
+    for (const [name, length, coded] of [["a link", 43, true], ["a link too long for a code", 300, false]]) {
+      const text = ["https://parlor.example/", "#passkey=", "a".repeat(length)].join("");
+      const page = await start("viewer", { more: { mode: "passkey", passkeys: [] }, link: { link: text, seconds: 1 } });
+      const drawn = () => page.host.all(node => ["svg", "code"].includes(node.localName));
+      await page.press(page.host, "Add a device");
+      assert.deepEqual(drawn().map(node => node.localName), coded ? ["svg", "code"] : ["code"], name);
+      assert.equal(drawn().at(-1).textContent, text, name);
+      if (coded) {
+        const cells = qrCells(text);
+        const [svg] = drawn();
+        const places = [...svg.all(node => node.localName === "path")[0].getAttribute("d").matchAll(/M(\d+) (\d+)/g)];
+        assert.deepEqual(places.map(([, x, y]) => [Number(x), Number(y)]),
+          cells.flatMap((row, y) => row.flatMap((cell, x) => (cell ? [[x + 4, y + 4]] : []))), "each dark cell, four from the edge");
+        assert.equal(svg.getAttribute("viewBox"), `0 0 ${cells.length + 8} ${cells.length + 8}`);
+        assert.equal(svg.getAttribute("role"), "img");
+        assert.ok(svg.getAttribute("aria-label"));
+      }
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      await settle();
+      assert.deepEqual(drawn(), [], `${name}: its time is over`);
+      await page.end();
+    }
+  } finally {
+    delete globalThis.window;
+  }
 });
 
 test("at 360 px the section fits and each button has room for a finger", { skip: !chromium && "Playwright is not installed" }, async () => {

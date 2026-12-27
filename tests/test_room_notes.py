@@ -115,6 +115,13 @@ class ToPersonTests(NotesCase):
         self.assertEqual(self.lines(), {
             "@planner-b please review the plan": False, "Reviewed. @operator @everyone @claude-a two points.": True,
             "The tests are green.": True, "Your turn.": False, "Just a line.": False})
+        self.assertEqual(self.new_to_person(), 2)
+        self.turn_off()
+        self.assertEqual(self.new_to_person(), 1, "the note does not count while notes are off")
+
+    def new_to_person(self):
+        with store.transaction("desk") as tx:
+            return store.Notes.news(tx, 0)["new_to_person"]
 
     def test_an_answer_to_an_agent_has_none(self):
         self.say("@planner-b please review the plan")
@@ -123,6 +130,7 @@ class ToPersonTests(NotesCase):
         with database as tx:
             tx.execute("UPDATE reply_triggers SET source = 'handoff'")
         self.assertIs(self.lines()["Reviewed."], False)
+        self.assertEqual(self.new_to_person(), 0)
         with store.transaction("desk") as tx:
             tx.execute("UPDATE reply_triggers SET asked_seq = 1")
         self.assertIs(self.lines()["Reviewed."], True, "the person asked for it too")
@@ -219,7 +227,8 @@ class OrderTests(NotesCase):
         self.assertEqual(self.read("planner-b")["notes"], [])
         self.assertEqual([item["kind"] for item in self.snapshot()["messages"]], [])
         with store.transaction("desk") as tx:
-            self.assertEqual(store.Notes.news(tx, 0), {"last_seq": 0, "last_note": 0, "last_at": None, "new": 0})
+            self.assertEqual(store.Notes.news(tx, 0), {"last_seq": 0, "last_note": 0, "last_at": None, "new": 0,
+                                                        "new_to_person": 0})
 
 
 class ReadTests(NotesCase):

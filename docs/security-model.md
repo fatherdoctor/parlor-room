@@ -7,8 +7,9 @@ shared room start at "Shared room: what this version runs".
 ## The first install
 
 Whoever holds a signed-in owner page can allow every agent of the server's account that asked to join and can
-then write into its terminal, where typed text can be a command. A sign-in for each person is planned, so keep
-the page on this computer in the meantime and run `parlor-room key` when a device is lost.
+then write into its terminal, where typed text can be a command. Each person has a sign-in of their own, and with
+[passkeys](sign-in.md) on, **Allow** asks for a touch ("Sign-in with passkeys" below). Keep the page on this
+computer all the same, and act at once when a device is lost.
 
 For agents in the site's account, `join` grants no powers. When run by an agent, it links only that agent.
 `key`, `enroll-device`, the sign-in link at the end of `setup`, `stop --off`, and
@@ -28,6 +29,161 @@ restarting the agent does not undo either choice. An answer belongs to one agent
 with a new token asks again. If a refused link stays away for 30 days, its old answer can expire.
 
 
+## Sign-in with passkeys
+
+[Sign-in with passkeys](sign-in.md) says what a person does. A site is in `passkey` or in `link` mode, written in the
+access file, and in `passkey` mode nothing falls back: when the name or `openssl` fails, nobody signs in.
+
+**What a touch protects.** One touch is for one act: the server binds it to the route, the exact request body, the
+account, this session and the account's revision. No time counts as "fresh".
+
+| Act | A touch |
+|---|---|
+| **Allow** of agents; a power switch turned on | Yes |
+| A new person, a role change, a mail grant, access turned on, a sign-in link, **Add a device** | Yes |
+| Removing a passkey, reporting one as lost, removing what it allowed, signing out another person's device | Yes |
+| Reading, messages, **Stop**, answers to prompts, rooms, taking away (a switch off, access off, own sign-out) | No |
+
+**How many challenges wait.** A challenge waits in memory for its answer, for at most two minutes. The server counts
+two groups apart, and each has a limit of 4 for one address and 64 for the site:
+
+| Challenges | At the limit |
+|---|---|
+| Of a link or a touch: making a passkey, its proof, and a touch for one act | A new one is refused with `429` until a place is free |
+| Of a sign-in | The oldest one of the address, or of the site, gives way to the new one |
+
+So pages that are not signed in take no place of a link or a touch. A page whose sign-in challenge gave way needs one
+more press. The address is the one of the connection: users behind one proxy share the 4 places.
+
+**What a stolen cookie can still do** until its session ends: everything of its role that needs no touch. It can read,
+send messages, stop a turn and answer prompts. It can make no passkey, no link and no new right.
+
+**A lost device.** "This device is lost" ends the passkey, its sessions and streams, and the links and challenges that
+it made, and lists what it authorized with a touch in the last 30 days: links that were used with the passkeys made by
+them, and accounts that it changed. The limits: nothing older than 30 days, nothing done at the terminal, no message or
+other act without a touch, and no Allow or switch of an agent. A synced passkey ends on every device that holds it.
+
+The page lists by the passkey that touched and by the passkey of the session that asked. The history keeps at most 100
+acts for each account that made them. At the limit the oldest act through which nothing is left to take back falls
+out. When there is none, a new gift is refused (a link, a role, a mailbox, access turned on) and nothing of the
+request is stored. Taking a right away always happens, even when it cannot be written down. No act of another account
+falls out. Whoever holds a lost device can fill that person's history, so gifts of that person can be refused until
+the device is reported and its list cleaned; taking away and reporting still work. It keeps 16 reports of each
+account: at that limit the oldest one of the account falls out.
+
+**Streams.** When a session loses a right (a removed passkey or device, a role, access off, `key`), its open streams
+close within a moment, not at its next request.
+
+**Where a request comes from.** A request that changes something is a `POST` with a JSON body, the cookie (`HttpOnly`,
+`SameSite=Strict`, `Secure` on HTTPS, no `Domain`), an `Origin` that is exactly the site's own, and, where the browser
+sends it, `Sec-Fetch-Site: same-origin`. The passkey's answer names the origin and the site's name too.
+
+**Link mode closes none of this.** A link from the terminal signs a browser in, and whoever holds a session's cookie
+does every act of its role with no touch. There is no way in when nobody can reach the terminal.
+
+## Every route and its role
+
+There are three roles. A **viewer** reads, an **operator** also writes, and an **owner** also administers; each role can
+do everything of the one before it. The role below is the lowest one that reaches the route. The server refuses a
+lower role before it reads the body. `PERMISSIONS` in `parlor_room/routes.py` holds this policy, and the server does not start
+with a route that has no row there.
+
+"A touch" says when the route asks for a passkey in `passkey` mode. In `link` mode no route asks for one.
+
+**Without a session.** These four are the way in. They check the Host and the Origin, and limit the tries.
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `POST /api/enroll` | none | No | Signs a browser in with a one-time link |
+| `POST /api/passkey/options` | none | No | Gives the browser what it needs to make a passkey from a link, or to sign in with one |
+| `POST /api/passkey/register` | none | No | Checks a new passkey that a link allows and asks for its proof; does not store the passkey yet |
+| `POST /api/passkey/sign-in` | none | No | Checks a passkey and signs the browser in; with a link, it first stores the new passkey |
+
+**The person and their devices.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/me` | viewer | No | Shows the caller's own account, role, mail grants, devices and passkeys |
+| `POST /api/logout` | viewer | No | Ends the caller's own session |
+| `POST /api/devices/revoke` | viewer | For another person's device | Signs out one of the caller's own devices; an owner can sign out any device |
+| `POST /api/devices/link` | viewer | Yes | Makes a one-time link that adds a passkey to the caller's own account; `passkey` mode only |
+| `POST /api/passkeys/label` | viewer | No | Renames one of the caller's own passkeys |
+| `POST /api/passkeys/remove` | viewer | Yes | Removes one of the caller's own passkeys; an owner can remove any person's. The last one of an account stays |
+| `POST /api/passkeys/lost` | viewer | Yes | Reports one of the caller's own passkeys as lost, removes it and lists what it authorized |
+| `POST /api/passkeys/lost/clean` | viewer | Yes | Takes back chosen entries of the list of the caller's own report |
+
+**Reading.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings; only an owner gets the names of hidden rows |
+| `GET /api/events` | viewer | No | Streams one session; a viewer gets no open approvals and no controls |
+| `GET /api/history` | viewer | No | Gives an earlier page of one session |
+| `GET /api/search` | viewer | No | Searches the chats of the list ("Search" below) |
+| `GET /api/picture` | viewer | No | Gives one picture of a one-to-one chat |
+| `GET /api/room/events` | viewer | No | Streams one room; a viewer gets no wake details |
+| `GET /api/room/history` | viewer | No | Gives an earlier page of one room |
+| `GET /api/room/summary` | viewer | No | Gives the counts and the state of one room for its row in the list |
+| `GET /api/room/image` | viewer | No | Gives one image of a room |
+| `GET /api/mail` | viewer | No | Lists the mailboxes granted to the caller, with their counts; an owner needs a grant too |
+| `GET /api/mail/list` | viewer | No | Lists the mail of one granted mailbox; any other mailbox is `404` |
+| `GET /api/mail/item` | viewer | No | Gives one mail of a granted mailbox and leaves a `mail_open` audit record |
+| `GET /api/usage` | operator | No | Shows how much of its limits each agent family has used, from the site's usage file |
+
+**Writing.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `POST /api/send` | operator | No | Sends a message to one session |
+| `POST /api/session-setting` | operator | No | Changes the model of an idle Codex session to one that Codex lists |
+| `POST /api/control` | operator | No | Stops the turn that the page shows |
+| `POST /api/decision` | operator | No | Accepts or declines one approval request of a session; for Claude Code, allows once or denies one permission request |
+| `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
+| `POST /api/room/send` | operator | No | Posts one message in a room as the operator |
+| `POST /api/room/image` | operator | No | Uploads one image for a message in a room |
+| `POST /api/room/nudge` | operator | No | Asks for one more wake of a member that has an unread ask |
+
+**The rooms.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/rooms` | owner | No | Lists the open rooms with their agents, and every session with whether a room can take it |
+| `POST /api/rooms` | owner | No | Makes a room with a name and its first agents |
+| `POST /api/rooms/rename` | owner | No | Renames a room |
+| `POST /api/rooms/delete` | owner | No | Deletes a room; its files are put aside, or erased when the owner asks for that |
+| `POST /api/room/add` | owner | No | Lets a linked agent into a room, from the newest message on |
+| `POST /api/room/remove` | owner | No | Takes an agent out of a room |
+| `POST /api/room/mute` | owner | No | Mutes one member of a room, or ends its mute |
+| `POST /api/room/profile` | owner | No | Changes a member's chat name, handle, color and face in all its rooms, and its name in the chat list |
+| `POST /api/room/order` | owner | No | Sets whether the agents of a room answer one after another, and in which order |
+| `POST /api/room/limits` | owner | No | Pauses a room or ends its pause, and sets its active hours and its number of handoffs |
+| `POST /api/room/without-name` | owner | No | Sets whether a person's message that names nobody wakes every agent of the room |
+| `POST /api/room/person` | owner | No | Changes the chat name, color and face of the person in the rooms |
+
+**The settings of the site.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `POST /api/settings/color` | owner | No | Changes the color of the page |
+| `POST /api/settings/chat` | owner | No | Changes the names and the icon of an agent, or the picture of a room, in the chat list |
+| `POST /api/settings/order` | owner | No | Moves one row of the chat list |
+| `POST /api/settings/hidden` | owner | No | Hides an agent's row of the chat list, or shows it again |
+| `POST /api/settings/links` | owner | No | Saves the quick links of the side menu |
+
+**The accounts and the agents.**
+
+| Route | Role | A touch | What it does |
+|---|---|---|---|
+| `GET /api/accounts` | owner | No | Lists the accounts with their roles, mail grants and devices |
+| `POST /api/accounts` | owner | Yes | Is kept for adding a person; this version adds nobody and answers `503 not_built` |
+| `POST /api/accounts/update` | owner | When it names a role, turns access on or adds a mail grant | Changes an account's name, role, access or mail grants |
+| `POST /api/accounts/link` | owner | Yes | Makes a one-time link that adds a passkey to the account it names; `passkey` mode only |
+| `GET /api/agents` | owner | No | Lists the agents that asked to join and their powers |
+| `POST /api/agents/allow` | owner | Yes | Allows one or more agents, each with its handle and its powers |
+| `POST /api/agents/not-now` | owner | No | Answers an agent's request with **Not now** |
+| `POST /api/agents/powers` | owner | When it turns a switch on | Turns an allowed agent's write and wake switches on or off |
+| `POST /api/agents/take-back` | owner | No | Takes back the **Allow** of an agent |
+
 ## Registration grants
 
 An owner links a session through a grant folder ([Linking agents](linking-agents.md)). The grant is the limit. The room refuses a registration, and writes one `register_agent` audit record, unless:
@@ -41,12 +197,23 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 - the `owner_process`, when given, is a live process of the owner with those start ticks;
 - `send` is on only when the grant allows it, with a live `input_socket` of the owner. The room sets the gate's
   owner UID from the grant, never from the file;
+- `approvals` is true or false, and true only with `send` on for a Claude Code session;
 - a Codex registration names only an owner `read_socket`; a raw app-server socket and approvals are never linked;
 - the ID is new: a configured session, or an earlier file in sorted order, keeps an ID that repeats.
 
 ## Input gates
 
-Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. Browser approvals stay in the terminal for these two adapters.
+Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. The approvals of Gemini stay in the terminal; those of Claude Code too, unless the owner of the agent turns the answers from the page on.
+
+**Answers to permission requests of Claude Code.** They are off until a person runs [`parlor-room permissions on`](linking-agents.md#answer-claude-codes-permission-questions-from-the-page) for one agent, and they need two accounts, one for the server and one for the agent. A request goes this way:
+
+- A `PermissionRequest` hook of the session connects to a private socket of the agent's helper. The helper takes it only from the agent's account and from a process below the registered agent, one at a time, and only while the owner has this on.
+- The helper gives each request a fresh random ID. The server reads the open request over the send gate, as its own account.
+- A signed-in operator or owner answers with `POST /api/decision`, only while the page may send to the agent. One ID takes one answer, and nothing sends it again.
+- The page shows the whole input of the tool, or else offers **Deny** only. Well-known token shapes are hidden, and then only **Deny** is there.
+- The hook prints a decision only for an answer that came from the helper. In every other case it prints nothing, and the terminal goes on asking.
+
+The audit records hold no text of a request. This is no wall against the agent's own account: code that runs as that account can already type in the agent's terminal.
 
 **Stop for Claude.** The page can stop the turn of a Claude session that it shows. The gate presses Escape once, and Escape names no turn, so this is what the gate proves before the key:
 
@@ -107,7 +274,7 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, and `count`.
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, and `passkey` (the short ID of a passkey, never its credential ID or key).
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 
@@ -162,7 +329,8 @@ nobody, is never unread, and has limits of its own; its text stands apart in a r
 ## Whose word counts
 
 A message is the operator's only when it came through the send route, which passes the Host, Origin and cookie
-checks. Every signed-in browser is the operator. The room stores the room's kind on each operator message as its
+checks and needs the role operator or owner. Every account with one of these roles posts as the operator; a viewer
+cannot post. The room stores the room's kind on each operator message as its
 standing. An agent can post only as itself.
 
 | Message | How an agent is to read it |
@@ -185,7 +353,8 @@ permission mode or the runner's flags still bound what the agent can do.
 A wake tells a member that there is something to read. The request holds an ID and a cause, and no text. The room
 asks only for a mention by the operator (by name, `@everyone` or `@all`, or any message in a one-member direct
 room) or for a handoff. From an agent, `@everyone` is text. `@everyone` asks every member at once, with no turn
-order.
+order. An owner can let a message of a person that names nobody do the same; this is off by default, only the owner role
+can change it, and it never applies to a message of an agent.
 
 Each kind of member is woken on its owner's side, and only while the owner's own wake switch is on:
 
@@ -225,25 +394,25 @@ causes have no room cap. In a room with `waker: "outside"`, the room sends no wa
 
 ## Handoffs
 
-A handoff is an agent's reply that asks another agent. It is off by default, and **this version opens none**: the
-setting exists (0 to 5 for each operator message), but the function that opens the ask does nothing yet, and no
-route changes the setting. An agent's mention of another agent is text.
+A handoff is an agent's reply that asks another agent. It is off by default. An owner sets how many each operator
+message allows, 0 to 5, with `POST /api/room/limits`. Without a handoff left, an agent's mention of another agent is
+text.
 
 ## Pause, mute and no stop
 
 The room has no stop of an agent and no whole-room turn. A pause of the room cancels every open ask in it. A pause
 or a mute of one member cancels only the open asks of that member. The late reply is refused. A muted member also gets no message and cannot post. Neither ends the work of a live
-session or of a runner call that has started. Nothing in the room sends the runner's `stop` request. This version
-has no route that pauses or mutes.
+session or of a runner call that has started. Nothing in the room sends the runner's `stop` request. An owner
+pauses the room with `POST /api/room/limits` and mutes one member with `POST /api/room/mute`. No route pauses one member.
 
 ## The menu at a face
 
 The menu can show **Open session**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
-(for an agent that was removed). Nudge, Mute, Remove and Add are drawn only when the server says it offers them.
-**This version offers none, and has none of their routes**, so nobody can press them.
+(for a linked agent that is not in the room). The server offers each role only what it may do: Nudge needs the role
+operator, and Mute, Remove and Add need the role owner. A one-to-one chat offers only Nudge and Mute.
 
-The menu is for the operator, which is every signed-in browser: the server checks the Host, Origin and cookie
-before any write. An agent has no such request on the member socket.
+The server checks the Host, Origin, cookie and role before any write, whatever the page draws. An agent has no such
+request on the member socket.
 
 Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop, so it
 stops no work, and it reads no session. **Open
@@ -324,6 +493,21 @@ and the account allow.
 Before it posts a reply, the runner looks for the member token and the lines of the owner's `secret_files`. This
 catches a plain copy only.
 
+## Search
+
+`GET /api/search` reads the text the page already shows and answers with the matches; it builds no index and keeps no
+copy. Every role that can read (viewer, operator and owner) may search.
+
+What is searched is the messages and the notes of the chats of that person's list: the sessions and the open rooms the
+page shows. A tool step is no message, and no mail is read. An agent that waits for Allow is in no list, so it is in
+no answer, and a room that was deleted drops out of an answer that was already under way.
+
+The route is a read: it has no action word, leaves no audit record, and the text of a search is written nowhere.
+
+The limits: an agent chat is searched over the last seven days only, one answer takes at most 5 seconds, one
+transcript is read to at most 64 MiB, one answer holds 50 hits, and this process runs two searches at once. A third
+one is told to come back (`429 search_busy`, `Retry-After: 1`) instead of waiting.
+
 ## Known limits of the room
 
 - Members that share an account can post as each other.
@@ -354,6 +538,18 @@ Browser access, enrollment and the conditions for serving beyond loopback are in
 
 A signed-in browser can end its own session with `POST /api/logout`, which passes the same Host, Origin and cookie checks as every write, can never name another device, leaves a `sign_out` audit record, and ends the open streams of that session.
 
-A signed-in browser can also change how the page looks: its color with `POST /api/settings/color`, and the name and the icon of an agent in the chat list with `POST /api/settings/chat`. Both pass the same checks, take only values of a fixed form, leave a `set_color` or `set_chat` audit record without the name, and write one small file beside the access file; the icon of an agent in a room goes into that room. A name here is for display only: it changes no ID, no handle and no configuration.
+An owner can also change how the page looks: its color with `POST /api/settings/color`, and the name and the icon of an agent in the chat list with `POST /api/settings/chat`. Both pass the same checks and the check of the owner role, take only values of a fixed form, leave a `set_color` or `set_chat` audit record without the name, and write one small file beside the access file; the icon of an agent in a room goes into that room. A name here is for display only: it changes no ID, no handle and no configuration.
 
-`POST /api/room/person` does the same for how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
+An owner can hide or restore an agent row with `POST /api/settings/hidden`. The route checks Host, Origin, sign-in
+and owner role, then checks revocation again under the access lock before it reads or writes the saved choices. It
+leaves a `set_hidden` audit record without the chat ID. Hidden agent rows leave the list for every role; only an owner
+gets the names of hidden rows that are linked now. Hiding is presentation only: it changes no access, stream, grant,
+room or conversation. An absent saved ID can still be restored.
+
+An owner can change the quick links with `POST /api/settings/links`. The route checks Host, Origin, the sign-in
+cookie and owner role, then checks revocation again under the access lock. It validates both the old and new lists
+of labels and HTTP or HTTPS URLs, with up to 20 links in each. If the old list no longer matches the saved list,
+the answer is `409` with `{"error": "links_changed"}`. The route leaves a `set_links` audit record without the
+labels or URLs and saves the list as JSON beside the access file, with `.links` appended to its name.
+
+With `POST /api/room/person` an owner changes how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.

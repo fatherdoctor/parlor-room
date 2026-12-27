@@ -120,10 +120,10 @@ export function connectSession() {
     renderFooter();
     if (checkingAccess) return;
     checkingAccess = true;
+    const refused = () => request("/api/sessions").then(() => false, error => error.status === 401 && source === stream);
     try {
-      await request("/api/sessions");
-    } catch (error) {
-      if (error.status === 401 && source === stream) {
+      // A touch in another tab ends this cookie a moment before the browser has the new one: ask once more.
+      if (await refused() && (await new Promise(resolve => setTimeout(resolve, 1000)), await refused())) {
         accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
       }
     } finally {
@@ -188,24 +188,34 @@ export function connectSession() {
     state.controls = snapshot.controls && typeof snapshot.controls === "object" ? snapshot.controls : null;
     state.turnStartedAt = snapshot.turn_started_at;
     state.lastActivity = snapshot.last_activity;
+    // The newest message of the agent; absent when this read shows no conversation.
+    state.lastReply = snapshot.last_reply;
     state.context = snapshot.context;
-    const hasDraft = state.draft || state.draftPictures?.length;
-    // A draft started before the page knows a conversation belongs to the first one it learns.
-    if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
+    const offers = snapshot.setting_offers;
+    state.settingOffers = offers && typeof offers === "object" && !Array.isArray(offers) ? offers : null;
+    // Text typed before the page ever knew a conversation belongs to the first one it learns.
+    if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
+    if (state.draft && state.generation && state.draftGeneration !== state.generation) {
+      state.feedback = { text: STALE_DRAFT, error: true };
+    }
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
-    const serialized = JSON.stringify(nextEvents);
+    // The answered requests are drawn with the events, so a change of them alone draws the list again.
+    state.answered = snapshot.answered;
+    const serialized = JSON.stringify(snapshot.answered ? [nextEvents, snapshot.answered] : nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
-      state.older = undefined;
-      if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
+      state.older = state.found = state.finding = undefined;
+      if (typeof holdOutbox === "function") holdOutbox(state);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
+        // A row with no timestamp stays: Codex sends such rows when it does not know the turn's start, and the
+        // comparison `timestamp >= cutoff` is false for them. Only a row older than a week goes.
         const live = new Set(nextEvents.map(item => item.id));
         state.older = [...state.older, ...state.events].filter(item => !live.has(item.id)
-          && item.timestamp >= Date.now() / 1000 - 7 * 86400);
+          && !(item.timestamp < Date.now() / 1000 - 7 * 86400));
       }
       state.events = nextEvents;
       state.serialized = serialized;
@@ -213,13 +223,6 @@ export function connectSession() {
       renderEvents(state);
     } else if ((state.outbox?.length || state.heldMessages) && reconcileOutbox(state)) {
       renderEvents(state);
-    }
-    if (state.generation) {
-      if (hasDraft && state.draftGeneration !== state.generation) {
-        state.feedback = { text: STALE_DRAFT, error: true };
-      } else if (state.feedback?.text === STALE_DRAFT) {
-        state.feedback = undefined;
-      }
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];

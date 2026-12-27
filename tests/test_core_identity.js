@@ -118,6 +118,8 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
 async function signOut({ page }) {
   await page.locator("#open-menu").click();
   await page.locator("#open-settings").click();
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
+  if (await sections.isVisible()) await sections.getByRole("button", { name: "This device", exact: true }).click();
   await page.getByRole("button", { name: "Sign out this device" }).click();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
 }
@@ -156,7 +158,8 @@ test("a refused person gets the sign-in screen, and a server without the route g
   await withBrowser(async ({ open }) => {
     const tab = await open();
     await until(async () => (await tab.status()).includes("Access required"), "the sign-in screen");
-    assert.deepEqual(tab.asked, ["/api/me"]);
+    // This server has no passkeys. The page asks for them once, and only after the refusal.
+    assert.deepEqual(tab.asked, ["/api/me", "/api/passkey/options"]);
   }, { me: refused(401) });
   for (const [name, me] of NOT_BUILT) {
     await withBrowser(async ({ open }) => {

@@ -1,12 +1,12 @@
-"""One-use enrollment and a single revocable operator credential.
+"""One-use invitations, passkeys and revocable devices for individual accounts (version 3 of the access file)."""
 
-`principal(token)` names who a valid cookie stands for. Today that is always the one owner."""
-
+import copy
 import fcntl
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import stat
 import tempfile
@@ -14,18 +14,249 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
+
+from . import access_history
+from .access_history import ROLES, _identifier, _label, _number, _touch
+from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
 COOKIE = "parlor_room_operator"
-ENROLLMENT_SECONDS = 10 * 60
 SESSION_SECONDS = 30 * 24 * 60 * 60
 MAX_DEVICES = 4
-# The account of every cookie while the file holds no accounts: the sender of the room's human posts today
-# (`OPERATOR_ID` in site_config.py, which a test compares with this).
-FIRST_ACCOUNT = "operator"
-# A device is named by the start of its session digest. The name is public and cannot authenticate a request.
-DEVICE_ID_LENGTH = 12
+MAX_ACCOUNTS = 16
+MAX_PASSKEYS = 8
+MODES = ("link", "passkey")
+RECORD_FIELDS = {"schema", "sign_in", "accounts", "invitations", "devices", "passkeys", "acts", "reports"}
+LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "failed"}
+DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
+V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
+             "devices": DEVICE_FIELDS - {"passkey"}}
+V03_FIELDS = {"sessions", "enroll", "expires"}  # The file of 0.3: the sessions, and with or without the open link.
+PASSKEY_FIELDS = {"id", "account", "revision", "label", "algorithm", "key", "count", "backup_eligible", "backed_up",
+                  "made", "last_used_day", "by"}
+KEY_FIELDS = {-7: {"x", "y"}, -257: {"n", "e"}}  # ES256 and RS256, as `passkey.registration` gives them.
+PRIVATE_ERROR = "The access folder must belong to this account and not be writable by others"
+RECOVERY = "Run parlor-room key to replace the old or damaged access file"
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate field")
+    return result
+
+
+def _is_day(value):
+    return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+
+
+def _maker(by):
+    """Who made a link, a passkey or the mode: the terminal, or the account, session and passkey of a touch."""
+    return by == TERMINAL or _touch(by)
+
+
+def _of_account(row, accounts):
+    """Whether the row names a known account and a revision that this account has had."""
+    who = row["account"]
+    return (isinstance(who, str) and who in accounts and type(row["revision"]) is int
+            and 1 <= row["revision"] <= accounts[who]["revision"])
+
+
+def _session_of_03(row):
+    """One session of the file of 0.3: the digest of its cookie and the time the sign-in ends, and nothing else."""
+    return (isinstance(row, dict) and set(row) == {"session", "expires"}
+            and isinstance(row["session"], str) and re.fullmatch("[0-9a-f]{64}", row["session"])
+            and _number(row["expires"]))
+
+
+def _from_03(record):
+    """The access file of 0.3 in the form of version 3, or it unchanged when it is no such file: no field of it names
+    a version. The sessions are the browsers that are signed in; each one that has not expired becomes one device of
+    the one owner that `parlor-room key` makes for a file without accounts: its digest stays, so the cookie of that
+    browser goes on working, and its id comes from the digest, so it is the same at each read. `issued` is the old
+    `expires` less 30 days, and `expires` is that plus `SESSION_SECONDS`, which `_valid` compares exactly. A row that
+    is wrong or expired is left out; of more than four, the four that end last stay. The open link, `enroll` with its
+    `expires`, is dropped: it lived ten minutes. A file with no session left stays as it is: the page asks for a
+    link."""
+    if not isinstance(record, dict) or "sessions" not in record or not isinstance(record["sessions"], list):
+        return record
+    if set(record) - V03_FIELDS:
+        return record  # Any other field: the file is no record of 0.3.
+    if set(record) != {"sessions"}:
+        # The open link: its digest and its time. A half of it is no such file.
+        if (set(record) != V03_FIELDS or not isinstance(record["enroll"], str)
+                or not re.fullmatch("[0-9a-f]{64}", record["enroll"]) or not _number(record["expires"])):
+            return record
+    now = time.time()
+    live = sorted((row for row in record["sessions"] if _session_of_03(row) and row["expires"] > now),
+                  key=lambda row: row["expires"], reverse=True)[:MAX_DEVICES]
+    if not live:
+        return record
+    # Reading writes nothing, so the id must be the same at each read: a request compares two looks at its cookie. It
+    # comes from all the rows, not from the live ones, so it also stays when one of them expires.
+    owner = {"id": digest(json.dumps(record["sessions"]))[:12], "label": "Owner", "role": "owner",
+             "enabled": True, "revision": 1, "mail": []}
+    devices = []
+    for row in live:
+        issued = row["expires"] - SESSION_SECONDS
+        devices.append({"id": digest(row["session"])[:12], "account": owner["id"], "revision": 1,
+                        "digest": row["session"], "issued": issued, "expires": issued + SESSION_SECONDS,
+                        "last_used_day": _day(now), "passkey": None})
+    return {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL}, "accounts": [owner],
+            "invitations": [], "devices": devices, "passkeys": [], "acts": [], "reports": []}
+
+
+def _upgraded(record):
+    """An old record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
+    terminal. A version-2 record gains these; a file of 0.3 goes to `_from_03`, which keeps each browser signed in.
+    So the update changes no sign-in, and the first write stores version 3. Any other record stays as it is."""
+    # The history and the reports came to version 3 before its release (0.4), so the number stays: a record without
+    # one of them has none.
+    if (isinstance(record, dict) and RECORD_FIELDS - {"acts", "reports"} <= set(record) < RECORD_FIELDS
+            and record["schema"] == 3):
+        return {"acts": [], "reports": [], **record}
+    if (not isinstance(record, dict) or set(record) != {"schema", "accounts", "invitations", "devices"}
+            or type(record["schema"]) is not int or record["schema"] != 2
+            or not all(isinstance(record[kind], list)
+                       and all(isinstance(row, dict) and set(row) == fields for row in record[kind])
+                       for kind, fields in V2_FIELDS.items())):
+        return _from_03(record)
+    return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
+            "acts": [], "reports": [],
+            "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],
+            "devices": [{**row, "passkey": None} for row in record["devices"]]}
+
+
+def _valid(record):
+    """Check every row before trusting even one digest. An unknown mode or purpose refuses the whole file."""
+    if (not isinstance(record, dict) or set(record) != RECORD_FIELDS
+            or type(record["schema"]) is not int or record["schema"] != 3):
+        return False
+    sign_in = record["sign_in"]
+    if (not isinstance(sign_in, dict) or set(sign_in) != {"mode", "changed", "by"}
+            or sign_in["mode"] not in MODES or not _number(sign_in["changed"]) or not _maker(sign_in["by"])):
+        return False
+    accounts = {}
+    rows = record["accounts"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ACCOUNTS:
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"id", "label", "role", "enabled", "revision", "mail"}:
+            return False
+        mail = row["mail"]
+        if (not _identifier(row["id"]) or row["id"] in accounts or not _label(row["label"])
+                or row["role"] not in ROLES or type(row["enabled"]) is not bool
+                or type(row["revision"]) is not int or row["revision"] < 1
+                or not isinstance(mail, list) or not all(map(_identifier, mail)) or len(set(mail)) != len(mail)):
+            return False
+        accounts[row["id"]] = row
+    if not any(row["enabled"] and row["role"] == "owner" for row in rows):
+        return False
+
+    passkeys, held = set(), {}
+    if not isinstance(record["passkeys"], list):
+        return False
+    for row in record["passkeys"]:
+        if not isinstance(row, dict) or set(row) != PASSKEY_FIELDS:
+            return False
+        key, algorithm = row["key"], row["algorithm"]
+        if (not _identifier(row["id"]) or len(row["id"]) > 1364 or row["id"] in passkeys
+                or not _of_account(row, accounts) or not _label(row["label"])
+                or type(algorithm) is not int or not isinstance(key, dict) or set(key) != KEY_FIELDS.get(algorithm)
+                or not all(map(_identifier, key.values()))
+                or type(row["count"]) is not int or not 0 <= row["count"] < 2 ** 32
+                or type(row["backup_eligible"]) is not bool or type(row["backed_up"]) is not bool
+                or row["backed_up"] and not row["backup_eligible"]
+                or not _number(row["made"]) or not _is_day(row["last_used_day"]) or not _maker(row["by"])):
+            return False
+        passkeys.add(row["id"])
+        held[row["account"]] = held.get(row["account"], 0) + 1
+        if held[row["account"]] > MAX_PASSKEYS:
+            return False
+
+    if (not access_history.valid(record["acts"], accounts)
+            or not access_history.valid_reports(record["reports"], accounts)):
+        return False
+
+    digests = set()
+    device_ids = set()
+    for kind, limit, fields in (("invitations", 1, LINK_FIELDS), ("devices", MAX_DEVICES, DEVICE_FIELDS)):
+        counts = {}
+        if not isinstance(record[kind], list):
+            return False
+        for row in record[kind]:
+            if not isinstance(row, dict) or set(row) != fields:
+                return False
+            who, value = row["account"], row["digest"]
+            if (not _of_account(row, accounts)
+                    or not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+                    or value in digests or not _number(row["expires"])):
+                return False
+            digests.add(value)
+            counts[who] = counts.get(who, 0) + 1
+            if counts[who] > limit:
+                return False
+            if kind == "invitations":
+                if (row["purpose"] not in LINK_PURPOSES or not _maker(row["by"])
+                        or type(row["failed"]) is not int or not 0 <= row["failed"] <= LINK_TRIES):
+                    return False
+            else:
+                # A device may name a passkey that is gone: such a device has ended, as `_active` says.
+                if (not _identifier(row["id"]) or row["id"] in device_ids
+                        or not _number(row["issued"])
+                        or row["expires"] != row["issued"] + SESSION_SECONDS
+                        or not _is_day(row["last_used_day"])
+                        or row["passkey"] is not None and not _identifier(row["passkey"])):
+                    return False
+                device_ids.add(row["id"])
+    return True
+
+
+def _day(now):
+    return datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+
+
+def _active(record, kind, now):
+    """The rows that still count. A link lives by the rules of `challenges.link_ended`; a device also ends with the
+    passkey that made it."""
+    if kind == "invitations":
+        return [row for row in record[kind] if link_ended(row, record, now) is None]
+    accounts = {row["id"]: row for row in record["accounts"] if row["enabled"]}
+    passkeys = {row["id"]: row["account"] for row in record["passkeys"]}
+    return [row for row in record[kind]
+            if row["account"] in accounts and row["revision"] == accounts[row["account"]]["revision"]
+            and row["issued"] <= now < row["expires"]
+            and (row["passkey"] is None or passkeys.get(row["passkey"]) == row["account"])]
+
+
+def _held(record, ident):
+    """The stored passkey with this credential ID and its account, in passkey mode and while the account is enabled.
+    Else two times None."""
+    row = next((row for row in record["passkeys"] if row["id"] == ident), None)
+    person = row and next(person for person in record["accounts"] if person["id"] == row["account"])
+    if not row or not person["enabled"] or record["sign_in"]["mode"] != "passkey":
+        return None, None
+    return row, person
+
+
+def _chosen(record, account, owners):
+    """The one enabled account that the terminal means: that of `account`, else the only one; an owner where `owners`."""
+    choices = [row for row in record["accounts"] if row["enabled"]
+               and (not owners or row["role"] == "owner") and (account is None or account == row["id"])]
+    if len(choices) != 1:
+        raise ValueError("Choose an enabled account with --account ID (an owner for key)")
+    return choices[0]
+
+
+def public_id(ident):
+    """The short public ID of a passkey. The whole credential ID stays in the access file."""
+    return digest(ident)[:12]
+
+
+def _find(rows, value):
+    return next((row for row in rows if hmac.compare_digest(row["digest"], value)), None)
 
 
 def digest(token):
@@ -41,11 +272,13 @@ class Principal:
     role: str  # "owner", "operator" or "viewer"
     revision: int
     mail: tuple  # the IDs of the granted mailbox pairs
+    mode: str  # how the site signs in now: "link" or "passkey"
 
 
 class Access:
     def __init__(self, path):
         self.path = Path(path)
+        self._local = threading.local()
         self._cache_lock = threading.Lock()
         self._cache = None
 
@@ -81,111 +314,440 @@ class Access:
 
     @contextmanager
     def locked(self):
+        # A request can recheck a cookie under this lock at the first use of a new day.
+        if getattr(self._local, "locked", False):
+            yield
+            return
         flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
         with os.fdopen(os.open(self.path.with_suffix(".lock"), flags, 0o600), "r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+            self._local.locked = True
+            try:
+                yield
+            finally:
+                self._local.locked = False
 
     def read(self):
-        """The stored record; a damaged one counts as empty, so it admits nobody and a new link repairs it."""
+        """Return {} for a missing file and None for any untrusted format."""
         try:
-            source = os.fdopen(os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8")
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            source = os.fdopen(os.open(self.path, flags), encoding="utf-8")
         except FileNotFoundError:
             return {}
         with source:
+            # Check the opened file too, since another process can replace the path after the initial check.
+            if not self._own(os.fstat(source.fileno()), stat.S_ISREG):
+                raise PermissionError(PRIVATE_ERROR)
             try:
-                record = json.load(source)
+                record = _upgraded(json.load(source, object_pairs_hook=_unique_fields))
+                return record if _valid(record) else None
             except (ValueError, RecursionError):  # Not UTF-8, not JSON, or nested too deeply.
-                return {}
-        return record if isinstance(record, dict) else {}
+                return None
 
     def write(self, record):
+        if not _valid(record):
+            raise ValueError("Invalid access file or no enabled owner")
+        self._replace(json.dumps(record).encode("utf-8"))
+
+    def _replace(self, data):
+        with self._prepared(data) as put:
+            put()
+
+    @contextmanager
+    def _prepared(self, data):
+        """Write `data` beside the record and give the function that puts it in the record's place."""
         descriptor, path = tempfile.mkstemp(prefix="access-", dir=self.path.parent)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as target:
-                json.dump(record, target)
+            with os.fdopen(descriptor, "wb") as target:
+                target.write(data)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(path, self.path)
+            yield lambda: os.replace(path, self.path)
         finally:
             Path(path).unlink(missing_ok=True)
 
-    def issue(self, *, reset=False):
+    def needs_recovery(self):
+        return self.private() and self.read() is None
+
+    def mode(self):
+        """How the site signs in, as the file has it now: "link" for a missing file too, None for an untrusted one."""
+        record = self.read()
+        return None if record is None else record["sign_in"]["mode"] if record else "link"
+
+    def can_write(self):
+        """Whether a write of the record can work now: the folder is private and takes a new file."""
+        try:
+            if self._refused():
+                return False
+            descriptor, path = tempfile.mkstemp(prefix="access-", dir=self.path.parent)
+        except OSError:
+            return False
+        os.close(descriptor)
+        Path(path).unlink(missing_ok=True)
+        return True
+
+    def try_way_back(self, account=None):
+        """Two proofs of `parlor-room passkeys on`, in link mode: an enabled owner exists (that of `account` where
+        there are more), and the terminal's way back works in this file. A `session` link of the terminal for the
+        owner is written, read anew as a living link, and ended: the file is then as it was, byte for byte.
+        Returns the owner's ID; a ValueError says what failed."""
         if self._refused():
-            raise ValueError("The access folder must belong to this account and not be writable by others")
-        token = secrets.token_urlsafe(32)
+            raise ValueError(PRIVATE_ERROR)
         with self.locked():
-            sessions = [] if reset else self.valid_sessions(self.read())
-            self.write({"enroll": digest(token), "expires": time.time() + ENROLLMENT_SECONDS, "sessions": sessions})
-        return token
+            record = self.read()
+            if not record:
+                raise ValueError(RECOVERY if record is None else "This site has no owner yet: run parlor-room key first")
+            person = _chosen(record, account, True)
+            now = time.time()
+            link = new_link(digest(secrets.token_urlsafe(32)), person["id"], person["revision"], "session", TERMINAL, now)
+            others = [row for row in record["invitations"] if row["account"] != person["id"]]
+            # The copy that goes back is on the disk first: a disk that is full by then cannot keep the old file away.
+            with self._prepared(self.path.read_bytes()) as put_back:
+                try:
+                    self.write({**record, "invitations": [*others, link]})
+                    ended = link_ended(link, self.read() or {}, now)
+                finally:
+                    put_back()
+            if ended:
+                raise ValueError("A link of the terminal does not live in the access file: run parlor-room key")
+            return person["id"]
+
+    def set_link_mode(self):
+        """`parlor-room passkeys off`: the mode `link` again, by the terminal. False when it was `link` already.
+        The passkeys and the sessions stay; a `passkey` link ends, since its purpose needs the other mode."""
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if not record:
+                raise ValueError(RECOVERY)
+            if record["sign_in"]["mode"] == "link":
+                return False
+            now = time.time()
+            record["sign_in"] = {"mode": "link", "changed": now, "by": TERMINAL}
+            record["invitations"] = _active(record, "invitations", now)
+            self.write(record)
+            return True
+
+    def owner_passkeys(self, account=None):
+        """Whom `parlor-room key` means in passkey mode: the ID and the label of the one enabled owner (that of
+        `account` where there are more), and how many passkeys that owner has. It changes nothing."""
+        record = None if self._refused() else self.read()
+        if not record:
+            raise ValueError(RECOVERY)
+        person = _chosen(record, account, True)
+        return person["id"], person["label"], sum(row["account"] == person["id"] for row in record["passkeys"])
+
+    def reset_passkeys(self, account):
+        """`parlor-room key` in passkey mode: one write removes this owner's passkeys, sessions and links, with every
+        link that a touch of this owner made, and makes one `passkey` link of the terminal. Returns its value."""
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if not record or record["sign_in"]["mode"] != "passkey":
+                raise ValueError(RECOVERY)
+            person = _chosen(record, account, True)
+            now = time.time()
+            for kind in ("passkeys", "devices", "invitations"):
+                record[kind] = [row for row in record[kind] if row["account"] != person["id"]]
+            value = secrets.token_urlsafe(32)
+            record["invitations"].append(new_link(digest(value), person["id"], person["revision"], "passkey", TERMINAL, now))
+            # A link ends with the session of its `by`, and a session with its passkey.
+            for kind in ("devices", "invitations"):
+                record[kind] = _active(record, kind, now)
+            self.write(record)
+            return value
+
+    def issue(self, *, reset=False, account=None, purpose=None, by=TERMINAL):
+        """Make a link: of purpose `session` in link mode and `passkey` in passkey mode, by the terminal or by the
+        account, session and passkey of a touch. A `mode-change` link comes from `mode_change_link` alone."""
+        if purpose == "mode-change":
+            raise ValueError("Only passkeys on, at the terminal, makes a link that changes the mode")
+        return self._issue(reset, account, purpose, by)
+
+    def mode_change_link(self, account=None):
+        """The link of `parlor-room passkeys on`, for an enabled owner in link mode: the owner's first passkey that
+        is proved with it changes the mode. The caller has proved before that passkeys can work on this site."""
+        return self._issue(False, account, "mode-change", TERMINAL)
+
+    def _issue(self, reset, account, purpose, by):
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if record is None and not reset:
+                raise ValueError(RECOVERY)
+            now = time.time()
+            if not record:
+                owner = {"id": secrets.token_hex(6), "label": "Owner", "role": "owner",
+                         "enabled": True, "revision": 1, "mail": []}
+                record = {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL},
+                          "accounts": [owner], "invitations": [], "devices": [], "passkeys": [], "acts": [], "reports": []}
+            person = _chosen(record, account, reset or purpose == "mode-change")
+            record["devices"] = [] if reset else _active(record, "devices", now)
+            record["invitations"] = [] if reset else [
+                row for row in _active(record, "invitations", now) if row["account"] != person["id"]]
+            value = secrets.token_urlsafe(32)
+            if purpose is None:
+                purpose = {"link": "session", "passkey": "passkey"}[record["sign_in"]["mode"]]
+            link = new_link(digest(value), person["id"], person["revision"], purpose, by, now)
+            record["invitations"].append(link)
+            # The rules of a link decide: the purpose fits the mode, and the session and passkey of a touch live.
+            if link_ended(link, record, now):
+                raise ValueError("This link cannot be made: its purpose needs the other mode, or its maker is gone")
+            self.write(record)
+            return value
 
     def rotate(self):
+        """Keep the reset entry point used by the standalone test servers."""
         return self.issue(reset=True)
 
-    def redeem(self, key):
+    def redeem(self, key, previous=None):
+        """Consume one `session` invitation, in link mode. A different account's cookie ends in the same write."""
+        if self._refused() or not self.well_formed(key):
+            return None
+        with self.locked():
+            record = self.read()
+            if not record:
+                return None
+            now = time.time()
+            links = _active(record, "invitations", now)
+            link = _find(links, digest(key))
+            if not link or link["purpose"] != "session":  # A live `session` link is of link mode.
+                return None
+            devices = _active(record, "devices", now)
+            who = link["account"]
+            if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
+                return None
+            if self.well_formed(previous):
+                old = _find(devices, digest(previous))
+                if old and old["account"] != who:
+                    devices.remove(old)
+            links.remove(link)
+            value = secrets.token_urlsafe(32)
+            devices.append({"id": secrets.token_hex(6), "account": who, "revision": link["revision"],
+                            "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
+                            "last_used_day": _day(now), "passkey": None})
+            self.write({**record, "devices": devices, "invitations": links})
+            return value
+
+    def passkey(self, ident):
+        """The stored passkey for the judge of a sign-in, as a copy with `account_revision`, the revision that its
+        account has now. None for an unknown passkey, a disabled account and a site in link mode."""
+        record = self._read_cached() if self._folder_private() else None
+        row, person = _held(record, ident) if record else (None, None)
+        return {**copy.deepcopy(row), "account_revision": person["revision"]} if row else None
+
+    def store_passkey(self, pending, passkey, label="Passkey", previous=None):
+        """Store a proved registration and return the cookie of its new session, or None when the second look refuses.
+
+        `pending` is the `challenges.Pending` of the proof and `passkey` the judged record of that credential, with
+        the counter and the backup state of the proof. One write stores the passkey with the link's `by`, uses the
+        link up and makes the device, and adds the act to the history when a touch made the link. A `mode-change` link
+        sets the mode `passkey` in that same write."""
         if self._refused():
             return None
         with self.locked():
             record = self.read()
-            if not self.matches(record, "enroll", key):
+            now = time.time()
+            if not record or pending_ended(pending, record, now) or pending.credential != passkey["id"]:
                 return None
-            session = secrets.token_urlsafe(32)
-            sessions = self.valid_sessions(record)[-(MAX_DEVICES - 1):]
-            sessions.append({"session": digest(session), "expires": time.time() + SESSION_SECONDS})
-            self.write({"sessions": sessions})
-            return session
+            link = pending.link_row
+            who, purpose = link["account"], link["purpose"]
+            held = sum(row["account"] == who for row in record["passkeys"])
+            if ((pending.account, pending.revision, pending.purpose) != (who, link["revision"], purpose)
+                    or held >= MAX_PASSKEYS or any(row["id"] == passkey["id"] for row in record["passkeys"])):
+                return None
+            # Read before the sessions of the account can go: the look at the link above saw that it stands.
+            asked = next((row["passkey"] for row in record["devices"]
+                          if link["by"] != TERMINAL and row["id"] == link["by"]["session"]), None)
+            if purpose == "mode-change":
+                record["sign_in"] = {"mode": "passkey", "changed": now, "by": link["by"]}
+            if purpose == "mode-change" or not held:
+                # The owner's old cookies end with the mode, and those of any account with its first passkey.
+                record["devices"] = [row for row in record["devices"] if row["account"] != who]
+            # An account has one link at most: this uses it up.
+            record["invitations"] = [row for row in record["invitations"] if row["account"] != who]
+            record["passkeys"].append({
+                "id": passkey["id"], "account": who, "revision": link["revision"], "label": label,
+                **{name: passkey[name] for name in ("algorithm", "key", "count", "backup_eligible", "backed_up")},
+                "made": now, "last_used_day": _day(now), "by": link["by"]})
+            if link["by"] != TERMINAL:
+                act = access_history.link_act(link["by"], who, passkey["id"], now, asked)
+                try:
+                    record["acts"] = access_history.added(record, act, now)
+                except access_history.Full:  # The last guard: nothing of this link is written.
+                    return None
+            return self._admit(record, who, passkey["id"], previous, now)
+
+    def store_sign_in(self, seen, result, previous=None):
+        """Store a judged sign-in, in passkey mode only, and return the cookie of its new session, or None.
+
+        `seen` is what `passkey()` gave the judge and `result` what `passkey.assertion` returned. The passkey must
+        still be as the judge read it, with the same counter, and its account enabled at the same revision."""
+        if self._refused():
+            return None
+        with self.locked():
+            record = self.read()
+            row, person = _held(record, seen["id"]) if record else (None, None)
+            if (not row or person["revision"] != seen["account_revision"] or any(
+                    row[name] != seen[name] for name in ("account", "algorithm", "key", "count", "backup_eligible"))):
+                return None
+            now = time.time()
+            row.update(count=result["count"], backed_up=result["backed_up"], last_used_day=_day(now))
+            return self._admit(record, person["id"], row["id"], previous, now)
+
+    def store_touch(self, token, seen, result):
+        """Commit an `authorize` touch in passkey mode: update the passkey's counter and backup state, rotate the
+        session's cookie digest while keeping its device row, public ID and original expiry, and return
+        `(new_token, remaining_seconds)` or None."""
+        if self._refused() or not self.well_formed(token):
+            return None
+        with self.locked():
+            record = self.read()
+            row, person = _held(record, seen["id"]) if record else (None, None)
+            if (not row or person["revision"] != seen["account_revision"] or any(
+                    row[name] != seen[name] for name in ("account", "algorithm", "key", "count", "backup_eligible"))):
+                return None
+            now = time.time()
+            devices = _active(record, "devices", now)
+            device = _find(devices, digest(token))
+            if (not device or device["account"] != person["id"]
+                    or device["revision"] != person["revision"] or device["passkey"] is None):
+                return None
+            row.update(count=result["count"], backed_up=result["backed_up"], last_used_day=_day(now))
+            new_token = secrets.token_urlsafe(32)
+            device["digest"] = digest(new_token)
+            device["last_used_day"] = _day(now)
+            record["devices"] = devices
+            record["invitations"] = _active(record, "invitations", now)
+            self.write(record)
+            return new_token, max(1, int(device["expires"] - now))
+
+    def session_passkey(self, token):
+        """The credential ID of the passkey that made the session of `token`, or None."""
+        if not self._folder_private() or not self.well_formed(token):
+            return None
+        record = self.read() if getattr(self._local, "locked", False) else self._read_cached()
+        device = _find(self.valid_sessions(record), digest(token))
+        return device["passkey"] if device else None
+
+    def account_passkeys(self, account_id):
+        """The credential IDs of the passkeys of `account_id`, in passkey mode while enabled."""
+        if not self._folder_private() or not isinstance(account_id, str):
+            return ()
+        record = self.read() if getattr(self._local, "locked", False) else self._read_cached()
+        if not record or record["sign_in"]["mode"] != "passkey":
+            return ()
+        person = next((row for row in record["accounts"] if row["id"] == account_id and row["enabled"]), None)
+        if not person:
+            return ()
+        return tuple(row["id"] for row in record["passkeys"] if row["account"] == account_id)
+
+    def _admit(self, record, who, passkey, previous, now):
+        """Write the record with a new session of this passkey, 30 days from now, and return its cookie. A live
+        session of this account that the request presents ends in the same write. If the account is still at the
+        device limit, end its session with the oldest last-used day, breaking ties by earliest issue time."""
+        devices = _active(record, "devices", now)
+        old = _find(devices, digest(previous)) if self.well_formed(previous) else None
+        if old and old["account"] == who:
+            devices.remove(old)
+        account_devices = [row for row in devices if row["account"] == who]
+        if len(account_devices) >= MAX_DEVICES:
+            devices.remove(min(account_devices, key=lambda row: (row["last_used_day"], row["issued"])))
+        person = next(row for row in record["accounts"] if row["id"] == who)
+        value = secrets.token_urlsafe(32)
+        devices.append({"id": secrets.token_hex(6), "account": who, "revision": person["revision"],
+                        "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
+                        "last_used_day": _day(now), "passkey": passkey})
+        record["devices"] = devices
+        record["invitations"] = _active(record, "invitations", now)  # A link ends with the session of its `by`.
+        self.write(record)
+        return value
 
     def sign_out(self, session):
-        """End the one session with this digest. The other devices and a link that is not used yet stay.
-        With no such session it writes nothing."""
         if self._refused():
-            # The session would work again once the folder is private, so this must not look like a sign-out.
-            raise PermissionError("The access folder must belong to this account and not be writable by others")
-
-        def others(record):
-            rows = self.valid_sessions(record)
-            kept = [row for row in rows if row["session"] != session]
-            return kept if len(kept) < len(rows) else None
-
-        # A session that is gone never comes back, so a request without one need not wait for the lock.
-        if others(self._read_cached()) is None:
+            raise PermissionError(PRIVATE_ERROR)
+        # An absent cookie need not wait for a writer.
+        if not isinstance(session, str) or not session.isascii():
+            return
+        record = self._read_cached()
+        if not record or not _find(record["devices"], session):
             return
         with self.locked():
             record = self.read()
-            sessions = others(record)
-            if sessions is None:
-                return
-            link = {}
-            if isinstance(record.get("enroll"), str) and self.current(record):
-                link = {"enroll": record["enroll"], "expires": record["expires"]}
-            self.write({**link, "sessions": sessions})
+            device = _find(record["devices"], session) if record else None
+            if device:
+                record["devices"].remove(device)
+                self.write(record)
 
     @staticmethod
     def well_formed(token):
-        """Whether `token` has the shape of the tokens made here. It says nothing about access."""
         return isinstance(token, str) and len(token) == 43 and token.isascii()
 
     @staticmethod
-    def current(record):
-        expires = record.get("expires")
-        return isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > time.time()
+    def valid_sessions(record):
+        return _active(record, "devices", time.time()) if record else []
 
-    @classmethod
-    def valid_sessions(cls, record):
-        rows = record.get("sessions")
-        # Only the two known fields are kept: a stray, deeply nested one could make write() fail.
-        return [{"session": row["session"], "expires": row["expires"]}
-                for row in (rows if isinstance(rows, list) else [])
-                if isinstance(row, dict) and isinstance(row.get("session"), str) and cls.current(row)]
+    def accounts(self):
+        """The accounts, the live devices, the passkeys and the living reports of lost ones, for a page: no digest, no
+        key, no whole credential ID."""
+        record = self._read_cached() if self._folder_private() else None
+        return {"accounts": copy.deepcopy(record["accounts"]) if record else [],
+                "devices": [{**{k: v for k, v in row.items() if k != "digest"},
+                             "passkey": row["passkey"] and public_id(row["passkey"])}
+                            for row in self.valid_sessions(record)],
+                "passkeys": [{"id": public_id(row["id"]), "label": row["label"], "account": row["account"],
+                              "made": _day(row["made"]), "last_used_day": row["last_used_day"],
+                              "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"]}
+                             for row in (record["passkeys"] if record else [])],
+                "reports": [{"passkey": public_id(row["passkey"]), "label": row["label"], "account": row["account"],
+                             "at": row["at"]}
+                            for row in access_history.living(record["reports"] if record else [], time.time())]}
 
-    @classmethod
-    def matches(cls, record, kind, token):
-        stored = record.get(kind)
-        # compare_digest raises TypeError for text that is not ASCII.
-        return (cls.well_formed(token)
-                and isinstance(stored, str) and stored.isascii()
-                and cls.current(record)
-                and hmac.compare_digest(stored, digest(token)))
+    def change(self, edit):
+        """Apply an account edit or revocation and invalidate affected credentials before publishing."""
+        if self._refused():
+            raise ValueError(PRIVATE_ERROR)
+        with self.locked():
+            record = self.read()
+            if not record:
+                raise ValueError(RECOVERY)
+            now = time.time()
+            for kind in ("devices", "invitations"):
+                record[kind] = _active(record, kind, now)
+            before = {row["id"]: copy.deepcopy(row) for row in record["accounts"]}
+            edit(record)
+            for row in record["accounts"]:
+                if "id" not in row:
+                    row["id"] = secrets.token_hex(6)
+                old = before.get(row["id"])
+                if old is None:
+                    row.setdefault("role", "viewer")
+                    row.setdefault("mail", [])
+                    row.setdefault("enabled", True)
+                    row.setdefault("revision", 1)
+                    continue
+                changed = (row["role"] != old["role"] or row["enabled"] != old["enabled"]
+                           or sorted(row["mail"]) != sorted(old["mail"]))
+                # The API can already have incremented the revision in its answer.
+                row["revision"] = old["revision"] + int(changed)
+            for kind in ("devices", "invitations"):
+                record[kind] = _active(record, kind, now)
+            self.write(record)
+
+    @staticmethod
+    def _stamp_of(info):
+        # Atomic replacement changes the inode even when the timestamp and size match.
+        return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+    def stamp(self):
+        """A cheap look at the record: it moves with each write, also one of another process. None without a file."""
+        try:
+            return self._stamp_of(os.stat(self.path, follow_symlinks=False))
+        except OSError:
+            return None
 
     def _read_cached(self):
         with self._cache_lock:
@@ -208,23 +770,39 @@ class Access:
                 self._cache = None
                 return {}
 
-            # Atomic replacement changes the inode even when the timestamp and size match.
-            key = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+            key = self._stamp_of(info)
             if self._cache is None or self._cache[0] != key:
                 self._cache = (key, self.read())
             return self._cache[1]
 
     def principal(self, token):
-        """Who a cookie stands for, or None when it is not valid now. The one place that decides it: `allows` asks here.
-
-        This file holds no accounts, so every valid cookie is the one owner."""
-        # The same rule as private(), with the record's part on the stat that _read_cached makes anyway.
-        if not self._folder_private():
+        if not self._folder_private() or not self.well_formed(token):
             return None
-        if not any(self.matches(record, "session", token) for record in self.valid_sessions(self._read_cached())):
+        value = digest(token)
+        record = self._read_cached()
+        device = _find(self.valid_sessions(record), value)
+        if not device:
             return None
-        return Principal(device_id=digest(token)[:DEVICE_ID_LENGTH], account_id=FIRST_ACCOUNT, role="owner",
-                         revision=0, mail=())
+        if device["last_used_day"] < _day(time.time()):
+            try:
+                with self.locked():
+                    record = self.read()
+                    device = _find(self.valid_sessions(record), value)
+                    if not device:
+                        return None
+                    today = _day(time.time())
+                    if device["last_used_day"] < today:
+                        device["last_used_day"] = today
+                        self.write(record)
+            except OSError:
+                # A metadata update can wait. Check the cookie against what is on disk now.
+                record = self._read_cached()
+                device = _find(self.valid_sessions(record), value)
+                if not device:
+                    return None
+        person = next(row for row in record["accounts"] if row["id"] == device["account"])
+        return Principal(device["id"], person["id"], person["role"], person["revision"], tuple(person["mail"]),
+                         record["sign_in"]["mode"])
 
     def allows(self, token):
         return self.principal(token) is not None

@@ -81,11 +81,16 @@ test("a face in the head, in the list and at a message opens the same menu; the 
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     assert.deepEqual(await items(), all.slice(1), "no chat of its own in the list");
     await page.keyboard.press("Escape");
-    for (const person of ['.room-side .member[data-role="operator"] button.name', '.message[data-role="operator"] .face']) {
+    // On a wide page the person's own message has no face. On a phone it has one, and the member list is behind a button.
+    const own = '.message[data-role="operator"] .face';
+    assert.equal(await page.locator(own).isVisible(), false);
+    for (const [width, person] of [[1280, '.room-side .member[data-role="operator"] button.name'], [390, own]]) {
+      await page.setViewportSize({ width, height: 720 });
       await page.locator(person).click();
       await page.getByRole("heading", { name: "Your name and icon" }).waitFor();
       assert.equal(await menu.count(), 0, person);
       await page.keyboard.press("Escape");
+      await page.locator("dialog[open]").waitFor({ state: "detached" });
     }
   });
 });
@@ -129,6 +134,28 @@ test("the menu works by keyboard, and Escape gives the focus back to the face", 
     await face.click();
     await page.mouse.click(5, 700);
     await menu.waitFor({ state: "detached" });
+  });
+});
+
+test("wide member menu anchors to its opener and the question is centered", async () => {
+  await withRoom(async ({ page, menu, acts }) => {
+    const face = page.locator('.room-side .member[data-color]:not([data-role]) button.name').first();
+    await face.click();
+    const anchor = await face.boundingBox(), panel = await menu.boundingBox();
+    assert.ok(Math.abs(panel.x - Math.max(8, Math.min(anchor.x, 1280 - panel.width - 8))) <= 1);
+    assert.ok(Math.abs(panel.y - anchor.y - anchor.height - 8) <= 1 || panel.y + panel.height <= anchor.y);
+    await menu.getByRole("menuitem", { name: "Remove from room" }).click();
+    const question = await menu.boundingBox();
+    assert.ok(Math.abs(question.x + question.width / 2 - 640) < 2);
+    assert.ok(Math.abs(question.y + question.height / 2 - 360) < 2);
+    assert.deepEqual(await menu.locator(".actions button").allTextContents(), ["Cancel", "Remove"]);
+    assert.equal(await menu.getByRole("button", { name: "Cancel" }).evaluate(node => node === document.activeElement), true);
+    await page.mouse.click(question.x + 12, question.y + 12);
+    assert.equal(await menu.isVisible(), true, "clicking inside the window leaves the question open");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+    assert.equal(await face.evaluate(node => node === document.activeElement), true);
+    assert.deepEqual(acts, []);
   });
 });
 
@@ -453,10 +480,13 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
           "the browser gives the safe areas");
         await free(HEAD);
         await free(ROW);
-        assert.equal(await page.locator(".rail").isVisible(), false);
-        await page.locator("#open-sessions").click();
-        await free(DRAWER);
-        await page.locator(".drawer-header button").click();
+        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
+        if (width > 704) await free(".rail button");
+        else {
+          await page.locator("#open-sessions").click();
+          await free(DRAWER);
+          await page.locator(".drawer-header button").click();
+        }
       }
     }, { viewport: { width, height }, touch: true });
   });

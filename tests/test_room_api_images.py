@@ -7,7 +7,6 @@ import json
 import unittest
 from unittest.mock import patch
 
-from parlor_room.access import digest
 from parlor_room.room import api_images, images, store
 from parlor_room.routes import Device
 
@@ -92,9 +91,10 @@ class UploadTests(ImageRouteCase):
         self.assertEqual(record, {"image_id": record["image_id"], "type": "image/png", "bytes": len(png()),
                                   "width": 4, "height": 3, "sha256": hashlib.sha256(png()).hexdigest()})
         self.assertEqual((self.files / f"{record['image_id']}.png").read_bytes(), png())
+        actor = self.access.principal(self.token)
         self.assertEqual(self.record(), {"action": "room_image", "result": "accepted", "room_id": "desk",
                                          "member_id": "operator", "correlation_id": record["image_id"],
-                                         "actor_id": "operator", "device_id": digest(self.token)[:12]})
+                                         "actor_id": actor.account_id, "device_id": actor.device_id})
 
     def test_a_repeat_gets_the_first_record_and_other_bytes_are_a_conflict(self):
         first = self.uploaded()
@@ -123,9 +123,10 @@ class UploadTests(ImageRouteCase):
                                  (refused(422, "invalid_image"), {"data": png()[:-1]})):
             with self.subTest(fields=fields):
                 self.assertEqual(self.upload(**fields), expected)
+                actor = self.access.principal(self.token)
                 self.assertEqual(self.record(), {
                     "action": "room_image", "result": "invalid_input", "room_id": "desk", "member_id": "operator",
-                    "code": expected[1]["error"], "actor_id": "operator", "device_id": digest(self.token)[:12]})
+                    "code": expected[1]["error"], "actor_id": actor.account_id, "device_id": actor.device_id})
         self.assertEqual(self.image_rows(), [])
 
     def test_the_length_and_the_declared_type_are_refused_by_the_server(self):
@@ -166,9 +167,10 @@ class RateTests(ImageRouteCase):
         records = [self.uploaded(number) for number in range(1, 11)]
         self.now += 100
         self.assertEqual(self.upload(11), refused(429, "rate_limited", 500))
+        actor = self.access.principal(self.token)
         self.assertEqual(self.record(), {"action": "room_image", "result": "error", "room_id": "desk",
                                          "member_id": "operator", "code": "rate_limited",
-                                         "actor_id": "operator", "device_id": digest(self.token)[:12]})
+                                         "actor_id": actor.account_id, "device_id": actor.device_id})
         self.assertEqual((len(self.image_rows()), len(list(self.files.iterdir()))), (10, 10))
         with self.other_device():
             self.assertEqual(self.upload(10), (200, records[9]))

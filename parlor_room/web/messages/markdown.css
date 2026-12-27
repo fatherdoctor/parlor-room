@@ -34,3 +34,11 @@
 .markdown table { width: 100%; border-collapse: collapse; }
 .markdown :is(th, td) { padding: .4em .65em; border: 1px solid var(--line); text-align: start; }
 .markdown th { background: var(--raised); }
+
+@media (min-width: 44.0625rem) {
+  .markdown > * + * { margin-block-start: .75rem; }
+  .markdown :is(strong, b, th, h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+  .markdown pre { border-radius: .5rem; background: var(--panel); }
+  .markdown pre code { font-size: .78rem; line-height: 1.1875rem; }
+  .code-copy:not([data-done])::after { background: var(--panel); }
+}

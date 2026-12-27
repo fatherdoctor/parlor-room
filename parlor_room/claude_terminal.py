@@ -31,13 +31,14 @@ from . import pictures
 from .audit import audit
 from .local_socket import clear_socket, peer_identity, unix_server
 from .messages import MAX_JSON, typed_text, validate_message
+from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
-    CLAUDE_INTERRUPTS, HistoryScan, LatestTurn, MAX_HISTORY_SCAN, MAX_RECORD, NEW, NO_TURN, claude_hidden,
-    claude_user_text, complete_lines_backwards, is_written, new_place, picture_record, proofs,
+    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
+    complete_lines_backwards, is_written, new_place, picture_record, proofs,
 )
 
 
@@ -50,10 +51,9 @@ STOP_PAUSE = 5
 STOP_DEADLINE = 1.3
 # How many pressed turns the gate remembers. Only the latest turn of the transcript can be stopped at all.
 PRESSED_TURNS = 64
-# How long a pasted text may take to stand in the box, and how long a pasted picture may take to turn into its sign:
-# the first one of a Claude Code process took 1.3 seconds.
+# Separate waits let a picture sign and pasted text be verified independently.
 TEXT_WAIT = 1.5
-SIGN_WAIT = 4
+SIGN_WAIT = TEXT_WAIT
 # The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
 # life, also those that were never sent, so the number says nothing about this message.
 LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
@@ -111,6 +111,8 @@ def turn_prompt(row):
 
 class ClaudeGate(RegisteredGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
+    # The `PermissionRelay` that the helper attached, or None.
+    permissions = None
 
     def __init__(self, config):
         if config.get("provider") != "claude":
@@ -132,7 +134,6 @@ class ClaudeGate(RegisteredGate):
         # The memory of Stop. It ends with the gate, so the pause also runs from the start of the gate.
         self.pressed_turns = []
         self.last_escape = time.monotonic()
-        self.turns = LatestTurn(self.turn_in)
         # Where the conversations of this session lie: `follow` leaves it for no path. Claude Code keeps the files
         # of one project in one folder, so the folder of the registered transcript is the root when none is named.
         root = config.get("transcript_root")
@@ -233,32 +234,43 @@ class ClaudeGate(RegisteredGate):
             return None
         return source
 
+    def rows(self, source, start=None):
+        """Complete JSON rows from start (default: the bounded tail) to the end."""
+        size = os.fstat(source.fileno()).st_size
+        tail = start is None
+        if tail:
+            start = max(0, size - MAX_TAIL)
+        source.seek(start)
+        lines = source.read(min(max(size - start, 0), MAX_TAIL)).split(b"\n")
+        if tail and start > 0:
+            # The tail can start inside a record.
+            lines = lines[1:]
+        rows = []
+        for line in lines[:-1]:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
     def interrupted(self, row):
         text = record_text(row)
         return text is not None and text.startswith(self.interrupt_prefixes) if self.interrupt_prefixes else False
 
     def latest_turn(self, source):
         """`(id, text)` of the operator prompt that started the latest turn. The ID is None without a turn or
-        without a valid ID; the text is None for a prompt that is not one plain text. The page's offer and the press
-        of Stop both ask here."""
-        return self.turns.read(source)
-
-    def turn_in(self, line):
-        """What one row says about the latest turn, for `LatestTurn`."""
-        if b'"user"' not in line:
-            return None  # Prompts and interruptions are user records. Most other rows need no parsing.
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            return None
-        if not isinstance(row, dict):
-            return None
-        if self.interrupted(row):
-            return NO_TURN
-        if not turn_prompt(row):
-            return None
-        uuid = row.get("uuid")
-        return uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None, claude_user_text(row)
+        without a valid ID; the text is None for a prompt that is not one plain text."""
+        turn = text = None
+        for row in self.rows(source):
+            if self.interrupt_prefixes and self.interrupted(row):
+                turn = text = None
+            elif turn_prompt(row):
+                uuid = row.get("uuid")
+                turn = uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None
+                text = claude_user_text(row)
+        return turn, text
 
     def current_turn(self, source):
         """The record id of the operator prompt that started the latest turn, or None."""
@@ -296,6 +308,8 @@ class ClaudeGate(RegisteredGate):
         result["controls"]["stop"] = bool(
             self.stop_enabled and (result["reason"] == "busy" or question) and turn is not None
             and turn not in self.pressed_turns and self.trial.word is None and self.stop_word() is None)
+        if self.permissions is not None and self.permissions.offered(result["reason"]):
+            result["permissions"] = True
         return result
 
     def picture_session(self):
@@ -527,15 +541,11 @@ def drawn_row(rows, y):
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box."""
 
-    # The end of the time limit that no wait for a paste may use: `cleanup` needs it to bring a draft back.
-    cleanup_seconds = 1.5
-
     def __init__(self, gate, state, deadline, attempt):
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
-        self.wait_until = deadline - self.cleanup_seconds
         self.ours = ""
         self.pasted = False
-        self.number = None  # The number of the last picture sign of this message.
+        self.wait_until = deadline
         self.pane = gate.pane
 
     def look(self, off=False):
@@ -586,14 +596,6 @@ class PictureSend:
                     return look
                 break
         raise PictureWaitExpired
-
-    def one_more_sign(self, box):
-        """True when the box holds what was there and one new picture sign, with a number above the last one."""
-        number = last_number(box)
-        if number is None or (self.number is not None and int(number) <= self.number):
-            return False
-        return any(shows(box, f"{self.ours}{gap}[Image #{number}]{tail}")
-                   for gap in ("", " ") for tail in ("", " "))
 
     def text_fits(self, box, before, message):
         """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
@@ -706,11 +708,14 @@ class PictureSend:
                 attempt.aside = True
                 self.expect(("",), (box,))
                 attempt.reason = ""
-            for path in pictures.checked_paths(attempt):
+            for index, path in enumerate(pictures.checked_paths(attempt), 1):
                 if not path.isprintable():
                     return False
-                self.paste(path, self.one_more_sign, SIGN_WAIT)
-                self.number = int(last_number(self.ours))
+                sign = f"[Image #{index}]"
+                wanted = {self.ours + sign}
+                if self.ours and not self.ours.endswith(" "):
+                    wanted.add(self.ours + " " + sign)
+                self.paste(path, wanted | {box + " " for box in wanted}, SIGN_WAIT)
             if message:
                 before = self.ours
                 self.paste(message, lambda box: self.text_fits(box, before, message))
@@ -847,6 +852,10 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     action = None
                     with turn:
                         reply = gate.stop(request, uid)
+                elif kind in PERMISSION_VERBS:
+                    # The relay writes its own records. An answer waits for the provider, so it holds no turn here.
+                    action = None
+                    reply = permission_reply(gate, request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}

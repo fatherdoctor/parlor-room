@@ -139,6 +139,18 @@ class Audience:
         muted or offline agent is in it too. The transaction of the post decides."""
         return tx.room.form == "direct" or len(members.roster(tx)) == 1
 
+    @staticmethod
+    def everybody(tx):
+        """The owner chose that a message without a name wakes everybody: `without_name` of the room is
+        "wake_everybody". Rules that cannot be read are no yes, so no member is woken by mistake."""
+        return triggers.Room.settings(tx).get("without_name") == "wake_everybody"
+
+    @classmethod
+    def unnamed(cls, tx):
+        """A message of the operator that names nobody asks somebody: the one agent of the room, or every member of
+        a room with more than one agent when `everybody` says so. An empty room of the group form asks nobody."""
+        return cls.one(tx) or (len(members.roster(tx)) > 1 and cls.everybody(tx))
+
 
 class Notes:
     """The notes of a `read` answer. They have no delivery row, so they are never unread and never hold an `ack` back."""
@@ -170,14 +182,16 @@ def stage(tx, stored, sender):
 
     An offline member gets its row too. A mention by the operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
-    agent it is text. With the answers in order (`in_order.py`) a message that asks two or more members opens the
+    agent it is text. A message that names nobody asks every member too where the owner chose `wake_everybody`
+    (`Audience.unnamed`). With the answers in order (`in_order.py`) a message that asks two or more members opens the
     trigger of the first one only, the rows stand in the order of the turn, and a `working` line for it is for the page
     alone: its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
     call that tells it.
     """
     message = store.get(tx, stored.seq)
     asks = sender.role == "operator" and message["kind"] == "message"
-    everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True)
+    everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True
+                         or (not message["mentions"] and Audience.unnamed(tx)))
     deliveries = []
     roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
     settings = triggers.Room.settings(tx) if asks else {}

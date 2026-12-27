@@ -35,3 +35,30 @@
   background: var(--panel);
   color: var(--muted);
 }
+
+/* A wide page: a message is plain text on the page. Only the person's own one has a ground, and stands at the right. The feed
+   of a room marks the message of another person with data-other (room-feed/index.js). */
+@media (min-width: 44.0625rem) {
+  .message[data-kind="message"] > .body { padding: 0; border: 0; border-radius: 0; background: none; }
+  .message[data-kind="message"][data-role="operator"] > .body { background: none; }
+  .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    justify-self: end;
+    max-inline-size: 75%;
+    padding: .5rem .875rem;
+    border-radius: .75rem;
+    background: var(--bubble);
+  }
+  /* The ring of the delivery mark on the lower edge stays clear of the last line. */
+  .message[data-role="operator"]:not([data-other]) .copy { padding-block-end: 2px; }
+  .message .copy { line-height: 1.3125rem; }
+  .message .copy > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-inline-size: none; }
+
+  /* The time waits for the pointer or for the keyboard: a control in the message, or the conversation itself. Without room in
+     the last line it stands below the message. */
+  .stamp { inset-block-end: 0; inset-inline-end: 0; }
+  .message[data-role="operator"] .stamp { inset-block-end: .5rem; }
+  .message[data-role="operator"]:not(:has(> .receipt)) .stamp { inset-inline-end: .875rem; }
+  .message .stamp[data-place="tap"] { inset-block-end: -1.2rem; border-color: transparent; background: none; }
+  .stamp[data-place="line"] { visibility: hidden; }
+  :is(.message:hover, .message:focus-within, .message.show-actions, .events[data-times] .message, .history:focus-visible .message) .stamp[data-place] { visibility: visible; }
+}

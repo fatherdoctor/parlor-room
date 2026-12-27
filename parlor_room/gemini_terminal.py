@@ -31,13 +31,14 @@ from .audit import audit
 from .claude_terminal import ClaudeGate, PictureSend
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
+from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import is_rule_line, plain_rows, queued_messages
 from .transcript import (
-    HistoryScan, LatestTurn, MAX_ASKED, MAX_FOLLOWED, MAX_HISTORY_SCAN, NEW, NO_TURN, RECEIPT_CLOCK_MARGIN, Receipt,
+    HistoryScan, MAX_ASKED, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt,
     complete_lines_backwards, gemini_media_names, gemini_message_id, gemini_user_text, line_feeds, new_place, recorded_time,
 )
 
@@ -159,8 +160,6 @@ class GeminiPictureSend(PictureSend):
 
     The record of a message does not name our pictures. A send that has no receipt is therefore kept on the disk before
     Enter, for each conversation: a later record with the same text and the same bytes can be the one of either send."""
-
-    cleanup_seconds = 0  # No draft is put aside here, so none has to come back.
 
     def __init__(self, gate, state, deadline, attempt, request):
         super().__init__(gate, state, deadline, attempt)
@@ -366,6 +365,8 @@ class GeminiGate(RegisteredGate):
     pictures_tried = False
     # One send with pictures. The server waits 9 seconds.
     picture_seconds = 8
+    # The `PermissionRelay` that the helper attached, or None.
+    permissions = None
 
     def __init__(self, config):
         if config.get("provider") != "gemini":
@@ -379,7 +380,6 @@ class GeminiGate(RegisteredGate):
         # The memory of Stop, as in `ClaudeGate`: it ends with the gate, so the pause also runs from its start.
         self.pressed_turns = []
         self.last_escape = time.monotonic()
-        self.turns = LatestTurn(self.turn_in)
         stop = self.automatic.get("stop")
         # The owner turns Stop off alone with `"stop": false`.
         self.stop_enabled = stop is not False
@@ -405,6 +405,42 @@ class GeminiGate(RegisteredGate):
             return None
         return source
 
+    def rows_with_offsets(self, source, start=None, *, include_invalid=False):
+        """Return (byte_offset, row) pairs for complete JSON rows from start to end."""
+        size = os.fstat(source.fileno()).st_size
+        tail = start is None
+        if tail:
+            start = max(0, size - MAX_TAIL)
+        source.seek(start)
+        raw = source.read(min(max(size - start, 0), MAX_TAIL))
+        lines = raw.split(b"\n")
+        pos = start
+        if tail and start > 0:
+            # The tail can start inside a record.
+            pos += len(lines[0]) + 1
+            lines = lines[1:]
+        items = []
+        for line in lines[:-1]:
+            line_offset = pos
+            pos += len(line) + 1
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                if include_invalid:
+                    items.append((line_offset, None))
+                continue
+            if isinstance(row, dict):
+                items.append((line_offset, row))
+            elif include_invalid:
+                items.append((line_offset, None))
+        return items
+
+    def rows(self, source, start=None, *, include_invalid=False):
+        """Complete JSON rows from start (default: the bounded tail) to the end."""
+        return [row for _, row in self.rows_with_offsets(source, start, include_invalid=include_invalid)]
+
     def interrupted(self, row):
         if row.get("status") == "CANCELED":
             return True
@@ -415,19 +451,13 @@ class GeminiGate(RegisteredGate):
 
     def current_turn(self, source):
         """The step id of the operator USER_INPUT that started the latest turn, or None."""
-        return self.turns.read(source)[0]
-
-    def turn_in(self, line):
-        """What one row says about the latest turn, for `LatestTurn`. A row that cannot be read ends the turn."""
-        if not line.strip():
-            return None
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            return NO_TURN
-        if not isinstance(row, dict) or self.interrupted(row):
-            return NO_TURN
-        return (turn_id_for_row(row), None) if gemini_user_text(row) is not None else None
+        turn = None
+        for row in self.rows(source, include_invalid=True):
+            if row is None or self.interrupted(row):
+                turn = None
+            elif gemini_user_text(row) is not None:
+                turn = turn_id_for_row(row)
+        return turn
 
     def latest_turn(self, source):
         """`(id, None)` for the shared steps of Stop. The text is what they may clear from the box with Ctrl+U. In the
@@ -633,6 +663,8 @@ class GeminiGate(RegisteredGate):
         turn = result["turn"]
         result["controls"]["stop"] = bool(self.stop_enabled and turn is not None and turn not in self.pressed_turns
                                           and self.trial.word is None and self.stop_word() is None)
+        if self.permissions is not None and self.permissions.offered(result["reason"]):
+            result["permissions"] = True
         # The last row of a dialog or of a screen that nobody knows is not the footer.
         context = footer_context(self.last_row) if result["reason"] in ("ready", "busy", "draft") else {}
         if context:
@@ -686,6 +718,10 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
                     action = None
                     reply = gate.stop(request, uid)
+                elif kind in PERMISSION_VERBS:
+                    # The relay writes its own records.
+                    action = None
+                    reply = permission_reply(gate, request, uid)
                 elif kind in UNSUPPORTED:
                     action = f"gate_{kind}"
                     reply = {"accepted": False, "reason": "unsupported"}

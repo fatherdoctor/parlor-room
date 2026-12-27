@@ -113,7 +113,32 @@ for (const width of [360, 1280]) {
   });
 }
 
-test("the words of a reset and of an age", async () => {
+test("the one ring stands in the head on a phone and in the foot of the side menu on a wide page", async () => {
+  await withPage(async ({ page, ring }) => {
+    for (const [width, place] of [[390, ".topbar"], [705, ".rail-foot"], [1280, ".rail-foot"], [704, ".topbar"]]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.locator(`${place} .usage-ring`).waitFor();
+      assert.equal(await ring.count(), 1, `${width} px`);
+      if (place === ".rail-foot") {
+        const [box, gear] = await Promise.all([ring, page.locator("#rail-settings")].map(node => node.boundingBox()));
+        assert.ok(box.x + box.width <= gear.x + 4.5 && box.y >= 690, `beside the gear: ${JSON.stringify([box, gear])}`);
+      }
+      const dimensions = () => ring.evaluate(button => [
+        button.getBoundingClientRect().width,
+        parseFloat(getComputedStyle(button, "::before").width),
+        parseFloat(getComputedStyle(button.firstElementChild).fontSize),
+      ]);
+      const normal = await dimensions();
+      await page.locator("html").evaluate(root => { root.dataset.textSize = "extra-large"; });
+      const enlarged = await dimensions();
+      await page.locator("html").evaluate(root => { delete root.dataset.textSize; });
+      const scale = place === ".rail-foot" ? 1.5 : 1;
+      assert.deepEqual(enlarged, normal.map(size => size * scale), `${width} px at extra-large text`);
+    }
+  }, { claude: family([week(42)]) });
+});
+
+test("the words of a reset and of an age",async () => {
   await withPage(async ({ page }) => {
     const words = await page.evaluate(async () => {
       const { resetWords, ageWords } = await import("/usage/ring.js");
@@ -125,4 +150,50 @@ test("the words of a reset and of an age", async () => {
     assert.deepEqual(words, ["Resets today 9:00 PM", "Resets Saturday 9:00 PM", "Resets November 11 9:00 PM",
       "Started again since this number was read", "", "", "Read 2 hours ago", "Read 47 hours ago", "Read 3 days ago"]);
   }, {});
+});
+
+
+test("wide usage panel flips above the ring and stays clamped after resize", async () => {
+  await withPage(async ({ page, ring, sheet }) => {
+    await ring.click();
+    await sheet.waitFor();
+    let [anchor, box] = await Promise.all([ring.boundingBox(), sheet.boundingBox()]);
+    assert.ok(box.y + box.height <= anchor.y, "panel flips above the low ring");
+    await page.setViewportSize({ width: 720, height: 500 });
+    await page.waitForFunction(() => {
+      const r = document.querySelector('.usage-sheet').getBoundingClientRect();
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+    });
+    assert.equal(await sheet.isVisible(), true);
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+    assert.equal(await ring.evaluate(node => node === document.activeElement), true);
+  }, { claude: family([week(42)]) }, { width: 1280 });
+});
+
+test("removing the open family closes the sheet and allows a fresh opening", async () => {
+  await withPage(async ({ page, server, ring, sheet }) => {
+    await ring.waitFor();
+    await ring.click();
+    await sheet.waitFor();
+    server.families = {};
+    await page.evaluate(async () => (await import('/usage/ring.js')).loadUsage());
+    await sheet.waitFor({ state: 'detached' });
+    server.families = { claude: family([week(42)]) };
+    await page.evaluate(async () => (await import('/usage/ring.js')).loadUsage());
+    await ring.waitFor();
+    assert.equal(await sheet.count(), 0);
+    await ring.click();
+    await sheet.waitFor();
+  }, { claude: family([week(40)]) });
+});
+
+test("wide usage panel text scales with the site text size", async () => {
+  await withPage(async ({ page, ring, sheet }) => {
+    await ring.click();
+    const label = sheet.locator('.usage-label').first();
+    assert.equal(await label.evaluate(node => getComputedStyle(node).fontSize), '14px');
+    await page.evaluate(() => { document.documentElement.dataset.textSize = 'extra-large'; });
+    assert.equal(await label.evaluate(node => getComputedStyle(node).fontSize), '21px');
+  }, { claude: family([week(42)]) }, { width: 1280 });
 });

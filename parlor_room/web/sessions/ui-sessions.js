@@ -2,22 +2,26 @@
 // chat-list.js holds the components of the list; this file draws them. This is the top feature module: it imports the
 // others, and none of them imports it. They read what it knows from the store, and reach its functions through the
 // table in core/legacy-dom.js.
-import { PHONE } from "../shell/phone.js";
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
-  activityStatus, answerUpcalls, approvals, drawer, element, events, lists, message, rail, sessionsButton, setNotice, textElement,
+  activityStatus, answerUpcalls, upcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
+  setNotice, textElement,
 } from "../core/legacy-dom.js";
 import { createSlice } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
+import { browserSession } from "../lib/device-prefs.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
+import { atEnd } from "../room-feed/feed.js";
 import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { afterDrag, orderNotice, orderRows, roomGroup } from "./arrange.js";
 import { ChatList, QuickLinks } from "./chat-list.js";
+import { applySiteLinks, clearLinks, ownLinks } from "./links.js";
+import { askSeen, setSeenMark, takeSeen } from "./seen.js";
 
 let sessions = [];
 let active = null;
@@ -30,6 +34,7 @@ let moves = [];
 let savedOrder = [];
 let orderVersion = 0;
 let refreshAfterMove = false;
+let signedOutShown = false; // from a refusal until a list is accepted again
 
 // The slices of docs/architecture.md, section 5.3, that the v0.1 page has. This module creates them, so it holds
 // their only writers. `chats[id]` is the v0.1 state of one session: the modules still change its fields in place
@@ -62,6 +67,7 @@ function markChoice(choosing) {
   if (!choosing && rail.contains(document.activeElement) && rail.offsetWidth === 0) sessionsButton.focus();
 }
 
+const { signInAgain } = upcalls("signInAgain");
 answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
 
 export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
@@ -73,9 +79,11 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
   if (typeof orderVersion === "number") orderVersion += 1;
   refreshAfterMove = false;
   quickLinks = [];
+  for (const state of states.values()) state.draft = ""; // Takes the copy out of the tab's storage too.
   states.clear();
   if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
+  clearLinks();
   message.value = "";
   showDraftRecovery({ recoveredDrafts });
   if (recoveredDrafts?.length) element("draft-recovery").open = true;
@@ -90,17 +98,41 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
   setSessionStatus("plain", "Access required");
   renderSessions();
   syncComposer();
+  // A dialog can hold names, and a device that was reported as lost keeps none in front: the sign-in is what shows. Only
+  // at the change: each later list is refused too, and what the person opens while signed out stays open.
+  if (!signedOutShown) for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  signedOutShown = true;
+  signInAgain();
 }
 
 function renderQuickLinks() {
+  const links = [...quickLinks, ...ownLinks()];
   for (const section of [element("quick-links"), element("mobile-quick-links")]) {
-    section.hidden = !quickLinks.length;
-    render(html`<${QuickLinks} links=${quickLinks} />`, section);
+    section.hidden = !links.length;
+    render(html`<${QuickLinks} links=${links} />`, section);
   }
+}
+
+// The open chat counts as shown when the newest line of its conversation is in view: not in a window of older messages,
+// behind another view (a hidden history has no height) or behind a dialog. Only a connected stream says that what is
+// drawn is current. True when the mark moved.
+function markShown() {
+  const state = active && active.kind !== "room" && states.get(active.id);
+  if (!state || !state.lastReply || state.found || state.connection !== "connected") return false;
+  if (document.hidden || !conversationHistory.clientHeight || !atEnd(conversationHistory)
+      || document.querySelector("dialog:modal")) return false;
+  return setSeenMark(active.id, state.lastReply);
+}
+
+// For what brings the newest line into view without a new snapshot: a scroll, and a dialog that closes.
+function redrawIfShown() {
+  if (markShown()) renderSessions();
 }
 
 // Draws at once, so a caller that changed a state's fields in place sees them on the page when this returns.
 export function renderSessions() {
+  // Before the list is drawn, so the row of the open chat is right. The page tests run this function without it.
+  if (typeof markShown === "function") markShown();
   for (const list of lists) {
     const focused = document.activeElement;
     const keepFocus = list.contains(focused);
@@ -144,7 +176,7 @@ function showChoice() {
   // On a wide page the person can have put the list away. Without it there is nothing to choose from.
   if (rail.hidden) {
     rail.hidden = false;
-    sessionsButton.setAttribute("aria-expanded", String(!window.matchMedia(PHONE).matches));
+    sessionsButton.setAttribute("aria-expanded", String(!window.matchMedia("(max-width: 44rem)").matches));
   }
   message.value = "";
   showDraftRecovery();
@@ -189,13 +221,34 @@ function startSessionId() {
   return sessions.length === 1 ? sessions[0].id : null;
 }
 
+const draftKey = id => `parlor-room:draft:${id}`;
+
+// The tab's storage follows each write of `draft`, whichever module makes it, so the typed text outlives a reload.
 function newSessionState(id) {
+  let draft = "";
+  try {
+    draft = browserSession()?.getItem(draftKey(id)) ?? "";
+  } catch {
+    // Storage can be turned off or full. The text then lives as long as the page.
+  }
   return {
     id,
-    events: [], pending: [], serialized: "[]", draft: "", connection: "connecting",
+    events: [], pending: [], serialized: "[]", connection: "connecting",
     status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
     outbox: [], matchedEventIds: new Set(),
+    get draft() { return draft; },
+    set draft(text) {
+      draft = text;
+      // A late answer can still write to a state that a sign-out dropped. That text must not come back into the storage.
+      if (states.get(id) !== this) return;
+      try {
+        if (text) browserSession()?.setItem(draftKey(id), text);
+        else browserSession()?.removeItem(draftKey(id));
+      } catch {
+        // As above.
+      }
+    },
   };
 }
 
@@ -209,14 +262,21 @@ function named(row, standard, given) {
   return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard });
 }
 
-// The server has a new name and icon for a row of the list (names.js), which shows them at once.
-function chatNamed(id, { look, face }, { given, agent }) {
+// The server has a new name or icon for a row of the list (names.js), which shows them at once. Only keys present in
+// `patch` (`room_name`, `look`, `face`) replace fields on the agent's room memberships.
+function chatNamed(id, patch, { given, agent }) {
   namedAt = performance.now();
   const entry = sessions.find(session => session.id === id);
   if (!entry) return;
   named(entry, entry.standard, given);
   for (const room of sessions) {
-    room.members = room.members?.map(member => member.id === agent ? { ...member, look, face } : member);
+    room.members = room.members?.map(member => member.id === agent
+      ? {
+        ...member,
+        ...("room_name" in patch ? { name: patch.room_name } : {}),
+        ...("look" in patch ? { look: patch.look } : {}),
+        ...("face" in patch ? { face: patch.face } : {}),
+      } : member);
   }
   if (active === entry) element("session-title").textContent = entry.label;
   sessions = [...sessions];
@@ -302,7 +362,11 @@ function mergeSessionList(rows) {
     closeStream();
     active = null;
   }
-  for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
+  for (const [id, state] of [...states]) {
+    if (listed.has(id)) continue;
+    state.draft = "";
+    states.delete(id);
+  }
   if (typeof publishSessions === "function") publishSessions();
   if (!sessions.length) showNoSessions();
   else if (!known.size && sessions.length === 1) selectSession(sessions[0].id);
@@ -317,7 +381,8 @@ export async function refreshSessionSummaries() {
   const askedOrder = orderVersion;
   try {
     const askedAt = performance.now();
-    const response = await request("/api/sessions?summary=1");
+    const { query, asked } = askSeen(current);
+    const response = await request(`/api/sessions?${query}`);
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
@@ -327,8 +392,11 @@ export async function refreshSessionSummaries() {
     if (sessions !== current || !Array.isArray(response.sessions)) return;
     // Another device can have chosen a color or another face since.
     applySiteColor(response.site, askedAt);
+    applySiteLinks(response.site, askedAt);
     applySitePerson(response.site, askedAt);
     if (askedAt < namedAt) return;
+    signedOutShown = false;
+    takeSeen(response.sessions, asked);
     mergeSessionList(response.sessions);
     // Another device can have named the open chat.
     if (active) element("session-title").textContent = active.label;
@@ -366,7 +434,9 @@ export function loadSessions(response) {
   applySitePerson(response.site);
   site = response.site;
   quickLinks = site?.links ?? [];
+  applySiteLinks(site);
   renderQuickLinks();
+  signedOutShown = false;
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState(session.id));
   if (typeof publishSessions === "function") publishSessions();
@@ -376,5 +446,10 @@ export function loadSessions(response) {
   } else showNoSessions();
   window.removeEventListener("popstate", onHistoryChange);
   window.addEventListener("popstate", onHistoryChange);
+  // The page tests run this function without these.
+  if (typeof redrawIfShown === "function") {
+    conversationHistory.addEventListener("scroll", redrawIfShown, { passive: true });
+    document.addEventListener("close", redrawIfShown, true);
+  }
   setInterval(refreshSessionSummaries, 10000);
 }

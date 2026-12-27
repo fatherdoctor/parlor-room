@@ -8,12 +8,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import registry
 from parlor_room.main import main
+from parlor_room.onboard import powers
 from parlor_room.registry import Grant, link, parse_grants, unlink, verify
 from parlor_room.sessions import Settings
 from parlor_room.transcript import process_start
@@ -179,6 +181,43 @@ class LiveRegistrationTests(unittest.TestCase):
         settings = self.room.settings([static])
         self.room.write("helper.json", self.room.row())
         self.assertEqual(current(settings)["helper"].label, "Configured")
+
+    def test_an_id_stays_with_the_folder_that_has_it(self):
+        folder, grant = self.room.second_folder()
+        settings = self.room.settings(grants=[self.room.grant, grant])
+        theirs = folder / "helper.json"
+        text = json.dumps(self.room.row(label="Theirs"))
+        theirs.write_text(text)
+        os.chmod(theirs, 0o640)
+        own(theirs)
+        session = current(settings)["helper"]
+        self.room.write("helper.json", self.room.row(label="Mine"))
+        self.assertIs(current(settings)["helper"], session)
+        # A file that cannot be used for some scans keeps its ID too.
+        theirs.write_text("{")
+        for _ in range(3):
+            self.assertEqual(current(settings), {})
+        theirs.write_text(text)
+        self.assertEqual(current(settings)["helper"].label, "Theirs")
+        folder.chmod(0o770)
+        try:
+            for _ in range(2):
+                self.assertEqual(current(settings), {})
+        finally:
+            folder.chmod(0o700)
+        self.assertEqual(current(settings)["helper"].label, "Theirs")
+        # When the file goes, the ID is free.
+        theirs.unlink()
+        self.assertEqual(current(settings)["helper"].label, "Mine")
+
+    def test_two_files_can_change_their_ids_with_each_other(self):
+        settings = self.room.settings()
+        for first, second in (("a", "b"), ("b", "a")):
+            self.room.write("a.json", self.room.row(id=first, label="First"))
+            self.room.write("b.json", self.room.row(id=second, label="Second"))
+            current(settings)  # The scan that sees the change frees the two IDs, and the next one gives them.
+            labels = {key: session.label for key, session in current(settings).items()}
+            self.assertEqual(labels, {first: "First", second: "Second"})
 
     def test_transcript_path_is_resolved_once_before_validation(self):
         grant = Grant(self.room.grant)
@@ -359,6 +398,124 @@ class NewConversationTests(unittest.TestCase):
         self.assertIsNot(current(settings)["helper"], session)
 
 
+class RelinkTests(unittest.TestCase):
+    """A session that started again in another process, a helper that took its sockets away for a moment, and the
+    away row of a link whose session is gone (design relink-after-a-restart.md, section 9)."""
+
+    def setUp(self):
+        self.room = Room(send=True)
+        self.addCleanup(self.room.temp.cleanup)
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        # As in NewConversationTests: the processes of the tests stand for the agent.
+        self.enterContext(patch.object(registry, "process_owner", return_value=OWNER))
+        self.process = {"pid": os.getpid(), "start_ticks": process_start(os.getpid())}
+        self.gate_path = self.room.root / "gate.sock"
+
+    def started(self, ended=False):
+        """Another process, as a link names it. With `ended` it has ended by now."""
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                   **({"user": OWNER} if ROOT else {}))
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        ticks = None
+        while ticks is None:
+            ticks = process_start(process.pid)
+        if ended:
+            process.kill()
+            process.wait()
+        return {"pid": process.pid, "start_ticks": ticks}
+
+    def gate(self):
+        """The send gate of the helper: a socket of the owner, which nobody asks here."""
+        gate = socket.socket(socket.AF_UNIX)
+        self.addCleanup(gate.close)
+        gate.bind(str(self.gate_path))
+        own(self.gate_path)
+        return gate
+
+    def link(self, **changes):
+        """Write the link of Rivet as `join` does: it asks. A change of None takes a field away."""
+        row = self.room.row(**{"id": "rivet", "label": "Rivet", "token_sha256": "3" * 64,
+                               "wake_socket": str(self.room.folder / "rivet.wake.sock"),
+                               "asks": {"program": "claude", "folder": "~/work/shop", "wake": True}, **changes})
+        self.room.write("rivet.json", {key: value for key, value in row.items() if value is not None})
+
+    def allow(self, settings):
+        """The answer of the person at the page for Rivet."""
+        now = time.time()
+        settings.powers.put(powers.Row("rivet", "3" * 64, OWNER, "allowed", "rivet", True, True, now, now))
+
+    def test_a_session_that_started_again_in_another_process_is_the_same_agent(self):
+        settings = self.room.settings()
+        base = self.room.row(owner_process=self.process, token_sha256="1" * 64,
+                             wake_socket=str(self.room.folder / "helper.wake.sock"))
+        again = self.started()
+        # What changed beside the process, and whether the session stays.
+        cases = [("the process alone", {}, True),
+                 ("the transcript too", {"transcript": str(self.room.make_transcript("two.jsonl"))}, False),
+                 ("the hash too", {"token_sha256": "2" * 64}, False)]
+        for name, changes, stays in cases:
+            with self.subTest(name):
+                self.room.write("helper.json", base)
+                session = current(settings)["helper"]
+                view = session.adapter.snapshot()["generation"]
+                self.room.write("helper.json", {**base, "owner_process": again, **changes})
+                self.assertEqual(current(settings)["helper"] is session, stays)
+                if stays:
+                    # The session has the new process and a new view: a draft of the old one is refused.
+                    self.assertEqual(session.owner(), (OWNER, again))
+                    self.assertNotIn(session.adapter.snapshot()["generation"], (None, view))
+
+    def test_a_helper_that_starts_again_takes_no_session_away(self):
+        self.room.transcript.write_text(
+            json.dumps({"type": "user", "message": {"role": "user", "content": "Hello, Kite"}}) + "\n")
+        settings = self.room.settings()
+        gate = self.gate()
+        self.room.write("helper.json", self.room.row(send=True, input_socket=str(self.gate_path)))
+        session = current(settings)["helper"]
+        events = session.adapter.snapshot()["events"]
+        self.assertEqual([event["text"] for event in events], ["Hello, Kite"])
+        # Its socket is gone, and then it is there again: the same session, and the conversation stays.
+        gate.close()
+        self.gate_path.unlink()
+        self.assertIs(current(settings)["helper"], session)
+        self.assertEqual(session.adapter.snapshot()["events"], events)
+        self.gate()
+        self.assertIs(current(settings)["helper"], session)
+
+    def test_the_away_row_and_its_two_ways_back(self):
+        gone, again = self.started(ended=True), self.started()
+        # What is gone when the page starts, and what brings the full session.
+        cases = [("an ended process", {"owner_process": gone}, lambda: self.link(owner_process=again)),
+                 ("a socket that is gone", {"owner_process": self.process, "send": True,
+                                            "input_socket": str(self.gate_path)}, self.gate)]
+        for name, fields, come_back in cases:
+            with self.subTest(name):
+                settings = self.room.settings()
+                self.link(**fields)
+                self.allow(settings)
+                row = current(settings)["rivet"]
+                # Its ID and its name, and nothing of a session: no account for a room, no send, no conversation.
+                self.assertEqual((row.label, row.owner(), row.description()["send"], json.loads(row.snapshot())["events"]),
+                                 ("Rivet", (None, None), False, []))
+                self.assertIs(current(settings)["rivet"], row)
+                come_back()
+                full = current(settings)["rivet"]
+                self.assertIsNot(full, row)
+                self.assertEqual((full.label, full.owner()[0]), ("Rivet", OWNER))
+
+    def test_no_away_row_without_the_yes_of_the_person_and_for_a_link_that_does_not_ask(self):
+        gone = self.started(ended=True)
+        # The store of the answers is one for the whole test, so the agent with no answer comes first.
+        for name, fields, allowed in (("an agent that was not allowed", {}, False), ("a link without asks", {"asks": None}, True)):
+            with self.subTest(name):
+                settings = self.room.settings()
+                self.link(owner_process=gone, **fields)
+                if allowed:
+                    self.allow(settings)
+                self.assertEqual((current(settings), settings.all_sessions), ({}, {}))
+
+
 class HostileRegistrationTests(unittest.TestCase):
     """Each file here must be refused: the room lists nothing, and keeps serving."""
 
@@ -416,6 +573,39 @@ class HostileRegistrationTests(unittest.TestCase):
         own(self.room.root / "gate.sock")
         self.refused(self.room.row(send=True, input_socket=str(self.room.root / "gate.sock")))
 
+    def test_approvals_need_sends_and_a_claude_session(self):
+        gate = socket.socket(socket.AF_UNIX)
+        self.addCleanup(gate.close)
+        gate.bind(str(self.room.root / "gate.sock"))
+        own(self.room.root / "gate.sock")
+        grant = Grant({**self.room.grant, "send": True})
+        sends = {"send": True, "input_socket": str(self.room.root / "gate.sock")}
+        # What the link says, and what the session row says: True, no key, or None for a refusal.
+        cases = [("on", {**sends, "approvals": True}, True),
+                 ("off", {**sends, "approvals": False}, "absent"),
+                 ("absent", sends, "absent"),
+                 ("off with no sends", {"approvals": False}, "absent"),
+                 ("no sends", {"approvals": True}, None),
+                 ("sends off", {"send": False, "approvals": True}, None),
+                 ("another provider", {**sends, "provider": "gemini", "approvals": True}, None),
+                 *((f"the word {value!r}", {**sends, "approvals": value}, None) for value in (1, 0, "yes", None, []))]
+        for name, changes, expected in cases:
+            with self.subTest(name):
+                if expected is None:
+                    with self.assertRaises(ValueError):
+                        verify(grant, self.room.row(**changes))
+                else:
+                    self.assertEqual(verify(grant, self.room.row(**changes)).get("approvals", "absent"), expected)
+        # A change of it is a new session.
+        self.room.grant["send"] = True
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row(**sends))
+        first = current(settings)["helper"]
+        self.room.write("helper.json", self.room.row(**sends, approvals=True))
+        second = current(settings)["helper"]
+        self.assertIsNot(second, first)
+        self.assertIs(current(settings)["helper"], second)
+
     def test_codex_takes_only_an_owner_read_socket(self):
         self.room.grant["providers"] = ["codex"]
         for row in ({"id": "c", "provider": "codex", "socket": "/x", "thread": "t"},
@@ -448,6 +638,26 @@ class HostileRegistrationTests(unittest.TestCase):
         settings = self.room.settings()
         (self.room.folder / "helper.json").symlink_to(target)
         self.assertEqual(current(settings), {})
+
+    def test_a_folder_named_like_a_registration_is_refused(self):
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row())
+        (self.room.folder / "a.json").mkdir()
+        own(self.room.folder / "a.json")
+        self.assertEqual(list(current(settings)), ["helper"])
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(5):
+            self.assertEqual(list(current(settings)), ["helper"])
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before, "each scan closes what it opened")
+
+    def test_a_file_that_cannot_be_read_is_refused(self):
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row())
+        before = len(os.listdir("/proc/self/fd"))
+        with patch.object(registry.os, "fdopen", side_effect=OSError("The disk does not answer")):
+            self.assertEqual(current(settings), {})
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+        self.assertEqual(list(current(settings)), ["helper"])
 
     def test_file_names_outside_the_pattern_are_ignored(self):
         for name in (".helper.json", "helper.json.tmp", "helper", "he lper.json"):

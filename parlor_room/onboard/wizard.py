@@ -4,8 +4,9 @@
 2. Whether to start the server. A yes makes a user service when the system has one, else a process in the background.
 3. For each agent that runs, whether to show it on the page. A yes links it as `join` does, and gives it no power.
 
-`--yes` asks nothing and takes each default. With any other option, or with a path, and no `--yes`, `setup` does what it
-always did (`first_setup.py`). On a site that exists only what the person answers is changed.
+`--yes` asks nothing and takes each default. An explicit path selects configuration-only setup, as do options given
+without `--yes`. With no path, setup uses this account's existing site, or creates one with the same agent registration
+settings as interactive setup.
 """
 
 import os
@@ -19,14 +20,14 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from .. import sessions
+from .. import passkeys_command, sessions
 from ..audit import audit
 from ..config_store import ConfigError, read_config, save_config, validated, write_atomic
-from ..first_setup import DEFAULT_PORT, apply_site, new_config, prepare_access_folder, run_setup
+from ..first_setup import DEFAULT_PORT, apply_site, hosts_line, new_config, prepare_access_folder, run_setup
 from ..registry import MAX_SESSIONS, at_terminal, suggestion, unique_label
 from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, parse_site, valid_time_zone
 from . import browser_place, doctor, find, join, member_files, start_agent
-from .paths import config_folder, link_folder, own_folder, site_file, socket_folder
+from .paths import config_folder, link_folder, own_folder, socket_folder
 from .person import NoPerson, need_person
 from .words import say
 
@@ -44,6 +45,8 @@ WORDS = {
     "foreign": "{path} is a file of yours, so it stays as it is. For Parlor Room use the full path: {command}",
     "full_path": "A new terminal does not find parlor-room by its name. Use the full path: {command}",
     "runs": "Parlor Room runs at {address}",
+    "no_door": "The member socket {path} cannot be opened, so the page can read the agents that setup links, but it cannot "
+               "write to them or wake them, and rooms do not work.",
     "service": "It starts each time you sign in, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
     "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
@@ -85,7 +88,8 @@ OPTIONS = ("config", "name", "time_zone", *DISPLAY_CHOICES, "port", "access_file
 def add_arguments(commands):
     parser = commands.choices["setup"]
     parser.description = ("With no option: ask three questions, start Parlor Room and link the agents that run. "
-                          "With options: make a site or change these fields, and nothing else.")
+                          "With options: create a site or update the existing site's fields. "
+                          "Omit the path to use the site this account already has.")
     parser.add_argument("--yes", action="store_true", help="ask nothing and take each default; the options count too")
     parser.set_defaults(command=OTHER_NAME)
     commands.choices[OTHER_NAME] = parser
@@ -94,9 +98,12 @@ def add_arguments(commands):
 def as_before(args):
     args.command = "setup"
     try:
+        make_config = new_config
         if args.config is None:
-            args.config = site_file()
-        run_setup(args, sessions.Settings)
+            args.config, _ = doctor.default_site()
+            if os.name == "posix" and os.geteuid() != 0:
+                make_config = own_config
+        run_setup(args, sessions.Settings, make_config=make_config)
     except (OSError, ValueError) as error:
         print(f"parlor-room: {error}", file=sys.stderr)
         return 1
@@ -141,6 +148,18 @@ def own_grant():
              socket_folder(), config_folder() / "run"]
     return {"uid": os.geteuid(), "dir": str(link_folder()), "providers": sorted(set(join.PROVIDERS.values())),
             "roots": list(dict.fromkeys(map(str, roots))), "max_sessions": MAX_SESSIONS, "send": True}
+
+
+def own_config(path, port, access_file):
+    """Build a site for this account with the grant and paths its agents use."""
+    config = new_config(path, port, access_file)
+    folder = Path(config["access_file"]).parent
+    config.update(registrations=[own_grant()], room_data=str(folder / ROOM_DATA_NAME))
+    door = str(folder / "agents.sock")
+    if len(os.fsencode(door)) <= join.MAX_SOCKET:
+        # Use the server default when the socket beside the access file is too long.
+        config["agent_socket"] = door
+    return config
 
 
 # The command's name.
@@ -238,9 +257,6 @@ class Setup:
         self.args, self.asks = args, not args.yes
         self.second = own_folder() is not None
         self.path, self.site = doctor.default_site()
-        if not self.second and self.path != site_file():
-            # A site from before has another name, which the commands do not find by themselves.
-            self.site = f" {shlex.quote(str(self.path))}"
         self.command = find.COMMAND
         self.config = self.settings = None
 
@@ -261,9 +277,13 @@ class Setup:
         self.make_site()
         self.make_command()
         runs = self.start()
+        no_door = self.has_agents() and self.door() is None
+        if no_door:
+            self.tell(WORDS["no_door"].format(path=self.settings.site.agent_socket))
         linked = self.link_agents()
         if runs:
-            for line in end_lines([(record.name, join.ask(record)) for record in linked]):
+            # Without the member socket no question about an agent gets an answer, and each one would wait for it.
+            for line in end_lines([] if no_door else [(record.name, join.ask(record)) for record in linked]):
                 self.tell(line)
             self.sign_in()
         else:
@@ -309,13 +329,7 @@ class Setup:
                 print(error)
 
     def new_site(self, answers):
-        config = apply_site(new_config(self.path, self.free_port(), self.args.access_file), answers)
-        folder = Path(config["access_file"]).parent
-        config.update(registrations=[own_grant()], room_data=str(folder / ROOM_DATA_NAME))
-        door = str(folder / "agents.sock")
-        if len(os.fsencode(door)) <= join.MAX_SOCKET:
-            # Else the site takes its own default, and starts also when that one is too long.
-            config["agent_socket"] = door
+        config = apply_site(own_config(self.path, self.free_port(), self.args.access_file), answers)
         # A refused configuration leaves nothing behind.
         validated(config, sessions.Settings)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -373,16 +387,35 @@ class Setup:
     def holders(self):
         return {doctor.ask_port(self.settings, address) for address in self.settings.binds}
 
+    def has_agents(self):
+        """Whether the site can have agents, which then need its member socket."""
+        return bool(self.settings.registry.grants or self.settings.static_sessions)
+
+    def door(self):
+        """The member socket that the server opens for this site, by the server's own rule, or None when it opens none."""
+        from ..room import service  # Not at the top: a Windows host cannot import it.
+        if service.has_default_socket(self.settings):
+            return service.default_socket(self.settings)
+        return self.settings.site.agent_socket
+
     def serves(self):
-        """Whether the server of this very site answers: another copy of Parlor Room can hold the port."""
+        """Whether the server of this very site answers: another copy of Parlor Room can hold the port. The member socket
+        tells the two apart. For a site that opens none, the answer at the port is all that there is to see."""
         if self.holders() != {doctor.OURS}:
             return False
-        has_door = self.settings.registry.grants or self.settings.static_sessions
-        return not has_door or join.listens(self.settings.site.agent_socket)
+        door = self.door() if self.has_agents() else None
+        return door is None or join.listens(door)
+
+    def loopback(self):
+        """The first host of the site that is this computer, or None."""
+        from ..main import is_loopback  # `main` imports this package.
+        return next(filter(is_loopback, self.config["hosts"]), None)
 
     def address(self):
-        from ..main import is_loopback  # `main` imports this package.
-        host = next(filter(is_loopback, self.config["hosts"]), None)
+        """What setup prints: the one origin of `sign_in`, where a passkey can be used, else the loopback host."""
+        sign_in, host = self.settings.site.sign_in, self.loopback()
+        if sign_in is not None:
+            return sign_in.origin
         return None if host is None else f"{self.settings.scheme}://{host}"
 
     def start(self):
@@ -510,24 +543,40 @@ class Setup:
         try:
             # The same two checks as in `parlor-room key`.
             need_person(terminal=settings.enrollment_uid is None)
-            allowed = settings.enrollment_uid in (None, os.geteuid()) and address is not None
+            allowed = settings.enrollment_uid in (None, os.geteuid()) and self.loopback() is not None
         except NoPerson:
             allowed = False
         if not allowed:
             self.tell(WORDS["key"].format(site=self.site))
             return
+        hosts = hosts_line(settings)
         if settings.access.valid_sessions(settings.access.read()):
             self.tell(WORDS["signed_in"].format(address=address, site=self.site))
             return
+        if hosts:
+            self.tell(hosts)
 
         def make_link():
             try:
-                value = settings.access.issue()
+                value, word = passkeys_command.terminal_link(settings, False, None)
+            except passkeys_command.Stopped as error:
+                audit("create_enrollment", "failed")
+                raise join.Stop(str(error)) from None
             except (OSError, ValueError):
                 audit("create_enrollment", "failed")
                 raise
             audit("create_enrollment", "accepted")
-            return f"{address}/#key={value}"
+            if word == "key":
+                # The session link stands first, as the way back that `turn_on` asks for. Where its proofs hold, its
+                # link replaces this one; else the access file is as before and this one stays good.
+                try:
+                    line = passkeys_command.turn_on(settings, None)
+                except (passkeys_command.Stopped, OSError, ValueError) as error:
+                    self.tell(str(error))
+                else:
+                    audit("passkeys_on", "accepted")
+                    return line
+            return f"{address}/#{word}={value}"
 
         browser_place.show_link(settings.port, make_link, wait=self.asks)
 

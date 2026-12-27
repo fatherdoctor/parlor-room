@@ -15,8 +15,10 @@ hand without `asks` keep their existing behavior.
 | `asks` | A request in the chat list with **Allow** and **Not now**. |
 | `not_now` | A row under **Add another agent** where you can choose **Allow**. |
 | `allowed` | The chat appears in the list. Its details have power switches and **Take back**. |
-| `taken_back` | The chat is hidden. Use **Add another agent** to allow it again. |
+| `taken_back` | The agent is no longer allowed. Its row is under **Add another agent**, where you can allow it again. |
 | Gone | The link is absent. Run `parlor-room join` to link it again. |
+
+In **Settings**, open an agent under **Agents** and choose **Hide from the list** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show in the list** to restore it. **Take back** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
 
 An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
 
@@ -55,6 +57,36 @@ it with `crontab -e`, and cron starts the helper with the computer.
 
 After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
 that ended.
+
+## Answer Claude Code's permission questions from the page
+
+Claude Code asks in the terminal before it uses some tools. The page can show such a question and take the answer
+([Using the page](using-the-page.md#permission-questions-of-claude-code)). This is off by default, and you turn it on for
+one linked Claude Code agent at a time. In a terminal of your own, as the account of the agent, run:
+
+    parlor-room permissions on NAME
+
+The shell of an agent is refused: an agent cannot turn this on for itself. `NAME` can be left out; the command then asks
+which agent when more than one is linked. It prints the line with which you start that one session again:
+
+    claude --continue --settings PATH
+
+End the session and run the line in the same pane. Use it at each later start of this session too: a session that was
+started without `--settings` asks only in its terminal.
+
+It needs:
+
+- a server that runs under another account than the agent, neither of them root. With one account, a command of the
+  agent could give the answer itself;
+- an agent that was linked with `join` or `start-agent` and that the page may send to;
+- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
+  while the field is in it.
+
+`parlor-room permissions status NAME` says whether it is on. `parlor-room permissions off NAME` turns it off at once,
+with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too.
+
+Your own settings, your other sessions and the permission rules of a folder stay as they are. The file that `--settings`
+names holds one hook, and only the session that you start with it has it.
 
 ## Link an agent by hand
 
@@ -168,7 +200,8 @@ What a send does depends on the registered thread:
 - **A turn runs.** The message goes into that turn (`turn/steer`), and Codex reads it there. It runs with the model and the permissions of that turn; a send cannot choose the turn, the model or the permissions.
 - **The thread is idle.** The message goes through the thread's native queue, which starts a turn at once.
 - **Codex refuses the message for the turn**, because the turn has just ended or because a review or a compaction runs. The message then goes into the native queue for the next turn, and the message has the line "Queued: Codex reads it after this step".
-- **No clear answer comes.** The message may have arrived. The page says that delivery could not be confirmed, and the bridge neither sends the message again nor puts it into the queue.
+- **The send ends before the message goes to Codex**, because the page shows an old view, the thread is not loaded, or the connection is lost while the bridge still reads the state of the thread. Nothing was sent, and the page says "Not sent". The text stays there for another try.
+- **No clear answer comes after the message went to Codex.** The message may have arrived. The page says that delivery could not be confirmed, and the bridge neither sends the message again nor puts it into the queue.
 
 The page does not show the queue and cannot edit or remove a message in it. An older bridge puts every message into the queue and does not say that it waits; restart the bridge after an update.
 
@@ -221,8 +254,6 @@ When an interpreter or a script stands in front of the terminal, the registered 
 
 - The gate presses the key only with the cursor in an empty box while a turn runs, or at such a question of Claude Code.
   A draft, a menu and a loading screen refuse. So does an `agy` with a message in its queue, which was not tried.
-- The gate looks for the prompt of the turn in the last 64 MiB of the transcript. It remembers what it found and then
-  reads only new rows. When a gate starts in a turn that is longer than that, the page has no Stop for this turn.
 - **Vim mode.** In INSERT and VISUAL, Escape changes only the mode, so the gate refuses when the screen shows one of them.
   In NORMAL, Stop works in Claude Code. Vim mode was not tried with `agy`.
 - When Claude Code puts your message back into its box, the gate clears it there. With `agy` it clears nothing, and the page
@@ -446,9 +477,6 @@ A send can include one to four uploaded pictures, each at most 1 MiB, with or wi
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
 a draft aside with Ctrl+S. The Claude helper hides Stop while a picture send holds its input lock and reports busy
 if a Stop request is already on its way.
-Claude Code turns each picture into a sign such as `[Image #8]` and counts on for the whole life of its process. The
-helper takes any number, as long as each picture adds one sign with a higher number and nothing else in the box
-changes. It waits up to 4 seconds for a sign, and the whole send has 8 seconds.
 If the prompt changes during the send, check the terminal before typing more. When the answer says a draft is
 aside, Ctrl+S brings it back. Codex takes pictures directly in a new or running turn. If it
 refuses them during a step, wait for the step to finish before sending again.

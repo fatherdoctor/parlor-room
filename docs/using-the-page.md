@@ -20,19 +20,31 @@ After a press the page says "Stopping…". "Stopped." means that the terminal go
 
 ## Stop while a question is open
 
-In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. The line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
+In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. Unless the page shows the question with its choices (see below), the line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
 
-One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open: answer it in the terminal.
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal, or with **Allow once** where the page offers it. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open: answer it in the terminal.
+
+## Permission questions of Claude Code
+
+Where the owner of a Claude Code agent has [turned this on](linking-agents.md#answer-claude-codes-permission-questions-from-the-page), a question to run a command (`Bash`), write or change a file (`Write`, `Edit`), read a web page (`WebFetch`) or search the web (`WebSearch`) also comes to the page, as a card **Permission required** above the message box. The card shows the whole input of the tool and the folder. A long text scrolls in a box of its own, with a line that says how many lines or characters it has.
+
+**Allow once** allows this one call. **Deny** refuses it: Claude Code is told that a user denied it on the page, and the turn goes on. Other choices, such as "don't ask again", are in the terminal. The terminal's menu stays usable, and the first answer wins. When the question closed before yours arrived, the page says "Too late: this question closed before your answer came. Nothing changed."
+
+**A comment that somebody is typing at the terminal menu in that moment is lost when the page answers.**
+
+Only **Deny** is there when the card cannot show exactly what will run: the input is too long, holds a token that the page hides or an invisible character, or has a field that the page does not know. Read it in the terminal.
+
+These stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool, and all questions of Gemini. The page shows one question of an agent at a time: the next one comes when the first is closed.
+
+A question waits on the page for just under 10 minutes. Then its line says "Expired", and the terminal still asks. No time limit and no fault ever allows anything.
+
+A question that you answered on the page, or that expired there, leaves a line in the chat, such as "Allowed once: git status". It starts with **Allowed once**, **Denied**, **Expired** or **Not sure it arrived**. The last one means that nobody knows whether your answer counted: look in the terminal. Tap a line to see what was asked. A chat keeps at most 20 lines, fewer when their texts are long. They are gone after a restart of the server and when the session starts a new conversation. A question that was answered in the terminal leaves no line, and a viewer sees neither questions nor lines.
 
 ## When Send is blocked
 
 Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
 
-A reconnect, a terminal that drops out for a moment, or a new conversation can give the live view a new generation.
-If the conversation still shows an entry from the previous view, a draft for that view follows it and sends with one
-press. If the page cannot confirm the conversation from its entries, it says the session changed. One press of Send
-keeps the draft for the conversation now shown, and the next press sends it. The server still refuses a draft for a
-generation it no longer shows.
+A reconnect, a terminal that drops out for a moment, or a new conversation gives the live view a new generation. A draft typed before that waits: the page says the session changed, and one press of Send keeps the draft for the conversation now shown. The next press sends it. The server still refuses a draft for a generation it no longer shows.
 
 The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
 
@@ -48,7 +60,9 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 ## Colors
 
-Open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
+On a wide page, select **Settings** at the bottom of the chat list. On a phone, open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
+
+A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there.
 
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
@@ -64,11 +78,51 @@ With focus on a row, use **Alt+Up** or **Alt+Down** to move it one place. An age
 **Move up** and **Move down** buttons. Agents and direct rooms stay above the **Rooms** heading. New chats appear at the
 end of their group. The owner can change the order, and the server keeps it for all devices.
 
+## New messages
+
+The row of an agent has the number of its messages that came since this device last showed the chat. Steps, notices and
+your own messages do not count. Opening the chat at its newest message clears the number; while you read further up, it
+stays. A device that never showed a chat starts at zero.
+
+The row of a room has a number for the lines that are [for you](room.md#messages-to-you), and a small dot for other new
+messages and notes. All of this belongs to this device and browser: another device counts for itself.
+
+## Search
+
+The field **Search messages** stands above the chat list, on a wide page and on
+a phone. Type at least two characters: the page searches after a short pause,
+or at once with Enter. While the field has a text, the results take the place
+of the chat list and the quick links. Under the field, choose **All chats** or,
+with a chat open, **This chat**. A line says how many messages were found, and
+which chats were not searched to the end.
+
+Each result shows the chat, who wrote the message, the time and the words
+around the match. Select it to open its chat at that message. The page scrolls
+there, puts a line around the message and gives it the focus. On a wide page
+the results stay, so the next one is one press away.
+
+A message that the chat does not show yet opens in a window of older messages.
+**Load earlier** (in a room, **Earlier messages**) goes further back, and
+**Newest messages** returns to the end of the chat. New messages do not move
+the window. It also closes when you send a message, open another chat or choose
+another result, and when the session starts a new conversation. A room marks
+nothing as seen while its window is open.
+
+A notice says when a message is gone or could not be loaded. Escape or an empty
+field brings the list back. The page keeps the text and the results in memory
+only.
+
+## Settings Agents
+
+Open **Settings** and expand an agent under **Agents**. Choose **Name and icon** to change its appearance, **Move up** or **Move down** to change its order, or **Hide from the list** to hide it across the site. It stays in its rooms. Choose **Show in the list** under **Hidden from the list** to restore it. **Take back** withdraws permission; the agent must be allowed again.
+
 ## Name and icon
 
-Each agent in the chat list has an icon and a name. Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat has the same entry. Choose a face, a color and a name of 1 to 40 characters. The server keeps them, so all your devices show them. **Standard** brings the name of the configuration back; the configuration itself never changes.
+Each agent has two names and one icon across the site: its formal name in the side menu, its own chat and Settings (**Name in lists and in its own chat**), and its chat name in every room (**Name in rooms**). Hold an agent's row for half a second and release it, or right-click it, for **Name and icon**. The **⋮** menu of its chat and the menu of its face in a room open the same dialog. Choose a face, a color and names of 1 to 40 characters. The server keeps them, so all open devices show changes at once without a reload. **Standard** brings the name of the configuration back; the configuration itself never changes.
 
-An agent in a room has two names: the name in the list, for example its job, and the chat name in the room. Change each one where you see it. The menu of a face in the room shows the name of the list beside the chat name. The icon is one: a new face or color in the list also shows in the room, and the other way around. A new room, and an agent that you add to a room, start with the icon that you chose.
+Room messages show the chat name, with the formal name on hover or in the face menu. A room's member list, the `@` picker and the lists that pick agents show both names. The icon is one: a new face or color shows in the menu and in every room.
+
+On a wide page, **Name and icon** opens a compact window. **Cancel** and **Save** are at the lower right.
 
 ## Usage
 
@@ -80,7 +134,7 @@ numbers ([Configuration](configuration.md#usage)).
 
 ## This device
 
-On a borrowed computer, open the **⋮** menu, select **Settings**, and under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in.
+On a borrowed computer, open **Settings** from the chat list on a wide page or from the **⋮** menu on a phone. Under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
 
 ## Messages
 
@@ -92,6 +146,9 @@ is wide enough they always stand beside the bubble.
 A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when
 there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
 long the turn took, when Codex records its start and end; for Claude, at the last reply of a turn whose record has it.
+
+On a wide page an agent's message is plain text without a bubble. Your own message stands at the right on a gray ground.
+The time there shows under the pointer, with the keyboard or after a tap.
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
 on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
@@ -140,8 +197,13 @@ at the latest, and its place then says "Picture removed". "Picture not available
 Everything between two bubbles is one quiet line: "Ran 4 tools · sent 1 · got 2 · 41s". It counts the tool
 calls, the messages sent to and got from other sessions, the notices and the failed calls. The time runs from the bubble before the
 line to the reply after it. A notice that stands alone is shown with its text. While the agent works, the same line says
-"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". Click or tap the line to open or close it: it shows every step and its
+"Working", the tool that runs now and the time; under the pointer it says what the agent does, such as "Reads 3 files". While helper calls run the line names them instead of the tool: "Working · 2 helper calls running". A call of a helper under the pointer says "Works with a helper". When no step followed the last reply, the same number stands on the working row under that reply: "Working · 1 helper call running". Only a Claude chat shows the number. A helper that has answered leaves the count, and a turn whose start the page has not seen has no number. Click or tap the line to open or close it: it shows every step and its
 recorded text, including output with no individual timestamp. The conversation scrolls vertically, and long lines scroll within the code block.
+
+Below the last reply of a finished turn, when the page knows the changed lines, stands one more quiet line: "Diff +140 −12", the lines
+added and removed. Click or tap it to see each file, the last two parts of its path and its own numbers; the whole path
+is its title. A turn that changed no line or has an unknown count shows no chip, and neither does a turn that still runs, one with a question
+that waits, or one whose start the history has cut: **Load earlier** brings the last of them back.
 
 The transcript view uses the message and output fields available from each provider. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
@@ -159,38 +221,49 @@ never showed the room starts to count from the moment it first sees it.
 
 The head of a room has its name and one menu, **⋮** at the right end. In a room under the heading **Rooms** the menu starts with
 the entries of the room, for a person who may change it: **Rename**, **Agents**, which adds and removes agents,
-**Answers in order**, which asks them one after another, and **Delete room**. A line divides them from the entries of the page. The menu also says **Local room** or **Shared room**; select the word to read
+**Answers in order**, which asks them one after another, **Room limits**, which pauses the room, sets its active days
+and hours with a time zone, and sets the asks between agents from 0 (Off) to 5, **Unnamed messages**, which says whether
+such a message waits or wakes everybody, and **Delete room**. A line divides them from the entries of the page. The menu also says **Local room** or **Shared room**; select the word to read
 what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
-approvals", or "Requests only" on a phone.
+approvals", or "Requests only" on a phone. Outside the active hours the head of the room says "Outside active hours"
+and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an
+ask ends if the hours do not open in time.
 
 The feed shows the messages in the order of the room. Above each message is the sender's chat name. A member without
 one has its handle and provider there. A message is sent and stands there; an agent that has something to say answers
 with a message of its own. A message can carry a reference to a record outside the room. It is a link when the site
 has an address for that kind, and text when it has none.
 
+On a wide page a room's messages are plain text too. A message that follows one of the same author has no face or name.
+A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
+
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
 feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows up to four faces beside the title, or
 three on a narrow one. With more members the busy ones come first, and a button such as **+2** opens the list.
 
-Select a face or a name once, in the head, at a message or in the list, for the menu of that agent. On a phone it comes up
-from the lower edge, and a tap beside it closes it. It shows only what this Parlor Room can do now:
+Select a face or a name once, in the head, at a message or in the list, for the menu of that agent. On a wide page the
+menu opens beside the face or name. On a phone it comes up from the lower edge. Select outside it to close it. The menu
+shows only what this Parlor Room can do now:
 
 - **Open session** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
-- **Name and icon** changes the face, the color and the name of the agent in this room, on every device. An empty name and
+- **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
-- **Remove from room** asks once. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
+- **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
-Your own messages are filled with the main color of the page, with your face at the right. Select your face or name, or
+On a phone your own messages are filled with the main color of the page, with your face at the right. On a wide page
+they stand at the right on a gray ground, without your face or name. Select your face or name where it shows, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
-An empty room in which no agent has a chat name yet starts with a choice. **Ask them to pitch** puts a request to
-`@everyone` into the message box; you can change it, and nothing goes out before you send it. **Name them yourself** opens
-the dialog **Name and icon** for the first agent. **Skip** closes the choice for this room in this browser.
+When you allow a new agent, its own chat opens and asks once whether you want to give it a chat name. **Ask for a pitch**
+puts a request into the message box; you can change it, and nothing goes out before you send it. **Name it yourself** opens
+the dialog **Name and icon**. **Skip** closes the question. A chat name or **Skip** ends it for good on all your devices.
+An agent that the page cannot write to has no **Ask for a pitch**. Agents that you allowed before this version are not
+asked about. A room never asks: an agent brings its chat name into each room.
 
 An agent pitches a name with these lines at the end of its reply, and nothing after them:
 
@@ -203,9 +276,10 @@ voice: Dry and short.
 
 `[pitch]` stands alone on its line. Each key is there once, in any order. The name has at most 40 characters, and `look`
 is one of the eight colors: teal, blue, violet, rose, amber, green, slate or brown. `voice` has at most 80 characters and
-can be left out. A card below the reply then shows the pitch, with the label and the handle of the agent that sent it.
-**Use NAME** gives that agent the name and the color; its face stays. Nothing changes before you press it, and the voice
-is only shown. When the room refuses the name, the card says why. Lines in any other form stay normal text.
+can be left out. In a room a card below the reply then shows the pitch, with the label and the handle of the agent that
+sent it. In the agent's own chat the card stands below the messages, for its last reply. **Use NAME** gives that agent the
+name and the color, in all rooms; its face stays. Nothing changes before you press it, and the voice is only shown. When a
+room refuses the name, the card says why. Lines in any other form stay normal text.
 
 When you have scrolled up, a new message does not move the view. A button with the number of new messages jumps to the
 end. **Earlier messages** loads the page before the oldest message shown. After a long disconnect the page may hold
@@ -221,8 +295,10 @@ removed before the send.
 
 ## Session details
 
-On a wide page, read-only chips under the composer show the project, branch, model, effort, and
-permission mode. The dot at the name shows the connection. The chips come from a `context` object in the
+On a wide page, one quiet row under the composer shows the project, branch, model, effort, and permission mode. Each
+value stands with a small line icon of its own: a folder, a fork, a chip, a dial and a shield. The work of the project
+stands at the left and the session at the right; a value with too little room ends in three dots, and its title holds
+the whole of it. The dot at the name shows the connection. The chips come from a `context` object in the
 session snapshot, or in the session description. Each value must be a string of 120 characters or fewer. The
 page leaves out a missing or other value.
 
@@ -236,5 +312,16 @@ permission mode, and it knows only the branch from the start of the thread, so n
 session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
 and a row that is cut or covered by a menu gives none of them.
 
-On a phone the message box does not show these values. Open the **⋮** menu in the header and select **Chat details**,
-which lists every value in full. On a wide page the same entry is called **Connection details**.
+A Codex session that may take messages offers its models. Press the model in the row under the composer: a small list
+stands right above it, and the model of now is marked. Choose another and the page asks the session. The old value stays until the
+session reports the new one; then the list closes and the row shows it. A press while the session works says "Wait
+until the agent finishes." and asks nothing. After a press the line says "Asked the session. Waiting for its answer.",
+and then "The change was not made.", "No answer. Look at the value here or in the terminal.", or, when no report ever
+comes, after 15 seconds "The session did not report a change. Look in the terminal.". A viewer sees no such list, and
+no other value changes on the page: the effort, the mode and the branch stay as the session reports them.
+
+On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
+"Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
+to open **Connection details**, which lists every value in full; the **⋮** menu in the header opens it too. There the
+value in the **Model** row opens the same choices below it, and gives the same lines. After the change it says "Now: "
+with the new model.

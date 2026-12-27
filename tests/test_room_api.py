@@ -17,7 +17,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import audit, room, server
-from parlor_room.access import digest
 from parlor_room.room import api, fanout, members, pipeline, rate, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Device, Request, Stream
@@ -497,18 +496,19 @@ class SendTests(ApiCase):
         row, = self.stored()
         self.assertEqual((status, answer), (200, {"ok": True, "seq": 1, "id": row["msg_id"],
                                                   "client_msg_id": f"{1:032x}"}))
+        person = self.access.principal(self.token)
         self.assertEqual((row["sender_id"], row["sender_role"], row["body"]),
-                         ("operator", "operator", "@claude-a please review the plan"))
+                         (person.account_id, "operator", "@claude-a please review the plan"))
         record = self.record()
         self.assertEqual({key: record[key] for key in record if key != "time"}, {
             "action": "room_send", "result": "accepted", "room_id": "desk", "member_id": "operator",
-            "correlation_id": row["msg_id"], "actor_id": "operator", "device_id": digest(self.token)[:12]})
+            "correlation_id": row["msg_id"], "actor_id": person.account_id, "device_id": person.device_id})
 
     def test_no_field_of_the_request_sets_the_sender_or_the_standing(self):
         self.send(standing="shared", sender_id="claude-a", sender_role="agent", kind="notice", trigger_id="t" * 32)
         row, = self.stored()
         self.assertEqual((row["standing"], row["sender_id"], row["sender_role"], row["kind"], row["trigger_id"]),
-                         ("local", "operator", "operator", "message", None))
+                         ("local", self.access.principal(self.token).account_id, "operator", "message", None))
 
     def test_a_repeat_gets_the_first_answer_and_stores_nothing(self):
         first = self.send()
@@ -555,7 +555,7 @@ class SendTests(ApiCase):
 
     def test_an_image_goes_to_the_pipeline(self):
         self.assertEqual(self.send(image=IMAGE)[0], 200)
-        self.assertEqual(self.gates.images.attached, [(IMAGE, 1, "operator")])
+        self.assertEqual(self.gates.images.attached, [(IMAGE, 1, self.access.principal(self.token).account_id)])
         # A null image is no image.
         self.assertEqual(self.send(2, image=None)[0], 200)
         self.assertEqual(len(self.gates.images.attached), 1)

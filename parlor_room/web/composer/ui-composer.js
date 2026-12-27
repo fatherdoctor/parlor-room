@@ -1,6 +1,6 @@
 // The composer of a session and the footer around it: the draft, Send and Stop, delivery notices and recovered
 // drafts. ComposerBox (box.js) draws the box; this file decides what it shows.
-import { renderApprovals } from "../approvals/ui-approvals.js";
+import { cardsCover, renderApprovals } from "../approvals/ui-approvals.js";
 import { answered, request } from "../core/api.js";
 import {
   activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
@@ -10,8 +10,8 @@ import { followPictures, madeSmall, newPictureId, pickPictures, postPicture } fr
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  PICTURE_ASIDE, PICTURE_LOST, QUEUED, addToOutbox, askFor, pictureLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox,
-  sendOnceMore, settle,
+  PICTURE_ASIDE, PICTURE_LOST, QUEUED, UNREAD_BACK, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor,
+  pictureLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -35,8 +35,8 @@ const stopButton = { hidden: true, disabled: false };
 
 export let displayedRecovery;
 
-// When a generation changes, a shared entry lets the draft follow the same conversation.
-// If the draft is still stale, the first press of Send keeps it and the next press sends it.
+// A reconnect, a terminal that dropped out for a moment, or a new conversation all give the live view a new
+// generation. A draft typed before that waits for the operator: one press of Send adopts it, a reload is never needed.
 export const STALE_DRAFT = "The session changed after you typed this. Check the conversation, then press Send to keep the draft.";
 export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Press Send again to send it.";
 
@@ -263,6 +263,7 @@ async function stopTurn() {
 export function renderFooter() {
   if (!active) return;
   const state = states.get(active.id);
+  takeUnreadBack(state);
   showDraftRecovery(state);
   renderSessionStatus(state, active.label);
   renderApprovals(active, state);
@@ -273,9 +274,38 @@ export function renderFooter() {
   if (state.feedback?.blocked && !sendBlockReason(active, state, message.value)) {
     state.feedback = null;
   }
+  // A snapshot from just before a confirmed decision still says that the question is open. The person answered that one.
+  // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
+  const answeredHere = !state.pending?.length && state.resolved?.size > 0;
+  // The terminal can report a dialog independently of the permission cards.
+  const separateWait = state.status === "Respond to the dialog in the terminal."
+    || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
+  const inTerminal = state.connection === "connected" && (separateWait
+    || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
+  const decision = state.feedback?.decision;
+  // The line about one question must not stand beside the card of another one.
+  if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
+  if (!inTerminal) {
+    if (state.feedback) state.feedback.beforeQuestion = true;
+  } else if (state.feedback) {
+    // No older line hides such a question. The reason of a stale draft then stands in the line of renderActivity.
+    // The words after a press of Stop stay while its turn does.
+    const { beforeQuestion, text } = state.feedback;
+    const stopPressed = typeof state.controls?.stop === "string" && state.stopPress?.token === state.controls.stop;
+    if ((beforeQuestion && !stopPressed) || text === STALE_DRAFT || (decision && decision.list !== state.pending)) {
+      state.feedback = null;
+    }
+  }
   if (state.feedback) {
-    setNotice(state.feedback.text, state.feedback.error);
-  } else if (state.connection === "connected" && !active.approvals && hasPermissionPrompt(state)) {
+    const { text, error } = state.feedback;
+    // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
+    const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
+    // Nor does any other line that stays, such as the word on a stop. Only "Stopping…" stands alone: its verdict comes.
+    const anotherWaits = inTerminal && (decision
+      ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
+      : text !== "Stopping…" && !text.includes("in the terminal"));
+    setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
+  } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
@@ -346,6 +376,8 @@ function sendMessage() {
 
 // The person's own message is always in sight at the moment it is sent.
 function showOwnMessage(state) {
+  // A window of older messages goes, and so does one that is still loading.
+  state.found = state.finding = undefined;
   renderEvents(state);
   conversationHistory.scrollTop = conversationHistory.scrollHeight;
   renderFooter();
@@ -494,6 +526,21 @@ function backToBox(session, state, copy, sentence) {
   if (shown) message.value = copy.text;
   state.feedback = { text: sentence, error: true };
   return true;
+}
+
+// A message that left the agent's queue unread: nobody has read it, so unreadReturns put its text back into the
+// draft, before the draft that was there. The box shows it, ready to change, and the line says that the files of a
+// message with pictures are gone. A message of pictures alone has no text to bring back, and its line says so.
+function takeUnreadBack(state) {
+  const back = state?.unreadBack;
+  if (!back?.length) return;
+  state.unreadBack = [];
+  const text = back.some(copy => copy.text.trim());
+  const files = back.some(copy => copy.pictures?.length);
+  message.value = state.draft ?? "";
+  state.feedback = { text: text ? `${UNREAD_BACK}${files ? ` ${UNREAD_FILES_GONE}` : ""}` : UNREAD_PICTURES,
+    error: false };
+  message.focus({ preventScroll: true });
 }
 
 function sendAgain(state, copy) {

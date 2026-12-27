@@ -2,6 +2,7 @@
 `POST /api/accounts` and `POST /api/accounts/update` (design card-172.md, sections 2, 4.5, 5.2 and 6).
 
     GET  /api/me              {account, label, role, revision, capabilities, mail: [{id, label}], devices: [device]}
+                              and `lost` in passkey mode: [{passkey, label, at}] of the own reports
     GET  /api/accounts        {accounts: [{id, label, role, enabled, mail: [pair ID], revision, devices: [device]}],
                                devices: [device with `account`], mail: [{id, label}], can_add}
     POST /api/accounts/update {account, revision} and one or more of label, role, enabled and mail
@@ -14,15 +15,24 @@ Every answer is made from `access.accounts()`, which holds no digest, and names 
 through `access.change`: the person who asks is looked up again in the record that the change is made on, under the lock,
 so a person who was demoted or signed out a moment ago changes nothing.
 
+In passkey mode a change that gives something asks for a touch first (design sign-in.md, section 8): the rule of each
+route is beside its handler, and reads the record under the same lock. What a touch gave an account stays in the history.
+
 While the access file holds no accounts (`access` has no `accounts` and no `change`), each route answers `503 not_built`
 as before: it reads no file and its answer holds no data.
 """
 
-from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permitted
+import time
+
+from . import access_history, passkeys_command
+from .access import public_id
+from .challenges import LINK_SECONDS
+from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permission_role, permitted
 
 
 ME = ("GET", "/api/me")
 REVOKE = ("POST", "/api/devices/revoke")
+LINK = ("POST", "/api/devices/link")
 LIST = ("GET", "/api/accounts")
 CREATE = ("POST", "/api/accounts")
 UPDATE = ("POST", "/api/accounts/update")
@@ -90,7 +100,7 @@ def caller(record, device, key):
     if (not account or account["id"] != device.account_id or account["enabled"] is not True
             or account["revision"] != row["revision"]):
         raise Refused(401, SIGN_IN)
-    if not permitted(account["role"], PERMISSIONS[key]):
+    if not permitted(account["role"], permission_role(PERMISSIONS[key])):
         raise Refused(403, "forbidden")
     return account
 
@@ -109,15 +119,47 @@ def live_devices(listing, account=None):
             and owner["enabled"] is True and owner["revision"] == device["revision"]]
 
 
+def passkey_status(settings):
+    """Why passkeys are off, or "ready", for Settings in link mode."""
+    if getattr(settings, "site", None) is None:
+        return "name_needed"
+    return passkeys_command.readiness(settings)[0]
+
+
 def me(request, audit):
     listing = request.settings.access.accounts()
     account = caller(listing, request.device, ME)
     here = request.device.device_id
-    return Response(200, {
+    current = one(listing["devices"], here)
+    session_passkey = current.get("passkey") if current else None
+    mode = request.device.mode or "link"
+    answer = {
         "account": account["id"], "label": account["label"], "role": account["role"],
         "revision": account["revision"], "capabilities": list(capabilities(account["role"])),
         "mail": [pair for pair in mail_pairs(request.settings) if pair["id"] in account["mail"]],
-        "devices": [shown(device, here) for device in live_devices(listing, account)]})
+        "devices": [shown(device, here) for device in live_devices(listing, account)],
+        "mode": mode,
+        "has_passkey": session_passkey is not None,
+        "passkeys": [
+            {
+                "id": row["id"], "label": row["label"], "made": row["made"],
+                "last_used_day": row["last_used_day"],
+                "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"],
+                "syncs": bool(row["backup_eligible"]),
+                "this": row["id"] == session_passkey,
+            }
+            for row in listing.get("passkeys", ()) if row["account"] == account["id"]
+        ],
+    }
+    if mode == "link":
+        answer["passkey_status"] = passkey_status(request.settings)
+    else:
+        # The way back to the list of a lost passkey: the own reports, the newest for each passkey, newest first.
+        own = sorted((row for row in listing.get("reports", ()) if row["account"] == account["id"]),
+                     key=lambda row: row["at"])
+        newest = {row["passkey"]: {key: row[key] for key in ("passkey", "label", "at")} for row in own}
+        answer["lost"] = sorted(newest.values(), key=lambda row: row["at"], reverse=True)
+    return Response(200, answer)
 
 
 def accounts(request, audit):
@@ -173,6 +215,13 @@ def update(request, audit):
         # A grant that the host no longer names can stay or go. It cannot be given.
         if "mail" in body and not set(body["mail"]) <= named | set(account["mail"]):
             raise Refused(422, "invalid_mail")
+        gave = {}  # What the change gives or moves, for the history.
+        if "role" in body and body["role"] != account["role"]:
+            gave["role"] = [account["role"], body["role"]]
+        if body.get("enabled") is True and not account["enabled"]:
+            gave["enabled"] = True
+        if pairs := sorted(set(body.get("mail", ())) - set(account["mail"])):
+            gave["mail"] = pairs
         if "label" in body:
             account["label"] = body["label"]
         moved = [key for key in WITH_REVISION if key in body
@@ -183,9 +232,40 @@ def update(request, audit):
             account[key] = body[key]
         if moved:
             account["revision"] += 1
+        # Written after the change: the history asks what is left to take back now. A refusal stores none of this.
+        # In link mode nothing is touched, so nothing is an act.
+        if gave and record["sign_in"]["mode"] == "passkey":
+            now = time.time()
+            by = request.device.maker()
+            if by is None:
+                raise Refused(403, "passkey_needed")
+            act = access_history.account_act(by, account["id"], gave, now, request.device.session_passkey())
+            try:
+                record["acts"] = access_history.added(record, act, now)
+            except access_history.Full:
+                raise Refused(409, "history_full") from None
         return {"account": account["id"], "revision": account["revision"]}
 
     return change(request, UPDATE, audit, edit)
+
+
+def update_gives(request):
+    """Whether an update needs a touch: it names a role, turns access on or adds a mail grant. A label, turning access
+    off and taking a grant away never do. Every doubt does."""
+    body = request.body
+    account = one(request.settings.access.accounts()["accounts"], body.get("account"))
+    if account is None or "role" in body or body.get("enabled", False) is not False:
+        return True
+    mail = body.get("mail", [])
+    return not CHECKS["mail"](mail) or not set(mail) <= set(account["mail"])
+
+
+def revokes_another(request):
+    """Whether an owner signs out the device of another person, which needs a touch. Everybody else gets no touch for
+    such a device: the handler answers as for one that does not exist."""
+    device = one(request.settings.access.accounts()["devices"], request.body.get("device"))
+    return (device is not None and device["account"] != request.device.account_id
+            and "administer" in capabilities(request.device.role))
 
 
 def revoke(request, audit):
@@ -202,13 +282,51 @@ def revoke(request, audit):
     return change(request, REVOKE, audit, edit)
 
 
+def passkey_link(request, audit, key, wanted):
+    """Make a one-use passkey link for the account `wanted`, or the caller's own for None, bound to the touched
+    session. The answer of both routes that make a link."""
+    access = request.settings.access
+    with access.locked():
+        listing = access.accounts()
+        actor = caller(listing, request.device, key)
+        account = one(listing["accounts"], actor["id"] if wanted is None else wanted)
+        if account:
+            audit["subject_id"] = account["id"]
+        if request.device.mode == "link" or (hasattr(access, "mode") and access.mode() == "link"):
+            raise Refused(409, "link_mode")
+        if account is None:
+            raise Refused(404, "unknown_account")
+        if account["enabled"] is not True:
+            raise Refused(409, "account_off")
+        sign_in = getattr(getattr(request.settings, "site", None), "sign_in", None)
+        if sign_in is None:
+            raise Refused(409, "name_needed")
+        by = request.device.maker()
+        if by is None:
+            raise Refused(403, "passkey_needed")
+        # The use of the link is an act, so a link that could not be used is not made.
+        if not access_history.has_room(access.read(), by["account"], time.time()):
+            raise Refused(409, "history_full")
+        try:
+            value = access.issue(account=account["id"], purpose="passkey", by=by)
+        except ValueError:
+            raise Refused(401, SIGN_IN) from None
+    audit["passkey"] = public_id(by["passkey"])
+    return Response(200, {"link": f"{sign_in.origin}/#passkey={value}", "seconds": LINK_SECONDS}, audit=audit)
+
+
+def link(request, audit):
+    return passkey_link(request, audit, LINK, None)
+
+
 ROUTES = {
     ME: Route(handler=with_accounts(me)),
-    REVOKE: Route(handler=with_accounts(revoke), action="device_revoke"),
+    REVOKE: Route(handler=with_accounts(revoke), action="device_revoke", touch=revokes_another),
+    LINK: Route(handler=with_accounts(link), action="device_link"),
     LIST: Route(handler=with_accounts(accounts)),
     # This one keeps the refusal until every other check exists: the roles on every route, the projections by role,
     # the versioned access file. An account made before that would be a second person whom no route can tell from
     # the owner.
     CREATE: Route(handler=not_built, action="account_create"),
-    UPDATE: Route(handler=with_accounts(update), action="account_change"),
+    UPDATE: Route(handler=with_accounts(update), action="account_change", touch=update_gives),
 }

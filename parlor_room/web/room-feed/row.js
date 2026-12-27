@@ -1,5 +1,6 @@
 // The row of a room in the chat list. The open room has its snapshot; another room is read from /api/room/summary each
-// time the list is refreshed. The unread count belongs to this device: the last `seq` it showed against the newest one.
+// time the list is refreshed. What is new belongs to this device: it is what came after the last `seq` that it showed. A
+// number counts the lines for the person; other new talk has a dot.
 import { request } from "../core/api.js";
 import { getState, useStore } from "../core/store.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
@@ -8,6 +9,7 @@ import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { isDirect, roomLabel } from "./direct.js";
 import { markSeen, roomUi, seenHere, seenSeq, setRoomUi } from "./feed.js";
 import { Face, agentsWords, roster } from "./members.js";
+import { News } from "./news.js";
 
 // --- The kind of a room ---
 
@@ -20,9 +22,15 @@ const KINDS = {
 // The words of a kind, or null: the page says nothing about a kind that it does not know.
 export const roomKind = kind => Object.hasOwn(KINDS, kind ?? "") ? KINDS[kind] : null;
 
-// False where every message is for the one agent: in a direct room, and in a group while the server says so. A server that
-// says nothing about a group needs the "@".
+// False where a message without a name asks somebody: in a direct room, in a group of one agent, and in a group whose
+// owner chose that such a message wakes everybody. The server says `needs_mention: false` then, as for one agent. A
+// server that says nothing about a group needs the "@".
 export const needsMention = (entry, snapshot) => !isDirect(entry, snapshot) && snapshot?.room?.needs_mention !== false;
+
+// Whether there is somebody to pick with the "@": not in a direct room, and a name is needed, or the room has more
+// members, and then a message without a name wakes all of them.
+export const takesMention = (entry, snapshot) => !isDirect(entry, snapshot)
+  && (needsMention(entry, snapshot) || roster(snapshot).length > 1);
 
 // --- The heading of the rooms in the chat list ---
 
@@ -100,16 +108,20 @@ async function readSummary(roomId, needed = false) {
   if (asked !== undefined) void readSummary(roomId);
 }
 
-// How many messages are new, and whether notes are. The count of the server holds for the line it was asked about; for
-// another one, and from a server without the count, it is the difference of the numbers.
+// `forYou`, the number of new lines that go to the person, and `other`, whether there is other new talk or a new note.
+// The counts of the server hold for the line it was asked about. For another one, and from a server without them, the
+// difference of the numbers says that something is new, and there is no number.
 export function newsOf({ feed, summary, seen, fromFeed }) {
-  if (seen === null) return { unread: 0, notes: false };
+  if (seen === null) return { forYou: 0, other: false };
   if (fromFeed) {
     const later = feed.messages.filter(item => item.seq > seen);
-    return { unread: later.filter(item => item.kind === "message").length, notes: later.some(item => item.kind === "note") };
+    return { forYou: later.filter(item => item.to_person === true).length,
+      other: later.some(item => item.to_person !== true && (item.kind === "message" || item.kind === "note")) };
   }
-  const counted = Number.isSafeInteger(summary?.new) && summary.after === seen;
-  return { unread: counted ? summary.new : Math.max(0, (summary?.last_seq ?? 0) - seen), notes: (summary?.last_note ?? 0) > seen };
+  const counted = summary?.after === seen;
+  const forYou = counted && Number.isSafeInteger(summary.new_to_person) ? summary.new_to_person : 0;
+  const messages = counted && Number.isSafeInteger(summary.new) ? summary.new : Math.max(0, (summary?.last_seq ?? 0) - seen);
+  return { forYou, other: messages > 0 || (summary?.last_note ?? 0) > seen };
 }
 
 let listed = null;
@@ -179,11 +191,11 @@ function Row({ entry, current, agent, picture }) {
   const count = current || !Number.isSafeInteger(summary?.member_count) ? room && roster(room).length : summary.member_count;
   const fromFeed = feed && (current || !Number.isSafeInteger(summary?.last_seq));
   const seen = seenSeq(entry.id, fromFeed ? feed.generation : summary?.room_generation);
-  const { unread, notes } = newsOf({ feed, summary, seen, fromFeed });
+  const news = newsOf({ feed, summary, seen, fromFeed });
   const known = roomKind(room?.room?.kind ?? entry.room_kind);
   // A direct room is a chat with one agent, and its state says enough. A local room says nothing of its kind, as in its head.
-  const line = isDirect(entry, room) ? words
-    : [words, known?.short && known.word, Number.isSafeInteger(count) && agentsWords(count)].filter(Boolean).join(" · ");
+  const detail = isDirect(entry, room) ? ""
+    : [known?.short && known.word, Number.isSafeInteger(count) && agentsWords(count)].filter(Boolean).join(" · ");
   const label = roomLabel(entry, room);
   const stamp = talkedAt(feed, summary, current);
   const date = stamp === null ? null : new Date(stamp * 1000);
@@ -202,15 +214,19 @@ function Row({ entry, current, agent, picture }) {
   return html`
     <${Face} member=${agent ?? picture} />
     <span class="session-name" title=${label} ref=${root}><strong>${label}</strong></span>
-    <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
-      title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
       data-muted=${kind === "muted" ? "true" : undefined}>
-      <span class="status-dot" data-state=${kind} aria-hidden="true"></span> <span>${line}</span>
+      <span class="status-dot" data-state=${kind} role="img" aria-label=${words}></span>
+      ${detail ? html`
+        <span class="room-list-line"><span aria-hidden="true">${`${words} · ${detail}`}</span><span
+          class="visually-hidden">${detail}</span></span>
+        <span class="state-word room-list-state" aria-hidden="true">${words}</span>
+      ` : html`<span class="state-word" aria-hidden="true">${words}</span>`}
+      <span class="time-sep" hidden=${!date} aria-hidden="true">·</span>
+      <time class="session-list-time" hidden=${!date} dateTime=${date?.toISOString()}
+        title=${date ? rowDate.format(date) : undefined}>${date && rowClock.format(date)}</time>
     </span>
-    ${unread > 0 && html`<span class="unread" data-new="true"><span class="visually-hidden">${unread} new</span><span
-      aria-hidden="true">${unread > 99 ? "99+" : unread}</span></span>`}
-    ${unread === 0 && notes && html`<span class="new-notes"><span class="visually-hidden">new notes</span></span>`}
+    <${News} ...${news} />
   `;
 }
 

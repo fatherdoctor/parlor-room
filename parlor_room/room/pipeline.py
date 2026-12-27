@@ -182,7 +182,8 @@ def operator_post(gates, ctx):
                                                 standing=tx.room.kind))
         if ctx.image is not None:
             gates.images.attach(tx, ctx.image, stored, ctx.sender)
-        # 4. This opens the trigger of each member that the message names, and of every member for `@everyone`.
+        # 4. This opens the trigger of each member that the message names, and of every member for
+        # `@everyone`, or without a name where `fanout.Audience` says so.
         gates.fanout.stage(tx, stored, ctx.sender)
     # 5.
     signal_wake(gates, ctx.room_id, stored.seq)

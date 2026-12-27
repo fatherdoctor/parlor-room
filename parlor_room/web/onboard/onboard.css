@@ -4,6 +4,7 @@
 /* The card */
 .join-cards { display: grid; gap: .5rem; min-inline-size: 0; margin-block-end: .5rem; }
 .join-card { min-inline-size: 0; padding: .75rem; border: 1px solid var(--accent); border-radius: .75rem; background: var(--panel); overflow-wrap: anywhere; }
+.name-question { border-radius: .75rem; }
 .join-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .join-card h2 { font-size: 1.02rem; }
 .join-card .join-where { margin: .15rem 0 .5rem; color: var(--muted); font-size: .8125rem; }
@@ -24,6 +25,8 @@
 .join-handle > input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .join-handle > input[aria-invalid="true"] { border-color: var(--error); }
 .join-card .join-refusal, .join-refusal { margin: 0; color: var(--error); font-size: .8125rem; overflow-wrap: anywhere; }
+.join-all { min-inline-size: 0; overflow-wrap: anywhere; }
+.join-all .join-where { margin-block-end: 0; }
 .join-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; }
 .agents-line { padding: .45rem .65rem; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 
@@ -85,3 +88,19 @@
 .room-power > p { color: var(--amber); font-size: .8125rem; overflow-wrap: anywhere; }
 .first-line { text-align: center; overflow-wrap: anywhere; }
 .feed:has(> .first-line) > .empty-room:not(.first-page) > p:not(.room-line) { display: none; }
+
+/* Agent controls in Settings */
+.agents-setting-row { border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.agents-setting-row > summary { min-block-size: var(--tap); padding-block: .6rem; cursor: pointer; }
+.agents-setting-actions { display: flex; flex-wrap: wrap; gap: .5rem; padding-block-end: .5rem; }
+.agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
+.agents-setting-hidden > span { flex: 1 1 10rem; min-inline-size: 0; }
+
+@media (min-width: 44.0625rem) {
+  .agents-setting .agent-action { font-size: 0; }
+  .agents-setting .agent-action::before { content: attr(data-icon); font-size: .875rem; }
+  .agents-setting .agent-action { min-inline-size: 2.25rem; min-block-size: 2.25rem; padding: .35rem; }
+}
+@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  .agents-setting .agent-action { min-inline-size: 44px; min-block-size: 44px; }
+}
