@@ -4,10 +4,10 @@ From nothing to a team chat with two agents: first an agent answers you in the b
 agents answer in one chat that you named.
 
 Every step is one command. Below it stands what you see, and what to do if you do not. The page uses Claude Code and calls
-the two agents `anna` and `ben`; you can use other names: 2 to 24 small letters, digits and hyphens, starting with a
+the two agents `rivet` and `moss`; you can use other names: 2 to 24 small letters, digits and hyphens, starting with a
 letter, and not starting with `parlor-`, which this page keeps for its own programs.
 
-It was tried with Parlor Room 0.2.4, and it needs 0.2.4 or newer. Step 2 shows your version. The `./scripts/parlor-agent`
+This page describes Parlor Room 0.5. Step 2 shows your version. The `./scripts/parlor-agent`
 commands need the clone of step 1. The `parlor-room` commands of the other pages also work with an installed release.
 
 ## What you need
@@ -45,7 +45,7 @@ run `cd ~/parlor-room`.
 ./scripts/parlor-agent page
 ```
 
-**You see** `The page runs, with Parlor Room 0.2.4.`, or a newer number, and a link for a browser on this computer. Open the link in a browser **on the box**, now or
+**You see** `The page runs, with Parlor Room` and a version number, followed by a link for a browser on this computer. Open the link in a browser **on the box**, now or
 after step 4. The page asks `Sign in this browser to Parlor Room?`: select **Sign in**. Until you connect an agent it shows
 **Add your first agent**, with the commands `parlor-room start-agent claude` and `parlor-room join`. You do not need them
 here: step 3 starts an agent in the way of this page.
@@ -61,10 +61,10 @@ here: step 3 starts an agent in the way of this page.
 ## 3. Start an agent
 
 ```sh
-./scripts/parlor-agent start anna ~/anna
+./scripts/parlor-agent start rivet ~/rivet
 ```
 
-`~/anna` is the folder where the agent works. It can also be a project folder of yours.
+`~/rivet` is the folder where the agent works. It can also be a project folder of yours.
 
 **You see** Claude Code. If it asks whether you trust the folder, say yes. It can ask a second question: "Make auto mode
 your default permission mode?" That is your own choice, and Parlor Room works with both answers. Claude Code waits until
@@ -72,8 +72,8 @@ you answer, for each agent that asks.
 
 Write `hello` and wait for the answer. Then leave the agent, but let it run: press **Ctrl-b**, let go, and press **d**.
 
-**If not:** when the command says that `anna` has stopped, run `claude` by itself to see why. When you have a tmux session
-`anna` of your own, choose another name for the agent.
+**If not:** when the command says that `rivet` has stopped, run `claude` by itself to see why. When you have a tmux session
+`rivet` of your own, choose another name for the agent.
 
 To look at the agent again, run the same command again.
 
@@ -83,16 +83,16 @@ Do you work in a tmux of your own already? Then the command prints a `tmux switc
 ## 4. Connect it
 
 ```sh
-./scripts/parlor-agent connect anna
+./scripts/parlor-agent connect rivet
 ```
 
-**You see** `Anna is connected.`
+**You see** `Rivet is connected.`
 
 **If not:** the message names the step that is missing.
 
 ## 5. Write to it
 
-In the browser, wait 10 seconds. If the chat of Anna is not open yet, select **Anna**. On a wide screen the chats stand at
+In the browser, wait 10 seconds. If the chat of Rivet is not open yet, select **Rivet**. On a wide screen the chats stand at
 the left; on a small one, first select **Chats** (the three bars). Write `What is 2 plus 3?` and select the arrow.
 
 **You see** your message at once. The small mark on its corner is an open circle, and it is filled when the agent has the
@@ -102,9 +102,10 @@ message. Then comes the answer.
 
 ## 6. Write to it from your phone
 
-You can also do this after step 8. The phone and the box must be in the same private network, for example the same Wi-Fi.
+You can also do this after step 8. The phone and the box must be in the same private IPv4 /24 network, for example the same Wi-Fi. The first three
+parts of their IPv4 addresses must match.
 
-The next command moves the page from `http` to `https`. The old address then only says where the page is now.
+The next command moves the page from `http` to `https`. The old HTTP address stops working.
 
 ```sh
 ./scripts/parlor-agent phone
@@ -128,7 +129,7 @@ Then the link. This one is for the phone: open it there, not on the box.
 ./scripts/parlor-agent link phone
 ```
 
-**You see** `Link for your phone.` and the link, and then, on the phone, the chat of Anna. Write to her.
+**You see** `Link for your phone.` and the link, and then, on the phone, the chat of Rivet. Write to it.
 
 **If not:**
 
@@ -145,17 +146,17 @@ Then the link. This one is for the phone: open it there, not on the box.
 Start and connect a second agent, as in steps 3 and 4. Write `hello` to it before you leave it.
 
 ```sh
-./scripts/parlor-agent start ben ~/ben
+./scripts/parlor-agent start moss ~/moss
 ```
 
 ```sh
-./scripts/parlor-agent connect ben
+./scripts/parlor-agent connect moss
 ```
 
 Now make the chat. `Garden team` is its name: write your own.
 
 ```sh
-./scripts/parlor-agent team "Garden team" anna ben
+./scripts/parlor-agent team "Garden team" rivet moss
 ```
 
 **You see** `The team chat "Garden team" is ready`.
@@ -173,11 +174,11 @@ send this:
 **If not:**
 
 - Look at each agent. If Claude Code asks whether it may run `parlor-room member`, allow it for always.
-- An agent answers only when you name it: `@anna`, `@ben` or `@everyone`.
+- An agent answers only when you name it: `@rivet`, `@moss` or `@everyone`.
 - The chat waits while an agent works, and while you have text in its input field.
 
-For another name, or for a third agent, run the `team` command again with the new name and all the agents. The messages
-stay.
+To change the name or agents later, use **Rename** or **Agents** in the team chat’s **More** menu. Running the `team`
+command again does not change an existing room’s name or membership. The messages stay.
 
 ## 8. Rename an agent, take it out, bring it back
 
@@ -190,11 +191,11 @@ This is the top of the team chat on a phone:
 Use the faces at the top, in the row with the name of the team chat. One tap on a face opens the menu of that agent. The
 names in the list of chats open the agents' own chats.
 
-1. **Rename:** select the face of Ben (2), then **Name and icon**. Write `Benny` under **Name in rooms** and select **Save**. You
-   still write `@ben` to ask him.
-2. **Take out:** select the face of Benny, then **Remove from room**, then **Remove**. His own chat goes on.
-3. **Bring back:** select the three dots (3), then **Agents**, and tick the box of Ben. That list shows his first name, but
-   in the chat he is Benny again.
+1. **Rename:** select the face of Moss (2), then **Name and icon**. Write `Kite` under **Name in rooms** and select **Save**. You
+   still write `@moss` to ask it.
+2. **Take out:** select the face of Kite, then **Remove from room**, then **Remove**. Its own chat goes on.
+3. **Bring back:** select the three dots (3), then **Agents**, and tick the box of Moss. That list shows its original name, but
+   in the chat it is Kite again.
 
 **If not:** the three dots are the button **More** at the far right of the row with the name. The entries of the team chat
 stand at the top of it, and **Agents** is the one right under **Rename**. It is there for every team chat, also when no
@@ -209,7 +210,7 @@ Run these in the folder of step 1, and the last line once for each agent:
 ```sh
 git pull
 ./scripts/parlor-agent page
-./scripts/parlor-agent connect anna
+./scripts/parlor-agent connect rivet
 ```
 
 **You see**, after `page`, the new number. Then reload the page in each browser.
@@ -221,10 +222,10 @@ then leave it with **Ctrl-b** and **d**:
 
 ```sh
 ./scripts/parlor-agent page
-./scripts/parlor-agent start anna ~/anna
-./scripts/parlor-agent connect anna
-./scripts/parlor-agent start ben ~/ben
-./scripts/parlor-agent connect ben
+./scripts/parlor-agent start rivet ~/rivet
+./scripts/parlor-agent connect rivet
+./scripts/parlor-agent start moss ~/moss
+./scripts/parlor-agent connect moss
 ```
 
 **You see**, after `page`, "Your browser is still signed in" and the address to open. You need no new link.
@@ -256,6 +257,6 @@ After that, three things are left for you:
 - The page and its small programs run in tmux sessions whose names start with `parlor-`. `tmux ls` shows them.
 - To stop writes from the browser to an agent, delete `agents/NAME/send.enabled` there. To stop the room from waking it,
   delete `agents/NAME/wake.enabled`.
-- To take an agent off the page, run `./parlor-room unlink ~/.config/parlor-room/links anna`.
+- To take an agent off the page, run `./parlor-room unlink ~/.config/parlor-room/links rivet`.
 - All agents run as your user, so each can read the files of the others. [The room](room.md) shows a setup with one user
   for each agent. [Linking agents](linking-agents.md) explains each file that `connect` writes.
