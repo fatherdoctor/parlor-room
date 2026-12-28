@@ -329,7 +329,7 @@ shows only what this Parlor Room can do now:
   stays, so mentions and old messages stay right, and the agent gets no message about it.
 - **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
-On a phone your own messages are filled with the main color of the page, with your name at the left and your face at the right, after the time. The sharp corner of your own bubble is at the right. On a wide page
+On a phone your own messages are filled with the main color of the page, with your face at the left, where the other faces are. The sharp corner of your own bubble is at the right. On a wide page
 they have a light tint of that color and the same places for your face and name. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".

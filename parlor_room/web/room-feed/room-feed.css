@@ -72,7 +72,8 @@
 /* The kind and the state of the room, the last line of the title. The target of the kind reaches over the lines around it
    and takes no space of its own. */
 .room-about { color: var(--muted); font-size: .75rem; line-height: 1.25; }
-.room .room-kind { position: relative; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
+/* Above the feed: the target of the word reaches below the head, where the bubbles of the messages are positioned. */
+.room .room-kind { position: relative; z-index: 1; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
 .room-kind::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .room-kind > .brief { display: none; }
 @media (max-width: 49.99rem) {

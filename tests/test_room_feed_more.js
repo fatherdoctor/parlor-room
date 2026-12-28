@@ -94,7 +94,7 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("the person's own message is filled and as wide as the others, with the face and sharp corner at the right, on a phone and on a wide page", async () => {
+test("the person's own message is filled and as wide as the others, with the face at the left and the sharp corner at the right, on a phone and on a wide page", async () => {
   for (const width of [390, 1280]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." }),
@@ -102,17 +102,15 @@ test("the person's own message is filled and as wide as the others, with the fac
         message(4, { role: "user", sender_id: "operator", text: "Short." })]));
       await waitForSeq(page, 4);
       await lookLoaded(page);
-      const [own, other, face, name, time] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
-        '[data-seq="1"] .name', '[data-seq="1"] time'].map(part => boxOf(page, `.feed ${part}`)));
+      const [own, other, face, name, theirs] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
+        '[data-seq="1"] .name', '[data-seq="2"] .face'].map(part => boxOf(page, `.feed ${part}`)));
       const long = await boxOf(page, '.feed [data-seq="3"] .body');
       for (const box of [own, long]) {
         assert.ok(Math.abs(box.left - other.left) <= 1 && Math.abs(box.right - other.right) <= 1, `${box.width} and ${other.width}`);
       }
       assert.ok(name.width > 0 && name.left - own.left < 60, "the name is at the left");
-      assert.ok(name.right <= time.left && time.right < face.left, "the time fits between the name and the face");
-      assert.ok(face.width > 0 && face.right < own.right && own.right - face.right < 20, "the face is inside the right edge");
-      assert.ok(face.top > own.top && face.top < name.bottom && time.top < name.bottom && time.bottom > name.top,
-        "the face and time share the name line");
+      assert.ok(Math.abs(face.left - theirs.left) <= 1, `the face is where the other faces are: ${face.left} and ${theirs.left}`);
+      assert.ok(face.right < name.left && face.top < name.bottom && face.top > own.top, "the name follows the face, inside the bubble");
       const corners = await Promise.all([1, 2, 4].map(seq => page.locator(`.feed [data-seq="${seq}"] .body`)
         .evaluate(node => getComputedStyle(node).borderRadius)));
       assert.deepEqual(corners, ["14px 4px 14px 14px", "4px 14px 14px", "14px 4px 14px 14px"]);

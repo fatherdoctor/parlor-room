@@ -397,8 +397,8 @@
 @media (max-width: 44rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; margin: 7px 0 0 9px; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
+  [data-look="clubhouse"] .room[data-form="direct"] .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
+  [data-look="clubhouse"] .room[data-form="direct"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
   [data-look="clubhouse"] .message[data-kind] .body {
     padding: 8px 10px 9px;
     border: 1px solid var(--line);
@@ -435,9 +435,6 @@
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { border-radius: 14px 4px 14px 14px; }
   /* The space of the bubble and its line. */
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] > .face { margin: calc(.5rem + 1px) calc(.875rem + 1px) 0; }
-  /* Leave room for the face after the time, as on a phone. */
-  [data-look="clubhouse"] .room[data-form="group"] .message[data-role="operator"]:not([data-other]) > .face { justify-self: end; }
-  [data-look="clubhouse"] .room[data-form="group"] .message[data-role="operator"]:not([data-other]) .by { padding-inline: 0 2.125rem; }
   /* The plain line is made for the page and is hard to see on a bubble. */
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] :is(.copy :is(th, td, pre), .pitch) {
     border-color: color-mix(in srgb, var(--text) 20%, transparent);
