@@ -320,6 +320,22 @@ class InboxTests(unittest.TestCase):
                 actual = [(r["member_id"], r["source"]) for r in self.rows("reply_triggers") if r["trigger_seq"] == seq]
                 self.assertEqual(actual, [(LOCAL, records.TRIGGER_SOURCE)] if asked else [])
 
+    def test_only_fresh_everyone_opens_a_whole_room_ask(self):
+        self.ready()
+        with store.transaction(ROOM) as tx:
+            roster.Roster(tx, self.pair).asks(LOCAL, True)
+            tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
+        for n, body, sent in ((3, "@everyone", NOW - 1200), (4, "@all", NOW)):
+            with self.subTest(body=body, sent=sent):
+                offer = self.offer(n=n, sender=OPERATOR["id"], msg_id=secrets.token_hex(16), body=body, sent=sent)
+                self.assertEqual(self.take(offer), "taken")
+                self.assertEqual(self.rows("reply_triggers"), [])
+        offer = self.offer(n=5, sender=OPERATOR["id"], msg_id=secrets.token_hex(16), body="@everyone")
+        self.assertEqual(self.take(offer), "taken")
+        trigger, = self.rows("reply_triggers")
+        self.assertEqual((trigger["member_id"], trigger["trigger_seq"], trigger["source"]),
+                         (LOCAL, self.rows("messages")[-1]["seq"], records.TRIGGER_SOURCE))
+
     def test_everyone_continues_in_local_order_after_a_restart(self):
         self.ready()
         with store.transaction(ROOM) as tx:

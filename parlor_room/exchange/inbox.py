@@ -382,7 +382,9 @@ class _Session:
         """The pipeline checks operator, kind and freshness before calling this gate."""
         limits, _ = api_settings.read(tx)
         body = store.get(tx, stored.seq)["body"]
-        everyone = limits["outside_everyone"] and mentions.whole_room(body)
+        # The exchange grant covers @everyone. The local parser also recognizes @all.
+        everyone = limits["outside_everyone"] and any(
+            handle.lower() == "everyone" for block in mentions.Block.split(body) for handle in block.handles())
         visible = {row[0] for row in tx.execute(
             "SELECT member_id FROM deliveries WHERE seq=? AND state='staged' AND offline=0", (stored.seq,))}
         local = [RoomMember(m["member_id"], m["handle"], "") for m in self.roster.members()
