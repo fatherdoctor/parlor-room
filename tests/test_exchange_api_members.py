@@ -75,10 +75,16 @@ class MembersCase(unittest.TestCase):
         return envelope.build(value, dict(v=records.CONTRACT_VERSION, pair=row["pair"], origin=row["site"],
                                           epoch=1, n=n, type=category, sent=int(store.CLOCK()), **fields))
 
-    def hello(self, sender, n, confirmed):
-        return self.offer(sender, n, "hello", label=sender.label, site_slug=sender.record()["site_slug"],
-                          release="1", formats=[records.CONTRACT_VERSION], features=[], confirmed=confirmed,
-                          prev_last=0)
+    def hello(self, sender, n):
+        """The hello of a site, which says `confirmed` only when its own key file does."""
+        row = sender.record()
+        return self.offer(sender, n, "hello", label=sender.label, site_slug=row["site_slug"],
+                          release="1", formats=[records.CONTRACT_VERSION], features=[],
+                          confirmed=row["state"] == "confirmed", prev_last=0)
+
+    def partner_confirms(self):
+        row = self.other.record()
+        self.other.confirm(row["pair"], row["revision"], through=0, apply=lambda row, intent: None)
 
     def take(self, site, offer):
         result = inbox.take(ROOM, *offer, pair=site.pair)
@@ -88,13 +94,15 @@ class MembersCase(unittest.TestCase):
 
     def pinned(self, confirmed=False):
         site = self.invited()
-        self.assertEqual(self.take(site, self.hello(self.other, self.n, confirmed)), "taken")
+        if confirmed:
+            self.partner_confirms()
+        self.assertEqual(self.take(site, self.hello(self.other, self.n)), "taken")
         return site
 
     def second_site(self, site):
         other = keys.Keys(self.folder / "west", ROOM, "west", "Scout")
         other.accept(self.invitation)
-        self.assertEqual(self.take(site, self.hello(other, 1, False)), "origin")
+        self.assertEqual(self.take(site, self.hello(other, 1)), "origin")
 
     def start(self):
         site = self.pinned(confirmed=True)
@@ -102,7 +110,11 @@ class MembersCase(unittest.TestCase):
         return site
 
     def open(self, site):
-        pending = api.pending_confirm(site.keys.record())
+        """The open confirmation as the owner's page reads it, and the body that confirms it."""
+        answer = call(api.status)
+        self.assertEqual(answer.code, 200)
+        pending = answer.data["pending_confirm"]
+        self.assertEqual(pending["pair"], site.pair)
         return pending, {"pair": pending["pair"], "revision": pending["revision"]}
 
     def said(self, site):
@@ -179,7 +191,8 @@ class ConfirmTests(MembersCase):
         if kind == CHANGE:
             self.assertEqual(call(api_members.confirm, self.open(site)[1]).code, 200)
             self.message()
-            self.assertEqual(self.take(site, self.hello(self.other, self.n, True)), "taken")
+            self.partner_confirms()
+            self.assertEqual(self.take(site, self.hello(self.other, self.n)), "taken")
             self.assertEqual(self.deliver(site), "taken")
             site.keys.rekey(distrust=distrust)
         return site, newest
@@ -297,6 +310,29 @@ class ConfirmTests(MembersCase):
                     if action == "pair":
                         state = "cut" if event == "cut" else "invited"
                         self.assertEqual((site.state, site.keys.intent_record(), self.said(site)), (state, None, []))
+
+    def test_a_second_site_between_the_two_transactions_of_a_confirm_is_refused(self):
+        site = self.pinned()
+        _, body = self.open(site)
+        record, transaction, opened = site.keys.record(), api_settings.room_tx, []
+
+        def between(room):
+            opened.append(room)
+            if len(opened) == 2:
+                # The first transaction kept the approval, and no lock is held now.
+                self.assertIsNotNone(site.keys.intent_record())
+                self.second_site(site)
+            return transaction(room)
+
+        with patch.object(api_settings, "room_tx", between):
+            answer = call(api_members.confirm, body)
+        self.assertEqual(len(opened), 2)
+        self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
+        self.assertEqual(site.keys.record(), record)
+        # The intent that stayed does not let the next Confirm through.
+        answer = call(api_members.confirm, body)
+        self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
+        self.assertEqual(site.keys.record(), record)
 
     def test_confirm_reports_an_unreadable_intent_as_unavailable(self):
         site, _ = self.ready(PAIR)

@@ -35,6 +35,9 @@ first and then the lock of the key file:
 So the key file never says `confirmed` before the cursor and the `hello` are stored. A Confirm that stops at any
 point leaves the intent, and the next Confirm finishes it with its own numbers, as a start of the server does.
 
+A second site can use the invitation until the key file says `confirmed`, so each of the two transactions looks for
+it under both locks and refuses. The intent and the `hello` of the first one may stay: the owner cuts and pairs again.
+
 A table or a key file that cannot be read answers `503 exchange_unavailable`, and nothing is assumed: the number
 of free places is read in the transaction of the decision, and a row that cannot be read admits nobody.
 """
@@ -194,6 +197,14 @@ def approving(site, body):
         yield tx, apply
 
 
+def refuse_second_origin(tx, record):
+    """Refuse a new pairing whose invitation a second site used too. The inbox stores that origin in the room, and
+    the revision does not move with it. The caller holds the room writer and the pairing lock."""
+    if open_confirmation(record) == PAIR and tx.execute(
+            "SELECT 1 FROM room_meta WHERE key=?", ("exchange_second_origin:" + record["pair"],)).fetchone():
+        raise refused("exchange_state")
+
+
 def prepare(site, body, kind):
     """The first transaction: the intent beside the key file and the room's part, and no `confirmed` yet. An
     intent that an earlier Confirm left is used as it is, with its own numbers."""
@@ -203,10 +214,7 @@ def prepare(site, body, kind):
             raise refused("exchange_cut")
         if (record["pair"], record["revision"]) != (body["pair"], body["revision"]):
             raise refused("stale_revision")
-        # Pinning a second origin does not bump the revision. Keep the lock through approval.
-        if kind == PAIR and tx.execute("SELECT 1 FROM room_meta WHERE key=?",
-                                       ("exchange_second_origin:" + record["pair"],)).fetchone():
-            raise refused("exchange_state")
+        refuse_second_origin(tx, record)
 
         intent = site.keys.intent_record()
         if intent is not None and intent["revision"] != record["revision"]:
@@ -228,6 +236,8 @@ def publish(site, body):
     same approval, or cut the pairing, so the key file says how it ended."""
     with approving(site, body) as (tx, apply):
         before = site.keys.record()
+        # The locks were free since `prepare`, so a second site can have arrived.
+        refuse_second_origin(tx, before)
         site.keys.recover(apply)
         record = site.keys.record()
         if record["state"] == "cut":
