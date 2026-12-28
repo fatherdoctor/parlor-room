@@ -392,15 +392,15 @@ class _Session:
             text = re.sub(f"@({prefix}/)?", lambda m: "@" if m[1] else "_", body, flags=re.I | re.ASCII)
             targets = mentions.parse(text, local)
         eligible = [m for m in targets if policy.reply_allowed(tx, m, records.TRIGGER_SOURCE).allowed]
+        busy = set()
         if everyone and triggers.Room.attaches(tx):
             # This message opens no trigger of its own for a member with an open ask, so the turn
-            # could not start there. Pass over that member, as `advance` does.
+            # cannot start there. A later member stays in the order: its ask can end before its turn.
             triggers.expire(tx)
             busy = {row[0] for row in tx.execute("SELECT member_id FROM reply_triggers WHERE state='open'")}
-            eligible = [m for m in eligible if m not in busy]
         asked = []
         for index, member_id in enumerate(eligible):
-            if not _charge(tx, limits, stored.seq, member_id, everyone):
+            if member_id in busy or not _charge(tx, limits, stored.seq, member_id, everyone):
                 continue
             asked.append(member_id)
             if everyone:
