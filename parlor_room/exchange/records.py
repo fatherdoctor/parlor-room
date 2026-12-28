@@ -9,6 +9,7 @@ import re
 from typing import NamedTuple
 
 from ..messages import MAX_JSON, MAX_MESSAGE
+from ..site_config import ROOM_HANDLE as ROOM_HANDLE, RESERVED_HANDLES as RESERVED_HANDLES
 
 
 # --- Versions (3.2, 3.3, 3.5) ---
@@ -93,6 +94,9 @@ class Offer(NamedTuple):
 # --- The pairing and the key file (3.3) ---
 
 PAIR_STATES = ("invited", "accepted", "confirmed", "cut")
+PAIRING_BYTES = 32
+EPOCH_BYTES = 4
+MAX_EPOCH = (1 << (8 * EPOCH_BYTES)) - 1
 PAIR_FILE_FIELDS = ("schema", "pair", "room", "site", "site_slug", "partner", "partner_slug", "partner_label",
                     "state", "epoch", "secret", "local_secret", "closed", "invited", "revision")
 PAIR_FILE_OPTIONAL = ("next",)
@@ -173,6 +177,7 @@ NEED_STREAM_FIELDS = ("origin", "epoch", "need", "newest_verified", "state")
 OUT_FIELDS = ("files", "more", "through")
 OUT_FILE_FIELDS = ("epoch", "n", "line", "mac")
 REPORT_FIELDS = ("at", "result", "detail")
+STATUS_DETAIL = re.compile(r"[a-z][a-z0-9_]{0,31}")
 CARRIER_RESULTS = ("ok", "timeout", "refused", "too_large", "no_remote", "force_refused", "habit_broken",
                    "secret_blocked", "error")
 # `{"error": word}`: the one shape of every socket-level error.

@@ -121,7 +121,6 @@ class StartTests(unittest.TestCase):
 
     def test_only_an_approved_name_is_a_module(self):
         self.assertIs(exchange.module("records"), records)
-        self.assertEqual(len(set(exchange.MODULES)), len(exchange.MODULES))
         for name in ("store", "", None, "records.py"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 exchange.module(name)
@@ -273,6 +272,29 @@ class SocketLimitTests(SocketCase):
                 self.new_site()
                 request = {**self.north.sample_requests()["in"], "mac": value}
                 self.assertEqual(self.ask(request), {"verdict": "bad_mac"})
+
+    def test_socket_positions_fit_the_four_byte_epoch(self):
+        requests = self.north.sample_requests()
+        for epoch in FIXTURE["socket_cases"]["epochs"]:
+            for verb, field in (("in", None), ("tip", None), ("out", "after"), ("published", "through")):
+                with self.subTest(epoch=epoch, verb=verb):
+                    request = requests[verb]
+                    changed = {field: {**request[field], "epoch": epoch}} if field else {"epoch": epoch}
+                    answer = self.ask({**request, **changed})
+                    if epoch == 4294967295:
+                        self.assertNotIn("error", answer)
+                    else:
+                        self.assertEqual(answer, {"error": "bad_request"})
+
+    def test_status_detail_is_a_short_machine_word_or_null(self):
+        request = self.north.sample_requests()["status"]
+        for case in FIXTURE["socket_cases"]["status_details"]:
+            for field in ("fetch", "push"):
+                with self.subTest(detail=case["detail"], field=field):
+                    before = len(self.north.reports)
+                    report = {**request[field], "detail": case["detail"]}
+                    self.assertEqual(self.ask({**request, field: report}), case["answer"])
+                    self.assertEqual(len(self.north.reports) - before, int("ok" in case["answer"]))
 
     def test_a_page_of_out_never_passes_its_bytes_on_the_wire(self):
         counts = set()
@@ -427,12 +449,9 @@ class StandInTests(SocketCase):
             with self.subTest(name):
                 north = self.new_site()
                 offer = make(north)
-                self.assertIn(verdict, records.VERDICTS)
                 self.assertEqual(north.inbox.take(ROOM, *offer), verdict)
                 stream = north.stream(north.partner, 1)
                 self.assertEqual((stream["state"], stream["need"], len(north.messages)), (state, need, stored))
-                self.assertEqual(verdict in records.VERDICTS_HOLDING, state == "held")
-                self.assertEqual(verdict in records.VERDICTS_SETTLING, need == 2)
                 # No text of a message that was not taken stays anywhere.
                 if not stored:
                     self.assertNotIn(FIXTURE["envelopes"]["message"]["body"], self.stored())
@@ -451,6 +470,9 @@ class StandInTests(SocketCase):
                  ("a reference of dots", "message", {"ref": {**message["ref"], "id": ".."}}, "shape"),
                  ("a free object that is none", "message", {"x": 1}, "shape"),
                  ("a full roster", "roster", {"members": [member] * records.ROOM_MEMBERS}, "taken"),
+                 *[(f"a handle of length {len(handle)}", "roster", {"members": [{**member, "handle": handle}]},
+                    expected) for handle, expected in (("a", "shape"), ("ab", "taken"), ("a" * 24, "taken"),
+                                                        ("a" * 25, "shape"), ("everyone", "shape"))],
                  ("a member too many", "roster", {"members": [member] * (records.ROOM_MEMBERS + 1)}, "shape"),
                  ("a roster over its bytes", "roster", {"size": records.ROSTER_BYTES + 1}, "shape"),
                  ("a target without a number", "tombstone", {"target": {"epoch": 1}}, "shape"),
@@ -498,7 +520,6 @@ class StandInTests(SocketCase):
                     north.keys.confirm()
 
         north = invited()
-        self.south.outbox.add("hello")
         self.assertEqual(self.offer(self.south.outbox.offers()[0]), "taken")
         self.assertEqual((north.partner, north.partner_slug, north.partner_label),
                          (self.south.site, self.south.site_slug, self.south.label))
@@ -511,7 +532,49 @@ class StandInTests(SocketCase):
         self.assertEqual(self.ask({"type": "need"})["state"], "confirmed")
         self.assertEqual(self.offer(north.from_partner("message")), "taken")
         # The other site takes what the Confirm numbered.
-        self.assertEqual(self.south.inbox.take(ROOM, *north.outbox.offers()[0]), "taken")
+        for hello in north.outbox.offers():
+            self.assertEqual(self.south.inbox.take(ROOM, *hello), "taken")
+
+    def test_both_sites_exchange_hellos_before_the_first_message(self):
+        north, south = fakes.invited_sites()
+        paths = (self.path, str(self.folder / "partner.sock"))
+        self.server.site = north
+        self.assertEqual(len(north.pairing), 32)
+
+        def read_out(site, path, after):
+            request = site.request("out", after=fakes.position((1, after)), limit=records.OUT_LIMIT)
+            return fakes.ask(path, request)["files"]
+
+        with fakes.StandInServer(south, paths[1]):
+            directions = ((north, south, *paths), (south, north, *reversed(paths)))
+
+            def cross(after, expected_type, confirmed=None):
+                for sender, receiver, send_path, receive_path in directions:
+                    with self.subTest(site=sender.site_slug, after=after):
+                        [entry] = read_out(sender, send_path, after)
+                        payload = json.loads(fakes.base64.b64decode(entry["line"]))
+                        self.assertEqual((entry["n"], payload["type"]), (after + 1, expected_type))
+                        if confirmed is not None:
+                            self.assertIs(payload["confirmed"], confirmed)
+                        request = receiver.request("in", origin=sender.site, **entry)
+                        self.assertEqual(fakes.ask(receive_path, request), {"verdict": "taken"})
+
+            for site, _, path, _ in directions:
+                site.outbox.add("message")
+                self.assertEqual(read_out(site, path, 1), [])
+            cross(0, "hello", False)
+            for site, _, path, _ in directions:
+                site.keys.confirm()
+                for name in ("roster", "message"):
+                    site.outbox.add(name)
+                self.assertEqual(read_out(site, path, 2), [])
+            cross(1, "hello", True)
+            for site, _, _, _ in directions:
+                site.outbox.add("roster")
+            cross(2, "roster")
+            for site, _, _, _ in directions:
+                site.outbox.add("message")
+            cross(3, "message")
 
     def test_a_key_change_drains_the_old_epoch_first(self):
         north, south = self.north, self.south

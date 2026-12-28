@@ -90,6 +90,14 @@
    {"bytes": 97024, "answer": {"verdict": "taken"}, "stream": "open"},
    {"bytes": 97025, "answer": {"verdict": "too_large"}, "stream": "held"}
   ],
+  "epochs": [0, 4294967295, 4294967296],
+  "status_details": [
+   {"detail": null, "answer": {"ok": true}},
+   {"detail": "rule_refused", "answer": {"ok": true}},
+   {"detail": "folder/file", "answer": {"error": "bad_request"}},
+   {"detail": "word with spaces", "answer": {"error": "bad_request"}},
+   {"detail": "abcdefghijklmnopqrstuvwxyzabcdefg", "answer": {"error": "bad_request"}}
+  ],
   "after_need": [
    {"name": "a stale pair", "change": {"pair": "0000000000000000"}, "answer": {"error": "unavailable"}},
    {"name": "a later version", "change": {"api": 2}, "answer": {"error": "bad_request"}},
