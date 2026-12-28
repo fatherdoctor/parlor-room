@@ -498,8 +498,9 @@ class GeminiGateTests(unittest.TestCase):
         status = self.gate.status()
         self.assertEqual(status["reason"], "dialog")
         self.assertIsNone(status["phase"])
-        self.assertTrue(self.send("dialog input"))
-        self.assertEqual(self.terminal.pasted, ["dialog input"])
+        # The word refuses a send: no person has tried a paste into the menus of `agy`.
+        self.assertFalse(self.send("dialog input"))
+        self.assertEqual(self.terminal.pasted, [])
 
     def test_activity_row_above_idle_composer_is_idle_and_sends(self):
         # A background task does not make Antigravity busy: its idle composer takes input.
@@ -662,7 +663,8 @@ class GeminiGateTests(unittest.TestCase):
         status = self.gate.status()
         self.assertEqual(status["reason"], "dialog")
         self.assertIsNone(status["phase"])
-        self.assertTrue(self.send("dialog input"))
+        self.assertFalse(self.send("dialog input"), "the word refuses a send")
+        self.assertEqual(self.terminal.pasted, [])
         self.terminal.dialog = False
         self.terminal.activity_row = "\ufffd"
         result = self.gate.status()
@@ -749,24 +751,51 @@ class GeminiGateTests(unittest.TestCase):
         self.assertIsNone(self.gate.status()["turn"])
 
     def test_screen_content_does_not_block_send(self):
-        cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
-                 ("dialog", lambda t: setattr(t, "dialog", True)),
-                 ("busy", lambda t: setattr(t, "status_line", "Compacting conversation")),
-                 ("unknown", lambda t: setattr(t, "status_line", "\ufffd")))
-        for reason, change in cases:
+        # One word refuses: `dialog`. No person has tried a paste into the menus of `agy`, so a send there takes
+        # nothing. Every other word of the screen takes the text, as before.
+        cases = (("draft", lambda t: setattr(t, "draft", "a local draft"), True),
+                 ("dialog", lambda t: setattr(t, "dialog", True), False),
+                 ("busy", lambda t: setattr(t, "status_line", "Compacting conversation"), True),
+                 ("unknown", lambda t: setattr(t, "status_line", "\ufffd"), True))
+        for reason, change, takes in cases:
             with self.subTest(reason):
                 self.terminal.draft = ""
                 self.terminal.dialog = False
                 self.terminal.status_line = "auto · Gemini 4 Neon · high"
                 change(self.terminal)
                 self.assertEqual(self.gate.status()["reason"], reason)
-                self.assertTrue(self.send(reason))
+                self.assertEqual(self.send(reason), takes)
         self.terminal.draft = ""
         self.terminal.dialog = False
         self.terminal.status_line = "auto · Gemini 4 Neon · high"
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
-        self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
+        self.assertEqual(self.terminal.pasted, [reason for reason, _, takes in cases if takes])
+
+    def test_a_dialog_refuses_a_send_until_a_trial_says_otherwise(self):
+        # No person has tried a paste into the menus of `agy`, so a send takes no text and no key while the look
+        # says `dialog`. Each screen of the table reads as `dialog`; the idle screen that follows takes the text.
+        rule = "─" * WIDTH
+        menus = (
+            ("the upgrade question", [rule, "❯ ", "Upgrade to Antigravity CLI", rule, IDLE_FOOTER], (2, 1)),
+            ("a permission for a command", ["> Run the tide table", "● Running (sleep 60)", rule,
+                                            "Do you want to proceed?", "> 1. Yes", "  2. No", BUSY_FOOTER], (0, 3)),
+            ("a permission with one answer", ["● touch chosen", "Allow once?", "> 1. Yes", "  2. No", rule,
+                                              IDLE_FOOTER], (2, 1)),
+        )
+        for name, rows, cursor in menus:
+            with self.subTest(name):
+                self.terminal.status_line = "auto · Gemini 4 Neon · high"
+                self.terminal.rows, self.terminal.cursor = rows, cursor
+                # The send makes its own look under the input lock, so the look of an earlier request says nothing.
+                self.assertFalse(self.send("an invented message"))
+                self.assertEqual((self.terminal.pasted, self.terminal.keys), ([], []))
+                self.assertEqual(self.gate.status()["reason"], "dialog")
+                # The menu is gone, and the idle screen takes the text.
+                self.terminal.rows = self.terminal.cursor = None
+                self.assertTrue(self.send("an invented message"))
+                self.assertEqual(self.terminal.pasted, ["an invented message"])
+                self.terminal.pasted.clear()
 
     def test_both_command_names_and_an_interpreter_take_a_message(self):
         for program in ("agy", "gemini", "node"):
