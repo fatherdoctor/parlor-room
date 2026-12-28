@@ -256,6 +256,7 @@ class FindTests(unittest.TestCase):
         gone = folder / "gone"  # It cannot be read, so it holds no word.
         cases = [
             ("one file holds the word", [one, two, three, gone], "beta", two),
+            ("the same file listed twice", [one, two, two, three, gone], "beta", two),
             ("two files hold the word", [one, two, three, gone], "alpha", None),
             ("no file holds the word", [one, two, three, gone], "gamma", None),
             ("no word", [one, two, three, gone], "", None),

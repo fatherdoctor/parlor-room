@@ -612,6 +612,27 @@ class ChosenWordTests(unittest.TestCase):
                         agent = join.with_conversation(chosen, [chosen, other], [self.gemini])
                         self.assertEqual(agent.conversation, str(self.gemini / expected))
 
+    def test_a_new_chat_made_at_the_prompt_is_found_through_overlapping_roots(self):
+        word = "juniper-phrase"
+        sub = self.gemini / "brain"
+        sub.mkdir()
+        other_log = self.gemini / "other.jsonl"
+        other_log.write_text(json.dumps({"content": "moss works"}) + "\n")
+        chosen, other = self.agent(101, "Kite"), self.agent(102, "Moss")
+
+        def answer(_prompt):
+            with other_log.open("a", encoding="utf-8") as target:
+                target.write(json.dumps({"content": "moss keeps working"}) + "\n")
+            (sub / "chosen.jsonl").write_text(json.dumps({"content": word}) + "\n")
+            return word
+
+        with (patch.object(join, "at_terminal", return_value=True),
+              patch.object(join, "under_agent", return_value=False),
+              patch("builtins.input", answer),
+              contextlib.redirect_stdout(io.StringIO())):
+            agent = join.with_conversation(chosen, [chosen, other], [self.gemini, sub])
+        self.assertEqual(agent.conversation, str(sub / "chosen.jsonl"))
+
 
 @unittest.skipUnless(os.name == "posix", "requires POSIX folders")
 class TakeBackRuleTests(unittest.TestCase):

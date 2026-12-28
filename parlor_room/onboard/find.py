@@ -414,8 +414,12 @@ def said(candidates, word):
     evidence of the chosen agent: another agent at work makes its own file longer."""
     if not word:
         return None
-    found = None
+    found, seen = None, set()
     for path in candidates:
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
         if word in tail(path):
             if found is not None:
                 return None  # More than one holds it, so none of them is the conversation of the chosen agent.

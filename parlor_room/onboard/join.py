@@ -297,14 +297,17 @@ def with_conversation(agent, found, roots):
         elif not roots:
             # With `--site` no grant can be read here. Antigravity and Gemini keep their files below this folder.
             roots = [Path.home() / ".gemini"]
-        others = {os.path.realpath(other.conversation) for other in found if other.conversation}
-        candidates = [log for log in logs(roots) if os.path.realpath(log) not in others]
         print(say("type_word", name=agent.name), flush=True)
         try:
             word = input(WORD_PROMPT).strip()
         except EOFError:
             word = ""
-        path = find.said(candidates, word)
+        path = None
+        if word:
+            others = {os.path.realpath(other.conversation) for other in found if other.conversation}
+            # Walk logs after the prompt so a chat created when the person types the phrase is seen too.
+            candidates = [log for log in logs(roots) if os.path.realpath(log) not in others]
+            path = find.said(candidates, word)
         if path is None:
             raise Stop(say("no_word", name=agent.name, short=short(agent.name)))
     if agent.program == "codex":
