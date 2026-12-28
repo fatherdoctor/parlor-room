@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 _ALLOWED_FIELDS = frozenset({
     "room_id", "member_id", "correlation_id", "code", "duration_ms", "count",
     "actor_id", "subject_id", "device_id", "pair_id", "old_role", "new_role", "passkey",
-    "host_id", "session_id",
+    "host_id", "session_id", "permissions",
 })
 _ROLE_FIELDS = frozenset({"old_role", "new_role"})
 _ROLES = ("owner", "operator", "viewer", None)
@@ -24,6 +24,8 @@ _PASSKEY = re.compile(r"[0-9a-f]{12}")
 # could, so `_SECRET` excludes it there; strict audit refuses a key or a code in either field.
 _HOST_ID = re.compile(r"h[0-9a-f]{12}")
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# `permissions` is the name of a permission profile that the agent itself listed.
+_PERMISSIONS = re.compile(r":?[A-Za-z0-9._-]{1,63}")
 _SECRET = re.compile(r"[0-9a-f]{64}")
 # Tests can reject caller mistakes without making service actions fail.
 _STRICT_FIELDS = False
@@ -62,6 +64,8 @@ def _accepted(key, value):
     if key == "session_id":
         return (isinstance(value, str) and _SESSION_ID.fullmatch(value) is not None
                 and _SECRET.fullmatch(value) is None)
+    if key == "permissions":
+        return isinstance(value, str) and _PERMISSIONS.fullmatch(value) is not None
     return key in _ALLOWED_FIELDS and (key not in _ROLE_FIELDS or value in _ROLES)
 
 

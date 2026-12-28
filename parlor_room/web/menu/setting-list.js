@@ -5,7 +5,7 @@ import { element } from "../core/legacy-dom.js";
 import { useStore } from "../core/store.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import {
-  LABELS, cancelQuestion, choose, closeSettingList, currentChoice, settingNote, settingsState,
+  LABELS, cancelQuestion, choose, closeSettingList, currentChoice, settingNote, settingsState, widerWords, WIDER,
 } from "./live-settings.js";
 import { focusChip } from "./session-details.js";
 
@@ -31,9 +31,11 @@ function Question({ ui, field, note, disabled }) {
     node.querySelector("button").focus();
     return () => node.close();
   }, []);
-  const [title, words, change] = choice.full_access
+  const wider = widerWords(choice, ui.fields[field]);
+  const [title, words, change] = choice.full_access && !choice.warning
     ? ["Give full access?", `With “${choice.label}” the agent can do everything without asking you.`, "Give full access"]
-    : ["Change the permissions?", `The session then has “${choice.label}”.`, `Change to ${choice.label}`];
+    : [wider === WIDER ? "Give wider permissions?" : "Change the permissions?",
+      `The session then has “${choice.label}”. ${choice.warning ?? ""} ${wider}`.trim(), `Change to ${choice.label}`];
   return html`
     <dialog class="setting-question" ref=${dialog} aria-labelledby="setting-question-title"
             aria-describedby="setting-question-words" onClose=${() => cancelQuestion(ui.question)}>
@@ -56,6 +58,7 @@ function List({ ui, field }) {
   const { offer } = reported;
   const now = offer && currentChoice(reported);
   const { note, disabled } = settingNote(ui, field);
+  const about = choice => [choice.about, widerWords(choice, reported)].filter(Boolean).join(" ");
   const rows = () => [...dialog.current.querySelectorAll("[role=menuitemradio]")];
 
   useLayoutEffect(() => {
@@ -121,7 +124,7 @@ function List({ ui, field }) {
                     aria-disabled=${String(disabled)} aria-describedby=${disabled ? "setting-list-note" : undefined}
                     onClick=${event => choice === now ? closeSettingList(field)
                       : choose(ui.session, field, offer.id, choice, false, event)}>
-              <span>${choice.label}</span> ${choice.about && html`<small>${choice.about}</small>`}
+              <span>${choice.label}</span> ${about(choice) && html`<small>${about(choice)}</small>`}
             </button>`)}
         </div>`}
       <p role="status" id="setting-list-note">${note}</p>

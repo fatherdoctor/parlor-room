@@ -52,7 +52,8 @@ class AuditTests(unittest.TestCase):
                              ("new_role", ""), ("new_role", ["owner"]), ("key", "secret-example"),
                              # A passkey is named by its short public ID only: no credential ID and no key.
                              ("passkey", "secret-example"), ("passkey", "0a1b2c3d4e5f" * 2),
-                             ("passkey", {"x": "secret-example"})):
+                             ("passkey", {"x": "secret-example"}),
+                             ("permissions", "a secret-example"), ("permissions", "0a" * 32), ("permissions", None)):
             with self.subTest(field=field, value=value):
                 output = io.StringIO()
                 with patch("parlor_room.audit._STRICT_FIELDS", True), redirect_stderr(output):

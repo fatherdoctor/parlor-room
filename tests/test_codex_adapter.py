@@ -65,7 +65,7 @@ class ScriptedWebSocket:
             end = start + message["params"]["limit"]
             rows = source[start:end]
             response = {"data": rows, "nextCursor": f"{mark}{end}" if end < len(source) else None}
-        elif method == "model/list":
+        elif method in ("model/list", "permissionProfile/list"):
             response = {"data": []}
         elif method == "thread/queue/list":
             response = {"data": self.queue, "nextCursor": None}
