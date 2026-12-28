@@ -1,5 +1,6 @@
 """Exchange proposals and decisions in the caller's room transaction (design sections 3.4 and 3.7)."""
 
+import hmac
 import json
 import secrets
 
@@ -13,6 +14,19 @@ PROPOSED, CONFIRMED, REFUSED, WITHDRAWN = records.MEMBER_STATES
 AGENT, OPERATOR = records.MEMBER_ROLES
 PROFILE = records.ROSTER_MEMBER_FIELDS[2:]
 LIMIT = records.BORDER["max_outside_members"]
+_LOCAL_VALUE = records.PAIR_FILE_PRIVATE[1]
+
+
+def account_crossing_id(pairing, account_id):
+    """The crossing ID of one account of this site in this pairing (section 3.2): the keyed SHA-256 digest of the
+    account ID under the local value of the key file, cut to 12 hex digits.
+
+    Two accounts get two IDs, and one account the same ID at every message, so the partner can tell two people
+    apart and learns of neither who it is. The local value never leaves this site and is new with each pairing:
+    without it the digest of a guessed account ID cannot be made, and an ID of an earlier pairing names nobody
+    in the next one."""
+    made = hmac.new(bytes.fromhex(pairing[_LOCAL_VALUE]), account_id.encode("utf-8"), "sha256")
+    return made.hexdigest()[:12]
 
 
 def ensure_schema(tx):
@@ -154,43 +168,69 @@ class Roster:
         row.update(state=WITHDRAWN, confirmed_rev=None, asks=0)
         self._save(row)
 
-    def _new_id(self):
+    def _used_id(self, crossing):
+        return self.tx.execute("SELECT 1 FROM exchange_members WHERE crossing_id=?", (crossing,)).fetchone()
+
+    def _new_id(self, reserved):
         while True:
             value = secrets.token_hex(6)
-            if not self.tx.execute("SELECT 1 FROM exchange_members WHERE crossing_id=?", (value,)).fetchone():
+            if value not in reserved and not self._used_id(value):
                 return value
 
-    def sync_local(self, members):
-        """Replace the local list from trusted room profiles with member_id, including operators."""
+    def sync_local(self, members, *, pairing=None):
+        """Replace local proposals from trusted room profiles and operator account IDs.
+
+        An operator profile uses only the room's public name. Supplying operators requires the current pairing
+        record so its local value can key their account IDs before the partner sees the proposal.
+        """
         members = list(members)
         ids = {m["member_id"] for m in members}
         if len(ids) != len(members) or any(i.startswith(records.OUTSIDE_PREFIX) for i in ids):
             _refuse("invalid_setting")
-        outside = sum(r["role"] == AGENT and r["state"] == CONFIRMED for r in self._rows(OUTSIDE))
-        if (len(members) > records.ROOM_MEMBERS
-                or outside + sum(m["role"] == AGENT for m in members) > records.ROOM_MEMBERS):
+        existing = self.members()
+        agent_count = sum(m["role"] == AGENT for m in members)
+        outside = sum(r["role"] == AGENT and r["state"] == CONFIRMED for r in existing if r["site"] == OUTSIDE)
+        if (len(members) > records.ROOM_MEMBERS or agent_count >= records.ROOM_MEMBERS
+                or outside + agent_count > records.ROOM_MEMBERS):
             _refuse("no_free_place")
+        current = {r["member_id"]: r for r in existing if r["site"] == LOCAL}
+        operators = {}
         for index, member in enumerate(members):
-            if member["role"] not in records.MEMBER_ROLES:
+            role = member["role"]
+            if role not in records.MEMBER_ROLES:
                 _refuse("invalid_setting")
+            if role == OPERATOR:
+                if pairing is None or pairing["pair"] != self.pair:
+                    _refuse("exchange_state")
+                member_id = member["member_id"]
+                crossing = account_crossing_id(pairing, member_id)
+                row = current.get(member_id)
+                if (crossing in operators.values()
+                        or ((row is None or row["role"] != OPERATOR or row["crossing_id"] != crossing)
+                            and self._used_id(crossing))):
+                    _refuse("exchange_state")
+                operators[member_id] = crossing
+                member = {**dict.fromkeys(PROFILE), "member_id": member_id, "role": OPERATOR,
+                          "name": self.tx.room.exchange.operator_name}
+                members[index] = member
             if _clash(member, members[:index]):
                 _refuse("handle_taken")
-        current = {r["member_id"]: r for r in self._rows(LOCAL)}
         for member_id, row in current.items():
             if member_id not in ids:
                 self._withdraw(row)
         for member in members:
             member_id = member["member_id"]
             row = current.get(member_id)
-            if row and row["role"] != member["role"]:
+            crossing = operators.get(member_id)
+            if row and (row["role"] != member["role"] or (crossing and row["crossing_id"] != crossing)):
                 self._withdraw(row)
                 row = None
             if row is None:
-                row = dict(pair=self.pair, site=LOCAL, crossing_id=self._new_id(), member_id=member_id,
-                           rev=0, state=PROPOSED, confirmed_rev=None, asks=0)
+                row = dict(pair=self.pair, site=LOCAL, crossing_id=crossing or self._new_id(operators.values()),
+                           member_id=member_id, rev=0, state=PROPOSED, confirmed_rev=None, asks=0)
             elif _profile(row) == _profile(member):
                 continue
-            row.update(_profile(member), rev=row["rev"] + 1)
+            row.update(_profile(member), rev=row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(row)
 
     def statement(self, takes=None):
@@ -205,6 +245,7 @@ class Roster:
         proposals = payload["members"]
         ids = {m["id"] for m in proposals}
         if (len(ids) != len(proposals) or len(ids) > records.ROOM_MEMBERS
+                or sum(m["role"] == AGENT for m in proposals) >= records.ROOM_MEMBERS
                 or any(not records.CROSSING_ID.fullmatch(i) for i in ids)
                 or any(m["role"] not in records.MEMBER_ROLES for m in proposals)):
             _refuse("exchange_state")

@@ -45,10 +45,8 @@ from ..room.pipeline import Refusal
 from . import keys, records, roster
 
 
-# The field of the key file that never leaves this site in any form but a keyed digest.
-_LOCAL = records.PAIR_FILE_PRIVATE[1]
 _OPERATOR = records.MEMBER_ROLES[1]
-CROSSING_DIGITS = 12            # the hex digits of a crossing ID, as `records.CROSSING_ID` reads them
+account_crossing_id = roster.account_crossing_id
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS exchange_outbox (
@@ -334,28 +332,16 @@ def export(tx, pairing, check):
     return places
 
 
-def account_crossing_id(pairing, account_id):
-    """The crossing ID of one account of this site in this pairing (section 3.2): the keyed SHA-256 digest of the
-    account ID under the local value of the key file, cut to 12 hex digits.
-
-    Two accounts get two IDs, and one account the same ID at every message, so the partner can tell two people
-    apart and learns of neither who it is. The local value never leaves this site and is new with each pairing:
-    without it the digest of a guessed account ID cannot be made, and an ID of an earlier pairing names nobody
-    in the next one."""
-    made = hmac.new(bytes.fromhex(pairing[_LOCAL]), account_id.encode("utf-8"), "sha256")
-    return made.hexdigest()[:CROSSING_DIGITS]
-
-
 def _stated(tx, pair):
     """The members of this site that the partner confirmed at their current revision, as the roster says it:
-    member ID -> crossing ID for the agents, and the set of the crossing IDs of the operator entries."""
-    agents, operators = {}, set()
+    separate maps from local member ID to crossing ID for agents and operators."""
+    agents, operators = {}, {}
     for member in roster.Roster(tx, pair).members():
         if (member["site"] != roster.LOCAL or member["state"] != roster.CONFIRMED
                 or member["confirmed_rev"] != member["rev"]):
             continue
         if member["role"] == _OPERATOR:
-            operators.add(member["crossing_id"])
+            operators[member["member_id"]] = member["crossing_id"]
         else:
             agents[member["member_id"]] = member["crossing_id"]
     return agents, operators
@@ -376,7 +362,7 @@ def _crossing_id(tx, pairing, stated, row):
     agents, operators = stated
     if row["sender_role"] == _OPERATOR:
         made = account_crossing_id(pairing, row["sender_id"])
-        return made if made in operators else None
+        return made if operators.get(row["sender_id"]) == made else None
     return agents.get(row["sender_id"])
 
 

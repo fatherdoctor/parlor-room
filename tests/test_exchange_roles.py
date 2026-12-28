@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from parlor_room import routes
-from parlor_room.exchange import api, outbox, records
+from parlor_room.exchange import api, outbox, records, roster
 from parlor_room.server import api_table
 
 import exchange_fakes as fakes
@@ -131,17 +131,29 @@ class TableTests(unittest.TestCase):
 
 class CrossingTests(OutboxCase):
     def test_each_account_crosses_under_its_own_keyed_id_and_nothing_else_of_it(self):
-        self.pair_up()
+        self.confirm()
+        self.partner()
         record = self.north.keys.record()
         rivet, moss, kite, scout = (f"{MARK}-account-{name}" for name in ("rivet", "moss", "kite", "scout"))
-        for account in (rivet, moss):
-            self.member(account)                    # the operator entry of the account, under its keyed ID
+        operator = records.MEMBER_ROLES[1]
+        profiles = [{"member_id": account, "role": operator, "name": f"{account} label"}
+                    for account in (rivet, moss)]
+        with self.tx() as tx:
+            local = roster.Roster(tx, record["pair"])
+            local.sync_local(profiles, pairing=record)
+            statement = local.statement()
+            outbox.number(tx, record, "roster", statement)
+            accepted = [{field: proposal[field] for field in records.ROSTER_CONFIRMED_FIELDS}
+                        for proposal in statement["members"]]
+            confirmation = self.north.from_partner("roster", confirmed=accepted)
+            local.receive(json.loads(confirmation.line))
         self.member(kite, crossing_id="0" * 12)     # an entry under an ID that is not the keyed one
         for body, account in (("One.", rivet), ("Two.", moss), ("Three.", rivet), ("Four.", kite), ("Five.", scout)):
             self.post(body, account, role="operator")
         self.assertEqual(len(self.export()), 3)
         rows = self.rows()
-        sent = {payload["body"]: payload["sender"] for payload in self.payloads()}
+        statement, *messages = self.payloads()
+        sent = {payload["body"]: payload["sender"] for payload in messages}
         # What the roster does not state under the keyed ID stays, and no other ID stands in for it.
         self.assertEqual(set(sent), {"One.", "Two.", "Three."})
         self.assertEqual(len(self.outbound()), 3)
@@ -162,10 +174,12 @@ class CrossingTests(OutboxCase):
             self.assertNotIn(MARK.encode(), row["line"])
             self.assertNotIn(record[LOCAL].encode(), row["line"])
         # South takes them from the two operator entries that it confirmed.
-        entry = next(row for row in self.south.roster.rows if row["role"] == "operator")
-        for sender in set(sent.values()):
-            self.south.roster.rows.append({**entry, "crossing_id": sender,
-                                           "member_id": records.OUTSIDE_PREFIX + sender})
+        self.assertEqual({proposal["id"] for proposal in statement["members"]}, set(sent.values()))
+        for proposal in statement["members"]:
+            self.assertEqual(proposal["name"], self.room.exchange.operator_name)
+            self.south.roster.rows.append({**proposal, "site": records.MEMBER_SITES[1],
+                                           "crossing_id": proposal["id"], "confirmed_rev": proposal["rev"],
+                                           "state": records.MEMBER_STATES[1]})
         self.assert_south_takes(rows)
 
 
