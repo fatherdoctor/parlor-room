@@ -20,7 +20,7 @@ import test_start_agent as base
 
 from parlor_room.access import Access, digest
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import attend, browser_place, join, wizard
+from parlor_room.onboard import attend, browser_place, doctor, join, wizard
 from parlor_room.onboard.words import say
 from parlor_room.site_config import NO_PASSKEY_NAME
 
@@ -287,6 +287,66 @@ class SetupTests(unittest.TestCase):
         code, text = self.person("")
         self.assertEqual((code, self.site.exists()), (1, False), text)
         self.assertIn("setup --yes --port", text)
+
+    def test_an_unverified_listener_is_a_taken_port_and_no_running_room(self):
+        """Setup reports no running room for a port whose listener it cannot verify; it says how to check it."""
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        held = contextlib.ExitStack()
+        self.addCleanup(held.close)
+        channel = held.enter_context(socket.socket())
+        channel.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        channel.bind(("127.0.0.1", port))
+        channel.listen()
+        # A site whose clients do not reach the listener at the port, so the listener stays unverified.
+        self.folder.mkdir(mode=0o700, parents=True)
+        (self.folder / "access").mkdir(mode=0o700)
+        config = new_config(self.site, port, None)
+        del config["sign_in"]
+        config["clients"] = ["10.0.0.0/8"]
+        self.site.write_text(json.dumps(config))
+        code, text = self.script("--yes")
+        self.assertEqual(code, 1, text)
+        self.assertIn(doctor.UNCHECKED_PORT.format(port=port), text)
+        self.assertNotIn("Parlor Room runs at", text)
+
+    def test_a_mixed_set_of_holders_is_not_a_running_room(self):
+        """Setup takes a set that holds a verified and an unverified bind, or a free and an unverified one, as a held
+        port: it explains how to check the port and reports no running room."""
+        setup = wizard.Setup(SimpleNamespace(yes=True))
+        setup.settings = SimpleNamespace(port=4321)
+        for holders in ({doctor.FREE, doctor.UNVERIFIED}, {doctor.OURS, doctor.UNVERIFIED},
+                        {doctor.OTHER, doctor.UNVERIFIED}):
+            with self.subTest(holders=sorted(holders)), patch.object(setup, "holders", return_value=holders):
+                with self.assertRaises(join.Stop) as stopped:
+                    setup.start()
+                self.assertEqual(str(stopped.exception), doctor.UNCHECKED_PORT.format(port=4321))
+
+    def test_the_unit_after_a_failed_update(self):
+        """A unit that cannot start is away again, and an update that cannot start puts the old text back."""
+        text = wizard.service_text(["/bin/true"], {"PYTHONPATH": "/nowhere"})
+        cases = (  # the name, the unit before, whether systemctl fails, the unit after
+            ("a new unit that cannot start", None, True, None),
+            ("an update that cannot start", "old text\n", True, "old text\n"),
+            ("an update with the text it has, that cannot start", text, True, text),
+            ("an update that starts", "old text\n", False, text),
+        )
+        for name, before, fails, after in cases:
+            with self.subTest(name):
+                self.new_home()
+                base.put_program(self.bin / "systemctl", SYSTEMCTL)
+                if fails:
+                    (self.home / "fails").touch()
+                if before is not None:
+                    self.unit.parent.mkdir(parents=True)
+                    self.unit.write_text(before)
+                self.assertIs(wizard.Setup.start_service(self.unit, text), not fails)
+                self.assertEqual(self.unit.read_text() if self.unit.exists() else None, after)
+                if fails:
+                    self.assertEqual((self.home / "systemctl.log").read_text().splitlines(),
+                                     ["show-environment", "daemon-reload", "enable parlor-room",
+                                      "disable --now parlor-room", "daemon-reload"])
 
     def test_a_foreign_file_with_the_name_stays(self):
         target = self.names / "parlor-room"
