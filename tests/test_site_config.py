@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from exchange_fakes import FakeSite
+
 from parlor_room import exchange, site_config
 from parlor_room.sessions import Settings
 from parlor_room.site_config import DEFAULT_SITE, SCHEMA_VERSION, load_site_config, upgrade
@@ -167,7 +169,8 @@ class SessionIdTests(unittest.TestCase):
                 load_site_config(dict(legacy_config(), sessions=sessions))
 
 
-REMOTE = "https://git.example.org/both/record.git"
+FAKE_SITE = FakeSite()
+REMOTE = FAKE_SITE.repository
 ACCESS = "/srv/invented/access"
 
 
@@ -180,7 +183,7 @@ def room_block(identifier="desk", **fields):
 def exchange_block(identifier="exchange", room=None, **fields):
     """A shared room; `fields` change its `exchange` block and `room` changes the room around it."""
     return room_block(identifier, **{"kind": "shared", "exchange": {
-        "site_slug": "north", "repository": REMOTE, "pair_file": f"{ACCESS}/{identifier}.pair.json",
+        "site_slug": FAKE_SITE.site_slug, "repository": REMOTE, "pair_file": f"{ACCESS}/{identifier}.pair.json",
         "carrier_socket": f"/run/invented/{identifier}-carrier.sock", "carrier_uid": 4250,
         "operator_name": "North desk", **fields}, **(room or {})})
 
@@ -266,7 +269,9 @@ class ExchangeRoomTests(unittest.TestCase):
                 f"{value}@git.example.org:both/record.git", f"{REMOTE}?access={value}", f"{REMOTE}#{value}",
                 "http://git.example.org/both/record.git", "file:///srv/record.git", "/srv/record.git", "ext::sh -c id",
                 "ssh://-oProxyCommand=id/record.git", "git@-oProxyCommand:record.git", "git@git.example.org:-record.git",
-                "https://git.example.org/", "https://git.example.org/a b", REMOTE + "\n", "", None, [REMOTE])),
+                "https://git.example.org/", "https://git.example.org/a b",
+                "https://git.example.org:99999/both/record.git", "ssh://git.example.org:0/both/record.git",
+                REMOTE + "\n", "", None, [REMOTE])),
             ("pair_file", "absolute path", ("pair.json", "", None)),
             ("carrier_socket", "absolute path", ("carrier.sock", None)),
             ("carrier_uid", "unprivileged UID", (0, -1, True, "4250", None)),
@@ -288,6 +293,16 @@ class ExchangeRoomTests(unittest.TestCase):
             grant = {"uid": 4242, "dir": "/srv/links", "providers": ["claude"], "roots": [str(root)]}
             with self.assertRaisesRegex(ValueError, "outside every grant root"):
                 self.load(exchange_block(pair_file=str(access / "pair.json")), registrations=[grant])
+
+    def test_a_pair_file_cannot_alias_the_access_file_or_its_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            access = Path(directory).resolve() / "private"
+            access.mkdir()
+            alias = access.with_name("private-link")
+            alias.symlink_to(access, target_is_directory=True)
+            for name in ("access.json", "access.lock"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "path of its own"):
+                    self.load(exchange_block(pair_file=str(alias / name)), access_file=str(access / "access.json"))
 
 
 class ServerSiteTests(unittest.TestCase):

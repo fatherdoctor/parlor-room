@@ -63,7 +63,7 @@ ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
 _HOST = r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"
 _USER_AT = r"[A-Za-z_][A-Za-z0-9_-]{0,31}@"
 _REMOTE_PATH = r"[A-Za-z0-9._~%+/-]*[A-Za-z0-9_-]/?"
-REPOSITORY = re.compile(rf"(?:https://|ssh://(?:{_USER_AT})?){_HOST}(?::[0-9]{{1,5}})?/{_REMOTE_PATH}"
+REPOSITORY = re.compile(rf"(?:https://|ssh://(?:{_USER_AT})?){_HOST}(?::(?P<port>[0-9]{{1,5}}))?/{_REMOTE_PATH}"
                         rf"|{_USER_AT}{_HOST}:(?!-){_REMOTE_PATH}")
 TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
 WAKE_LEDGER_NAME = "wake-ledger.jsonl"
@@ -483,7 +483,9 @@ def parse_exchange(raw):
     if not isinstance(slug, str) or not records.SITE_SLUG.fullmatch(slug) or slug in RESERVED_HANDLES:
         raise ValueError("The exchange site_slug is 2 to 20 characters of a-z, 0-9 and -, with a letter or digit at both "
                          "ends, and not a reserved word")
-    if not isinstance(repository, str) or len(repository) > MAX_LINK_URL or not REPOSITORY.fullmatch(repository):
+    remote = REPOSITORY.fullmatch(repository) if isinstance(repository, str) and len(repository) <= MAX_LINK_URL else None
+    port = remote.group("port") if remote else None
+    if remote is None or port is not None and not 1 <= int(port) <= 65535:
         raise ValueError("The exchange repository is an https:// address with no user name or password, an ssh:// address "
                          "with no password, or git@host:owner/repo.git")
     pair_file = room_path(raw["pair_file"], "The exchange pair_file")
@@ -519,9 +521,10 @@ def check_pair_file(path, config):
     access = config.get("access_file")
     if isinstance(access, str) and "\x00" not in access:
         access = posixpath.abspath(access)
-        if os.path.realpath(posixpath.dirname(plain_path(path))) != os.path.realpath(posixpath.dirname(access)):
+        if os.path.realpath(posixpath.dirname(path)) != os.path.realpath(posixpath.dirname(access)):
             raise ValueError("The exchange pair_file must stand in the folder of the access_file")
-        if plain_path(path) in (access, str(Path(access).with_suffix(".lock"))):
+        access_paths = (access, str(Path(access).with_suffix(".lock")))
+        if any(plain_path(path) == other or os.path.realpath(path) == os.path.realpath(other) for other in access_paths):
             raise ValueError("The exchange pair_file needs a path of its own, not the access_file or its lock")
 
 
