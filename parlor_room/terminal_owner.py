@@ -43,12 +43,19 @@ SHELLS = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 RUNTIME_WRAPPERS = frozenset({"node", "nodejs", "python", "python3", "env", "bun", "deno"})
 
 
+# The bits a registration file may not set: execute for anyone, and any access for group or others. The owner may
+# read and write as it likes, so 0400 and 0600 both pass; a mode with anything for group or others, or with any
+# execute bit, does not. The special bits (0o7000) pass too on purpose: they grant no access and never apply to
+# this file, which is read by its owner and never run.
+OWNER_ONLY_MASK = 0o177
+
+
 def read_registration(path):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), encoding="utf-8") as source:
         info = os.fstat(source.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600):
+                or stat.S_IMODE(info.st_mode) & OWNER_ONLY_MASK):
             raise ValueError("The owner registration must be an owner-only file")
         return json.load(source)
 

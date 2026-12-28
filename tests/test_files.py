@@ -267,8 +267,35 @@ class ListTests(Case):
             with self.list.transaction() as work:
                 row = work.execute("SELECT state, message_id FROM submissions WHERE id = ?", (submission,)).fetchone()
             self.assertEqual(tuple(row), ("delivered", event))
-            # A second event that quotes the line keeps the first.
-            self.assertEqual(self.list.seen("rivet", {"later": reference}), {"later": record})
+            # A second event that quotes the line shows nothing: the file stays with the message it was bound to.
+            self.assertEqual(self.list.seen("rivet", {"later": reference}), {})
+
+    def test_two_events_with_the_same_words_show_the_bound_one_only(self):
+        """Once a file is bound to a message, only that event shows it. A text match serves a send that is still
+        open, and one open send answers the event seen first only, whichever it is, also after a restart."""
+        for number, (order, together) in enumerate((
+                (("first", "second"), False), (("second", "first"), False),
+                (("first", "second"), True), (("second", "first"), True))):
+            with self.subTest(order=order, together=together):
+                client, submission = f"{number + 1:032x}", f"{50 + number:032x}"
+                record = self.save(client=client)
+                self.begin(record["id"], submission)
+                reference = ("Look", record["id"], record["name"])
+                listing = self.open_list()
+                if number % 2:
+                    listing.start()  # a restart before the look: the open send is unsure now
+                names = [f"event-{number}-{each}" for each in order]
+                winner, other = names  # `order` is the order the two events are seen in
+                if together:
+                    shown = listing.seen("rivet", {name: reference for name in names})
+                else:
+                    shown = {}
+                    for name in names:
+                        shown.update(listing.seen("rivet", {name: reference}))
+                self.assertEqual(shown, {winner: record})
+                listing = self.open_list()  # a restart after the file is bound
+                self.assertEqual(listing.seen("rivet", {other: reference}), {})
+                self.assertEqual(listing.seen("rivet", {winner: reference}), {winner: record})
 
     def test_one_list_for_an_access_file(self):
         class Access:

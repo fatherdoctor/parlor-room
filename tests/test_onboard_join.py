@@ -29,7 +29,7 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, find, join, member_files, paths, permission_rule, units
+from parlor_room.onboard import allow_api, claude_permissions, find, join, member_files, paths, permission_rule, units
 from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
@@ -499,11 +499,15 @@ class JoinTests(unittest.TestCase):
     def test_the_site_of_another_account_looks_for_the_file_of_antigravity(self):
         log = self.home / ".gemini" / "brain" / "chat.jsonl"
         log.parent.mkdir(parents=True)
-        log.touch()
+        output = io.StringIO()
+
+        def answer(_prompt):
+            phrase = output.getvalue().strip().split()[-1]
+            log.write_text(json.dumps({"content": phrase}) + "\n")
+            return ""
         agent = find.Agent("agy", os.getpid(), 1, str(self.home), "Rivet", None, find.NOT_NAMED, None, None, None, True)
         with (patch.object(join, "at_terminal", return_value=True), patch.object(join, "under_agent", return_value=False),
-              patch.object(find, "grows", lambda candidates, seconds: next(iter(candidates), None)),
-              contextlib.redirect_stdout(io.StringIO())):
+              patch("builtins.input", answer), contextlib.redirect_stdout(output)):
             # No root: that is what `--site` gives.
             self.assertEqual(join.with_conversation(agent, [agent], []).conversation, str(log))
 
@@ -534,6 +538,43 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(self.run_command("leave")[0], 0)
         self.assertEqual(list(other.iterdir()), [])
 
+    def test_page_answers_follow_the_owners_consent_for_each_site(self):
+        self.agent("rivet")
+        with patch.object(join, "under_agent", return_value=False):
+            agent, found = join.choose_agent(None)
+        agent = join.with_conversation(agent, found, [])
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        site = join.Place(self.links, str(self.root / "member"), os.geteuid() + 1, page_decides=False)
+        cases = (
+            ("same site", site.links, site.socket, site.uid, True),
+            ("folder", other, site.socket, site.uid, False),
+            ("socket", site.links, str(self.root / "other-member"), site.uid, False),
+            ("account", site.links, site.socket, site.uid + 1, False),
+        )
+        with (patch.object(join.Join, "start"), patch.object(claude_permissions, "need_person")):
+            for case, folder, endpoint, uid, kept in cases:
+                with self.subTest(case=case):
+                    record = join.Join(agent, found, site).run()
+                    self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
+                    target = join.Place(folder, endpoint, uid, page_decides=False)
+                    if not kept:
+                        # A run that breaks off at its first write has cleared the consent and changed nothing else.
+                        names = ("member.json", "session.json", "helper.json")
+                        before = [record.read(name) for name in names]
+                        with (patch.object(join, "put", side_effect=join.Stop("It broke off.")),
+                              self.assertRaises(join.Stop)):
+                            join.Join(agent, found, target).run()
+                        self.assertFalse(record.path(PERMISSIONS_MARK).exists())
+                        self.assertEqual([record.read(name) for name in names], before)
+                        self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
+                    joined = join.Join(agent, found, target).run()
+                    self.assertEqual(joined.id, record.id)
+                    self.assertEqual(joined.path(PERMISSIONS_MARK).exists(), kept)
+                    if not kept:
+                        self.assertEqual(self.run_command("permissions", "on", joined.id)[0], 0)
+                        self.assertTrue(joined.path(PERMISSIONS_MARK).exists())
+
     def test_doctor_says_what_is_true_of_a_linked_agent(self):
         agent = self.agent("rivet")
         self.join()
@@ -561,6 +602,84 @@ class JoinTests(unittest.TestCase):
         self.end(agent)
         self.agent("rivet")
         self.assertIn(say("restarted", **rivet), self.run_command("doctor")[1])
+
+
+@unittest.skipUnless(os.name == "posix", "requires POSIX folders")
+class ChosenWordTests(unittest.TestCase):
+    """`join` links a chat on the word the person typed in the session of the chosen agent, and never on a file that
+    only grew because another agent works."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="word-"))).resolve()
+        self.home = root / "home"
+        self.home.mkdir(mode=0o700)
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        self.enterContext(patch.dict(os.environ, {**environ, "HOME": str(self.home)}, clear=True))
+        self.gemini = self.home / ".gemini"
+        self.gemini.mkdir(mode=0o700)
+
+    def agent(self, pid, name):
+        return find.Agent("gemini", pid, pid, str(self.home), name, None, find.NOT_NAMED, None, None, None, True)
+
+    def test_the_word_links_the_chosen_chat_and_no_growing_log_of_another(self):
+        old_phrase = "pebble-phrase"
+        cases = [
+            ("the phrase is in the chosen chat alone", True, False, "", "chosen.jsonl"),
+            ("the phrase is in both chats", True, True, "", None),
+            ("the phrase is in neither chat", False, False, "", None),
+            ("an old phrase is entered from the other chat", False, False, old_phrase, None),
+            ("the window closes at the prompt", False, False, None, None),
+        ]
+        for name, chosen_matches, other_matches, reply, expected in cases:
+            with self.subTest(name):
+                chosen_log = self.gemini / "chosen.jsonl"
+                other_log = self.gemini / "other.jsonl"
+                chosen_log.write_text(json.dumps({"content": "kite"}) + "\n")
+                other_log.write_text(json.dumps({"content": old_phrase}) + "\n")
+                chosen, other = self.agent(101, "Kite"), self.agent(102, "Moss")
+                output = io.StringIO()
+
+                def answer(_prompt):
+                    if reply is None:
+                        raise EOFError
+                    phrase = output.getvalue().strip().split()[-1]
+                    if chosen_matches:
+                        with chosen_log.open("a", encoding="utf-8") as target:
+                            target.write(json.dumps({"content": phrase}) + "\n")
+                    with other_log.open("a", encoding="utf-8") as target:
+                        target.write(json.dumps({"content": phrase if other_matches else "moss works"}) + "\n")
+                    return reply
+
+                with (patch.object(join, "at_terminal", return_value=True),
+                      patch.object(join, "under_agent", return_value=False),
+                      patch("builtins.input", answer), contextlib.redirect_stdout(output)):
+                    if expected is None:
+                        with self.assertRaises(join.Stop):
+                            join.with_conversation(chosen, [chosen, other], [self.gemini])
+                    else:
+                        agent = join.with_conversation(chosen, [chosen, other], [self.gemini])
+                        self.assertEqual(agent.conversation, str(self.gemini / expected))
+
+    def test_a_new_chat_made_at_the_prompt_is_found_through_overlapping_roots(self):
+        output = io.StringIO()
+        sub = self.gemini / "brain"
+        sub.mkdir()
+        other_log = self.gemini / "other.jsonl"
+        other_log.write_text(json.dumps({"content": "moss works"}) + "\n")
+        chosen, other = self.agent(101, "Kite"), self.agent(102, "Moss")
+
+        def answer(_prompt):
+            with other_log.open("a", encoding="utf-8") as target:
+                target.write(json.dumps({"content": "moss keeps working"}) + "\n")
+            phrase = output.getvalue().strip().split()[-1]
+            (sub / "chosen.jsonl").write_text(json.dumps({"content": phrase}) + "\n")
+            return ""
+
+        with (patch.object(join, "at_terminal", return_value=True),
+              patch.object(join, "under_agent", return_value=False),
+              patch("builtins.input", answer), contextlib.redirect_stdout(output)):
+            agent = join.with_conversation(chosen, [chosen, other], [self.gemini, sub])
+        self.assertEqual(agent.conversation, str(sub / "chosen.jsonl"))
 
 
 @unittest.skipUnless(os.name == "posix", "requires POSIX folders")

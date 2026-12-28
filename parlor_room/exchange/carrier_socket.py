@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from ..audit import audit
 from ..local_socket import clear_socket, peer_uid, unix_server
 from . import has_exchange, module, records
+from .records import StalePair
 
 # An answer is written within this time, or its reader would keep the one place for good.
 WRITE_SECONDS = 5
@@ -36,10 +37,6 @@ REPORTS = {}
 
 class BadRequest(Exception):
     """A request that is not one of the contract. It has no text: the answer is one fixed word."""
-
-
-class StalePair(Exception):
-    """The pairing of a call is not the one of now, or it is cut. The modules behind `Site` raise it."""
 
 
 def _require(condition):

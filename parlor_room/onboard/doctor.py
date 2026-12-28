@@ -31,7 +31,10 @@ from .words import say, short
 DEFAULT_CONFIG = "~/.config/parlor-room/config.json"
 SERVICE_FILE = "~/.config/systemd/user/parlor-room.service"
 ANSWER_SECONDS = 2
-FREE, OURS, OTHER = "free", "ours", "other"
+FREE, OURS, OTHER, UNVERIFIED = "free", "ours", "other", "unverified"
+# A listener at the site's port that the site could not ask: it may belong to another program, so the person checks.
+UNCHECKED_PORT = ("Port {port} is held by a program that Parlor Room cannot check. "
+                  "To see which one holds it, run: ss -ltnp")
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -192,8 +195,8 @@ def add_arguments(commands):
 
 
 def ask_port(settings, address):
-    """Who holds the site's port at one address. The question carries no token; our server refuses it in words of
-    its own."""
+    """Who holds the site's port at one address: FREE, OURS, OTHER or UNVERIFIED. The question carries no token; our
+    server refuses it in words of its own."""
     try:
         channel = socket.create_connection((str(address), settings.port), timeout=ANSWER_SECONDS)
     except OSError:
@@ -201,7 +204,8 @@ def ask_port(settings, address):
     try:
         own = ipaddress.ip_address(channel.getsockname()[0])
         if not any(own in network for network in settings.clients):
-            return OURS  # The site does not answer its own computer, so nothing more can be asked.
+            # The answer would not come from a client network, so the listener cannot be asked and stays unverified.
+            return UNVERIFIED
         if settings.certificate:
             # Only who answers is asked and nothing secret is sent, so the certificate needs no check.
             context = ssl.create_default_context()
@@ -227,6 +231,9 @@ def server_down(site, *, implicit):
 
 def port_lines(settings, path, site, *, implicit):
     answers = {ask_port(settings, address) for address in settings.binds}
+    if UNVERIFIED in answers:
+        # A listener that was not verified counts as another program's port, and no running room is reported.
+        return [Line("port", UNCHECKED_PORT.format(port=settings.port))]
     if OTHER in answers:
         return [Line("port", say("port_taken", path=shlex.quote(str(path)), port=settings.port))]
     down = server_down(site, implicit=implicit) if FREE in answers else None
