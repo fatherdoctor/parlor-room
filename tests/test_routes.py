@@ -70,40 +70,60 @@ def api_module(name, *keys):
 class TableTests(unittest.TestCase):
     def test_the_table_holds_the_v01_routes_with_their_actions(self):
         # The room modules fill their tables in later steps, each with its own tests.
+        # One route per line, in alphabetical order of the path.
         self.assertEqual({key: route.action for key, route in routes.load_table().items()
                           if not key[1].startswith("/api/room/")}, {
-            ("GET", "/api/sessions"): None, ("GET", "/api/events"): None, ("GET", "/api/history"): None,
-            ("GET", "/api/search"): None,
-            ("POST", "/api/send"): "send", ("POST", "/api/control"): "turn_control",
-            ("POST", "/api/decision"): "decision", ("POST", "/api/settings/color"): "set_color",
-            ("POST", "/api/session-setting"): "session_setting",
-            ("POST", "/api/settings/chat"): "set_chat", ("POST", "/api/settings/order"): "set_order",
-            ("POST", "/api/settings/hidden"): "set_hidden",
-            ("POST", "/api/settings/links"): "set_links",
-            ("POST", "/api/trophies/give"): "trophy_give", ("POST", "/api/trophies/take"): "trophy_take",
-            ("GET", "/api/usage"): None,
-            ("GET", "/api/rooms"): None, ("POST", "/api/rooms"): "room_create",
-            ("POST", "/api/rooms/rename"): "room_rename", ("POST", "/api/rooms/delete"): "room_delete",
             # The tap of the person at the page (design first-install.md, sections 4.1 and 4.2).
-            ("GET", "/api/agents"): None, ("POST", "/api/agents/allow"): "agent_allow",
-            ("POST", "/api/agents/not-now"): "agent_not_now", ("POST", "/api/agents/powers"): "agent_powers",
+            ("GET", "/api/agents"): None,
+            ("POST", "/api/agents/allow"): "agent_allow",
+            ("POST", "/api/agents/not-now"): "agent_not_now",
+            ("POST", "/api/agents/powers"): "agent_powers",
             ("POST", "/api/agents/take-back"): "agent_take_back",
-            ("GET", "/api/picture"): None, ("POST", "/api/picture"): "picture",
+            ("POST", "/api/control"): "turn_control",
+            ("POST", "/api/decision"): "decision",
+            ("GET", "/api/events"): None,
+            # The exchange room: tests/test_exchange_wiring.py has what they answer.
+            ("POST", "/api/exchange/asks"): "exchange_asks",
+            ("POST", "/api/exchange/confirm"): "exchange_confirm",
+            ("POST", "/api/exchange/cut"): "exchange_cut",
+            ("POST", "/api/exchange/delete"): "exchange_delete",
+            ("POST", "/api/exchange/handle"): "exchange_handle",
+            ("POST", "/api/exchange/hold"): "exchange_hold",
+            ("GET", "/api/exchange/members"): None,
+            ("POST", "/api/exchange/purge-external"): "exchange_purge",
+            ("GET", "/api/exchange/settings"): None,
+            ("POST", "/api/exchange/settings"): "exchange_settings",
+            ("GET", "/api/exchange/status"): None,
             ("POST", "/api/file"): "file",
+            ("GET", "/api/history"): None,
             # The mail of the people it was granted to: tests/test_mail_api.py has what they answer.
-            ("GET", "/api/mail"): None, ("GET", "/api/mail/list"): None, ("GET", "/api/mail/item"): None,
+            ("GET", "/api/mail"): None,
+            ("GET", "/api/mail/item"): None,
+            ("GET", "/api/mail/list"): None,
             # The two passkey ceremonies: tests/test_signin_api.py has what they answer.
             ("POST", "/api/passkey/options"): "passkey_options",
             ("POST", "/api/passkey/register"): "passkey_register",
             ("POST", "/api/passkey/sign-in"): "passkey_sign_in",
-            # The exchange room: tests/test_exchange_wiring.py has what they answer.
-            ("GET", "/api/exchange/status"): None, ("GET", "/api/exchange/members"): None,
-            ("GET", "/api/exchange/settings"): None, ("POST", "/api/exchange/settings"): "exchange_settings",
-            ("POST", "/api/exchange/confirm"): "exchange_confirm", ("POST", "/api/exchange/cut"): "exchange_cut",
-            ("POST", "/api/exchange/purge-external"): "exchange_purge",
-            ("POST", "/api/exchange/hold"): "exchange_hold", ("POST", "/api/exchange/delete"): "exchange_delete",
-            ("POST", "/api/exchange/handle"): "exchange_handle", ("POST", "/api/exchange/asks"): "exchange_asks",
-            **PEOPLE})
+            ("GET", "/api/picture"): None,
+            ("POST", "/api/picture"): "picture",
+            ("GET", "/api/rooms"): None,
+            ("POST", "/api/rooms"): "room_create",
+            ("POST", "/api/rooms/delete"): "room_delete",
+            ("POST", "/api/rooms/rename"): "room_rename",
+            ("GET", "/api/search"): None,
+            ("POST", "/api/send"): "send",
+            ("POST", "/api/session-setting"): "session_setting",
+            ("GET", "/api/sessions"): None,
+            ("POST", "/api/settings/chat"): "set_chat",
+            ("POST", "/api/settings/color"): "set_color",
+            ("POST", "/api/settings/hidden"): "set_hidden",
+            ("POST", "/api/settings/links"): "set_links",
+            ("POST", "/api/settings/order"): "set_order",
+            ("POST", "/api/trophies/give"): "trophy_give",
+            ("POST", "/api/trophies/take"): "trophy_take",
+            ("GET", "/api/usage"): None,
+            **PEOPLE,
+        })
 
     def test_the_table_is_built_from_the_room_modules_too(self):
         for name in ("api", "settings_api", "api_images", "rooms_api"):
