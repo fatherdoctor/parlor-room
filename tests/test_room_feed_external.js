@@ -163,6 +163,18 @@ test("external rows display stored identity and inert Markdown at phone width", 
         faceBox.y + faceBox.height <= chipBox.y || chipBox.x + chipBox.width <= faceBox.x ||
         chipBox.y + chipBox.height <= faceBox.y));
     }
+
+    // On a phone the look fills the body of an operator's message: the origin has the color of the text on it.
+    await page.evaluate(snapshot => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify(snapshot) })), { ...snapshot,
+      members: [{ ...outside, role: "operator", handle: null }],
+      messages: snapshot.messages.map(row => ({ ...row, role: "user" })) });
+    const operator = page.locator('.external-message[data-role="operator"]').first();
+    await operator.waitFor();
+    const [ground, ...marks] = await operator.evaluate(node => [".body", ".external-verified", ".external-details"]
+      .map(part => getComputedStyle(node.querySelector(part)).color));
+    assert.deepEqual(marks, [ground, ground]);
+
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.violations), []);
