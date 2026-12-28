@@ -158,31 +158,56 @@ On a borrowed computer, open **Settings** from the chat list on a wide page or f
 
 ## Messages
 
+### Text and links
+
 Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
 `https://` or `http://` is a link too. Model HTML stays plain text. Links accept HTTP and HTTPS only.
+
+### Copy and Play
+
 Copy preserves the original message text. With a mouse, Copy and Play come with the pointer or the Tab key; on a touch screen that
 is wide enough they always stand beside the bubble.
 
-A chat with one agent has the bubbles of a room, without a face and a name. The time stands at the end of the last line when
-there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
-long the turn took, when Codex records its start and end; for Claude, at the last reply of a turn whose record has it.
+### Bubbles
+
+A chat with one agent has the bubbles of a room, without a face and a name.
 
 On a wide page an agent's message in such a chat is plain text without a bubble. Your own message stands at the right on a gray ground.
-The time there shows under the pointer, with the keyboard or after a tap.
+
+### Time of a message
+
+In a chat with one agent, the time stands at the end of the last line when there is room for it. Else a tap on the message
+shows it, or a swipe shows all of them. On a wide page the time shows under the pointer, with the keyboard or after a tap.
+
+Before the time of a reply stands how long the turn took, when Codex records its start and end; for Claude, at the last
+reply of a turn whose record has it.
+
+### Delivery marks
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
 on its lower right corner is an open circle while the message is on its way, and a filled one when the agent has it. Has it
-means that the message stands in its session, also when it waits in its queue behind a running turn. When the queue is
-emptied in Claude Code, or the session ends with the message inside, the mark goes back to "Not sure it arrived".
+means that the message stands in its session, also when it waits in its queue behind a running turn.
+
+When the queue is emptied in Claude Code, or the session ends with the message inside, the mark goes back to "Not sure it
+arrived".
+
 Antigravity CLI shows its queue only on the screen, and a long message is cut there. Then the circle stays open until the
-next step of the agent. When a message did not arrive, the mark is a "!" with one line below:
+next step of the agent.
+
+### Messages that did not arrive
+
+When a message did not arrive, the mark is a "!" with one line below:
 
 - "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
 - "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
   first press asks once more, and the second one sends the text again. The page never does that by itself.
 
-A message that arrives late still gets its filled mark. A reload keeps the messages that did not arrive, in this browser
-tab. Only messages sent since the page was loaded, and those, have a mark.
+A message that arrives late still gets its filled mark.
+
+### Which messages have a mark
+
+A reload keeps the messages that did not arrive, in this browser tab. Only messages sent since the page was loaded, and
+those, have a mark.
 
 ### Pictures
 
