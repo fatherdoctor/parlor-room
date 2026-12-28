@@ -112,13 +112,6 @@ class ReaderTests(unittest.TestCase):
             text = "\n".join(" ".join(words[a:b]) for a, b in zip(breaks, breaks[1:]))
             cases.append((capture("12-A6-wrap-and-two-rows", "cases", f"one_row_wide_{columns}"), "command",
                           "   echo " + text, "1", "4", "always allow"))
-        # A long line of a file: every row as it stands, also one that fills the pane.
-        self.assertIn(80, map(len, LONG_CREATE[3:12]))
-        self.assertIn(80, map(len, LONG_EDIT[3:11]))
-        cases.append(((LONG_CREATE, 80), "create_file", "\n".join(LONG_CREATE[3:12]), "1", "2", "No, "))
-        cases.append(((LONG_EDIT, 80), "edit_file", "\n".join(LONG_EDIT[3:11]), "1", "2", "No, "))
-        full = "  1  +  " + "x" * 112
-        cases.append((self.changed("create_file", (HELLO, [full])), "create_file", f"{BETA}\n{full}", "1", "2", "No, "))
         for (rows, columns), kind, text, allow, deny, second in cases:
             with self.subTest(kind=kind, columns=columns, text=text):
                 menu = read_menu(rows, columns, self.listed)
@@ -139,9 +132,15 @@ class ReaderTests(unittest.TestCase):
             **{f"cut, {case}": capture("02-cutoffs", "cases", case)
                for case in ("long_cmd_2000", "multiline_cmd_40", "large_file_300")},
             "a command up to the edge": self.changed("command", (TOUCH, ["   " + "x" * 117])),
+            "a file creation row at the edge": (LONG_CREATE, 80),
+            "a file edit row at the edge": (LONG_EDIT, 80),
+            "a numbered file row at the edge": self.changed("create_file", (HELLO, ["  1  +  " + "x" * 112])),
             "a further row with no numbered row above it": self.changed("create_file", (HELLO, [FURTHER, HELLO])),
             "a further row with one blank less": self.changed("create_file", (HELLO, [HELLO, FURTHER[1:]])),
             "a further row with one blank more": self.changed("create_file", (HELLO, [HELLO, " " + FURTHER])),
+            "a file change with a cut sign at the pane edge": (
+                [row if not row.startswith("        quartz40") else row.ljust(77, "z") + "..."
+                 for row in LONG_EDIT], 80),
             "a further row with a cut sign": self.changed("create_file", (HELLO, [HELLO, FURTHER + "..."])),
             "a cut sign as a further row": self.changed(
                 "create_file", (HELLO, [HELLO, "        … 5 more lines (f for full diff)"])),

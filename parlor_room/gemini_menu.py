@@ -96,7 +96,7 @@ def read_menu(rows, columns, listed):
     thing = body[:start]
     labels = read_labels(body[end:], columns, menu["rows"])
     if (labels is None or not THINGS[menu["thing"]](thing, columns)
-            or is_cut(thing, columns, listed, edge=menu["thing"] != "diff")):
+            or is_cut(thing, columns, listed)):
         return None
     # A thing that draws a menu itself is not told apart from the real one with enough certainty.
     if any(row in menu["not_in_thing"] or any(words in row for words in menu_words(listed)) for row in thing):
@@ -156,10 +156,9 @@ def read_labels(rows, columns, listed):
     return labels if len(starts) <= 1 else None
 
 
-def is_cut(thing, columns, listed, *, edge):
-    """True for a sign of a cut. With `edge` also for a row up to the edge of the pane, where the terminal clips without
-    a sign. The file menus need no such test: the CLI wraps their long lines, and a whole row can fill the pane."""
-    return any((edge and cells(row) >= columns) or any(re.search(sign, row) for sign in listed["signs_of_a_cut"])
+def is_cut(thing, columns, listed):
+    """A row at the edge may be clipped even when it has no cut sign."""
+    return any(cells(row) >= columns or any(re.search(sign, row) for sign in listed["signs_of_a_cut"])
                for row in thing)
 
 

@@ -21,11 +21,8 @@ const request = (parts, more) => ({ id: "question-1", summary: ASKS, parts, choi
 const command = text => ({ name: "Command", text });
 const questions = {
   claude: request([command(context), { name: "Description", text: "Print <b>names</b>" }]),
-  gemini: { id: "question-2", summary: context, choices: [
-    { id: "z", label: "Allow once" },
-    { id: "y", label: "Allow for this session", scope: "Commands that <b>only</b>\nread" },
-    { id: "x", label: "Always allow" }, { id: "w", label: "Reject" },
-  ] },
+  gemini: request([command(context)], { id: "question-2", summary: "Gemini asks to run a command.",
+    choices: [allow, { ...deny, scope: "Gemini stops what it was doing." }] }),
   codex: { id: "legacy-1", summary: context },
 };
 
@@ -80,7 +77,7 @@ const allDisabled = async (buttons, disabled) => assert.deepEqual(
 
 for (const [provider, labels, pressed, decision] of [
   ["claude", ["Allow once", "Deny"], 1, "deny"],
-  ["gemini", questions.gemini.choices.map(choice => choice.label), 3, "w"],
+  ["gemini", ["Allow once", "Deny"], 1, "deny"],
   ["codex", ["Approve", "Deny"], 1, "decline"],
 ]) {
   test(`${provider}: the whole question and its choices show as text, and two presses send one decision`, async () => {
@@ -497,6 +494,23 @@ test("each word has its closed line, which opens with a click and with Enter", a
     [0, undefined]);
   await heads(page).first().press("Enter");
   assert.equal(await answers(page).first().evaluate(node => node.open), false);
+  await page.close();
+});
+
+test("Gemini shows a page answer and a terminal answer as closed rows", async () => {
+  const { page, emit } = await open("gemini");
+  const summary = questions.gemini.summary;
+  const markup = '<img src=x onerror="window.ran = true">';
+  await emit([], { events: talk, answered: [
+    line("first", "denied", 110, { summary, by: "Moss" }),
+    line("next", "terminal", 120, { summary, short: markup }),
+  ] });
+  assert.match(await heads(page).first().textContent(), /Denied on the page.*Moss/);
+  assert.match(await heads(page).last().textContent(), /Answered in the terminal/);
+  assert.deepEqual(await answers(page).evaluateAll(rows => rows.map(row => row.open)), [false, false]);
+  await heads(page).last().click();
+  assert.equal(await answers(page).last().locator("summary img").count(), 0);
+  assert.ok((await heads(page).last().textContent()).includes(markup));
   await page.close();
 });
 

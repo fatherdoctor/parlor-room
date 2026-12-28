@@ -89,6 +89,16 @@ with no restart. The settings file stays, so a session that names it still start
 Your own settings, your other sessions and the permission rules of a folder stay as they are. The file that `--settings`
 names holds one hook, and only the session that you start with it has it.
 
+## Answer Antigravity CLI permission questions from the page
+
+For a writable `agy` link, run `parlor-room permissions on NAME` in your own terminal as the agent's account.
+The server and agent need two separate non-root accounts. This enables page answers without restarting the agent.
+Update both the server and the helper so they understand the link's approvals field.
+
+The page offers **Allow once** and **Deny** for supported `agy` versions and menus. Answer any question that has no
+card in the terminal. See [Using the page](using-the-page.md#permission-questions-of-antigravity-cli).
+Use `parlor-room permissions status NAME` to check the setting and `parlor-room permissions off NAME` to turn it off.
+
 ## Link an agent by hand
 
 Use a grant and a live link for another account or Codex on another host. You can also add a row under
