@@ -78,8 +78,8 @@ def read_menu(rows, columns, listed):
 
     body = rows[rule + 1:]
     top = ["", *menu["above_thing"]]
-    keys, last = menu["footer"]
-    if body[:len(top)] != top or body[-3:-1] != ["", keys] or not whole_last_row(body[-1], last, columns):
+    keys, left, right = menu["footer"]
+    if body[:len(top)] != top or body[-3:] != ["", keys, footer_row(left, right, columns)]:
         return None
     body = body[len(top):-3]
     ask = ["", *menu["above_question"], menu["question"]]
@@ -105,9 +105,10 @@ def fingerprint(menu, *, pane, version, columns, height):
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def whole_last_row(row, start, columns):
-    """The last row holds a key at the left and the model at the right edge."""
-    return row.startswith(start + "  ") and cells(row) == columns
+def footer_row(left, right, columns):
+    """The last row holds the cancel hint at the left and the model at the right edge."""
+    gap = columns - cells(left) - cells(right)
+    return left + " " * gap + right if gap >= 2 else None
 
 
 def wraps(previous, row, columns):

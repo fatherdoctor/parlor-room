@@ -20,7 +20,7 @@
     {"words": "Yes, and always allow for commands that start with '{start}' (Persist to settings.json)"},
     {"words": "No, cancel", "answer": "deny"}
    ],
-   "footer": ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"],
+   "footer": ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel", "Gemini Carbon · low"],
    "least_columns": 80
   },
   "create_file": {
@@ -34,7 +34,7 @@
     {"words": "Yes, allow creation", "answer": "allow"},
     {"words": "No, deny creation", "answer": "deny"}
    ],
-   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel"],
+   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel", "Gemini Carbon · low"],
    "least_columns": 80
   },
   "edit_file": {
@@ -48,7 +48,7 @@
     {"words": "Yes, accept this change", "answer": "allow"},
     {"words": "No, reject this change", "answer": "deny"}
    ],
-   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel"],
+   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel", "Gemini Carbon · low"],
    "least_columns": 80
   },
   "file_access": {
@@ -63,7 +63,7 @@
     {"words": "Yes, and always allow non-workspace access"},
     {"words": "No, deny access", "answer": "deny"}
    ],
-   "footer": ["  ↑/↓ Navigate", "esc to cancel"],
+   "footer": ["  ↑/↓ Navigate", "esc to cancel", "Gemini Carbon · low"],
    "least_columns": 80
   }
  }

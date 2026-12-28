@@ -80,6 +80,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_every_other_screen_gives_nothing(self):
         command, wide = four("command")
+        footer = command[-1]
         header = len(command) - 1 - command[::-1].index("Command")
         amend = "07-A1-amend-and-ctrlg"
         cases = {
@@ -89,7 +90,9 @@ class ReaderTests(unittest.TestCase):
                for case in ("long_cmd_2000", "multiline_cmd_40", "large_file_300")},
             "cut at the edge with no sign": self.changed("create_file", (HELLO, ["  1  +  " + "x" * 112])),
             "fewer rows than the file says": self.changed("create_file", (BETA, [BETA.replace("+1", "+2")])),
-            "cut footer": (command[:-1] + [command[-1][:-4]], wide),
+            "cut footer": (command[:-1] + [footer[:-4]], wide),
+            "missing model in full-width footer": (command[:-1] + ["esc to cancel".ljust(wide)], wide),
+            "changed model in full-width footer": (command[:-1] + [footer.replace("Carbon", "carBon")], wide),
             "header above the screen": (command[header + 1:], wide),
             "header and rule above the screen": (command[header + 2:], wide),
             "a changed word in the question": self.changed(
