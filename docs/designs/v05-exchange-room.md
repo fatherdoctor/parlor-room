@@ -1511,26 +1511,26 @@ gives back for the room of an `exchange` block, and that is None for every other
 
 Not a field of it, and no longer read by the routes: `seen`, `messages`, `streams`, the outbox rows, the inbox,
 the retention, the receipts, the border and the roster. The routes call the real modules instead (8.3). The
-adapter is made where the carrier socket starts — `carrier_socket.running(settings)`
+adapter is made as part of carrier startup, before opening the socket — `carrier_socket.running(settings)`
 (`carrier_socket.py:325-336`), which `exchange.start` enters (`exchange/__init__.py:63-71`,
 `parlor_room/main.py:341`) — is put into the registry `api.running` reads, and is removed at stop. A site
 without an exchange room registers nothing and starts as before.
 
 ### 8.2 Who calls what, in one carrier pass and at the start of the server
 
-**At the start of the server**, per exchange room, in this order. Because `exchange.start(settings)`
-(`parlor_room/main.py:341`) runs before `room.service.running(settings)` (`main.py:350`) populates
-`store.Database.configured` (`room/service.py:130`, without which `store.transaction` raises `unknown_room`
-at `room/store.py:536-538`), `exchange.start` registers the adapter and opens the carrier socket first, and
-`room.service.running` runs these five steps after `catalog.open_catalog(settings)` and before
-`wake.Controller.start` (`room/service.py:153`). Steps 2 to 5 take the room writer first and the pairing lock
-inside, the order row k of 8.3 keeps:
+**At the start of the server**, move the call to `exchange.start(settings)` from
+`parlor_room/main.py:341` into `room.service.running`, after `catalog.open_catalog` and before
+`wake.Controller.start` (`room/service.py:130,153`). Run the steps below before opening the carrier socket
+or serving the page. The catalog must register the room first (`room/store.py:536-538`). A missing pairing
+file is normal before invite or accept. Register the adapter and open the socket, but skip the pairing work
+until the file exists. Invalid or unreadable files still fail closed.
 
-1. `api.start_pass(site)` (`api.py:157`) — the state of the key file is read first, and `cut` cancels the open
-   `external` triggers again: "the key file's state is read before anything else at start" (F11).
-2. `Keys.recover(apply)` (`keys.py:386`) with the room part `api_members.room_part` (`api_members.py:145`) — an
-   interrupted Confirm of section 3.3 finishes before serving or exporting, with its stored intent (design
-   3.3: "on restart finish the same intent before serving or exporting"; F42).
+1. `api.start_pass(site)` (`api.py:157`) reads pairing state first. If cut, cancel open external triggers
+   again (F11) and stop the pairing work.
+2. Recover a pending Confirm using the two phases in `api_members.prepare` and `publish`
+   (`api_members.py:187-219`): apply the stored intent through `room_part(tx, site)` and commit, then
+   use `Keys.recover` to publish confirmed with the same idempotent room part. Keep the intent until
+   the room commit succeeds. Take the room writer before the pairing lock.
 3. `outbox.export(tx, pairing, check)` (`outbox.py:290`) with `SecretCheck` (`outbox.py:90`, configured from
    `settings.secret_files` and access digests) — waiting local messages above `exported_through` get their
    numbers in `seq` order (F1); ones that look like a secret (F39) or that the partner's release does not
@@ -1538,7 +1538,8 @@ inside, the order row k of 8.3 keeps:
 4. One receipt: `receipts.start_pass(seen, record, now)` (`receipts.py:138`) — it checks `exchange_seen` rows
    against the last stored `room_meta` receipt record (`record`) and returns `Written(fields, record)` (or
    None), never from memory (F10; `receipts.py:139-142`); the caller numbers `written.fields` via
-   `outbox.number(tx, pairing, "receipt", ...)` and stores `written.record` in `room_meta`.
+   `outbox.number(tx, pairing, "receipt", ...)`. Store `written.record` in the same transaction only
+   when numbering succeeds.
 5. The daily check: `retention.clean_up(tx, pair, *, site, epoch, seal)` (`retention.py:198`) — once a day
    when eligible confirmed envelopes exist (section 3.10), it drops the contiguous confirmed prefix, numbers
    the `checkpoint` naming the oldest remaining `n`, sets `oldest` and raises `rewrite`. The retention module
@@ -1564,20 +1565,32 @@ inside, the order row k of 8.3 keeps:
 7. push, then say `published` (`outbox.mark_published`, `outbox.py:452`);
 8. report the pass with `status` (`carrier_socket.py:314-322`).
 
-The server side of each verb is already wired in `carrier_socket.py`, and the join keeps it: on `need`
-(`carrier_socket.py:121-128`), under `store.transaction(room)` and `keys.locked()`, the server syncs
-`roster.sync_local` (`roster.py:173`) from `tx.room.members`, numbers `roster.Roster(tx, pair).statement(takes)`
-via `outbox.number` when confirmed and changed (as `api_members.confirm` and `handle` also do on confirm or
-decision), exports waiting local messages via `outbox.export`, runs `receipts.start_pass` (+ `outbox.number`
-and `room_meta` update) when due after settled `in` offers, and then returns `keys.record()` plus
-`inbox.streams(room, pair=)` (`inbox.py:488-496` — its docstring says it resumes committed work, and the
-`advance` it calls continues outside turns on the carrier pass, `inbox.py:424-425`) plus `outbox.cursor(room,
-pair=)` (`outbox.py:444`); `tip` and `in` go to the inbox; `out` and `published` go to the outbox; `status`
-writes `carrier_socket.REPORTS[room]` (`carrier_socket.py:321`), which the page reads through the status
-route: `api.carrier` (`api.py:100`) for the fetch and push of the newest report, and `receipts.snapshot`
-(`receipts.py:286`, after `receipts.unconfirmed` at `receipts.py:157` updates timed-out `published` rows),
-which takes the reports oldest first and words the link with `receipts.link` (`receipts.py:225`, called at
-`receipts.py:300`).
+On `need` (`carrier_socket.py:121-128`), the server takes the room writer, then the
+pairing lock. If no pairing file exists, return unavailable. For an invited or accepted pairing,
+ensure the first `hello` exists at `n=1`. Use `outbox.number` with the local public hello fields
+from `api_members.room_part` (`api_members.py:155-156`) and `confirmed: false`. Check for the
+existing number under the writer so repeated requests do not append another hello. Neither invite nor
+accept numbers it today (`cli.py:44-53`). This lets setup-check and the first pass work even when
+pairing happens after server start.
+
+With both confirmations, sync `roster.Roster.sync_local` (`roster.py:163`) from trusted room profiles.
+Project the roster fields from trusted agent and operator profiles. Configured agents are `RoomMember`
+objects (`parlor_room/site_config.py:94,148`), so supply their agent role and public profile explicitly.
+Number the latest roster statement when it differs from the last numbered statement, including pending
+decisions from `handle`, then run export and receipt generation. The next pass picks up verdicts and
+roster changes committed by the current pass's `in` offers. On the daily pass, also run steps 4 and 5
+with `daily=True` for `receipts.start_pass`. Record the daily check in the room so repeated requests
+and restarts keep the cadence. Run numbered maintenance only when the outbox can send its control
+types, keeping checkpoint, hello and roster together.
+
+End that transaction before calling `inbox.streams(room, pair=)` (`inbox.py:488-496`), which resumes
+committed work and signals wakes after commit, and `outbox.cursor(room, pair=)` (`outbox.py:444`).
+Both own their writer transactions and recheck the pair. Re-read the record after the inbox's
+recovery and reject a changed pair before assembling the answer. Select only the existing need
+fields. The other verbs keep their calls above. `status` writes `carrier_socket.REPORTS[room]`
+(`carrier_socket.py:321`), read by `api.carrier` and by the snapshot helper. The helper applies
+`receipts.unconfirmed` (`receipts.py:157`), persists its changed rows and passes reports oldest
+first to `receipts.snapshot` (`receipts.py:286`).
 
 ### 8.3 The calls that do not fit
 
@@ -1586,17 +1599,17 @@ are the known ones; l to o came from the same reads.
 
 | # | The call that does not fit | The real call |
 |---|---|---|
-| a | `api.py:235` `site.inbox.skip(body["origin"], body["epoch"])`; `api.py:242` `site.inbox.again(body["origin"], body["epoch"])` | `inbox.skip(room_id, origin, epoch, *, pair, held_n)` (`inbox.py:540`) and `inbox.again(room_id, origin, epoch, *, pair, held_n)` (`inbox.py:544`). The body already holds `held_n` (read at `api.py:227`) and the request holds the `pair` (checked at `api.py:213`). |
+| a | `api.py:235` `site.inbox.skip(body["origin"], body["epoch"])`; `api.py:242` `site.inbox.again(body["origin"], body["epoch"])` | `inbox.skip(room_id, origin, epoch, *, pair, held_n)` (`inbox.py:540`) and `inbox.again(room_id, origin, epoch, *, pair, held_n)` (`inbox.py:544`). Read `held_n` at `api.py:227` and check the requested pair at `api.py:213`. Close the read transaction before calling either writer. `inbox._release` (`inbox.py:523-536`) rechecks pair, state and held number inside its own transaction. |
 | b | The stand-in fields `api.py` changes: `site.outbox.resume += 1` and `site.outbox.rewrite += 1` (`api.py:256-257`); `site.outbox.rows` (`api.py:280`); `site.seen` and `site.messages` of the purge (`api.py:184`, `api.py:187`); `site.seen` of the delete check (`api.py:278`); `site.retention.remove(row["n"], row["epoch"])` (`api.py:284`) | `outbox.raise_by_one(tx, pair, "resume", "rewrite")` (`outbox.py:161`), then read `resume`/`rewrite` from `exchange_cursor` in `tx` for `api.py:258`; the rows of `exchange_outbox` read in the room transaction — the delete's own lookup by `seq` (`retention.py:88`); `retention.purge_external(tx)` (`retention.py:151`); the `exchange_seen` table — and `retention.delete` itself refuses a message of an outside sender (`retention.py:86-87`), so the pre-check can go with the call; `retention.delete(tx, seq, *, pair, site, epoch, seal)` (`retention.py:74`), which takes the `seq` the row holds, the current epoch and the `seal` of `keys.send_key` (`keys.py:91`), and places the `gone` at the same number itself — the step `outbox.remove(tx, pairing, place)` (`outbox.py:364`) does alone. |
 | c | `carrier_socket.py:119` asks the `keys` module for a function `record(pair_file)` (`partial(module("keys").record, room.exchange.pair_file)`), called at `carrier_socket.py:124`, `carrier_socket.py:260` and `carrier_socket.py:319`; `keys.py` has only the class `Keys(path, room, site_slug, label)` (`keys.py:179-180`) with the method `record()` (`keys.py:235`) | `Site` gets the one `Keys` instance of the adapter (8.1); `record()` fits as it is. |
 | d | `cli.py:66` `module("carrier_git").setup_check(block.carrier_socket)` — a module function on the socket path | The carrier side has a method `GitCarrier.setup_check` with other arguments (pull request 657, not merged); the call of the join is the carrier object of one pass (8.2), not the socket path. |
-| e | No caller at all for `outbox.export` (`outbox.py:290`), the receipts of a pass (`receipts.start_pass`, `receipts.py:138`; `receipts.unconfirmed`, `receipts.py:157`), the roster sync and statement (`roster.Roster.sync_local`, `roster.py:173`; `roster.Roster.statement`, `roster.py:196`), `retention.clean_up` (`retention.py:198`), or `api.start_pass` (`api.py:157`) at start and during passes | The join gives each its caller at start and on running passes (`need`, Confirm, member changes, `snapshot`), as 8.2 describes. |
+| e | No caller at all for `outbox.export` (`outbox.py:290`), the receipts of a pass (`receipts.start_pass`, `receipts.py:138`; `receipts.unconfirmed`, `receipts.py:157`), the roster sync and statement (`roster.Roster.sync_local`, `roster.py:163`; `roster.Roster.statement`, `roster.py:196`), `retention.clean_up` (`retention.py:198`), or `api.start_pass` (`api.py:157`) at start and during passes | The join gives each its caller at start and on running passes (`need`, Confirm, member changes, `snapshot`), as 8.2 describes. |
 | f | No wrapper gives `setup-check` its answer `{fetch, push, rewrite_supported}` — the shape `cli.py:67-69` reads, with `pending` in `fetch.detail` for an absent partner (`cli.py:13`, `cli.py:76`) — because `GitCarrier.setup_check` returns its own `Setup` (pull request 657) | The join adds the wrapper that reads the `Setup` into that shape (task J3). |
 | g | Nothing asks `need`, takes the lock, opens the journal and calls that method for it: the `Loop` of `carrier.py` gets state, lock and journal, and combines neither (pull request 659); `cli.py:94` `module("carrier").run(args.file)` reaches it | The join wires one call that does the four, in the order of 8.2 (task J3). |
 | h | `GET /api/exchange/members` answers `{pair, site_slug, partner_slug, local, outside, takes}` (`api_members.py:276-277`), but `web/exchange/people.js:141` reads `members.value.members`, one list, and the header comment of `people.js:6` says the same | The page follows the route — the owner's choice: `people.js` reads `local` and `outside` (task J2). |
-| i | `api_members.py:141` `site.streams.get((record["partner"], record["epoch"]))`; `api_members.py:124-127` `getattr(holder, "second_origin", None)` over the site and its keys; the same stand-in read at `api.py:226` (`site.streams.get(...)` in `_stream`, called by `hold`) | `inbox.streams(room_id, pair=)` (`inbox.py:488`) and `inbox.second_origin(room_id, pair=)` (`inbox.py:482`) open their own `store.transaction` (`inbox.py:72`) and `inbox.streams` returns only `NEED_STREAM_FIELDS` (`records.py:173`, without `held_n`/`held_why`). Inside an already-open `tx` (`api_members.prepare` at `api_members.py:189-205`, `api.hold`, and `snapshot`), read `exchange_streams` and `room_meta` (`exchange_second_origin:<pair>`) directly on `tx` (no nested transaction, keeping row k), and in `api._stream` (`api.py:245-246`) re-read the updated `exchange_streams` row after `skip`/`again`. |
+| i | `api_members.py:141` `site.streams.get((record["partner"], record["epoch"]))`; `api_members.py:124-127` `getattr(holder, "second_origin", None)` over the site and its keys; the same stand-in read at `api.py:226` (`site.streams.get(...)` in `_stream`, called by `hold`) | `inbox.streams(room_id, pair=)` (`inbox.py:488`) and `inbox.second_origin(room_id, pair=)` (`inbox.py:482`) open their own `store.transaction` (`inbox.py:72`) and `inbox.streams` returns only `NEED_STREAM_FIELDS` (`records.py:173`, without `held_n`/`held_why`). Inside an already-open `tx` (`api_members.prepare` at `api_members.py:189-205`, `api.hold`, and `snapshot`), read `exchange_streams` and `room_meta` (`exchange_second_origin:<pair>`) directly on `tx` (no nested transaction, keeping row k), and in `api._stream` (`api.py:245-246`) re-read the updated `exchange_streams` row in a fresh transaction for the same pair after `skip`/`again`. |
 | j | `api_members.py:289` `getattr(site.keys, "locked", nullcontext)` — the fallback is for the stand-ins only | The join always takes the real lock `Keys.locked()` (`keys.py:191`), room writer first (row k). |
-| k | Not a call, but the rule every row keeps: the lock order | The lock order everywhere is the room writer first, then the key file: `inbox.py:74-79`, `outbox.py:404-409`, `api_members.py:28-30`. Every call of 8.2 and 8.3 takes `store.transaction(room_id)` first and the pairing lock inside, and holds the lock across the transaction (`inbox.py:72-85`). The join keeps it. |
+| k | Not a call, but the rule every row keeps: the lock order | The lock order everywhere is the room writer first, then the key file: `inbox.py:74-79`, `outbox.py:404-409`, `api_members.py:28-30`. Where both are needed, take the writer first and keep the pairing lock through commit (`inbox.py:72-85`). A callee that owns its writer is called with no writer or pairing lock held. The join keeps it. |
 | l | `api.py:115` `site.receipts.snapshot()` — no argument | `receipts.snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slug, partner, removed=(), crossings=None, unsent=())` (`receipts.py:286`), assembled from the tables of one room transaction and the key-file record. |
 | m | `api.py:103` `site.reports` (a list, read at `[-1]`) and `site.habit_broken` (`api.py:107`, `api.py:254`) — fields of the stand-in | `carrier_socket.REPORTS` (`carrier_socket.py:35`), keyed by room and holding its `pair`; the adapter of 8.1 shows the report of the current pair as a list, and `habit_broken` comes from the report's `fetch.result` / `push.result` (`records.py:181`). |
 | n | `api.py:132` `getattr(site, "cancel_external", None)` — nothing real gives the site this | The one function of the join over `triggers.cancel(tx, {"source": wake.EXTERNAL_SOURCE}, wake.CUT_REASON)` (`triggers.py:580`, `wake.py:79`, `wake.py:82`, the same call as `wake.Cut.checked` at `wake.py:265`), as 8.1 says. |
@@ -1609,16 +1622,16 @@ touches the border, the keys or the start.
 
 1. **J1 — T-CRIT: the running exchange, the start of the server, and the calls of `api.py` and `room/api.py`.** After: this
    section. Files: `parlor_room/exchange/api.py`, `parlor_room/exchange/carrier_socket.py`,
-   `parlor_room/room/api.py`, `parlor_room/room/service.py`, `tests/test_exchange_api.py`,
+   `parlor_room/main.py`, `parlor_room/room/api.py`, `parlor_room/room/service.py`, `tests/test_exchange_api.py`,
    `tests/test_exchange_seams.py`. The adapter of 8.1 with its registration and removal; the start order of 8.2
    (invoked from `room/service.py` after `catalog.open_catalog`, with callers for e and `cancel_external` of n);
-   the runtime export, receipt, and roster-sync/statement work on `need`; and the calls of `api.py` and `room/api.py`
+   the initial hello, runtime export, roster and receipt work, and the daily pass on `need`; and the calls of `api.py` and `room/api.py`
    (a, b, l, m, o, and row i's `api.py:226` read). Row c lands here too: `Site` gets the `Keys` instance of the
    adapter instead of the function `record(pair_file)` (`carrier_socket.py:119`).
    Tests: the real modules and a temporary key file, never the stand-ins; every promise of task 22 keeps its
    test over the real modules, and each test that fails without the change states the safety reasoning (the
    lock order k, the stale pair, the cut).
-2. **J2 — build: the people routes over the real modules, and the page follows the route.** After: J1. Files:
+2. **J2 — T-CRIT: the people routes over the real modules, and the page follows the route.** After: J1. Files:
    `parlor_room/exchange/api_members.py`, `parlor_room/web/exchange/people.js`,
    `parlor_room/exchange/api_settings.py`, `tests/test_exchange_api_members.py`,
    `tests/test_exchange_people.js`. The calls i (reading `tx` directly inside `prepare`) and j; the answer shape h
@@ -1635,7 +1648,9 @@ touches the border, the keys or the start.
    journal and runs the steps for the `Loop` (g). The `setup_check` call of `cli.py:66` becomes the call of d.
 4. **J4 — build: two real sites in one process.** After: J1, J2, J3. Files: `tests/test_exchange_join.py`.
    Invite, accept, Confirm at both, one message each way, one ask, one cut — over the real modules, the real
-   carrier socket and a temporary key file, never the stand-ins. One table, one row per step: the states of
+   carrier socket and a temporary pairing file per site, never the stand-ins. Register two distinct room
+   IDs in the real store and give each site its own socket and database in the fixture. One row per step
+   checks the states of
    the key file, of the streams, of the outbox rows and of the page answers at each step; the ask opens a
    trigger within the external-ask numbers of section 3.8; the cut ends it at once (C4.1), and
    `purge-external` still works after it (C4.4).
