@@ -1697,6 +1697,9 @@ class TranscriptAdapter:
             raise DecisionRefused("closed")
         elif word == "off":
             raise DecisionRefused("disabled")
+        elif (self.provider == "gemini" and reply.get("accepted") is False
+              and (word == "refused" or word is None and reply.get("reason") == "unavailable")):
+            raise DecisionRefused("closed")
         else:
             del self.asked[approval_id]
             self.keep_answer(card, short, "unsure", decision, **attempt)

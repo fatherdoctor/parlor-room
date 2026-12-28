@@ -72,6 +72,8 @@ class Gate(socketserver.ThreadingUnixStreamServer):
         if request["type"] == "permission_list":
             return self.listing or {"accepted": True, "owner_generation": self.generation,
                                     "permissions": self.entries, "closed": self.closed}
+        if self.answer == "no relay":
+            return {"accepted": False, "reason": "unavailable"}
         if self.answer in (BROKEN, HANG_UP):
             return self.answer
         return {"accepted": self.answer == "applied", "result": self.answer}
@@ -484,6 +486,16 @@ class GeminiTests(PromptCase):
                 self.gate.closed[identifier] = closed
                 row = next(line for line in self.shown()["answered"] if line["id"] == identifier)
                 self.assertEqual((row["word"], row.get("by")), (outcome, author))
+
+    def test_definitive_gate_refusal_leaves_no_author(self):
+        self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
+        for reply in ("refused", "no relay"):
+            with self.subTest(reply=reply):
+                item = self.question()
+                self.shown(item)
+                self.gate.answer = reply
+                self.assertEqual(self.decide(item["id"])[0], 409)
+                self.assertEqual(self.shown().get("answered", []), [])
 
     def test_the_helper_attaches_the_producer_and_the_card_names_the_width(self):
         folder, own = self.transcript.parent, os.geteuid()
