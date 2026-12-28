@@ -13,13 +13,17 @@ const [rivet, moss, kite] = ["Rivet", "Moss", "Kite"].map(chat);
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const first = { id: "e1", kind: "message", role: "assistant", text: "Hello, I am here.", timestamp: 1797724800 };
 const snapshot = (extra = {}) => ({ status: "Connected", send: true, generation: "gen-1", events: [first], pending: [], ...extra });
+const roomSnapshot = (extra = {}) => ({
+  room: { id: "desk", label: "Desk", kind: "local" }, room_generation: "room-1",
+  members: [], messages: [], earlier: null, images: {}, policy: { may_send: true }, ...extra,
+});
 
-// `server.signedIn` false refuses every request. Until then a message to a chat or to a room is not taken.
+// `server.signedIn` false refuses every request. Until then a message to a chat or to a room is not taken unless `acceptSend` is set.
 async function withPage(run) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 740 } });
-    const server = { signedIn: true, sessions: [rivet, moss, kite, desk] };
+    const server = { signedIn: true, acceptSend: false, sessions: [rivet, moss, kite, desk] };
     await context.addInitScript(() => {
       // The page asks only when the test says so.
       window.setInterval = () => 0;
@@ -41,8 +45,8 @@ async function withPage(run) {
       if (pathname === "/api/me" || pathname.startsWith("/api/passkey/")) return route.fulfill({ status: 404, json: { error: "none" } });
       if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: server.sessions } });
-      if (pathname === "/api/send") return route.fulfill({ status: 409, json: { error: "refused" } });
-      if (pathname === "/api/room/send") return route.fulfill({ status: 422, json: { error: "invalid_message" } });
+      if (pathname === "/api/send") return route.fulfill(server.acceptSend ? { json: { ok: true, delivery: "confirmed" } } : { status: 409, json: { error: "refused" } });
+      if (pathname === "/api/room/send") return route.fulfill(server.acceptSend ? { json: { ok: true } } : { status: 422, json: { error: "invalid_message" } });
       return route.fulfill({ status: 404, json: { error: "none" } });
     });
     const open = async id => {
@@ -50,6 +54,7 @@ async function withPage(run) {
       const tab = {
         page,
         field: page.locator("#message"),
+        roomField: page.locator(".room .composer textarea"),
         ready: name => page.waitForFunction(value => window.testStream?.address.endsWith(`=${value}`), name),
         emit: data => page.evaluate(value => {
           window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(value) }));
@@ -57,7 +62,7 @@ async function withPage(run) {
         choose: async name => {
           await page.evaluate(value => { window.location.hash = `s=${value}`; }, name);
           await tab.ready(name);
-          await tab.emit(snapshot());
+          await tab.emit(name === "desk" ? roomSnapshot() : snapshot());
         },
         // A message that the server does not take stays in its row.
         refused: async text => {
@@ -72,10 +77,10 @@ async function withPage(run) {
       await page.waitForFunction(() => document.documentElement.dataset.look);
       // The page asks for the list a second time at its start, and drops a question that comes meanwhile.
       await page.waitForLoadState("networkidle");
-      await tab.emit(snapshot());
+      await tab.emit(id === "desk" ? roomSnapshot() : snapshot());
       return tab;
     };
-    await run({ server, open });
+    await run({ server, open, context });
   } finally {
     await browser.close();
   }
@@ -160,4 +165,95 @@ test("a chat that is hidden and shown again has its text, whether it was open or
       assert.equal(await tab.field.inputValue(), "Half a thought", `open: ${isOpen}`);
     });
   }
+});
+
+test("a typed text stays when the tab storage is empty, and goes when emptied, sent or its room is deleted", async () => {
+  await withPage(async ({ server, open }) => {
+    const first = await open("rivet");
+    await first.field.fill("Chat stays");
+    await first.choose("desk");
+    await first.roomField.fill("Room stays");
+    await first.page.close();
+
+    // A fresh tab has empty sessionStorage (as when an installed app opens again).
+    const reopened = await open("rivet");
+    assert.equal(await reopened.page.evaluate(() => sessionStorage.length), 0);
+    assert.equal(await reopened.field.inputValue(), "Chat stays");
+    await reopened.choose("desk");
+    await reopened.page.waitForFunction(() => document.querySelector(".room .composer textarea")?.value === "Room stays");
+
+    // Emptying and sending both remove their saved copies, in a chat and in a room.
+    await reopened.roomField.fill("");
+    server.acceptSend = true;
+    await reopened.choose("rivet");
+    await reopened.field.press("Enter");
+    await reopened.page.waitForFunction(() => document.getElementById("message").value === "");
+    await reopened.page.close();
+
+    const afterClear = await open("rivet");
+    assert.equal(await afterClear.field.inputValue(), "");
+    await afterClear.field.fill("Drop chat");
+    await afterClear.field.fill("");
+    await afterClear.choose("desk");
+    assert.equal(await afterClear.roomField.inputValue(), "");
+    await afterClear.roomField.fill("Send room");
+    await afterClear.roomField.press("Enter");
+    await afterClear.page.waitForFunction(() => document.querySelector(".room .composer textarea")?.value === "");
+    assert.deepEqual(await afterClear.page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft"))), []);
+
+    // Deleting a room (even while another chat is open) removes its saved draft.
+    await afterClear.roomField.fill("Gone with room");
+    await afterClear.choose("rivet");
+    server.sessions = [rivet, moss, kite];
+    await afterClear.refresh();
+    assert.deepEqual(await afterClear.page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft"))), []);
+  });
+});
+
+test("two windows keep what each shows, and a new window gets the last write", async () => {
+  await withPage(async ({ open }) => {
+    const one = await open("rivet");
+    const two = await open("rivet");
+    await one.field.fill("From one");
+    assert.equal(await two.field.inputValue(), "", "no live copy between windows");
+    await two.field.fill("From two");
+    assert.equal(await one.field.inputValue(), "From one");
+    await one.choose("moss");
+    await one.choose("rivet");
+    assert.equal(await one.field.inputValue(), "From one");
+
+    await one.choose("desk");
+    await two.choose("desk");
+    await one.roomField.fill("Room one");
+    assert.equal(await two.roomField.inputValue(), "", "no live copy in a room");
+    await two.roomField.fill("Room two");
+    assert.equal(await one.roomField.inputValue(), "Room one");
+    await one.choose("rivet");
+    await one.choose("desk");
+    assert.equal(await one.roomField.inputValue(), "Room one");
+
+    const three = await open("rivet");
+    assert.equal(await three.field.inputValue(), "From two");
+    await three.choose("desk");
+    await three.page.waitForFunction(() => document.querySelector(".room .composer textarea")?.value === "Room two");
+  });
+});
+
+test("opening without a valid sign-in removes all saved drafts and keeps device prefs", async () => {
+  await withPage(async ({ server, open, context }) => {
+    const tab = await open("rivet");
+    await tab.field.fill("Chat text");
+    await tab.choose("desk");
+    await tab.roomField.fill("Room text");
+    await tab.page.evaluate(() => { localStorage.setItem("parlor-room-text-size", "large"); });
+    await tab.page.close();
+
+    server.signedIn = false;
+    const page = await context.newPage();
+    await page.goto(`${origin}/`);
+    await page.locator("#events .empty").waitFor();
+    assert.equal(await page.locator("#recovered-drafts li").count(), 0);
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft"))), []);
+    assert.equal(await page.evaluate(() => localStorage.getItem("parlor-room-text-size")), "large");
+  });
 });

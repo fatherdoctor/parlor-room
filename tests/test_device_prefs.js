@@ -12,6 +12,8 @@ function memoryStorage(entries = []) {
   const values = new Map(entries);
   return {
     values,
+    get length() { return values.size; },
+    key(index) { return [...values.keys()][index] ?? null; },
     getItem(name) { return values.has(name) ? values.get(name) : null; },
     setItem(name, value) { values.set(name, String(value)); },
     removeItem(name) { values.delete(name); },
@@ -177,7 +179,7 @@ async function openTab(storage, { dark = false, fill } = {}) {
 module.exports = { FakeNode, blocked, fakeDocument, memoryStorage, openTab, settle };
 
 async function checkPreferences() {
-  const { DEVICE_PREFS, readDevicePref, saveDevicePref, resetDevicePrefs } =
+  const { DEVICE_PREFS, readDevicePref, saveDevicePref, resetDevicePrefs, readDraft, saveDraft, clearDrafts, pruneRoomDrafts } =
     await import(pathToFileURL(path.join(web, "lib/device-prefs.js")).href);
 
   // The text size key predates the model; a saved choice must survive the upgrade.
@@ -214,6 +216,30 @@ async function checkPreferences() {
   assert.deepEqual([...phone.values.keys()], ["parlor-room-draft-demo"]);
   assert.throws(() => resetDevicePrefs(phone, ["fontFamily"]));
   resetDevicePrefs(blocked);
+
+  // Typed chat and room drafts stay separate in browser storage, clear without touching device prefs, and ignore blocked storage.
+  const drafts = memoryStorage([["parlor-room-text-size", "large"]]);
+  saveDraft("desk", "Chat draft", false, drafts);
+  saveDraft("desk", "Room draft", true, drafts);
+  saveDraft("garden", "Garden draft", true, drafts);
+  assert.equal(readDraft("desk", false, drafts), "Chat draft");
+  assert.equal(readDraft("desk", true, drafts), "Room draft");
+  saveDraft("desk", "", false, drafts);
+  assert.equal(readDraft("desk", false, drafts), "");
+  assert.equal(readDraft("desk", true, drafts), "Room draft");
+  pruneRoomDrafts(new Set(["desk"]), drafts);
+  assert.equal(readDraft("desk", true, drafts), "Room draft");
+  assert.equal(readDraft("garden", true, drafts), "");
+  saveDraft("rivet", "Rivet draft", false, drafts);
+  clearDrafts(drafts);
+  assert.equal(readDraft("rivet", false, drafts), "");
+  assert.equal(readDraft("desk", true, drafts), "");
+  assert.deepEqual([...drafts.values.keys()], ["parlor-room-text-size"]);
+  assert.equal(readDraft("rivet", false, blocked), "");
+  assert.equal(readDraft("rivet", false, null), "");
+  saveDraft("rivet", "Blocked", false, blocked);
+  clearDrafts(blocked);
+  pruneRoomDrafts(new Set(), blocked);
   console.log("Device preferences fall back to the site, then the default, and reset one or all.");
 }
 

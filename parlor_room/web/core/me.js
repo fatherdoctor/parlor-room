@@ -1,6 +1,6 @@
 // Who uses this page, and what that person may do. This slice only decides what the page offers, and protects nothing: the
 // server checks each request by itself. When the person changes or signs out, this file empties the page: it loads again.
-import { browserSession, browserStorage } from "../lib/device-prefs.js";
+import { browserSession, browserStorage, clearDrafts } from "../lib/device-prefs.js";
 import { request } from "./api.js";
 import { createSlice, getState } from "./store.js";
 import { currentView } from "./view.js";
@@ -76,16 +76,26 @@ function show(answer) {
   setMe({ ...answer, label: answer.label ?? "", mail: answer.mail ?? [], devices: answer.devices ?? [] });
 }
 
-// Runs before any room is drawn. Posts of another person go, and so do posts that nobody is named for: a request that
-// ended while the page was closing can have written one after `forget`.
+// Runs before any room is drawn. Posts and saved drafts of another person go, and so do any that nobody is named for:
+// a request that ended while the page was closing can have written one after `forget`.
 function keepOwnPosts() {
   try {
     const session = browserSession();
-    if (session?.getItem(WHOSE) === known) return;
-    session?.clear();
-    session?.setItem(WHOSE, known);
+    if (session && session.getItem(WHOSE) !== known) {
+      session.clear();
+      session.setItem(WHOSE, known);
+    }
   } catch {
     // Storage can be turned off. It then holds nothing.
+  }
+  try {
+    const storage = browserStorage();
+    if (storage && storage.getItem(WHOSE) !== known) {
+      clearDrafts(storage);
+      storage.setItem(WHOSE, known);
+    }
+  } catch {
+    // As above.
   }
 }
 
@@ -101,6 +111,13 @@ function forgetPairOrder() {
 
 function forget() {
   forgetPairOrder();
+  const storage = browserStorage();
+  clearDrafts(storage);
+  try {
+    storage?.removeItem(WHOSE);
+  } catch {
+    // As above.
+  }
   try {
     browserSession()?.clear();
   } catch {

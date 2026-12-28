@@ -7,7 +7,7 @@
 //   refused      the room did not take it
 //   limited      this device sent too many; a press works again after `until`
 // A message keeps its `client_msg_id` for ever, so no repeat, by the page or by hand, can store it twice.
-import { writeDraft } from "../composer/box.js";
+import { forgetDraft, restoreDraft, writeDraft } from "../composer/box.js";
 import { answered, request } from "../core/api.js";
 import { getState } from "../core/store.js";
 import { browserSession } from "../lib/device-prefs.js";
@@ -78,10 +78,11 @@ export function restorePosts(roomId) {
 
 // A room that was deleted: its text that was not sent goes with it. The answer is true when there was some.
 export function forgetPosts(roomId) {
+  restoreDraft(roomId);
   const unsent = Boolean((getState().drafts[roomId] ?? "").trim()) || postsOf(roomId).some(post => post.state !== "stored");
   const image = takeDraftImage(roomId);
   setPosts(roomId, []);
-  writeDraft(roomId, "");
+  forgetDraft(roomId);
   return unsent || image !== null;
 }
 

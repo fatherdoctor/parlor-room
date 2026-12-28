@@ -69,3 +69,72 @@ export function resetDevicePrefs(storage, names = Object.keys(DEVICE_PREFS)) {
     }
   }
 }
+
+const DRAFT_PREFIX = "parlor-room:draft:";
+const ROOM_DRAFT_PREFIX = "parlor-room:room-draft:";
+
+const draftSlot = (id, room = false) => `${room ? ROOM_DRAFT_PREFIX : DRAFT_PREFIX}${id}`;
+
+// Reads a typed draft from this browser's storage, or "" when none is saved or storage is blocked.
+export function readDraft(id, room = false, storage = browserStorage()) {
+  if (!id) return "";
+  try {
+    return storage?.getItem(draftSlot(id, room)) ?? "";
+  } catch {
+    // Storage can be turned off or full. The text then lives as long as the page.
+    return "";
+  }
+}
+
+// Saves a typed draft in this browser's storage, or removes it when empty.
+export function saveDraft(id, text, room = false, storage = browserStorage()) {
+  if (!id) return;
+  try {
+    if (text) storage?.setItem(draftSlot(id, room), text);
+    else storage?.removeItem(draftSlot(id, room));
+  } catch {
+    // As above.
+  }
+}
+
+// Removes every saved chat and room draft from this browser, leaving device preferences and other keys alone.
+export function clearDrafts(storage = browserStorage()) {
+  if (!storage) return;
+  const names = [];
+  try {
+    for (let index = 0; index < storage.length; index += 1) {
+      const name = storage.key(index);
+      if (name?.startsWith(DRAFT_PREFIX) || name?.startsWith(ROOM_DRAFT_PREFIX)) names.push(name);
+    }
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      storage.removeItem(name);
+    } catch {
+      // Nothing was stored, or storage is blocked.
+    }
+  }
+}
+
+// Removes saved room drafts whose room is no longer in `keep` (a Set of room IDs).
+export function pruneRoomDrafts(keep, storage = browserStorage()) {
+  if (!storage) return;
+  const names = [];
+  try {
+    for (let index = 0; index < storage.length; index += 1) {
+      const name = storage.key(index);
+      if (name?.startsWith(ROOM_DRAFT_PREFIX) && !keep.has(name.slice(ROOM_DRAFT_PREFIX.length))) names.push(name);
+    }
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      storage.removeItem(name);
+    } catch {
+      // As above.
+    }
+  }
+}
