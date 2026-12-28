@@ -621,11 +621,13 @@ class MainTests(RunnerCase):
 
     def test_the_seams(self):
         """The runner names no CLI flag and signals no process (design, "The seams between the three files")."""
-        source = Path(runner.__file__).read_text(encoding="utf-8")
-        imported = {alias.name for node in ast.walk(ast.parse(source))
-                    if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
-        self.assertFalse(imported & {"signal", "subprocess", "store", "terminal_gate", "claude_terminal"})
-        self.assertNotIn("os.kill", source)
+        for name in ("runner.py", "runner_parts.py"):
+            with self.subTest(file=name):
+                source = Path(runner.__file__).with_name(name).read_text(encoding="utf-8")
+                imported = {alias.name for node in ast.walk(ast.parse(source))
+                            if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+                self.assertFalse(imported & {"signal", "subprocess", "store", "terminal_gate", "claude_terminal"})
+                self.assertNotIn("os.kill", source)
 
 
 class FakeCliTests(unittest.TestCase):
