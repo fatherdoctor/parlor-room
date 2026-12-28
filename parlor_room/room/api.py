@@ -24,6 +24,8 @@ CALL_HISTORY_MESSAGES = 200
 
 VIEWER_KEYS = ("room_generation", "room", "messages", "earlier", "images", "members", "removed", "policy",
                "mute", "people", "offers")
+# The one key that only a room with an exchange has, for every role.
+EXCHANGE_KEY = "exchange"
 
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 # A `seq`, short enough for an integer of the database.
@@ -90,10 +92,34 @@ def people(access, messages):
 
 
 def called_members(tx):
-    """Member IDs from the latest operator messages, in message and mention order."""
+    """Member IDs from the latest messages of this site's operators, in message and mention order. A message of
+    the other site's operator is not among them: it never speaks for a person of this site."""
+    from ..exchange import records
+    outside = records.OUTSIDE_PREFIX
     rows = tx.execute("SELECT mentions FROM messages WHERE sender_role = 'operator' AND kind = 'message'"
-                      " ORDER BY seq DESC LIMIT ?", (CALL_HISTORY_MESSAGES,))
+                      " AND substr(sender_id, 1, ?) <> ? ORDER BY seq DESC LIMIT ?",
+                      (len(outside), outside, CALL_HISTORY_MESSAGES))
     return list(dict.fromkeys(member for row in rows for member in json.loads(row["mentions"])))
+
+
+def exchange_key(gates, tx):
+    """The snapshot key `exchange` of a room that has an `exchange` block (exchange design, section 3.12), read in
+    the transaction of the snapshot. `exchange/receipts.py` owns it; gates that hold `exchange_snapshot` give their
+    own. A local room has no such key, and nothing of the exchange family is read for it. A state that cannot be
+    read refuses the snapshot: nothing is assumed about the other site."""
+    from .. import exchange
+    from ..exchange import records
+    word = "exchange_unavailable"
+    read = getattr(gates, "exchange_snapshot", None)
+    if read is None:
+        try:
+            read = getattr(exchange.module("receipts"), "snapshot", None)
+        except exchange.NotBuilt as error:
+            raise Refusal(records.ERRORS[word], word) from error
+    value = read(tx) if callable(read) else None
+    if not isinstance(value, dict):
+        raise Refusal(records.ERRORS[word], word)
+    return value
 
 
 def snapshot(gates, room_id, role="owner", access=None):
@@ -112,6 +138,10 @@ def snapshot(gates, room_id, role="owner", access=None):
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
+        # Only a room with an exchange has the key. It is absent in a local room, never empty.
+        shared = getattr(tx.room, "exchange", None) is not None
+        if shared:
+            data[EXCHANGE_KEY] = exchange_key(gates, tx)
     data["people"] = people(access, data["messages"])
     # The formal name of each member streams here too, so a change of it shows on every open device without a reload.
     # Outside the room transaction, beside `people`, to keep the lock order. Imported here: the top package reaches
@@ -128,7 +158,8 @@ def snapshot(gates, room_id, role="owner", access=None):
             chosen = None
         member["list_name"] = chosen or member["label"]
     if not writer:
-        data = {key: data[key] for key in VIEWER_KEYS}
+        # A viewer reads the state of the exchange too (`GET /api/exchange/status` is a viewer's route).
+        data = {key: data[key] for key in VIEWER_KEYS + ((EXCHANGE_KEY,) if shared else ())}
     return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
 
 
