@@ -6,6 +6,7 @@ made at run time.
 """
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -517,6 +518,31 @@ class SocketCallsTests(OutboxCase):
                             self.assertIs(call(), True)
                         else:
                             self.assertIn(expected[name], call())
+
+    def test_each_call_holds_the_lock_of_the_pairing_at_every_row(self):
+        self.pair_up()
+        self.post()
+        self.export()
+        lock_file = Path(self.room.exchange.pair_file).with_suffix(".lock")
+        execute, held = store.Transaction.execute, []
+
+        def watched(tx, sql, params=()):
+            """Before each statement on the rows of the outbox: try the lock, as a cut in another process does."""
+            if "exchange_outbox" in sql or "exchange_cursor" in sql:
+                with open(lock_file, "r+") as other:
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        held.append(False)
+                    except BlockingIOError:
+                        held.append(True)
+            return execute(tx, sql, params)
+
+        for name, values in (("page", (records.Position(1, 0), 50)), ("cursor", ()),
+                             ("mark_published", (records.Position(1, 1), 0))):
+            with self.subTest(call=name), patch.object(store.Transaction, "execute", watched):
+                held.clear()
+                getattr(outbox, name)(ROOM, *values, pair=self.north.pair)
+                self.assertEqual(set(held), {True})
 
     def test_published_never_passes_the_newest_numbered_envelope(self):
         # (how many are numbered, the place, whether it is taken)
