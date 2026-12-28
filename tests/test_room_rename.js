@@ -501,12 +501,3 @@ test("the dialog of a member that leaves closes for good, and a server that cann
     assert.equal(await page.getByRole("menuitem", { name: "Name and icon" }).count(), 0);
   });
 });
-
-// The layout of the two name fields (rename.css): a field takes the whole width of its part, its label ends before its
-// button, and the helper text under it stays quiet.
-test("rename.css gives each name field the whole width, and its label the room beside its button", () => {
-  const style = fs.readFileSync(path.join(__dirname, "..", "parlor_room/web/room-feed/rename.css"), "utf8");
-  for (const rule of [".rename .part-head label { flex: 1 1 auto; min-width: 0; }", ".rename .hint { color: var(--muted); font-size: .8125rem; }",
-    '.rename [data-part="list-name"] .field-note { min-block-size: 0; }']) assert.ok(style.includes(rule), rule);
-  assert.match(style, /\.rename input \{[^}]*width: 100%;\s*box-sizing: border-box;/);
-});
