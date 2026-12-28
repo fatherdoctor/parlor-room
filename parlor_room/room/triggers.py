@@ -452,8 +452,8 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
     The message `trigger_seq` must be stored and written by `source_sender_id`: by the operator of this site for a
     mention, by an agent of this site for a handoff, by the operator of the other site for an external ask. The
     member must be active, and neither it nor the room paused. In the
-    preset "Scheduled" a mention or a handoff of a member that has an open trigger attaches to that trigger. An
-    external ask joins only an open external ask: it never gives a trigger of this site a longer life.
+    preset "Scheduled" a local request can attach to an open local trigger. An external ask joins only an open
+    external ask: it never gives a trigger of this site a longer life.
     """
     if source not in SOURCES:
         raise ValueError(f"triggers.open does not know the source {source!r}")
@@ -473,8 +473,10 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
     if source == "handoff" and Rows.handed(tx, root_seq) >= Room.handoffs(tx, Room.message(tx, trigger_seq)):
         return None
     if Room.attaches(tx):
+        # A cut cancels external triggers by source, so local requests need their own trigger.
         held = tx.execute("SELECT trigger_id, expires_at, source FROM reply_triggers WHERE member_id = ?"
-                          " AND state = 'open' ORDER BY rowid LIMIT 1", (member_id,)).fetchone()
+                          " AND state = 'open' AND (? OR source <> ?) ORDER BY rowid LIMIT 1",
+                          (member_id, source == EXTERNAL, EXTERNAL)).fetchone()
         if held is not None:
             if source == EXTERNAL and held["source"] != EXTERNAL:
                 return None

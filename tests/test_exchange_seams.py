@@ -190,13 +190,14 @@ class ExternalTriggerTests(SeamCase):
              "root_seq": asked}])
 
     def test_the_words_of_an_outside_operator_ask_only_whom_the_gate_names_and_hand_nothing_on(self):
+        self.settings.update(in_order=True, order=["codex-c", "claude-a"])
         self.asks = ["claude-a"]
         self.handoffs = 5
         seq = self.arrive("@everyone and @codex-c, please look at the plan.")
         # `@everyone` and a bare handle from outside open no mention: the one trigger is the gate's.
         opened = self.triggers()
         self.assertEqual([(row["member_id"], row["source"], row["source_sender_id"], row["state"]) for row in opened],
-                         [("claude-a", "external", OUTSIDE_OPERATOR.member_id, "open")])
+                         [("claude-a", records.TRIGGER_SOURCE, OUTSIDE_OPERATOR.member_id, "open")])
         message = self.call(ROOM, store.get, seq)
         self.assertEqual((message["sender_id"], message["standing"], message["mentions"]),
                          (OUTSIDE_OPERATOR.member_id, None, []))
@@ -218,14 +219,16 @@ class ExternalTriggerTests(SeamCase):
         self.assertEqual(self.triggers(), before)
 
     def test_a_cancel_by_source_ends_the_asks_of_the_other_site_and_no_other(self):
-        self.say("@codex-c please look")
+        self.settings["preset"] = "scheduled"
         self.asks = ["claude-a"]
         self.arrive("@north/claude-a please look")
-        external, = [row["trigger_id"] for row in self.triggers() if row["source"] == "external"]
-        self.assertEqual(self.call(ROOM, triggers.cancel, {"source": "external"}, "stopped"),
+        self.say("@claude-a please look")
+        self.say("@claude-a please check the plan")
+        external, = [row["trigger_id"] for row in self.triggers() if row["source"] == records.TRIGGER_SOURCE]
+        self.assertEqual(self.call(ROOM, triggers.cancel, {"source": records.TRIGGER_SOURCE}, "stopped"),
                          [(external, "claude-a")])
-        self.assertEqual([(row["member_id"], row["state"]) for row in self.triggers()],
-                         [("codex-c", "open"), ("claude-a", "cancelled")])
+        self.assertEqual([(row["member_id"], row["source"], row["state"]) for row in self.triggers()],
+                         [("claude-a", records.TRIGGER_SOURCE, "cancelled"), ("claude-a", "mention", "open")])
 
 
 class SnapshotKeyTests(unittest.TestCase):

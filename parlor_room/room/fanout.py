@@ -9,6 +9,7 @@ has no call. This file only reads it, and it counts as empty while its module do
 
 import json
 
+from ..exchange import records as exchange_records
 from ..site_config import OPERATOR_ID
 from . import images, in_order, members, mentions, mutes, store, triggers
 from .pipeline import Delivery
@@ -180,7 +181,7 @@ def ensure_schema(tx):
 def stage(tx, stored, sender):
     """Write one row for every other agent member of the roster; return them as a list of `Delivery`.
 
-    An offline member gets its row too. A mention by the operator opens a trigger for a member that is active and
+    An offline member gets its row too. A mention by the local operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
     agent it is text. A message that names nobody asks every member too where the owner chose `wake_everybody`
     (`Audience.unnamed`). With the answers in order (`in_order.py`) a message that asks two or more members opens the
@@ -189,7 +190,8 @@ def stage(tx, stored, sender):
     call that tells it.
     """
     message = store.get(tx, stored.seq)
-    asks = sender.role == "operator" and message["kind"] == "message"
+    asks = (sender.site == exchange_records.MEMBER_SITES[0] and sender.role == "operator"
+            and message["kind"] == "message")
     everyone = asks and (Audience.one(tx) or mentions.whole_room(message["body"]) is True
                          or (not message["mentions"] and Audience.unnamed(tx)))
     deliveries = []
