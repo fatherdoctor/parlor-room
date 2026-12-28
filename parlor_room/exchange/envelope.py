@@ -183,7 +183,7 @@ def _is_counts(value):
 
 
 def _is_takes(value):
-    return value is None or isinstance(value, dict)
+    return value is None or (_is_counts(value) and set(value) <= set(records.TAKES_FIELDS))
 
 
 FIELD_CHECKS = {
@@ -277,6 +277,8 @@ def _shape(pair, origin, epoch, n, line):
     checks = FIELD_CHECKS[payload["type"]]
     if (not all(checks[name](payload[name]) for name in names)
             or payload["type"] == "roster" and len(line) > records.ROSTER_BYTES):
+        return "shape", payload
+    if payload["type"] == "tombstone" and payload["target"]["epoch"] > payload["epoch"]:
         return "shape", payload
     return None, payload
 

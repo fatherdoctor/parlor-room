@@ -212,6 +212,31 @@ class ShapeTests(EnvelopeCase):
                 reading = envelope.read(self.send, north.pair, *offer)
                 self.assertEqual((reading.verdict, reading.payload), ("shape", None))
 
+    def test_control_payloads_stay_within_their_fields_and_epoch(self):
+        north = self.north
+        field = records.TAKES_FIELDS[0]
+        cases = [
+            ("roster", {"takes": {"later": 1}}, "shape"),
+            ("roster", {"takes": {field: "many"}}, "shape"),
+            ("roster", {"takes": {field: 12}}, None),
+            ("roster", {"takes": None}, None),
+            ("tombstone", {"target": {"epoch": 3, "n": 1}}, "shape"),
+            ("tombstone", {"target": {"epoch": 2, "n": 1}}, None),
+            ("tombstone", {"target": {"epoch": 1, "n": 1}}, None),
+        ]
+        for kind, changes, verdict in cases:
+            with self.subTest(kind=kind, changes=changes):
+                offer = north.from_partner(kind, epoch=2, n=2, **changes)
+                send = sending(north, offer.origin, offer.epoch)
+                payload = fakes.json.loads(offer.line)
+                self.assertEqual(self.answer(offer, send=send).verdict, verdict)
+                if verdict is None:
+                    self.assertEqual(envelope.build(send, payload), offer)
+                else:
+                    with self.assertRaises(envelope.EnvelopeError) as refused:
+                        envelope.build(send, payload)
+                    self.assertEqual(refused.exception.verdict, verdict)
+
     def test_a_hello_with_the_slug_of_this_site(self):
         north = self.north
         offer = north.from_partner("hello")
