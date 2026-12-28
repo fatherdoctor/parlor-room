@@ -4,7 +4,6 @@ import json
 import secrets
 import tempfile
 import unittest
-from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -249,26 +248,34 @@ class CutTests(ApiCase):
         self.assertEqual(api.start_pass(self.site), "cut")
         self.assertEqual(self.states(), ["cancelled"])
 
-    def test_cut_holds_when_cancellation_meets_a_busy_or_deleted_room(self):
+    def test_cut_holds_when_cancellation_meets_a_busy_room(self):
         self.ask()
-        for word in ("policy_unavailable", "room_deleted"):
-            with self.subTest(store_refusal=word):
-                with ExitStack() as resources:
-                    if word == "policy_unavailable":
-                        resources.enter_context(patch.object(store, "BUSY_SECONDS", 0))
-                        resources.enter_context(store.transaction(ROOM))
-                    else:
-                        self.other.cut()
-                        self.other.accept(self.site.keys.invite())
-                        store.Database.configured[ROOM].close()
-                    with self.assertRaises(Refusal) as caught:
-                        with store.transaction(ROOM):
-                            self.fail("The writer should be unavailable")
-                    self.assertEqual(caught.exception.error, word)
-                    self.refused(self.write(api.cut), "exchange_unavailable")
-                    self.assertEqual(self.site.state, "cut")
-                if word == "policy_unavailable":
-                    self.assertEqual(self.states(), ["open"])
+        with store.transaction(ROOM), patch.object(store, "BUSY_SECONDS", 0):
+            with self.assertRaises(Refusal) as caught:
+                with store.transaction(ROOM):
+                    self.fail("The writer should be unavailable")
+            self.assertEqual(caught.exception.error, "policy_unavailable")
+            self.refused(self.write(api.cut), "exchange_unavailable")
+            self.assertEqual(self.site.state, "cut")
+        self.assertEqual(self.states(), ["open"])
+
+    def test_cut_holds_when_cancellation_meets_a_deleted_room(self):
+        self.ask()
+        store.Database.configured[ROOM].close()
+        with self.assertRaises(Refusal) as caught:
+            with store.transaction(ROOM):
+                self.fail("The deleted room should refuse the writer")
+        self.assertEqual(caught.exception.error, "room_deleted")
+        self.refused(self.write(api.cut), "exchange_unavailable")
+        self.assertEqual(self.site.state, "cut")
+
+    def test_cut_refuses_when_the_pairing_file_cannot_be_replaced(self):
+        self.ask()
+        before = self.site.keys.record()
+        with patch("parlor_room.access.os.replace", side_effect=OSError("write refused")):
+            self.refused(self.write(api.cut), "exchange_unavailable")
+        self.assertEqual(self.site.keys.record(), before)
+        self.assertEqual(self.states(), ["open"])
 
 
 class PurgeTests(ApiCase):
@@ -281,8 +288,15 @@ class PurgeTests(ApiCase):
         before = self.outgoing(), outbox.cursor(ROOM, pair=self.site.pair)
         kept, external = self.messages(), self.status()["external"]
         seen = self.rows("SELECT * FROM exchange_seen ORDER BY n")
-        with patch.object(store, "BUSY_SECONDS", 0), store.transaction(ROOM):
+        with store.transaction(ROOM), patch.object(store, "BUSY_SECONDS", 0):
             self.refused(self.write(api.purge), "exchange_unavailable")
+        with store.transaction(ROOM) as tx:
+            tx.execute("ALTER TABLE exchange_seen RENAME TO unavailable_seen")
+        try:
+            self.refused(self.write(api.purge), "exchange_unavailable")
+        finally:
+            with store.transaction(ROOM) as tx:
+                tx.execute("ALTER TABLE unavailable_seen RENAME TO exchange_seen")
         self.assertEqual(self.messages(), kept)
         self.assertEqual(self.write(api.cut).code, 200)
         self.assertEqual((self.messages(), self.status()["external"]), (kept, external))
@@ -317,9 +331,15 @@ class HoldTests(ApiCase):
     def test_again_opens_the_same_number(self):
         self.damage()
         body = {**self.body, "action": "again"}
-        with patch.object(store, "BUSY_SECONDS", 0), store.transaction(ROOM):
+        with store.transaction(ROOM), patch.object(store, "BUSY_SECONDS", 0):
             self.refused(call(api.hold, body), "exchange_unavailable")
+        with store.transaction(ROOM) as tx:
+            tx.execute("CREATE TRIGGER block_release BEFORE INSERT ON exchange_streams"
+                       " BEGIN SELECT RAISE(ABORT, 'write refused'); END")
+        self.refused(call(api.hold, body), "exchange_unavailable")
         self.assertEqual(self.status()["held"]["n"], 3)
+        with store.transaction(ROOM) as tx:
+            tx.execute("DROP TRIGGER block_release")
         answer = call(api.hold, body)
         self.assertEqual((answer.code, answer.data["state"], answer.data["need"]), (200, "open", 3))
         self.assertIsNone(answer.data["held_n"])
@@ -380,9 +400,17 @@ class DeleteTests(ApiCase):
             with self.subTest(seq=seq):
                 self.refused(call(api.delete, {"seq": seq}, role="operator"), "not_own_message")
         body = {"seq": row["seq"]}
-        with patch.object(store, "BUSY_SECONDS", 0), store.transaction(ROOM):
+        with store.transaction(ROOM), patch.object(store, "BUSY_SECONDS", 0):
             self.refused(call(api.delete, body, role="operator"), "exchange_unavailable")
-        self.assertIn(row, self.outgoing())
+        before = self.outgoing(), self.messages(), outbox.cursor(ROOM, pair=self.site.pair)
+        with store.transaction(ROOM) as tx:
+            tx.execute("CREATE TRIGGER block_removal BEFORE UPDATE OF body ON messages"
+                       " BEGIN SELECT RAISE(ABORT, 'write refused'); END")
+        self.refused(call(api.delete, body, role="operator"), "exchange_unavailable")
+        self.assertEqual((self.outgoing(), self.messages(), outbox.cursor(ROOM, pair=self.site.pair)), before)
+        self.assertEqual(self.rows("SELECT seq FROM exchange_deleted"), [])
+        with store.transaction(ROOM) as tx:
+            tx.execute("DROP TRIGGER block_removal")
         answer = call(api.delete, body, role="operator")
         self.assertEqual((answer.code, answer.data), (200, {"removed": True, "partner": "asked"}))
         after = self.outgoing()
