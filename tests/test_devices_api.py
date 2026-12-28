@@ -1,14 +1,24 @@
 """Naming and removing a passkey, and an owner's sign-in link for a person (docs/designs/sign-in.md, sections 3, 4)."""
 
+import functools
 import unittest
+from unittest.mock import patch
 
 from parlor_room.access import public_id
 from parlor_room.passkey_api import challenges_of
+from parlor_room.routes import ENROLL
 from passkey_fakes import text
-from passkey_site import OPTIONS, PasskeySite
+from passkey_site import NAME, OPTIONS, ORIGIN, REGISTER, SIGN_IN, PasskeySite, raw
 
 LABEL, REMOVE, LINK = "/api/passkeys/label", "/api/passkeys/remove", "/api/accounts/link"
 LOST, CLEAN = "/api/passkeys/lost", "/api/passkeys/lost/clean"
+# What three browsers say of themselves, and one text that no browser sends.
+LINUX = "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0"
+IPAD = ("Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 "
+        "Mobile/15E148 Safari/604.1")
+WINDOWS = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 "
+           "Safari/537.36")
+HOSTILE = "Mozilla/5.0 (Windows NT 10.0) " + "Zebra9 " * 200
 
 
 def short(device):
@@ -27,6 +37,65 @@ class DevicesApiTests(PasskeySite):
     def another(self, account, number):
         device = self.device(account=account, number=number)
         return [device, self.enroll_with_link(self.access.issue(account=account), device)[2]]
+
+    def browser(self, says):
+        """While it is open, every request of this test comes from a browser that says this of itself."""
+        return patch.object(self, "call", functools.partial(self.call, headers={"User-Agent": says}))
+
+    def me(self, cookie):
+        return self.call("/api/me", cookie=cookie, method="GET")[1]
+
+    def test_a_passkey_and_a_sign_in_are_named_by_the_browser_and_a_rename_wins(self):
+        with self.browser(LINUX):
+            status, _, linked, _ = self.call(ENROLL, {"key": self.access.issue()})
+            self.assertEqual(status, 200)
+            named = {row["id"]: (row["name"], row["kind"], row["passkey"]) for row in self.me(linked)["devices"]}
+        # The sign-in of setUp came from no browser, as one from before the names did.
+        self.assertEqual(named, {self.access.principal(linked).device_id: ("Linux computer", "computer", None),
+                                 self.access.principal(self.old).device_id: (None, None, None)})
+
+        with self.browser(IPAD):
+            device, first = self.turn_on()
+        with self.browser(WINDOWS):
+            second = self.sign_in(device)
+        with self.browser(HOSTILE):
+            third = self.sign_in(device)
+        who = [device, first]
+        answer = self.me(first)
+        self.assertEqual([(row["label"], row["kind"]) for row in answer["passkeys"]], [("iPad", "tablet")])
+        ids = {cookie: self.access.principal(cookie).device_id for cookie in (first, second, third)}
+        self.assertEqual({row["id"]: (row["name"], row["kind"], row["passkey"]) for row in answer["devices"]},
+                         {ids[first]: ("iPad", "tablet", short(device)),
+                          ids[second]: ("Windows PC", "computer", short(device)),
+                          ids[third]: (None, None, short(device))})
+
+        self.assertEqual(self.act(LABEL, {"passkey": short(device), "label": "Kitchen"}, who)[0], 200)
+        self.assertEqual([(row["label"], row["kind"]) for row in self.me(first)["passkeys"]], [("Kitchen", "tablet")])
+        # Nothing else of what the browsers said is in the file or in the log.
+        for kept in (self.access.path.read_text(encoding="utf-8"), self.log.getvalue()):
+            for word in ("Zebra9", "Chrome", "Firefox", "Mozilla"):
+                self.assertNotIn(word, kept)
+
+    def test_a_passkey_is_named_after_the_browser_that_made_it_and_not_after_that_of_the_proof(self):
+        for number, (made_by, proved_by, passkey, session) in enumerate((
+                (IPAD, WINDOWS, ("iPad", "tablet"), ("Windows PC", "computer")),
+                (HOSTILE, LINUX, ("Passkey", None), ("Linux computer", "computer")),
+                (WINDOWS, HOSTILE, ("Windows PC", "computer"), (None, None))), 1):
+            with self.subTest(made=passkey, session=session):
+                link = self.access.mode_change_link() if number == 1 else self.access.issue()
+                device = self.device(number=number)
+                with self.browser(made_by):
+                    offer = self.call(OPTIONS, {"key": link})[1]
+                    made = device.registration(raw(offer["publicKey"]["challenge"]), ORIGIN, NAME)
+                    proof = self.call(REGISTER, {"key": link, "credential": made})[1]
+                with self.browser(proved_by):
+                    answer = device.assertion(raw(proof["publicKey"]["challenge"]), ORIGIN, NAME)
+                    status, _, cookie, _ = self.call(SIGN_IN, {"key": link, "credential": answer})
+                self.assertEqual(status, 200)
+                shown = self.me(cookie)
+                self.assertEqual([(row["label"], row["kind"]) for row in shown["passkeys"] if row["this"]], [passkey])
+                self.assertEqual([(row["name"], row["kind"], row["passkey"]) for row in shown["devices"] if row["this"]],
+                                 [(*session, short(device))])
 
     def test_each_refusal_of_the_routes(self):
         for path in (LABEL, REMOVE, LINK, LOST, CLEAN):

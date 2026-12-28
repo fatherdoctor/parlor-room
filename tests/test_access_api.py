@@ -90,6 +90,8 @@ class AccessApiTests(unittest.TestCase):
                                  {self.device_id(who): True, self.device_id(second): False})
                 for device in answer["devices"]:
                     self.assertEqual((device["issued"], device["last_used_day"]), (ISSUED, "2026-12-20"))
+                    # A sign-in with a link, from before a device had a name.
+                    self.assertEqual((device["name"], device["kind"], device["passkey"]), (None, None, None))
         self.assertEqual(self.call(ME, "x" * 43), SIGNED_OUT)
 
     def test_an_owner_is_shown_everybody_and_nobody_else_is(self):
@@ -381,6 +383,8 @@ class AccessApiTests(unittest.TestCase):
             self.assertEqual(owner_me.code, 200)
             self.assertEqual(owner_me.data["mode"], "passkey")
             self.assertTrue(owner_me.data["has_passkey"])
+            self.assertEqual(len(owner_me.data["devices"]), 2)
+            self.assertTrue(all(row["passkey"] is None for row in owner_me.data["devices"]))
             self.assertNotIn("passkey_status", owner_me.data)
             self.assertEqual([(item["id"], item["label"], item["syncs"], item["this"])
                               for item in owner_me.data["passkeys"]],
@@ -396,6 +400,28 @@ class AccessApiTests(unittest.TestCase):
             self.assertEqual([(item["id"], item["this"]) for item in old_me.data["passkeys"]],
                              [(public_id("cred-3"), False)])
             self.assertTrue(access.allows(moss_cookie))
+
+    def test_a_sign_in_says_its_device_and_its_passkey_to_the_person_and_to_an_owner(self):
+        android = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 "
+                   "Mobile Safari/537.36")
+        with tempfile.TemporaryDirectory() as folder:
+            access = Access(Path(folder) / "access.json")
+            value = access.mode_change_link()
+            row = next(row for row in access.read()["invitations"] if row["digest"] == digest(value))
+            with access.browser(android):
+                cookie = access.store_passkey(
+                    Pending(credential="cred-0", key=None, link=row["digest"], account=row["account"],
+                            revision=row["revision"], purpose=row["purpose"], link_row=row),
+                    {"id": "cred-0", "algorithm": -7, "key": {"x": "KEYX", "y": "KEYY"}, "count": 0,
+                     "backup_eligible": False, "backed_up": False})
+            request = routes.Request(settings=SimpleNamespace(access=access), query={}, body=None,
+                                     device=routes.Device(access, cookie))
+            mine = self.send(ME, request).data
+            self.assertEqual([(item["label"], item["kind"]) for item in mine["passkeys"]], [("Android phone", "phone")])
+            everybody = self.send(ACCOUNTS, request).data
+            for devices in (mine["devices"], everybody["devices"], everybody["accounts"][0]["devices"]):
+                self.assertEqual([(device["name"], device["kind"], device["passkey"]) for device in devices],
+                                 [("Android phone", "phone", public_id("cred-0"))])
 
     def test_device_link_refuses_in_link_mode_and_without_passkey(self):
         for who in self.values:

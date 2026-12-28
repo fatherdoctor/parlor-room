@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-from parlor_room.access import Access, digest
+from parlor_room.access import Access, digest, public_id
 
 
 TOKEN = "T" * 43
@@ -84,10 +84,11 @@ class AccessFileTest(unittest.TestCase):
                               {"mail": [None]}, {"enabled": 1}, {"role": "viewer"}]),
                 ("devices", [{"revision": 2}, {"account": "moss"}, {"issued": False}, {"expires": float("inf")},
                              {"expires": original["devices"][0]["expires"] - 86400},
-                             {"last_used_day": "2026-02-30"}, {"digest": "é"}, {"stray": [[]]}]),
+                             {"last_used_day": "2026-02-30"}, {"digest": "é"}, {"stray": [[]]},
+                             {"seen": "Windows PC, of no list"}, {"seen": None}, {"seen": ["windows"]}]),
                 ("invitations", [{"revision": 2}, {"account": "kite"}, {"expires": "x"},
                                  {"digest": 5}, {"digest": digest(value)}, {"purpose": "other"}, {"by": "moss"},
-                                 {"failed": True}])):
+                                 {"failed": True}, {"seen": "windows"}])):
             for change in [*changes, None]:
                 with self.subTest(field=field, changed=list(change) if change else "duplicate"):
                     record = copy.deepcopy(original)
@@ -123,6 +124,40 @@ class AccessFileTest(unittest.TestCase):
                 self.assertEqual(access.principal(value).role, "owner")
                 self.assertFalse(access.allows(TOKEN))
                 self.assertIsNone(access.redeem(KEY))
+
+    def test_a_file_of_0_4_0_loads_as_it_is_and_keeps_its_sign_in(self):
+        issued = int(time.time())
+        day = time.strftime("%Y-%m-%d", time.gmtime(issued))
+        kite = {"id": "kite", "label": "Kite", "role": "owner", "enabled": True, "revision": 1, "mail": []}
+        old = {"schema": 3, "sign_in": {"mode": "passkey", "changed": issued, "by": "terminal"}, "accounts": [kite],
+               "invitations": [],
+               "devices": [{"id": "d1", "account": "kite", "revision": 1, "digest": digest(TOKEN), "issued": issued,
+                            "expires": issued + 30 * 86400, "last_used_day": day, "passkey": "cred-0"}],
+               "passkeys": [{"id": "cred-0", "account": "kite", "revision": 1, "label": "Passkey", "algorithm": -7,
+                             "key": {"x": "KEYX", "y": "KEYY"}, "count": 3, "backup_eligible": True,
+                             "backed_up": True, "made": issued, "last_used_day": day, "by": "terminal"}],
+               "acts": [], "reports": []}
+        mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15"
+        # The file of 0.4.0, and the one of a build before the history, which has no acts and no reports.
+        for name, record in (("0.4.0", old), ("before the history", {key: value for key, value in old.items()
+                                                                     if key not in ("acts", "reports")})):
+            with self.subTest(name):
+                self.path.write_text(json.dumps(record))
+                access = Access(self.path)
+                self.assertTrue(access.allows(TOKEN))
+                listing = access.accounts()
+                self.assertEqual([(row["name"], row["kind"], row["passkey"]) for row in listing["devices"]],
+                                 [(None, None, public_id("cred-0"))])
+                self.assertEqual([(row["label"], row["kind"]) for row in listing["passkeys"]], [("Passkey", None)])
+                self.assertEqual(self.stored(), record)  # A look writes nothing.
+
+                with access.browser(mac):
+                    cookie = access.store_sign_in(access.passkey("cred-0"), {"count": 4, "backed_up": True})
+                self.assertTrue(access.allows(cookie))
+                self.assertTrue(access.allows(TOKEN))
+                after = self.stored()
+                self.assertEqual((after["devices"][0], after["passkeys"][0]["label"]), (old["devices"][0], "Passkey"))
+                self.assertEqual([row["name"] for row in access.accounts()["devices"]], [None, "Mac"])
 
     def test_reenrollment_replaces_presented_device(self):
         access = Access(self.path)
