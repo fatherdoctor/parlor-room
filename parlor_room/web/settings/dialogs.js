@@ -1,6 +1,7 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot. Also the person and
 // the gear in the foot of the side menu.
 import { anchorDialog } from "../lib/anchored-dialog.js";
+import { browserStorage, clearDrafts } from "../lib/device-prefs.js";
 import { request } from "../core/api.js";
 import { element, upcalls } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
@@ -68,6 +69,7 @@ async function signOut() {
   // No draft is offered for recovery, because the next person at this computer would read it.
   endSession();
   element("settings-dialog").close();
+  clearDrafts(browserStorage());
   try {
     // A room message that was not confirmed waits here, with its text, for a reload of the tab.
     sessionStorage.clear();

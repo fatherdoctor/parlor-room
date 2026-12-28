@@ -360,3 +360,61 @@ test("once a minute the page asks again, but only while the mail is open", async
     await until(() => tab.count("/api/me") > before, "the question");
   }, { me: person({ mail: [{ id: "desk", label: "Desk" }] }) });
 });
+
+test("typed chat and room drafts stay when tab storage is empty, and go on sign-out or another person", async () => {
+  const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
+  const savedDrafts = page => page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft")));
+  const seed = async (server, open) => {
+    server.sessions = [...sessions, desk];
+    const tab = await open(`${origin}/#s=rivet`);
+    await tab.connected();
+    await tab.page.locator("#message").fill("Half for Rivet");
+    await tab.page.evaluate(() => {
+      localStorage.setItem("parlor-room-text-size", "large");
+      location.hash = "s=desk";
+    });
+    await tab.page.locator(".room .composer textarea").fill("Half for Desk");
+    return tab;
+  };
+
+  await withBrowser(async ({ server, open }) => {
+    const first = await seed(server, open);
+    await first.page.close();
+    const reopened = await open(`${origin}/#s=rivet`);
+    await reopened.connected();
+    assert.equal(await reopened.page.locator("#message").inputValue(), "Half for Rivet");
+    await reopened.page.evaluate(() => { location.hash = "s=desk"; });
+    await until(() => reopened.page.evaluate(() => document.querySelector(".room .composer textarea")?.value === "Half for Desk"), "room draft");
+  });
+
+  for (const [name, leave] of [
+    ["sign-out", async ({ tab }) => {
+      await signOut(tab);
+      await tab.emptied("sign-out");
+      return tab;
+    }],
+    ["signed out elsewhere", async ({ server, open, tab }) => {
+      await tab.page.close();
+      server.me = refused(401);
+      server.signedIn = false;
+      const next = await open(`${origin}/#s=rivet`);
+      await until(async () => (await next.status()).includes("Access required"), "sign-in screen");
+      return next;
+    }],
+    ["another person", async ({ server, open, tab }) => {
+      await tab.page.close();
+      server.me = person({ account: "moss" });
+      const next = await open(`${origin}/#s=rivet`);
+      await next.connected();
+      return next;
+    }],
+  ]) {
+    await withBrowser(async ({ server, open }) => {
+      const tab = await seed(server, open);
+      const after = await leave({ server, open, tab });
+      assert.deepEqual(await savedDrafts(after.page), [], name);
+      assert.equal(await after.page.locator("#message").inputValue(), "", name);
+      assert.equal(await after.page.evaluate(() => localStorage.getItem("parlor-room-text-size")), "large", name);
+    });
+  }
+});
