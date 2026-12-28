@@ -17,9 +17,9 @@ The tables `exchange_outbox` and `exchange_cursor` (owned by `outbox.py`), `exch
 `exchange_streams` (owned by `inbox.py`) and `exchange_settings` (owned by `border.py`) are read and written
 here as sections 5.4 and 3.10 require; each is created by its owner once it is built. The bytes of an
 envelope are written here in the order section 3.2 gives; `envelope.py` owns them once it is built. The
-numbers of this module's envelopes come from the rows of the epoch itself: the pair-wide `next_n` cursor
-belongs to `outbox.py` alone, because after a key change it can still hold a number of the previous epoch
-(section 3.2 forbids a gap inside an epoch).
+numbers of this module's envelopes come from the rows of the epoch itself, because after a key change the
+pair-wide `next_n` cursor can still hold a number of the previous epoch (section 3.2 forbids a gap inside an
+epoch). The cursor moves past each number in the same transaction (section 5.1, W2), so no number is given twice.
 
 A notice of the room (`checkpoint`, F34) is written the way the room writes its other notices: `store.append`
 and then `fanout.stage`, so that every member's feed gets it.
@@ -51,10 +51,9 @@ CONFIRMED = ("taken", "not_taken")
 KEEP_DAYS_SETTING = "keep_external_days"
 
 # The keys of `exchange_cursor` this module writes (among `records.CURSOR_NAMES`): the oldest number the
-# branch still holds after a rewrite, and the rewrite counter itself. `next_n` belongs to `outbox.py` alone:
-# this module numbers from the rows of the epoch, because the pair-wide cursor can still hold a number of a
-# previous epoch after a key change (section 3.2).
+# branch still holds after a rewrite, the rewrite counter itself, and the next free number with its epoch.
 CURSOR_OLDEST, CURSOR_REWRITE = "oldest", "rewrite"
+CURSOR_NEXT, CURSOR_EPOCH = "next_n", "epoch"
 
 
 def removed_by(label):
@@ -112,6 +111,7 @@ def delete(tx, seq, *, pair, site, epoch, seal):
     tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, why, made_at,"
                " published_at) VALUES (?, ?, ?, 'tombstone', NULL, ?, ?, 'queued', NULL, ?, NULL)",
                (pair, epoch, number, line, _seal(seal, epoch, line), int(tx.now)))
+    _move_next(tx, pair, epoch, number)
     _raise_rewrite(tx, pair)
     tx.execute("UPDATE messages SET body = ? WHERE seq = ?", (REMOVED, seq))
     return records.Position(gone_epoch, gone_n)
@@ -230,6 +230,7 @@ def clean_up(tx, pair, *, site, epoch, seal):
     tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, why, made_at,"
                " published_at) VALUES (?, ?, ?, 'checkpoint', NULL, ?, ?, 'queued', NULL, ?, NULL)",
                (pair, epoch, number, line, _seal(seal, epoch, line), int(tx.now)))
+    _move_next(tx, pair, epoch, number)
     _set_cursor(tx, pair, CURSOR_OLDEST, json.dumps(dict(zip(records.POSITION_FIELDS, (oldest.epoch, oldest.n)))))
     _raise_rewrite(tx, pair)
     return dropped
@@ -287,6 +288,13 @@ def _cursor(tx, pair, key):
 
 def _set_cursor(tx, pair, key, value):
     tx.execute("INSERT OR REPLACE INTO exchange_cursor (pair, key, value) VALUES (?, ?, ?)", (pair, key, value))
+
+
+def _move_next(tx, pair, epoch, number):
+    """The numbering cursor moves past `number` with its row (section 5.1, W2): the next envelope that
+    `outbox.py` numbers does not get a number that this module gave."""
+    _set_cursor(tx, pair, CURSOR_EPOCH, epoch)
+    _set_cursor(tx, pair, CURSOR_NEXT, number + 1)
 
 
 def _raise_rewrite(tx, pair):

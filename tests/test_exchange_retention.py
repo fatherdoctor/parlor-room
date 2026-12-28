@@ -128,7 +128,10 @@ class RetentionCase(unittest.TestCase):
         with store.transaction(ROOM) as tx:
             stored = self.post(tx, "An invented line of North.")
             self.numbered(tx, 2, stored.seq, body="An invented line of North.")
+            tx.execute("INSERT INTO exchange_cursor (pair, key, value) VALUES (?, 'next_n', 3)", (self.north.pair,))
             place = self.delete(tx, stored.seq)
+            # The tombstone took number 3, so the cursor names 4: no number is given twice (section 5.1, W2).
+            self.assertEqual((self.cursor(tx, "epoch"), self.cursor(tx, "next_n")), (1, 4))
             self.assertEqual(place, records.Position(1, 2))
             # The body is the word of section 5.4, and never "erased".
             self.assertEqual(retention.REMOVED, "Removed from the room")
@@ -489,6 +492,8 @@ class RetentionCase(unittest.TestCase):
             checkpoint_row = tx.execute("SELECT * FROM exchange_outbox WHERE pair = ? AND type = 'checkpoint'",
                                         (self.north.pair,)).fetchone()
             self.assertEqual((checkpoint_row["epoch"], checkpoint_row["n"]), (2, 2))
+            # The stale cursor is put right: it names the number after the checkpoint, in the new epoch.
+            self.assertEqual((self.cursor(tx, "epoch"), self.cursor(tx, "next_n")), (2, 3))
             self.assertEqual(json.loads(checkpoint_row["line"])["oldest"], {"epoch": 2, "n": 1})
             gone = tx.execute("SELECT COUNT(*) FROM exchange_outbox WHERE pair = ? AND epoch = 1",
                               (self.north.pair,)).fetchone()[0]
