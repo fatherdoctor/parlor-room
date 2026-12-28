@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.exchange import records, retention
+from parlor_room.exchange import outbox, records, retention
 from parlor_room.room import fanout, members, mentions, mutes, store
 from parlor_room.room.pipeline import Message, Principal
 from parlor_room.site_config import Profile, RoomConfig, RoomMember
@@ -29,6 +29,7 @@ CROSSING = FIXTURE["envelopes"]["message"]["sender"]  # "5d2e9a41c07b", the fixt
 OUTSIDE = records.OUTSIDE_PREFIX + CROSSING
 ROSTER = (RoomMember("claude-a", "moss", "ab" * 32, profile=Profile("Moss", "teal")),
           RoomMember("codex-b", "kite", "cd" * 32, profile=Profile("Kite", "rose")))
+_UNSET = object()
 
 
 def create_table(tx, name):
@@ -79,14 +80,17 @@ class RetentionCase(unittest.TestCase):
         line = fakes.as_line(payload)
         return line, site.seal(site.site, epoch, line)
 
-    def numbered(self, tx, n, seq, *, kind="message", state="published", made_at=None, epoch=1, **changes):
+    def numbered(self, tx, n, seq, *, kind="message", state="published", made_at=None, published_at=_UNSET,
+                 epoch=1, **changes):
         """One row of `exchange_outbox` for an envelope of this site's stream at `(epoch, n)`, with the real
         `seq` (None for a control envelope)."""
+        made = int(NOW) if made_at is None else made_at
+        if published_at is _UNSET:
+            published_at = None if state == "queued" else made
         line, mac = self.envelope(self.north, kind, epoch, n, **changes)
         tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, why, made_at,"
-                   " published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL)",
-                   (self.north.pair, epoch, n, kind, seq, line, mac, state,
-                    int(NOW) if made_at is None else made_at))
+                   " published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+                   (self.north.pair, epoch, n, kind, seq, line, mac, state, made, published_at))
 
     def external(self, tx, n, body="An invented line from South."):
         """One external message of the partner's stream at `(1, n)`, stored here as `inbox.take` would: the
@@ -429,30 +433,40 @@ class RetentionCase(unittest.TestCase):
                     retention.prune_external(tx, self.north.pair)
 
     def test_the_14_day_clean_up(self):
-        """Task 12: the clean-up drops only a contiguous prefix of confirmed envelopes older than 14 days and
-        leaves unconfirmed ones alone; a `checkpoint` names the oldest remaining `n` and `rewrite` rises
-        (section 3.10)."""
-        # (name, the rows as (n, state, age in days), the dropped numbers, the oldest the checkpoint names)
+        """Task 12: the clean-up drops only a contiguous prefix of confirmed envelopes older than 14 days,
+        leaves unconfirmed ones alone, and always keeps the newest published row so `out_after` never falls
+        to 0; a `checkpoint` names the oldest remaining row and `rewrite` rises (section 3.10)."""
+        # (name, the rows as (n, state, age in days), the dropped numbers, the oldest the checkpoint names,
+        #  the expected `out_after` before and after clean-up)
         cases = [
             ("a prefix stops at the first envelope that stays",
              [(1, "taken", 15), (2, "not_taken", 15), (3, "unconfirmed", 15), (4, "taken", 15),
               (5, "taken", 13), (6, "queued", 13)],
-             [1, 2], {"epoch": 1, "n": 3}),
+             [1, 2], {"epoch": 1, "n": 3}, {"epoch": 1, "n": 5}),
             ("an envelope exactly 14 days old is not older than 14 days",
              [(1, "taken", 14), (2, "queued", 15)],
-             [], None),
-            ("when every envelope is eligible, the checkpoint names its own number",
+             [], None, {"epoch": 1, "n": 1}),
+            ("three old confirmed rows keep the newest published row so out_after does not fall to 0",
              [(1, "taken", 15), (2, "not_taken", 20), (3, "taken", 15)],
-             [1, 2, 3], {"epoch": 1, "n": 4}),
+             [1, 2], {"epoch": 1, "n": 3}, {"epoch": 1, "n": 3}),
+            ("the newest published row stays even when a queued row follows it",
+             [(1, "taken", 15), (2, "not_taken", 20), (3, "taken", 15), (4, "queued", 1)],
+             [1, 2], {"epoch": 1, "n": 3}, {"epoch": 1, "n": 3}),
+            ("one old confirmed row stays and nothing is numbered",
+             [(1, "taken", 15)],
+             [], None, {"epoch": 1, "n": 1}),
         ]
-        for name, rows, dropped, oldest in cases:
+        pairing = self.north.keys.record()
+        for name, rows, dropped, oldest, out_after in cases:
             with self.subTest(name), store.transaction(ROOM) as tx:
                 tx.execute("DELETE FROM exchange_outbox WHERE pair = ?", (self.north.pair,))
                 tx.execute("DELETE FROM exchange_cursor WHERE pair = ?", (self.north.pair,))
                 for n, state, age in rows:
                     self.numbered(tx, n, None, state=state, made_at=int(NOW) - age * DAY)
+                self.assertEqual(outbox.need(tx, pairing)["out_after"], out_after)
                 result = retention.clean_up(tx, self.north.pair, site=self.north.site, epoch=1, seal=self.seal)
                 self.assertEqual(result, len(dropped))
+                self.assertEqual(outbox.need(tx, pairing)["out_after"], out_after)
                 left = [row["n"] for row in self.outbox_rows(tx) if row["type"] == "message"]
                 self.assertEqual(left, [n for n, _, _ in rows if n not in dropped])
                 if not dropped:
@@ -473,18 +487,73 @@ class RetentionCase(unittest.TestCase):
                 # `rewrite` rose, and the checkpoint stands one above the epoch's own highest row.
                 self.assertEqual(self.cursor(tx, "rewrite"), 1)
 
+    def test_the_clean_up_keeps_an_epochs_newest_envelope_until_a_later_receipt(self):
+        """Section 3.10: the clean-up keeps the newest envelope of an epoch until a receipt from a later
+        epoch has come, also while a key change is confirmed on one side only."""
+        # (name, rows as (epoch, n, kind, state, age), call epoch, dropped as (epoch, n), oldest, out_after)
+        cases = [
+            ("a key change confirmed on one side only keeps the earlier epoch's newest envelope",
+             [(1, 1, "message", "taken", 15), (1, 2, "message", "taken", 15), (2, 1, "hello", "published", 1)],
+             2, [(1, 1)], {"epoch": 1, "n": 2}, {"epoch": 2, "n": 1}),
+            ("a one-sided key change with the new hello still queued keeps the earlier epoch's newest envelope",
+             [(1, 1, "message", "taken", 15), (1, 2, "message", "taken", 15), (2, 1, "hello", "queued", 1)],
+             2, [(1, 1)], {"epoch": 1, "n": 2}, {"epoch": 1, "n": 2}),
+            ("a single old row in an earlier epoch stays until a receipt from the new epoch arrives",
+             [(1, 1, "message", "taken", 15), (2, 1, "hello", "published", 1)],
+             2, [], None, {"epoch": 2, "n": 1}),
+            ("a taken receipt from the later epoch lets the earlier epoch's newest envelope go",
+             [(1, 1, "message", "taken", 15), (1, 2, "message", "taken", 15), (2, 1, "hello", "taken", 1)],
+             2, [(1, 1), (1, 2)], {"epoch": 2, "n": 1}, {"epoch": 2, "n": 1}),
+            ("a not_taken receipt from the later epoch also lets the earlier epoch go",
+             [(1, 1, "message", "taken", 15), (1, 2, "message", "taken", 15), (2, 1, "hello", "not_taken", 1)],
+             2, [(1, 1), (1, 2)], {"epoch": 2, "n": 1}, {"epoch": 2, "n": 1}),
+            ("across three epochs, only an epoch without a later receipt keeps its newest envelope",
+             [(1, 1, "message", "taken", 20), (1, 2, "message", "taken", 20), (2, 1, "hello", "taken", 15),
+              (2, 2, "message", "taken", 15), (3, 1, "hello", "published", 1)],
+             3, [(1, 1), (1, 2), (2, 1)], {"epoch": 2, "n": 2}, {"epoch": 3, "n": 1}),
+        ]
+        pairing = self.north.keys.record()
+        for name, rows, call_epoch, dropped, oldest, out_after in cases:
+            with self.subTest(name), store.transaction(ROOM) as tx:
+                tx.execute("DELETE FROM exchange_outbox WHERE pair = ?", (self.north.pair,))
+                tx.execute("DELETE FROM exchange_cursor WHERE pair = ?", (self.north.pair,))
+                for row_epoch, n, kind, state, age in rows:
+                    self.numbered(tx, n, None, kind=kind, state=state, made_at=int(NOW) - age * DAY,
+                                  epoch=row_epoch)
+                self.assertEqual(outbox.need(tx, pairing)["out_after"], out_after)
+                result = retention.clean_up(tx, self.north.pair, site=self.north.site, epoch=call_epoch,
+                                            seal=self.seal)
+                self.assertEqual(result, len(dropped))
+                self.assertEqual(outbox.need(tx, pairing)["out_after"], out_after)
+                left = [(row["epoch"], row["n"]) for row in self.outbox_rows(tx) if row["type"] != "checkpoint"]
+                self.assertEqual(left, [(e, n) for e, n, _, _, _ in rows if (e, n) not in dropped])
+                if not dropped:
+                    self.assertIsNone(self.cursor(tx, "rewrite"))
+                    self.assertIsNone(self.cursor(tx, "oldest"))
+                    continue
+                checkpoint_row = tx.execute("SELECT * FROM exchange_outbox WHERE pair = ? AND type = 'checkpoint'",
+                                            (self.north.pair,)).fetchone()
+                self.assertEqual((checkpoint_row["epoch"], checkpoint_row["n"]),
+                                 (call_epoch, max(n for e, n, _, _, _ in rows if e == call_epoch) + 1))
+                self.assertEqual(json.loads(checkpoint_row["line"])["oldest"], oldest)
+                self.assertEqual(json.loads(self.cursor(tx, "oldest")), oldest)
+                self.assertEqual(checkpoint_row["mac"],
+                                 self.north.seal(self.north.site, call_epoch, checkpoint_row["line"]))
+                self.assertEqual(self.cursor(tx, "rewrite"), 1)
+
     def test_the_clean_up_numbers_the_new_epoch_without_a_gap(self):
         """Task 12: after a key change the pair-wide `next_n` cursor can still hold a number of the previous
         epoch; the first envelope of the new epoch is numbered from the epoch's own rows, so no gap appears
         inside the new epoch (section 3.2)."""
         with store.transaction(ROOM) as tx:
-            # The old epoch: confirmed and old, the clean-up drops them. A stale `next_n` of them stays.
+            # The old epoch: confirmed and old, the clean-up drops them once a receipt from epoch 2 has come.
+            # A stale `next_n` of them stays.
             self.numbered(tx, 1, None, state="taken", made_at=int(NOW) - 15 * DAY)
             self.numbered(tx, 2, None, state="taken", made_at=int(NOW) - 15 * DAY)
             tx.execute("INSERT OR REPLACE INTO exchange_cursor (pair, key, value) VALUES (?, 'next_n', '9')",
                        (self.north.pair,))
-            # The new epoch: its `hello` at (2, 1).
-            self.numbered(tx, 1, None, kind="hello", epoch=2)
+            # The new epoch: its `hello` at (2, 1), confirmed by a receipt from epoch 2.
+            self.numbered(tx, 1, None, kind="hello", state="taken", epoch=2)
             dropped = retention.clean_up(tx, self.north.pair, site=self.north.site, epoch=2, seal=self.seal)
             # The two old-epoch envelopes were the contiguous confirmed prefix, and the checkpoint is
             # numbered at (2, 2), one above the new epoch's own rows: the stale `next_n` of 9 left no gap.
