@@ -6,10 +6,11 @@ only file of the package that starts a process.
 and a short machine word or None: never a path, an address or words of git. The loop decides about passes, chunks
 and numbers, and keeps the journal; `setup_check` uses the same journal.
 
-`folder` belongs to the carrier alone: the bare clone is in it, and one that is being made or removed. It can go
-at any time: the same files on the same parent make the same commit again, so a pending push survives a new clone.
-The journal lies outside it, and so does the lock file that one carrier holds from its first use of the folder
-until `close`, or until it is dropped or its process ends, and with it the `git` that still writes there.
+`folder` belongs to the carrier alone: `GitCarrier._claim` makes it, with a mark in it, and refuses any other. The
+bare clone is in it. Each process makes a new clone and uses no other: the same files on the same parent make the
+same commit again, so a pending push survives that. The journal lies outside the folder, and so does the lock file
+that one carrier holds from its first use of the folder until `close`, or until it is dropped or its process ends,
+and with it the `git` that still writes there.
 """
 
 import errno
@@ -60,7 +61,7 @@ SAFE = ("-c", "protocol.allow=never", "-c", "protocol.{protocol}.allow=always",
 CLONE = ("--git-dir={clone}",)
 COMMANDS = {
     "settings": (*CLONE, "config", "--list", "-z"),
-    "init": ("init", "--quiet", "--bare", "--template=", "--object-format=sha1", "{fresh}"),
+    "init": ("init", "--quiet", "--bare", "--template=", "--object-format=sha1", "{clone}"),
     "look": (*CLONE, "ls-remote", "--refs", "--", "{repository}", "refs/heads/{branches}*"),
     "fetch": (*CLONE, "fetch", "--quiet", "--no-progress", "--no-tags", "--no-recurse-submodules",
               "--no-write-fetch-head", "--no-auto-maintenance", "--atomic", "--depth=1", "--stdin", "--",
@@ -143,8 +144,12 @@ class Setup(NamedTuple):
     replace: object = None      # `force_refused` when a repository rule keeps old messages longer
 
 
+def _file_error(error):
+    return CarrierError("error", "disk_full" if error.errno == errno.ENOSPC else "local")
+
+
 def _mended(method):
-    """A file error becomes a `CarrierError` too, and after an error the clone is checked."""
+    """A file error becomes a `CarrierError` too. After an error that nothing explains the clone is checked."""
     @wraps(method)
     def call(self, *args):
         try:
@@ -152,9 +157,9 @@ def _mended(method):
         except CarrierError as error:
             failed = error
         except OSError as error:
-            failed = CarrierError("error", "disk_full" if error.errno == errno.ENOSPC else "local")
+            failed = _file_error(error)
         self._forget()
-        if failed.result == "error":
+        if (failed.result, failed.detail) == ("error", None):
             self._mend()
         try:
             raise failed
@@ -187,14 +192,6 @@ def _limits(size):
     return apply
 
 
-def _remove(path):
-    """Remove what lies at `path`. A link goes itself, never what it leads to. A failure is an OSError."""
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    else:
-        path.unlink(missing_ok=True)
-
-
 def _end(readers):
     """End the `git` that answers reads, if there is one. It has no child and writes nothing."""
     while readers:
@@ -205,10 +202,16 @@ def _end(readers):
         reader.wait()
 
 
-def _leave(lock, readers):
+def _close(made):
+    while made:
+        os.close(made.pop())
+
+
+def _leave(lock, readers, made):
     """What a carrier does at its end: the last of its processes, and then the lock of the folder."""
     try:
         _end(readers)
+        _close(made)
     finally:
         os.close(lock)
 
@@ -219,30 +222,52 @@ class GitCarrier:
             raise ValueError("The pair is 16 hex digits")
         self.folder = Path(folder)
         self.beside = self.folder.parent
-        self.clone, self.fresh, self.old = (self.folder / name for name in ("clone", "new", "old"))
-        self.condemned = False      # `_condemned`
+        self.clone, self.mark = self.folder / "clone", self.folder / f"parlor-exchange-{pair}"
+        self.made = []              # the clone that this process made, held open: `_ours`
         self.names = {"protocol": protocol(repository), "repository": repository, "clone": self.clone,
-                      "fresh": self.fresh, "branches": f"{records.BRANCH_PREFIX}{pair}/"}
+                      "branches": f"{records.BRANCH_PREFIX}{pair}/"}
         self.close = None           # ends the reader and gives the lock of the folder back
         self.readers = []           # the one `git` that answers reads, once it runs
         self.listed = None, None    # the last commit that was listed, and its `_list`
         self.until = None           # when the fetch that runs now must be over
 
     def hold(self):
-        """Take the folder for this carrier alone, or raise `busy`. Every method does it on its first use."""
-        if self.close and self.close.alive:
-            return
+        """Take the folder for this carrier alone, or raise `busy`, and `strange_folder` when it is not the carrier's
+        own. Every method does it on its first use, and so does each step that runs git or removes a file."""
+        try:
+            if not (self.close and self.close.alive):
+                self._lock()
+            self._claim()
+        except OSError as error:
+            raise _file_error(error) from None
+
+    def _lock(self):
         self.beside.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock = os.open(self.folder.with_name(self.folder.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        lock = os.open(self.folder.with_name(self.folder.name + ".lock"),
+                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        except OSError as error:
             os.close(lock)
-            raise CarrierError("error", "busy") from None
-        self.lock, self.close = lock, weakref.finalize(self, _leave, lock, self.readers)
+            if isinstance(error, BlockingIOError):
+                raise CarrierError("error", "busy") from None
+            raise
+        self.lock, self.close = lock, weakref.finalize(self, _leave, lock, self.readers, self.made)
         self.listed = None, None
-        if self.folder.is_symlink():
-            self.folder.unlink()
+
+    def _claim(self):
+        """Only the mark proves that the folder is the carrier's own, and only an empty folder gets one. The mark is
+        an empty file, so it is there or not, and never half written."""
+        try:
+            self.folder.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        if self.folder.is_symlink() or not self.folder.is_dir():
+            raise CarrierError("error", "strange_folder")
+        if self.mark.is_symlink() or not self.mark.is_file():
+            if any(self.folder.iterdir()):
+                raise CarrierError("error", "strange_folder")
+            os.close(os.open(self.mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
 
     # --- What the loop calls ---
 
@@ -287,6 +312,7 @@ class GitCarrier:
     def has(self, tip):
         self.hold()
         try:
+            self._use()
             self._git("has", commit=self._commit(tip))
         except (CarrierError, OSError):
             return False
@@ -327,6 +353,7 @@ class GitCarrier:
         with `expected` for every push, so nothing is overwritten that this carrier did not make."""
         if not records.SITE_ID.fullmatch(site):
             raise ValueError("The site is 16 hex digits")
+        self._use()
         # One commit goes out and nothing behind it: on `expected`, or with no parent when the branch starts or is
         # replaced. Its own words count: in a clone without history git's walk ends early.
         head = self._git("head", commit=self._commit(tip)).partition(b"\n\n")[0].decode("utf-8", "replace")
@@ -424,7 +451,7 @@ class GitCarrier:
 
     def _list(self, tip):
         """`{path: (blob, size)}` of the chunk files of a commit. The last one is kept: many reads follow."""
-        self.hold()
+        self._use()
         if self.listed[0] == self._commit(tip):
             return self.listed[1]
         found = {}
@@ -491,7 +518,8 @@ class GitCarrier:
     @_mended
     def _build(self, base, parent, files, message):
         self._ready()
-        with tempfile.TemporaryDirectory(prefix="index-", dir=self.clone) as folder:
+        folder = Path(tempfile.mkdtemp(prefix="index-", dir=self.clone))
+        try:
             index = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
             if base:
                 self._git("base", env=index, commit=self._commit(base))
@@ -499,6 +527,8 @@ class GitCarrier:
                             for path, data in sorted(files.items()))
             self._git("place", env=index, data=rows)
             tree = self._git("tree", env=index).decode("ascii").strip()
+        finally:
+            self._remove(folder)
         self._outgoing(tree)
         return self._git("commit", *(("-p", parent) if parent else ()), tree=tree,
                          message=message).decode("ascii").strip()
@@ -509,56 +539,67 @@ class GitCarrier:
         """What the clone takes on the disk: many small files take more than their bytes."""
         return sum(item.lstat().st_blocks * 512 for item in self.clone.rglob("*"))
 
+    def _ours(self):
+        """The clone is the very folder that this process made, not only one with its name. It is held open, since
+        the number of a folder that is gone goes to the next file."""
+        try:
+            return bool(self.made) and os.path.samestat(os.fstat(self.made[0]), self.clone.lstat())
+        except FileNotFoundError:
+            return False
+
+    def _use(self):
+        """Whichever method comes first in a process, it finds a clone of this process."""
+        self.hold()
+        if not self._ours():
+            self._ready()
+
     def _ready(self, branches=0):
-        """A clone that is whole, and small enough for one more fetch of so many branches. What a killed git left
-        behind goes first."""
+        """A clone of this process that is whole, and small enough for one more fetch of so many branches. One of an
+        earlier process goes unread. So does all that a killed git left behind."""
         self.hold()
         self._forget()
         # One pack and its index, and the branches.
         need = 2 * records.FETCH_PACK_BYTES + branches * BRANCH_BYTES
         if need > records.CLONE_BYTES:
             raise CarrierError("too_large", "branches")
-        self.folder.mkdir(mode=0o700, exist_ok=True)
         # No git of this carrier makes a link in the clone. With one, what is below may lie anywhere.
-        if self._condemned() or os.path.lexists(self.clone) and (
-                self.clone.is_symlink() or not self.clone.is_dir()
-                or any(item.is_symlink() for item in self.clone.rglob("*"))):
+        if not self._ours() or any(item.is_symlink() for item in self.clone.rglob("*")):
             self._discard()
-        if self.clone.is_dir():
+        else:
             for left in (*self.clone.rglob("*.lock"), *self.clone.glob("objects/pack/tmp_*"),
                          *self.clone.glob("objects/??/tmp_obj_*"), *self.clone.glob("index-*")):
-                _remove(left)
+                self._remove(left)
             settings = self.clone / "config"
             if (not settings.is_file() or settings.read_bytes() != CLONE_SETTINGS
                     or self._used() + need > records.CLONE_BYTES):
                 self._discard()
-        if not self.clone.is_dir():
-            _remove(self.fresh)
-            self.fresh.mkdir(mode=0o700)
+        if not self.made:
+            self.clone.mkdir(mode=0o700)
             self._git("init")
-            (self.fresh / "config").write_bytes(CLONE_SETTINGS)
-            self.fresh.rename(self.clone)
+            (self.clone / "config").write_bytes(CLONE_SETTINGS)
+            self.made.append(os.open(self.clone, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
 
     def _forget(self):
         """Nothing that was opened or listed in the clone outlives a change of it."""
         _end(self.readers)
         self.listed = None, None
 
-    def _condemned(self):
-        """A clone has to go and did not yet. The folder `old` says so to the next process too."""
-        return self.condemned or os.path.lexists(self.old)
-
     def _discard(self):
-        """The clone loses its name first, in one step. When a step fails, nothing goes on before it is done."""
-        self.condemned = True
+        """From here on nothing uses the clone, also when its removal fails: then the next `_ready` tries again."""
+        _close(self.made)
         self._forget()
-        if self.old.is_symlink():
-            self.old.unlink()
-        self.old.mkdir(mode=0o700, parents=True, exist_ok=True)       # an earlier one may still be there
-        if os.path.lexists(self.clone):
-            self.clone.rename(self.old / secrets.token_hex(8))
-        self.condemned = False
-        _remove(self.old)
+        self._remove(self.clone)
+
+    def _remove(self, path):
+        """Every removal of a file by name: the clone, or what is in the one that this process made, in the carrier's
+        own folder. A link goes itself, never what it leads to. A failure is an OSError."""
+        self.hold()
+        if path != self.clone and not self._ours():
+            raise CarrierError("error", "local")
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
 
     def _mend(self):
         """After an error: a clone that fails git's own check goes, and the next pass fetches a new one."""
@@ -598,6 +639,8 @@ class GitCarrier:
         return [word.format(**self.names, **values) if "{" in word else word for word in (*SAFE, *COMMANDS[row])]
 
     def _start(self, row, words, env=None, **options):
+        if row != "init" and not self._ours():
+            raise CarrierError("error", "local")
         return subprocess.Popen(["git", *words], cwd=self.beside, env={**self._environment(row), **(env or {})},
                                 start_new_session=True,
                                 preexec_fn=_limits(LIMITS.get(row, records.FETCH_PACK_BYTES)), **options)
@@ -610,8 +653,6 @@ class GitCarrier:
         """Run one row of the table and return its output. Any failure is a `CarrierError`."""
         words = self._words(row, **values)
         self.hold()
-        if self._condemned():
-            raise CarrierError("error", "local")
         # A git that writes here holds the lock too, and so outlives a killed carrier without company. The other
         # two change nothing here, and may start a helper that keeps a password for longer than this process.
         shared = () if row in ("look", "push") else (self.lock,)
