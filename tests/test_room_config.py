@@ -19,7 +19,8 @@ from parlor_room.site_config import (LOOKS, MAX_GROUP_ROOMS, Profile, RoomConfig
 TOKEN = "ab" * 32
 OTHER_TOKEN = "cd" * 32
 MAIL = {"label": "Mail thread", "url": "https://mail.example.org/threads/{id}"}
-LOCAL_ONLY = r"v0\.2 opens local rooms only"
+NO_EXCHANGE = "shared room needs an exchange block"
+OUTSIDE = "member of another site is refused"
 
 
 def session_row(identifier="claude-a", **fields):
@@ -135,9 +136,9 @@ class RoomsTests(RefusalCase):
     def test_no_room_has_the_id_of_a_session(self):
         self.refused("repeats a session ID", rooms=[block(), direct("claude-a")])
 
-    def test_a_shared_room_is_refused(self):
-        self.refused(LOCAL_ONLY, rooms=[block(kind="shared")])
-        self.refused(LOCAL_ONLY, room=block(kind="shared"))
+    def test_a_shared_room_without_an_exchange_block_is_refused(self):
+        self.refused(NO_EXCHANGE, rooms=[block(kind="shared")])
+        self.refused(NO_EXCHANGE, room=block(kind="shared"))
 
     def test_an_unknown_kind_form_or_waker_is_refused(self):
         for key, reason in (("kind", "room kind must be one of: local, shared"),
@@ -167,8 +168,8 @@ class RoomsTests(RefusalCase):
 
 class MemberTests(RefusalCase):
     def test_a_member_of_another_site_is_refused(self):
-        self.member_refused(LOCAL_ONLY, live_row(site="outside"))
-        self.member_refused(LOCAL_ONLY, runner_row(site="outside"))
+        self.member_refused(OUTSIDE, live_row(site="outside"))
+        self.member_refused(OUTSIDE, runner_row(site="outside"))
         for site in ("elsewhere", None, []):
             with self.subTest(site=site):
                 self.member_refused("site must be one of", live_row(site=site))
@@ -418,7 +419,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_a_refused_configuration_configures_nothing(self):
         cases = {
-            LOCAL_ONLY: {"rooms": [block(kind="shared")]},
+            NO_EXCHANGE: {"rooms": [block(kind="shared")]},
             "not configured": {"rooms": [block(members=[live_row("claude-z")])]},
             "absolute path": {"rooms": [block()], "wake_ledger": "wakes.jsonl"},
         }
@@ -448,8 +449,8 @@ class SettingsTests(unittest.TestCase):
         path = self.folder / "config.json"
         path.write_text(json.dumps(self.config()))
         before = path.read_text()
-        for name, bad in (("shared", block(kind="shared")), ("outside", block(members=[live_row(site="outside")]))):
-            with self.subTest(name), self.assertRaisesRegex(config_store.ConfigError, LOCAL_ONLY):
+        for reason, bad in ((NO_EXCHANGE, block(kind="shared")), (OUTSIDE, block(members=[live_row(site="outside")]))):
+            with self.subTest(reason), self.assertRaisesRegex(config_store.ConfigError, reason):
                 config_store.save_config(path, self.config(rooms=[bad]), Settings)
             self.assertEqual(path.read_text(), before)
 
@@ -457,7 +458,7 @@ class SettingsTests(unittest.TestCase):
 class SingleBlockTests(unittest.TestCase):
     def test_parse_room_checks_one_block_alone(self):
         self.assertEqual(parse_room(block()).members, (RoomMember("claude-a", "claude-a", TOKEN),))
-        with self.assertRaisesRegex(ValueError, LOCAL_ONLY):
+        with self.assertRaisesRegex(ValueError, NO_EXCHANGE):
             parse_room(block(kind="shared"))
 
 
