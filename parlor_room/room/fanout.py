@@ -8,11 +8,12 @@ has no call. This file only reads it, and it counts as empty while its module do
 """
 
 import json
+from collections.abc import Mapping
 
 from ..exchange import records as exchange_records
 from ..site_config import OPERATOR_ID
 from . import images, in_order, members, mentions, mutes, store, triggers
-from .pipeline import Delivery
+from .pipeline import Delivery, outside_id
 
 
 # One `read` answer: at most this many `items`, and this many bytes of JSON for `triggers` and `items` together.
@@ -70,6 +71,88 @@ class Cursor:
         return {"acked_through": cls.acked_through(tx, member_id), "unread": unread}
 
 
+class Origin:
+    """The site of the sender of a feed item, in a room with an exchange (exchange design, section 3.8).
+
+    Each answer comes from what the room stored when the message came in, from the room's configuration or from
+    the pairing. None comes from the text of a message. A local room has no `exchange` block, and its items gain
+    nothing.
+    """
+
+    def __init__(self, tx):
+        self.tx = tx
+        self.block = getattr(tx.room, "exchange", None)
+        self.partner = False  # the pairing is not read yet
+        self.outside = {}  # pair -> member ID -> the confirmed handle of an outside member
+
+    def setting(self, name):
+        """One text of the room's `exchange` block, or None."""
+        block = self.block
+        value = block.get(name) if isinstance(block, Mapping) else getattr(block, name, None)
+        return value if isinstance(value, str) and value else None
+
+    def fields(self, message):
+        """What the item of this message gains. For a sender of this site: `sender_site`, this site's slug. For a
+        sender of the other site: `sender_site`, the partner's slug as the inbox stamped it from the pairing
+        (None when no stamp is stored), `site_label`, and `handle` for a confirmed agent. `site_label` is on
+        every item of an outside sender and on no other, so it is what marks the item as external."""
+        if self.block is None or message["kind"] == "notice":
+            return {}
+        if not outside_id(self.tx.room, message["sender_id"]):
+            slug = self.setting("site_slug")
+            return {"sender_site": slug} if slug else {}
+        stamp = Tables.rows(self.tx, "exchange_seen", "SELECT pair, sender_site FROM exchange_seen WHERE seq = ?",
+                            (message["seq"],))
+        pair, slug = (stamp[0]["pair"], stamp[0]["sender_site"]) if stamp else (None, None)
+        slug = slug if isinstance(slug, str) and slug else None
+        gained = {"sender_site": slug, "site_label": self.label(pair, slug)}
+        handle = self.handle(pair, message["sender_id"])
+        return {**gained, "handle": handle} if handle else gained
+
+    def label(self, pair, slug):
+        """The partner's label for a message of this pairing. Without it the slug stands in, so the item of an
+        outside sender always has its `site_label`."""
+        partner = self.pairing()
+        if partner and slug and (partner["pair"], partner["partner_slug"]) == (pair, slug):
+            return partner["partner_label"]
+        return slug or ""
+
+    def pairing(self):
+        """The pair, the slug and the label of the partner as the key file holds them now, or None while it
+        cannot be read. It is read once for a page, under the pairing lock inside the room's transaction: the
+        room writer first, as `exchange/keys.py` asks. Nothing else of the file is kept."""
+        if self.partner is False:
+            self.partner = None
+            path, slug, operator = map(self.setting, ("pair_file", "site_slug", "operator_name"))
+            if path and slug and operator:
+                from ..exchange import keys
+                try:
+                    record = keys.Keys(path, self.tx.room.id, slug, operator).record()
+                except (OSError, ValueError):
+                    # The label is for display. The item stays external without it.
+                    record = None
+                if record:
+                    self.partner = {field: record[field] for field in ("pair", "partner_slug", "partner_label")}
+        return self.partner
+
+    def handle(self, pair, member_id):
+        """The handle of an outside agent that is confirmed here at its present revision, or None. A proposed new
+        handle is not shown before this site's owner confirmed it."""
+        if pair not in self.outside:
+            found = {}
+            # No table: the room runs on stand-ins of the family, and no handle is known.
+            if pair and Tables.rows(self.tx, "exchange_members",
+                                    "SELECT 1 FROM sqlite_master WHERE name = 'exchange_members'"):
+                from ..exchange import roster
+                confirmed = exchange_records.MEMBER_STATES[1]
+                # Through `Roster.members` and never from the table: only it knows who is confirmed.
+                found = {row["member_id"]: row["handle"] for row in roster.Roster(self.tx, pair).members()
+                         if row["site"] == exchange_records.MEMBER_SITES[1] and row["state"] == confirmed
+                         and row["confirmed_rev"] == row["rev"] and row["handle"]}
+            self.outside[pair] = found
+        return self.outside[pair].get(member_id)
+
+
 class Page:
     """The items of one `read` answer, inside one size limit."""
 
@@ -78,6 +161,7 @@ class Page:
         self.asks = asks  # seq -> the open trigger of this member
         self.images = images.describe(tx, seqs) if seqs else {}
         self.handles = {member.member_id: member.handle for member in members.roster(tx)}
+        self.origin = Origin(tx)
         self.size = len("[][]")
         self.sent = []
         self.full = False
@@ -87,7 +171,14 @@ class Page:
         message = store.get(self.tx, row["seq"])
         role = "notice" if message["kind"] == "notice" else message["sender_role"]
         sender = message["sender_id"]
-        if message["sender_role"] == "operator":
+        origin = self.origin.fields(message)
+        handle = origin.pop("handle", None)
+        if "site_label" in origin:
+            # A sender of the other site is never "operator" here: that name is this site's person alone. An
+            # outside operator keeps its stored ID, and an outside agent has its confirmed handle.
+            if role == "agent":
+                sender = self.handles.get(sender) or handle or sender
+        elif message["sender_role"] == "operator":
             # A person is always "operator" to an agent, whatever ID is stored.
             sender = OPERATOR_ID
         elif role == "agent":
@@ -96,6 +187,7 @@ class Page:
         item = {"seq": message["seq"], "msg_id": message["msg_id"], "from": sender, "role": role}
         if role == "operator":
             item["standing"] = message["standing"]
+        item.update(origin)
         item.update(time=message["created_at"], body=message["body"], mentions_you=bool(row["mentioned"]))
         if message["kind"] == "working":
             item.update(kind="working", for_seq=message["for_seq"])
@@ -183,7 +275,8 @@ def stage(tx, stored, sender):
 
     An offline member gets its row too. A mention by the local operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
-    agent it is text. A message that names nobody asks every member too where the owner chose `wake_everybody`
+    agent it is text. A sender of the other site gets rows for the members of this site only and opens no trigger
+    here, whatever its role and its text: what it may ask is decided by `pipeline.external_asks` alone. A message that names nobody asks every member too where the owner chose `wake_everybody`
     (`Audience.unnamed`). With the answers in order (`in_order.py`) a message that asks two or more members opens the
     trigger of the first one only, the rows stand in the order of the turn, and a `working` line for it is for the page
     alone: its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
