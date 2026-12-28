@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from dataclasses import replace
 
 from . import files, pictures
 from .sessions import listed_remote
@@ -252,9 +253,9 @@ def change_setting(request):
     keys = ("session", "field", "offer", "choice")
     if (set(body) != {*keys, "confirmed"} or type(body["confirmed"]) is not bool
             or any(not isinstance(body[key], str) or not body[key].strip() for key in keys)
-            or body["field"] != "model" or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
+            or body["field"] not in ("model", "permission_mode") or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
             or len(body["choice"]) > 120 or not body["choice"].isprintable()):
-        raise ValueError("Invalid model change")
+        raise ValueError("Invalid setting change")
     # From here, before the locks. The page waits 15 seconds, and the change itself can take five.
     deadline = time.monotonic() + 9
 
@@ -263,11 +264,19 @@ def change_setting(request):
         if not session.send_enabled or not getattr(adapter, "supports_settings", False):
             return {"result": "refused"}
         session.check_send_health()
-        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline)
+        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline, body["confirmed"])
         session.refreshed = 0
         return {"result": word}
 
-    return writing(request, act)
+    response = writing(request, act)
+    if response.code != 200:
+        return response
+    word = response.data["result"]
+    fields = {"code": word}
+    # Only a name that Codex listed: before that it is a text of the request.
+    if body["field"] == "permission_mode" and word in ("sent", "uncertain"):
+        fields["permissions"] = body["choice"]
+    return replace(response, audit=fields)
 
 
 def control(request):

@@ -382,8 +382,9 @@ version of Claude Code that does not record one of them shows no chip for it, an
 branch checked out. The permission modes read **Asks first**, **Accepts edits**, **Plan**, **Auto** and **Bypasses
 permissions**.
 
-A Codex session gives its present model, and its effort once one was set; Codex does not tell Parlor Room its
-permission mode, and it knows only the branch from the start of the thread, so neither is shown. An Antigravity CLI
+A Codex session gives its present model, and its effort once one was set; it knows only the branch from the start of
+the thread, so that is not shown. Codex tells its permissions only to a client that joined the conversation, so they
+read **Not known** unless the connection of the session forwards them. An Antigravity CLI
 session gives its mode, model and, in newer versions, effort as the last row of its terminal shows them, but no branch,
 and a row that is cut or covered by a menu gives none of them.
 
@@ -393,7 +394,13 @@ session reports the new one; then the list closes and the row shows it. A press 
 until the agent finishes." and asks nothing. After a press the line says "Asked the session. Waiting for its answer.",
 and then "The change was not made.", "No answer. Look at the value here or in the terminal.", or, when no report ever
 comes, after 15 seconds "The session did not report a change. Look in the terminal.". A viewer sees no such list, and
-no other value changes on the page: the effort, the mode and the branch stay as the session reports them.
+the effort and the branch change only in the session.
+
+The permissions of such a session change the same way: **Read only**, **Workspace**, **Full access**, and those of your
+own Codex configuration. The list says which ones are wider than now or can be, and the page asks a second time before each
+change. While the present ones are **Not known**, each choice says that it can be wider, and after a change the line
+says "The session took the change. Look at the value here or in the terminal.". It has not been shown that a terminal
+that is already open displays the change.
 
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it

@@ -4,7 +4,7 @@
 // one layout and differ only in which facts appear.
 // A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
 import {
-  followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
+  NOT_KNOWN, followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
 } from "./live-settings.js";
 
 const FIELDS = [
@@ -55,7 +55,7 @@ function shortModel(name) {
 // The one line for a phone. The branch is last, because the end of a long line is cut.
 export function phoneLine(chips) {
   const { model, effort, permission_mode: mode, branch } = Object.fromEntries(chips.map(chip => [chip.key, chip.value]));
-  return [model && shortModel(model), effort, mode !== permissionLabel("default") && mode, branch]
+  return [model && shortModel(model), effort, ![permissionLabel("default"), NOT_KNOWN].includes(mode) && mode, branch]
     .filter(Boolean).join(" · ");
 }
 

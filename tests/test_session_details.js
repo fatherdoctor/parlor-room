@@ -212,8 +212,8 @@ const ABOUT = "Asks before each change of a file, each command and each address 
 const OFFERS = {
   model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
   permission_mode: { id: "p", choices: [
-    { id: "default", label: "Asks first", full_access: false, description: ABOUT },
-    { id: "plan", label: "Plan", full_access: false },
+    { id: "default", label: "Asks first", full_access: false, wider: false, description: ABOUT },
+    { id: "plan", label: "Plan", full_access: false, wider: false },
     { id: "open", label: "Everything", full_access: true }] },
 };
 
@@ -302,8 +302,8 @@ for (const [name, view, row] of [
         await list.waitFor({ state: "detached" });
 
         await open("permission_mode", 300);
-        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT], "all of the words for a screen reader");
-        assert.ok(await rows.locator("small").evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
+        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT, "Can be wider than now."], "all of the words for a screen reader");
+        assert.ok(await rows.locator("small").first().evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
           && node.scrollWidth <= node.clientWidth && getComputedStyle(node).textOverflow === "clip"), "it wraps, and nothing is cut");
         if (view.hasTouch) await page.touchscreen.tap(400, 300);
         else await page.mouse.click(400, 300);
@@ -324,6 +324,13 @@ for (const [name, view, row] of [
         await emit({ context, status: "Working" });
         assert.equal(await rows.nth(2).getAttribute("aria-disabled"), "true");
         await list.getByText("Wait until the agent finishes.").waitFor();
+        const [first, second, third] = OFFERS.permission_mode.choices;
+        await emit({ setting_offers: { permission_mode: { id: "own", choices: [first, second,
+          { ...third, warning: "It is not known here." }] } } });
+        await rows.nth(2).click();
+        assert.match(await question.textContent(), /Change the permissions\?.*It is not known here\. Can be wider than now\./);
+        assert.doesNotMatch(await question.textContent(), /everything without asking|Give /);
+        await page.keyboard.press("Escape");
         await emit();
         await rows.nth(2).click();
         await question.getByRole("button", { name: "Give full access" }).click();

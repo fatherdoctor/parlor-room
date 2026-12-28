@@ -141,7 +141,7 @@ with a route that has no row there.
 | Route | Role | A touch | What it does |
 |---|---|---|---|
 | `POST /api/send` | operator | No | Sends a message to one session |
-| `POST /api/session-setting` | operator | No | Changes the model of an idle Codex session to one that Codex lists |
+| `POST /api/session-setting` | operator | No | Changes the model or the permissions of an idle Codex session to ones that Codex lists. Permissions that can be wider than the present ones need `confirmed` in the request, and the server checks that itself ("Codex permissions" below) |
 | `POST /api/control` | operator | No | Stops the turn that the page shows |
 | `POST /api/decision` | operator | No | Accepts or declines one approval request of a session; for Claude Code, allows once or denies one permission request |
 | `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
@@ -256,6 +256,15 @@ A menu that leaves the empty prompt row and its rule line in place with the curs
 
 Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
 
+**Codex permissions.** An operator can change the permissions of an idle Codex session to a profile that Codex lists and allows. The change is for the next turns, and it leaves the approval policy as it is.
+
+- **Wider or not.** The order is read only, workspace, full access. A profile of the user's own has no known order, so each change to it or from it counts as wider, and it counts as full access; the question before the change says that what it allows is not known here.
+- **The present permissions.** Codex tells them only to a client that joined the thread. Parlor Room does not join: it is not proven that the approval requests of a joined thread always stay with the terminal, and a resume can load a closed thread again. It uses a report (`thread/settings/updated`) that the owner's endpoint forwards on the same connection, and forgets it when that connection ends and with each change of the permissions: a report that comes before the answer to a change does not count. Without a report the page says **Not known**, and every choice counts as wider.
+- **The second question.** The page asks before each change. The server works out again whether the choice is wider, under the lock of the session and right before the change, and refuses a wider one whose request is not confirmed. An offer from before a reported change, or for another session, is refused. `confirmed` is what the page says: it is no proof that a person read the question.
+- **Approval requests.** Reading the list and changing a setting never answer one. A request that reaches Parlor Room before the change goes out stops it with `busy`, also where approvals are off on the page.
+- **The record.** The `session_setting` audit record has the outcome as `code` and, when a change went out and Codex did not refuse it, the name of the profile as `permissions`. A name with other characters than letters, digits, `.`, `_`, `-` and a first `:`, or with more than 63 of them, is left out.
+- **What is not shown.** Codex takes the change, and another client of the same thread gets its report. It has not been shown that a terminal that is already open displays the new permissions.
+
 ## Windows named pipe
 
 `parlor_room/windows_pipe.py` is the Windows counterpart of a Unix socket with `SO_PEERCRED`. No session uses it yet. Both ends must run as the same Windows account:
@@ -283,7 +292,7 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, and `passkey` (the short ID of a passkey, never its credential ID or key).
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, `passkey` (the short ID of a passkey, never its credential ID or key), and `permissions` (the name of a Codex permission profile).
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 

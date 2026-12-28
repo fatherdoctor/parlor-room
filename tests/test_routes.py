@@ -427,12 +427,18 @@ class RouteTests(unittest.TestCase):
         with patch.object(self.adapter, "supports_settings", True, create=True), \
                 patch.object(self.adapter, "change_setting", change, create=True):
             for bad in ({**body, "confirmed": 1}, {**body, "extra": True}, {**body, "choice": []},
-                        {**body, "field": "permission_mode"}, {k: v for k, v in body.items() if k != "offer"}):
+                        {**body, "field": "effort"}, {k: v for k, v in body.items() if k != "offer"}):
                 self.assertEqual(self.call("POST", path, bad, cookie=self.cookie)[0], 409)
             self.assertEqual(self.call("POST", path, {**body, "session": "missing"}, cookie=self.cookie)[0], 404)
             change.assert_not_called()
             self.assertEqual(self.call("POST", path, body, cookie=self.cookie), (200, {"ok": True, "result": "sent"}))
-            change.assert_called_once_with("model", body["offer"], "b", unittest.mock.ANY)
+            change.assert_called_once_with("model", body["offer"], "b", unittest.mock.ANY, False)
+            change.reset_mock()
+            for confirmed in (False, True):
+                self.call("POST", path, {**body, "field": "permission_mode", "confirmed": confirmed}, cookie=self.cookie)
+                change.assert_called_with("permission_mode", body["offer"], "b", unittest.mock.ANY, confirmed)
+            change.reset_mock()
+            self.assertEqual(self.call("POST", path, body, cookie=self.cookie)[0], 200)
             session = self.settings.sessions["demo"]
             with patch.object(session, "away_status", return_value="Away"):
                 self.assertEqual(self.call("POST", path, body, cookie=self.cookie)[0], 409)
@@ -441,6 +447,23 @@ class RouteTests(unittest.TestCase):
             with patch.object(session, "cached", offers), patch.object(session, "shown", offers):
                 self.assertNotIn("setting_offers", json.loads(session.slow_snapshot()))
                 self.assertNotIn("setting_offers", session.stay({}, "Away"))
+
+    def test_the_record_of_a_setting_names_the_permissions(self):
+        from unittest.mock import Mock, patch
+
+        body = {"session": "demo", "field": "permission_mode", "offer": "a" * 32, "choice": ":workspace", "confirmed": True}
+        for word, extra, named in (("sent", {}, ":workspace"), ("uncertain", {}, ":workspace"), ("sent", {"choice": "own"}, "own"),
+                                   # Codex listed neither of these, so the value is only text of the request.
+                                   ("refused", {}, None), ("gone", {}, None),
+                                   ("sent", {"field": "model", "choice": "b"}, None)):
+            with self.subTest(word=word, extra=extra), patch.object(self.adapter, "supports_settings", True, create=True), \
+                    patch.object(self.adapter, "change_setting", Mock(return_value=word), create=True):
+                self.log.seek(0)
+                self.log.truncate()
+                self.call("POST", "/api/session-setting", {**body, **extra}, cookie=self.cookie)
+                record = json.loads(self.log.getvalue())
+                self.assertEqual((record["action"], record.get("code"), record.get("permissions")),
+                                 ("session_setting", word, named))
 
     def test_each_entry_of_the_list_has_a_kind(self):
         row = {"id": "demo", "label": "Demo", "provider": "fake", "send": True, "approvals": True,
