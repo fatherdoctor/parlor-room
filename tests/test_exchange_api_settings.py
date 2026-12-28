@@ -21,21 +21,15 @@ import exchange_fakes as fakes
 from exchange_fakes import FIXTURE, ROOM
 
 
-class SharedRoom(RoomConfig):
-    """A room block that holds the `exchange` block of section 3.1. The configuration of this version does not read
-    that block yet, so the test names it here; the store keys a room by its `id`, as it does for every room."""
-
-    exchange = {"site_slug": "north", "operator_name": "North desk"}
-
-
 class SettingsCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="exchange-settings-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.addCleanup(store.configure, ())
-        self.room = SharedRoom(ROOM, "North and South", str(self.folder / "exchange.sqlite3"),
-                               str(self.folder / "member.sock"), (), kind="shared")
+        self.room = RoomConfig(ROOM, "North and South", str(self.folder / "exchange.sqlite3"),
+                               str(self.folder / "member.sock"), (), kind="shared",
+                               exchange={"site_slug": "north", "operator_name": "North desk"})
         store.configure((self.room,))
         self.north, self.south = fakes.two_sites()
         for name in ("exchange_settings", "exchange_partner"):
