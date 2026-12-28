@@ -429,7 +429,15 @@ function laterTests() {
   });
 
   test("the row of an agent in Settings is short, and its buttons stand in one line", async () => {
-    for (const width of [360, 390, 1180, 2560]) {
+    const layouts = [
+      { width: 360, twoLines: true },
+      { width: 390, twoLines: true },
+      { width: 390, twoLines: true, largeText: true },
+      { width: 768, twoLines: true },
+      { width: 1180, twoLines: false },
+      { width: 2560, twoLines: false },
+    ];
+    for (const { width, twoLines, largeText } of layouts) {
       await withPage(async ({ page, server }) => {
         const phone = width < 700;
         server.hidden = [{ id: "claude-moss", label: "Moss" }];
@@ -437,27 +445,55 @@ function laterTests() {
         await page.evaluate(() => document.getElementById("open-settings").click());
         const dialog = page.locator("#settings-dialog");
         if (!phone) await dialog.getByRole("button", { name: "Agents", exact: true }).click();
-        const row = dialog.locator(".agents-setting-row", { hasText: "Rivet" });
-        await row.getByRole("button", { name: "Remove access" }).waitFor();
         await dialog.getByRole("button", { name: "Show", exact: true }).waitFor();
-        const seen = await row.evaluate(node => {
+        const rows = dialog.locator(".agents-setting-row");
+        const rivet = rows.filter({ hasText: "Rivet" });
+        await rivet.locator(".agents-setting-actions").getByRole("button").nth(3).waitFor();
+        if (largeText) {
+          await page.addStyleTag({ content: ".agents-setting-actions > button { font-size: 24px; }" });
+        }
+        const seen = await rows.evaluateAll(nodes => {
           const box = item => item.getBoundingClientRect().toJSON();
-          const actions = node.querySelector(".agents-setting-actions");
-          const title = node.parentNode.querySelector("h4");
-          return { row: box(node), face: box(node.querySelector(".face")), name: box(node.querySelector(".agents-setting-name")),
-            buttons: [...actions.querySelectorAll("button")].map(box), cut: actions.scrollWidth - actions.clientWidth,
-            gap: box(title.nextElementSibling.querySelector("span")).top - box(title).bottom };
+          const words = button => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            return box(range);
+          };
+          return nodes.map(node => {
+            const actions = node.querySelector(".agents-setting-actions");
+            const buttons = [...actions.querySelectorAll("button")];
+            const title = node.parentNode.querySelector("h4");
+            return {
+              row: box(node), face: box(node.querySelector(".face")), name: box(node.querySelector(".agents-setting-name")),
+              arrows: [...node.querySelectorAll(".agent-move")].map(box),
+              buttons: buttons.map(box), words: buttons.map(words), cut: actions.scrollWidth - actions.clientWidth,
+              gap: box(title.nextElementSibling.querySelector("span")).top - box(title).bottom,
+            };
+          });
         });
-        const say = `${width} px: ${JSON.stringify(seen)}`;
-        assert.equal(seen.buttons.length, 4, say);
-        assert.ok(seen.buttons.every(({ top }) => Math.abs(top - seen.buttons[0].top) < 1), say);
-        assert.ok(seen.cut <= 0, say);
-        assert.ok(Math.abs(seen.gap - 8) <= 1, say);
-        if (phone) {
-          assert.ok(seen.row.height <= 104, say);
-          assert.ok(seen.buttons.every(({ height }) => height >= 44), say);
-          assert.ok(seen.buttons[0].top >= seen.name.bottom && seen.buttons[0].left >= seen.name.left - 1, say);
-        } else assert.ok(Math.abs(seen.row.height - seen.face.height) <= 1, say);
+        assert.ok(seen.length >= 2, String(width));
+        assert.ok(seen.some(row => row.buttons.length === 4), String(width));
+        for (const row of seen) {
+          const say = `${width} px${largeText ? " with large text" : ""}: ${JSON.stringify(row)}`;
+          const { buttons, words, arrows, face, name } = row;
+          assert.ok(buttons.every(({ top }) => Math.abs(top - buttons[0].top) < 1), say);
+          assert.ok(words.slice(1).every(({ left }, index) => left - words[index].right >= 8), say);
+          if (largeText && buttons.length === 4) assert.ok(row.cut > 0, say);
+          if (!largeText && width > 360) assert.ok(row.cut <= 0, say);
+          assert.ok(Math.abs(row.gap - 8) <= 1, say);
+          assert.equal(arrows.length, 2, say);
+          assert.ok(arrows.every(({ left }, index) => Math.abs(left - seen[0].arrows[index].left) < 1), say);
+          assert.ok(Math.abs(arrows[1].right - row.row.right) < 1, say);
+          assert.ok(arrows.every(({ top, bottom }) => top < face.bottom && bottom > face.top), say);
+          if (twoLines) {
+            assert.ok(row.row.height <= 104, say);
+            if (phone) assert.ok(buttons.every(({ height }) => height >= 44), say);
+            assert.ok(buttons[0].top >= name.bottom && buttons[0].left >= name.left - 1, say);
+          } else {
+            assert.ok(Math.abs(row.row.height - face.height - 8) <= 1, say);
+            assert.ok(buttons.at(-1).right <= arrows[0].left, say);
+          }
+        }
       }, { width, agents: [allowedOf("Rivet")] });
     }
   });

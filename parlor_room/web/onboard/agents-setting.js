@@ -141,9 +141,6 @@ export function AgentsSetting({ RemoveAccess }) {
               ${chat && chat !== entry.label && html`<small class="agents-setting-chat">${chat}</small>`}
             </span>
           </div>
-          <div class="agents-setting-moves">
-            ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
-          </div>
           <div class="agents-setting-actions">
             <button type="button" class="secondary" aria-haspopup="dialog" ref=${target(entry.id, "row")} onClick=${event => {
               event.currentTarget.focus();
@@ -156,6 +153,9 @@ export function AgentsSetting({ RemoveAccess }) {
             ${agent && html`<${RemoveAccess} agent=${agent} onDone=${() =>
               (document.querySelector("#settings-dialog .desktop-window-close button") ??
                 document.querySelector("#settings-dialog .settings-close button"))?.focus()} />`}
+          </div>
+          <div class="agents-setting-moves">
+            ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
           </div>
         </div>`;
       })}

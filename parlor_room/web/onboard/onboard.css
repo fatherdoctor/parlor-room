@@ -94,9 +94,10 @@
   --agent-face: 40px;
   --agent-face-gap: .5rem;
   display: grid;
-  grid-template-columns: minmax(calc(var(--agent-face) + 4rem), 1fr) auto minmax(0, max-content);
+  grid-template-columns: minmax(calc(var(--agent-face) + 4rem), 1fr) minmax(0, max-content) auto;
   align-items: center;
   column-gap: .25rem;
+  padding-block: 4px;
   box-shadow: inset 0 -1px var(--line);
 }
 .agents-setting-person {
@@ -111,19 +112,27 @@
 .agents-setting-chat { color: var(--muted); font-size: .77rem; }
 .agents-setting-actions, .agents-setting-moves { display: flex; align-items: center; }
 /* Larger text can scroll while the controls stay on one line. */
-.agents-setting-actions { overflow-x: auto; scrollbar-width: none; }
+.agents-setting-actions {
+  gap: clamp(8px, calc((100cqi - 350px) / 4), 20px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 .agents-setting-row :is(.agents-setting-actions, .agents-setting-moves) > button {
   flex: none;
   min-block-size: var(--agent-face);
   padding-inline: .35rem;
   white-space: nowrap;
 }
+.agents-setting-row .agents-setting-actions > button {
+  min-inline-size: 0;
+  padding-inline: 0;
+  border-inline-width: 0;
+}
 .agents-setting-row .agents-setting-moves > button { min-inline-size: 2.25rem; }
 .agents-setting-actions:has(> .remove-access-question) { flex-wrap: wrap; }
 .agents-setting-actions > .remove-access-question { flex: 0 0 100%; overflow-wrap: anywhere; }
 .agents-setting > h4 { margin-block: 1rem 8px; }
-/* The button is taller than the name: the first row moves up, so the name starts 8px below the title. */
-.agents-setting > h4 + .agents-setting-hidden { margin-block-start: calc((1lh - var(--tap)) / 2); }
+.agents-setting > h4 + .agents-setting-hidden > span { align-self: start; }
 .agents-setting-hidden { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block-end: .5rem; overflow-wrap: anywhere; }
 .agents-setting-hidden > span { flex: 1 1 10rem; min-inline-size: 0; }
 .agents-setting-order { margin-block: .25rem .5rem; }
@@ -134,25 +143,12 @@
     grid-template-columns: minmax(0, 1fr) auto;
     /* Use the dialog's side padding when the four labels need the room. */
     margin-inline: calc(clamp(2px, 20vw - 70px, 1rem) - 1rem);
-    padding-block: 4px;
   }
-  /* Each button lies over three columns: its words, and a space on each side that takes what the line has left, up to 8px.
-     So a wide font makes the spaces smaller, and neither breaks the line nor makes the letters smaller. The last column
-     is the rest of the line. */
+  .agents-setting-moves { grid-area: 1 / 2; }
   .agents-setting-actions {
-    display: grid;
     grid-column: 1 / -1;
-    grid-template-columns: repeat(4, minmax(0, 8px) auto minmax(0, 8px)) minmax(0, 1fr);
     margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap));
   }
-  .agents-setting-row .agents-setting-actions > button {
-    grid-column: span 3;
-    min-inline-size: 0;
-    border-inline-width: 0;
-    padding-inline: 0;
-  }
-  /* The question has a line of its own, and its words do not make the columns above it wider. */
-  .agents-setting-actions > .remove-access-question { grid-column: 1 / -1; inline-size: 0; min-inline-size: 100%; }
 }
 
 @media (width < 44.0625rem), (any-pointer: coarse) {
@@ -167,8 +163,9 @@
 /* A narrow window of a wide page, or large text, has no room for all in one line: the buttons go below the name. */
 .agents-setting { container-type: inline-size; }
 @media (min-width: 44.0625rem) {
-  @container (width < 35rem) {
-    .agents-setting-row { grid-template-columns: minmax(0, 1fr) auto; padding-block: 4px; }
+  @container (width < 36rem) {
+    .agents-setting-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .agents-setting-moves { grid-area: 1 / 2; }
     .agents-setting-actions { grid-column: 1 / -1; margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap)); }
   }
 }
