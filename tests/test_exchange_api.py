@@ -12,7 +12,7 @@ from unittest.mock import patch
 from parlor_room import routes
 from parlor_room.exchange import (api, api_members, carrier_socket, envelope, inbox, keys, outbox,
                                   records, retention, roster, running)
-from parlor_room.room import api as room_api, catalog, store, triggers
+from parlor_room.room import api as room_api, catalog, store, triggers, wake
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Request
 from test_exchange_running import configure
@@ -29,6 +29,7 @@ def call(handler, body=None, role="owner", room=ROOM, settings=None):
 class ApiCase(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
+        self.enterContext(patch.object(wake.Controller, "signal"))
         self.settings = configure(folder)
         self.addCleanup(store.configure, ())
         self.settings.access.issue()
