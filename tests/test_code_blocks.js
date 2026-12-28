@@ -49,7 +49,7 @@ class Node {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 }
 const web = path.join(__dirname, '../parlor_room/web');
-const { declarations, moduleScript } = require('./web_source.js');
+const { css: pageCss, declarations, moduleScript } = require('./web_source.js');
 // APP_SOURCE names a single baseline script to check instead of the page's modules.
 const baseline = process.env.APP_SOURCE && fs.readFileSync(process.env.APP_SOURCE, 'utf8');
 const events = new Node('section');
@@ -122,6 +122,8 @@ async function check() {
   assert.equal(events.querySelectorAll('.code-bar').length, 9, 'redraw does not duplicate bars');
   env.renderEvents({ events: [{ kind: 'message', role: 'assistant', text: 'Just `inline` code.' }] });
   assert.equal(events.querySelectorAll('.code-bar').length, 0, 'inline code gets no bar');
+  // No browser test measures the room that the code leaves for the button, so its rule is still read here.
+  assert.match(pageCss(), /pre:has\(>\s*\.code-bar\)\s*\{[^}]*padding-inline-end:\s*44px/, 'no code under the button');
   console.log('Code bars, exact block copy, clipboard fallbacks, redraw, removed reply actions, and tables: PASS');
 }
 check().catch(error => { console.error(error); process.exitCode = 1; });

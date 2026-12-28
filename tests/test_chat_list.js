@@ -48,7 +48,7 @@ globalThis.document = {
   createTextNode: text => new Node(null, text),
 };
 
-const { declarations, web } = require("./web_source.js");
+const { css, declarations, web } = require("./web_source.js");
 const page = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The body is not indented: it is one script that needs a function only to wait for the imports.
@@ -254,6 +254,9 @@ for (const site of [{ links: [] }, {}, undefined]) {
   }
 }
 }
+
+// No browser test measures the chat beside a closed rail, so the presence of its rule is still read here.
+assert.match(css(), /\.workspace:has\(>\s*\.rail\[hidden\]\)/);
 
 function makeEventTarget() {
   const listeners = new Map();
