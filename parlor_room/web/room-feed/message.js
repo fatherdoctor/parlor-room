@@ -12,6 +12,7 @@ import { addCodeBar } from "../messages/row.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { usePerson } from "../settings/person.js";
 import { html, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
+import { External, externalOrigin } from "./external.js";
 import { MessageImage, Preview } from "./image.js";
 import { markOf, sendPostAgain } from "./outbox.js";
 import { Face, formalName, memberName, pressName, providerWords, text } from "./members.js";
@@ -195,9 +196,20 @@ function senderOf(item, { members, people, person, own, face }) {
 // Long enough to push the talk around it off the screen.
 const isLong = source => source.length > 1500 || source.split("\n").length > 24;
 
+export function Message(props) {
+  const { item, members, snapshot } = props;
+  const member = members.find(({ id }) => id === item.sender_id);
+  const origin = externalOrigin(item, snapshot.exchange, member);
+  if (origin) return html`<${External} item=${item} member=${member} origin=${origin}
+    time=${html`<${Time} stamp=${item.timestamp} />`} sent=${html`<${Time} stamp=${origin.sent} />`}>
+    <${Reference} item=${item} links=${snapshot.room?.links} />
+  </${External}>`;
+  return html`<${LocalMessage} ...${props} />`;
+}
+
 // `opens(member)` says whether the menu of a member has anything to offer. `onPerson` is null for a person who changes
 // nothing. A name that opens nothing is no button.
-export function Message({ item, post, feed, follows, continuation, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
+function LocalMessage({ item, post, feed, follows, continuation, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
   const account = useStore(state => me(state).account);
