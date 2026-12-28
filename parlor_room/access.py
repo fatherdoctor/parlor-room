@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import access_history
 from .access_history import ROLES, _identifier, _label, _number, _touch
-from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
+from .challenges import CHALLENGE_SECONDS, LINK_PURPOSES,LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
 COOKIE = "parlor_room_operator"
@@ -346,6 +346,8 @@ class Access:
         self._local = threading.local()
         self._cache_lock = threading.Lock()
         self._cache = None
+        self._made_lock = threading.Lock()
+        self._made = {}  # (link digest, credential ID): the word of the browser that made it, and when to forget it.
 
     @contextmanager
     def browser(self, text):
@@ -358,10 +360,27 @@ class Access:
         finally:
             self._local.seen = None
 
-    def _seen(self, device=False):
-        """Distinguish new unnamed browser sessions from old ones for the public passkey association."""
+    def _seen(self):
+        """For a new session. An unknown browser is marked, which tells the session from one of an older version."""
         key = getattr(self._local, "seen", None)
-        return {"seen": key} if key and (device or key != UNKNOWN_DEVICE) else {}
+        return {"seen": key} if key else {}
+
+    def registered(self, link, ident):
+        """Within `browser()`: this browser made the passkey `ident` with the link of this key. The proof is another
+        request, whose browser can say something else, so the word waits here, in memory only. The pending
+        registration was made before this call and lives as long, so it never outlives its word."""
+        now = time.monotonic()
+        with self._made_lock:
+            self._made = {key: item for key, item in self._made.items() if item[1] > now}
+            self._made[digest(link), ident] = getattr(self._local, "seen", None), now + CHALLENGE_SECONDS
+
+    def _made_on(self, link, ident):
+        """For a new passkey: the browser that `registered` it, else the one of this request. An unknown one is not
+        marked."""
+        with self._made_lock:
+            made = self._made.get((link, ident))
+        key = made[0] if made else getattr(self._local, "seen", None)
+        return {"seen": key} if key in SEEN else {}
 
     @staticmethod
     def _own(info, is_kind):
@@ -620,7 +639,7 @@ class Access:
             value = secrets.token_urlsafe(32)
             devices.append({"id": secrets.token_hex(6), "account": who, "revision": link["revision"],
                             "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
-                            "last_used_day": _day(now), "passkey": None, **self._seen(device=True)})
+                            "last_used_day": _day(now), "passkey": None, **self._seen()})
             self.write({**record, "devices": devices, "invitations": links})
             return value
 
@@ -634,8 +653,9 @@ class Access:
     def store_passkey(self, pending, passkey, label=None, previous=None):
         """Store a proved registration and return the cookie of its new session, or None when the second look refuses.
 
-        Without a `label` the passkey is called after the device of `browser()`, "Passkey" for an unknown one. That is
-        its first label only: a rename replaces it, and the kind of the device stays.
+        Without a `label` the passkey is called after the device that made it, "Passkey" for an unknown one. That is
+        its first label only: a rename replaces it, and the kind of the device stays. The session is named after the
+        browser of this request.
 
         `pending` is the `challenges.Pending` of the proof and `passkey` the judged record of that credential, with
         the counter and the backup state of the proof. One write stores the passkey with the link's `by`, uses the
@@ -667,7 +687,7 @@ class Access:
                 record["devices"] = [row for row in record["devices"] if row["account"] != who]
             # An account has one link at most: this uses it up.
             record["invitations"] = [row for row in record["invitations"] if row["account"] != who]
-            seen = self._seen()
+            seen = self._made_on(pending.link, passkey["id"])
             record["passkeys"].append({
                 "id": passkey["id"], "account": who, "revision": link["revision"],
                 "label": label or _named(seen)[0] or "Passkey",
@@ -760,7 +780,7 @@ class Access:
         value = secrets.token_urlsafe(32)
         devices.append({"id": secrets.token_hex(6), "account": who, "revision": person["revision"],
                         "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
-                        "last_used_day": _day(now), "passkey": passkey, **self._seen(device=True)})
+                        "last_used_day": _day(now), "passkey": passkey, **self._seen()})
         record["devices"] = devices
         record["invitations"] = _active(record, "invitations", now)  # A link ends with the session of its `by`.
         self.write(record)

@@ -788,6 +788,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         with self.browser():
             response = route.handler(self.checked_request(url, body, peer=peer))
+            if response.code == 200 and response.data.get("purpose") == "prove":
+                # A new passkey now waits for its proof, which is another request: this browser is the one that made it.
+                made, = response.data["publicKey"]["allowCredentials"]
+                self.settings.access.registered(body["key"], made["id"])
         if response.code != 401:
             self.server.enroll_limit.give_back(peer)
         if response.token:
