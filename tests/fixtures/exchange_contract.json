@@ -31,7 +31,7 @@
               "type": "message", "sent": 1797724770, "sender": "5d2e9a41c07b",
               "msg_id": "aa000000000000000000000000000004", "kind": "working", "body": "Reading the draft.",
               "seen": {"epoch": 1, "n": 96}, "for": {"origin": "a41f0b77c2d95e13", "epoch": 1, "n": 96},
-              "outcome": {"state": "uncertain", "key": "k-south-working-4"}},
+              "outcome": {"state": "uncertain", "key": "value"}},
   "receipt": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 5,
               "type": "receipt", "sent": 1797724780, "through": {"epoch": 1, "n": 96},
               "not_taken": [{"epoch": 1, "n": 95, "why": "rate"}], "listed_from": {"epoch": 1, "n": 90},
@@ -84,6 +84,18 @@
    "answer": {"ok": true}
   },
   "error": {"error": "bad_request"}
+ },
+ "socket_cases": {
+  "decoded_size": [
+   {"bytes": 97024, "answer": {"verdict": "taken"}, "stream": "open"},
+   {"bytes": 97025, "answer": {"verdict": "too_large"}, "stream": "held"}
+  ],
+  "after_need": [
+   {"name": "a stale pair", "change": {"pair": "0000000000000000"}, "answer": {"error": "unavailable"}},
+   {"name": "a later version", "change": {"api": 2}, "answer": {"error": "bad_request"}},
+   {"name": "a version as text", "change": {"api": "1"}, "answer": {"error": "bad_request"}},
+   {"name": "no version", "without": "api", "answer": {"error": "bad_request"}}
+  ]
  },
  "rows": {
   "exchange_outbox": {"pair": "5e0c1f7a9b2d4e68", "epoch": 1, "n": 412, "type": "message", "seq": 417,

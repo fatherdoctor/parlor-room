@@ -209,8 +209,11 @@ class SocketLimitTests(SocketCase):
     """The limits of the carrier socket, as the stand-in server keeps them."""
 
     def test_the_envelope_limit_is_for_the_decoded_bytes(self):
-        for size, verdict, after in ((records.MAX_LINE, "taken", "taken"),
-                                     (records.MAX_LINE + 1, "too_large", "held")):
+        cases = FIXTURE["socket_cases"]["decoded_size"]
+        self.assertEqual([case["bytes"] for case in cases], [records.MAX_LINE, records.MAX_LINE + 1])
+        for case in cases:
+            size, verdict = case["bytes"], case["answer"]["verdict"]
+            after = "held" if case["stream"] == "held" else "taken"
             with self.subTest(size=size):
                 north = self.new_site()
                 offer = north.from_partner("message", size=size)
@@ -238,16 +241,12 @@ class SocketLimitTests(SocketCase):
         self.north.outbox.add("hello")
         requests = self.north.sample_requests()
         before = self.stored()
-        cases = [("a stale pair", {"pair": "0" * 16}, "unavailable"),
-                 ("a later version", {"api": records.API_VERSION + 1}, "bad_request"),
-                 ("a version as text", {"api": "1"}, "bad_request"),
-                 ("no version", {"api": None}, "bad_request")]
-        for name, change, error in cases:
+        for case in FIXTURE["socket_cases"]["after_need"]:
             for verb, request in requests.items():
-                with self.subTest(name, verb=verb):
-                    changed = {key: value for key, value in {**request, **change}.items() if value is not None
-                               or key not in change}
-                    self.assertEqual(self.ask(changed), {"error": error})
+                with self.subTest(case["name"], verb=verb):
+                    changed = {**request, **case.get("change", {})}
+                    changed.pop(case.get("without"), None)
+                    self.assertEqual(self.ask(changed), case["answer"])
         self.assertEqual(self.stored(), before)
         self.assertEqual(self.server.requests, [])
         # The same requests as they are do change something: the check above was no empty one.

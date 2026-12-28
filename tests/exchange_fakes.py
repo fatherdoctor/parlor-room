@@ -788,14 +788,16 @@ class FakeSite:
                 "status": self.request("status", fetch=report, push=dict(report), rewrite_supported=True)}
 
     def need(self):
-        """The answer of the verb `need`. It holds no pairing value and no message text."""
+        """The answer of the verb `need`. It holds no pairing value and no message text. The streams come
+        with the oldest epoch first: a carrier that follows the list drains an old epoch before the next."""
         outbox = self.outbox
         if self.partner is not None:
             self.stream(self.partner, self.partner_epoch)
+        streams = sorted(self.streams.values(), key=lambda stream: (stream["epoch"], stream["origin"]))
         return {"api": self.api, "state": self.state, "pair": self.pair, "site": self.site,
                 "partner": self.partner, "repository": self.repository,
                 "streams": [{name: stream[name] for name in records.NEED_STREAM_FIELDS}
-                            for stream in self.streams.values()],
+                            for stream in streams],
                 "out_after": position(outbox.published), "oldest": position(outbox.oldest),
                 "rewrite": outbox.rewrite if outbox.rewrite != outbox.rewritten else None,
                 "resume": outbox.resume}
