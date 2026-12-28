@@ -98,8 +98,18 @@ def stamped_since(event, cutoff):
     return isinstance(stamp, (float, int)) and stamp >= cutoff
 
 
+def stamped_before(event, cutoff):
+    """True when the row has a usable time and it is before `cutoff`. A row with no usable time is not before it:
+    Codex sends such rows when it does not know the turn's start, and the adapter pages from them by their ID."""
+    stamp = event.get("timestamp")
+    return isinstance(stamp, (float, int)) and stamp < cutoff
+
+
 def recent_rows(events, sizes, budget, now):
-    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`."""
+    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`.
+
+    A row without a usable time is no recent one, so the selection can leave a hole between two kept turns.
+    `snapshot_bytes` takes the contiguous tail then."""
     recent = [i for i, event in enumerate(events) if stamped_since(event, now - 7200)]
     if sum(sizes[i] for i in recent) <= budget:
         return [], recent
@@ -137,9 +147,9 @@ def cut_text(event, room):
 def snapshot_bytes(data, limit, page=False):
     """The line of a snapshot or a history page, in at most `limit` bytes when the envelope itself fits.
 
-    A snapshot over the limit keeps its recent whole turns if the newest item is one of them. Otherwise, and
-    always for a page, the newest items that fit stay without a gap: a page cursor can reach only items that
-    are older than the oldest kept one.
+    A snapshot over the limit keeps its recent whole turns when the newest item is one of them and no row
+    between two of them is left out. Otherwise, and always for a page, the newest items that fit stay without
+    a gap: a page cursor can reach only items that are older than the oldest kept one.
     """
     events = data["events"]
     envelope_size = len(wire_json(dict(data, events=[]))) + 1
@@ -157,7 +167,10 @@ def snapshot_bytes(data, limit, page=False):
     newest = len(events) - 1
     notice, rows = ([], []) if page else recent_rows(events, sizes, budget, now)
     kept = [events[i] for i in rows]
-    if newest not in rows:
+    # The recent selection can leave a hole: a row without a time drops out between two kept turns. A cursor
+    # reaches only items older than the oldest kept one, so a hole is no place the page can fill. Then take the
+    # contiguous tail, which keeps the rows in between when they fit.
+    if newest not in rows or rows != list(range(rows[0], newest + 1)):
         notice = [SIZE_NOTICE]
         budget -= len(wire_json(SIZE_NOTICE)) + 1
         room, start = budget, len(events)
@@ -173,10 +186,12 @@ def snapshot_bytes(data, limit, page=False):
                 notice = []
     trimmed = dict(data, events=notice + kept)
     # With no older item dropped, the adapter's own cursor is still the right one. The line of an item whose ID is not
-    # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one.
+    # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one. A row
+    # with no time of its own is still a position to page from; only a row known to be older than a week is not,
+    # because the adapter stops at a week.
     if rows and rows[0] > 0:
         first = next((events[i] for i in rows if not str(events[i].get("id")).startswith(TOO_LARGE_ID)), None)
-        if first is not None and isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+        if first is not None and isinstance(first.get("id"), str) and (page or not stamped_before(first, now - 7 * 86400)):
             trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 
