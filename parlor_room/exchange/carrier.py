@@ -31,6 +31,7 @@ import hashlib
 import heapq
 import json
 import os
+import random
 import re
 import socket
 import sys
@@ -38,8 +39,8 @@ import threading
 import time
 from pathlib import Path
 
-from ..config_store import write_atomic
 from . import module, records
+from .carrier_journal import Journal, matches, whole
 
 
 CONFIG_FIELDS = ("carrier_socket", "state_folder")
@@ -51,6 +52,10 @@ TIP_FINAL = TIP_REFUSED[:4]     # of the bytes alone; the others can change with
 CHUNK_PATH = re.compile(rf"{records.CHUNK_ROOT}/([1-9][0-9]{{0,9}})/([0-9]{{{records.CHUNK_NAME_DIGITS}}})"
                         + re.escape(records.CHUNK_SUFFIX))
 WINDOW = records.PASS_ENVELOPES + 1      # of a long branch, one pass remembers one line more than it can offer
+# What `out` may give in one pass, for all its commits. 14 days, the age of a clean-up, are 80,640 envelopes when
+# messages and receipts both come at the highest rate that an owner can set.
+PUSH_ENVELOPES = 100_000
+PUSH_BYTES = 64 * 1024 * 1024
 PASS_BUILDS = 3                 # commits built in one pass while removals change what is staged
 MAX_NUMBER = 10 ** records.CHUNK_NAME_DIGITS - 1
 
@@ -130,23 +135,15 @@ def ask(path, request):
     return answer
 
 
-def _whole(value, least=0):
-    return type(value) is int and value >= least
-
-
 def _position(value):
     if (not isinstance(value, dict) or set(value) != set(records.POSITION_FIELDS)
-            or not _whole(value["epoch"], 1) or not _whole(value["n"])):
+            or not whole(value["epoch"], 1) or not whole(value["n"])):
         raise ServerError
     return records.Position(value["epoch"], value["n"])
 
 
 def _place(position):
     return {"epoch": position[0], "n": position[1]}
-
-
-def _matches(pattern, value):
-    return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
 # --- Chunk files (3.2, 3.10) ---
@@ -190,7 +187,7 @@ def chunk_offers(origin, epoch, first, data):
             stated = json.loads(line)
         except (ValueError, RecursionError):
             stated = None
-        if (isinstance(stated, dict) and stated.get("epoch") == epoch and _whole(stated.get("n"), 1)
+        if (isinstance(stated, dict) and stated.get("epoch") == epoch and whole(stated.get("n"), 1)
                 and stated["n"] <= MAX_NUMBER):
             n = stated["n"]
         # One byte over the limit has the same verdict as many, and always fits a line of the socket.
@@ -240,81 +237,6 @@ class Branch:
 
     def offer(self, epoch, line):
         return self._offers(epoch, line[2])[line[3]]
-
-
-# --- What the carrier remembers (3.5) ---
-
-class Journal:
-    """The marks of one pairing, in one file outside the disposable clone, replaced in one rename.
-
-    `expected`  the tip that this site's branch had after the last accepted push, or None before the first
-    `pending`   a push that may or may not have arrived: `candidate`, `through`, `rewrite` (what `published`
-                names) and `generation` (the rewrite number of `need` when it was built)
-    `seen`      the evidence of each epoch of the partner that can still deliver: `[n, digest]` of the highest
-                envelope that passed the check of the server
-    `resume`    how often the owner had cleared a stop when this was written; None when `setup-check` made
-                the file, and then the first stop writes it
-    `excused`   for each epoch, the numbers of `newest_verified` and `newer` when the owner last cleared a stop:
-                the branch may be behind them
-    `rebuild`   the owner cleared a stop on a commit that may lack published envelopes, and no rewrite replaced it
-    `refused`   the rewrite whose forced push the repository refused, or None
-    `stopped`   `{"why", "at"}` of a break of the habit
-
-    `known` is false until the first save, and for a file that cannot be understood: that one is lost.
-    """
-
-    FIELDS = ("expected", "pending", "seen", "resume", "excused", "rebuild", "refused", "stopped")
-    PENDING = ("candidate", "through", "rewrite", "generation")
-
-    def __init__(self, folder, pair):
-        self.path = Path(folder) / f"{pair}.json"
-        self.known = False
-        for name in self.FIELDS:
-            setattr(self, name, None)
-        try:
-            marks = json.loads(self.path.read_bytes())
-        except FileNotFoundError:
-            return
-        except (ValueError, RecursionError):
-            marks = None
-        if self._sound(marks):
-            self.known = True
-            for name in self.FIELDS:
-                setattr(self, name, marks[name])
-
-    @classmethod
-    def _sound(cls, marks):
-        def place(value):
-            return isinstance(value, list) and len(value) == 2 and all(_whole(part) for part in value)
-
-        def number(value):
-            return value is None or _whole(value)
-
-        def by_epoch(value, check):
-            return value is None or isinstance(value, dict) and all(check(item) for item in value.values())
-
-        def evidence(value):
-            return isinstance(value, list) and len(value) == 2 and _whole(value[0]) and isinstance(value[1], str)
-
-        if not isinstance(marks, dict) or set(marks) != set(cls.FIELDS):
-            return False
-        pending, stopped = marks["pending"], marks["stopped"]
-        return (isinstance(marks["expected"], (str, type(None))) and number(marks["resume"])
-                and number(marks["refused"]) and marks["rebuild"] in (None, True)
-                and by_epoch(marks["seen"], evidence) and by_epoch(marks["excused"], place)
-                and (pending is None or isinstance(pending, dict) and set(pending) == set(cls.PENDING)
-                     and isinstance(pending["candidate"], str) and place(pending["through"])
-                     and number(pending["rewrite"]) and number(pending["generation"]))
-                and (stopped is None or isinstance(stopped, dict) and set(stopped) == {"why", "at"}
-                     and isinstance(stopped["why"], str) and _whole(stopped["at"])))
-
-    def save(self, **changes):
-        marks = {name: changes.get(name, getattr(self, name)) for name in self.FIELDS}
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_atomic(self.path, json.dumps(marks) + "\n")
-        for name, value in marks.items():
-            setattr(self, name, value)
-        self.known = True
 
 
 # --- The loop ---
@@ -373,6 +295,7 @@ class Loop:
         self.settled = False                    # the evidence of each epoch is confirmed for the fetched branch
         self.tipped, self.about = {}, None      # what `tip` said of a line, and the state it was said in
         self.unsaved = False                    # a stop that the journal could not take yet
+        self.queue = []                         # while nobody is pinned: the other branches, the next one first
         self.checked = False                    # a pending push was compared with the remote and may go again
         never = {"at": 0, "result": "ok", "detail": "not_yet"}
         self.reports = {"fetch": never, "push": dict(never)}
@@ -380,35 +303,44 @@ class Loop:
             carrier = self.make(need["repository"], self.folder / f"{self.pair}.clone", self.pair)
             carrier.hold()
             self.journal = Journal(self.folder, self.pair)
-        except (CarrierError, OSError) as error:
-            word = getattr(error, "result", "error")
-            told = f"The carrier cannot use its folder: {word} ({getattr(error, 'detail', None) or 'local'})"
-            if told != self.told:
-                print(told, file=sys.stderr, flush=True)
-            self.told = told
-            return word
+        except Exception as error:              # a full disk, or an address that git does not take
+            return self._tell("cannot start", error)
         self.told = None
         self.carrier, self.opened = carrier, opened
         return None
+
+    def _tell(self, what, error):
+        """Name a trouble on the error output, and not twice in a row. Its own text may hold a path or an address."""
+        word, detail = "error", "local" if isinstance(error, OSError) else type(error).__name__
+        if isinstance(error, CarrierError):
+            word, detail = error.result, error.detail or "local"
+        told = f"The carrier {what}: {word} ({detail})"
+        if told != self.told:
+            self.told = told
+            try:
+                print(told, file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass
+        return word
 
     # What it says to the server.
 
     def _need(self):
         need = ask(self.path, {"type": "need"})
-        if not _whole(need.get("api")):
+        if not whole(need.get("api")):
             raise ServerError
         if need["api"] != records.API_VERSION:
             raise UnsupportedApi
         if (set(need) != set(records.NEED_FIELDS) or need["state"] not in records.PAIR_STATES
-                or not _matches(records.PAIR_ID, need["pair"]) or not _matches(records.SITE_ID, need["site"])
-                or not (need["partner"] is None or _matches(records.SITE_ID, need["partner"]))
+                or not matches(records.PAIR_ID, need["pair"]) or not matches(records.SITE_ID, need["site"])
+                or not (need["partner"] is None or matches(records.SITE_ID, need["partner"]))
                 or not isinstance(need["repository"], str) or not need["repository"]
                 or not need["repository"].isprintable()
-                or not (need["rewrite"] is None or _whole(need["rewrite"])) or not _whole(need["resume"])
+                or not (need["rewrite"] is None or whole(need["rewrite"])) or not whole(need["resume"])
                 or not isinstance(need["streams"], list)
                 or not all(isinstance(row, dict) and set(row) == set(records.NEED_STREAM_FIELDS)
-                           and _whole(row["epoch"], 1) and _whole(row["need"], 1)
-                           and _whole(row["newest_verified"]) and row["state"] in ("open", "held", "closed")
+                           and whole(row["epoch"], 1) and whole(row["need"], 1)
+                           and whole(row["newest_verified"]) and row["state"] in ("open", "held", "closed")
                            and (row["newer"] is None or _position(row["newer"]).epoch == row["epoch"])
                            for row in need["streams"])):
             raise ServerError
@@ -426,8 +358,9 @@ class Loop:
                          line=base64.b64encode(offer.line).decode("ascii"), mac=offer.mac)
 
     def _out(self, after):
-        """The envelopes of this site after one place, up to the newest one at the start of the first page. Each number
-        follows the one before, or starts the next epoch: a hole would stay on the branch for good."""
+        """The envelopes of this site after one place, up to the newest one at the start of the first page, and whether
+        the budget of the pass left some of them out. Each number follows the one before, or starts the next epoch:
+        a hole would stay on the branch for good."""
         envelopes, bound = [], None
         while True:
             page = self._ask("out", after=_place(after), limit=records.OUT_LIMIT)
@@ -444,17 +377,20 @@ class Loop:
                 except (TypeError, ValueError):
                     raise ServerError from None
                 if (here not in ((after.epoch, after.n + 1), (after.epoch + 1, 1)) or here.n > MAX_NUMBER
-                        or not _matches(records.MAC, entry["mac"])
+                        or not matches(records.MAC, entry["mac"])
                         or b"\n" in line or len(line) > records.MAX_LINE):
                     raise ServerError
                 if here > bound:
-                    return envelopes
+                    return envelopes, False
+                self.rows, self.bytes = self.rows - 1, self.bytes - len(line) - len(entry["mac"])
+                if envelopes and min(self.rows, self.bytes) < 0:
+                    return envelopes, True
                 envelopes.append((*here, line, entry["mac"]))
                 after = here
             if not page["files"] or not page["more"]:
                 if after < bound:
                     raise ServerError       # the end is missing, and a rewrite would drop it from the branch
-                return envelopes
+                return envelopes, False
 
     def _status(self):
         try:
@@ -491,8 +427,10 @@ class Loop:
             if error.result == "habit_broken":
                 return self._stop(need, (error.detail or "own_branch") if journal.known else "journal_lost")
             return self._report(name, error.result, error.detail)
-        except OSError:
-            return self._report(name, "error", "local")
+        except (ServerError, UnsupportedApi):
+            raise
+        except Exception as error:              # whatever it is, it ends this pass and not the process
+            return self._report(name, self._tell(f"failed in a {name}", error), "local")
 
     def _cleared(self, need):
         """The owner cleared a stop since the journal was written."""
@@ -584,9 +522,17 @@ class Loop:
             raise CarrierError("error", "gap")
 
     def _introduce(self, need, tips):
-        """Nobody is pinned yet: the first envelope of the other branches, for the server to choose from."""
+        """Nobody is pinned yet: the first envelope of the other branches, for the server to choose from. They take
+        turns: one that was looked at waits behind all that were not, like a new one. So none can keep another one
+        waiting for more than its own turn, whatever it holds. Chance orders those that join together, so that also
+        a carrier that starts often gets to each."""
+        others = set(tips) - {need["site"]}
+        self.queue = [site for site in self.queue if site in others]
+        new = sorted(others - set(self.queue))
+        self.queue += random.sample(new, len(new))
         trouble = None
-        for site in sorted(set(tips) - {need["site"]})[:records.PIN_OFFERS]:
+        for _ in range(min(records.PIN_OFFERS, len(self.queue))):
+            site = self.queue.pop(0)
             try:
                 branch = Branch(self.carrier, tips[site], site)
                 epoch = min(branch.epochs, default=1)
@@ -727,7 +673,7 @@ class Loop:
         journal = self.journal
         if not self.settled:
             return "ok"
-        builds = 0
+        builds, self.rows, self.bytes = 0, PUSH_ENVELOPES, PUSH_BYTES
         while builds < PASS_BUILDS:
             need = self._need()
             if not self._same(need):
@@ -758,10 +704,7 @@ class Loop:
                 self.carrier.push(need["site"], pending["candidate"], journal.expected, forced)
             except CarrierError as error:
                 if error.result == "force_refused" and forced:
-                    if journal.rebuild:
-                        raise CarrierError("habit_broken", "rebuild_refused") from None
-                    # The rewrite waits for its next number. Chat goes on with the next push.
-                    journal.save(pending=None, refused=pending["rewrite"])
+                    self._no_rewrite(pending["rewrite"])
                 raise
             self._published(pending)
             self._report("push")
@@ -771,18 +714,33 @@ class Loop:
     def _same(self, need):
         return need["state"] != "cut" and (need["pair"], need["repository"]) == self.opened
 
+    def _no_rewrite(self, rewrite):
+        """The rewrite waits for its next number. Chat goes on with the next push, unless the branch may lack some."""
+        if self.journal.rebuild:
+            raise CarrierError("habit_broken", "rebuild_refused") from None
+        self.journal.save(pending=None, refused=rewrite)
+
     def _stage(self, need, now):
         """Build the commit of the next push. None when nothing waits."""
         journal, rewrite = self.journal, need["rewrite"]
-        whole = rewrite is not None and (rewrite != journal.refused or journal.expected is None)
-        after = records.Position(need["oldest"].epoch, max(need["oldest"].n - 1, 0)) if whole else need["out_after"]
-        envelopes = self._out(after)
+        all_of_it = rewrite is not None and (rewrite != journal.refused or journal.expected is None)
+        after = records.Position(need["oldest"].epoch, max(need["oldest"].n - 1, 0)) if all_of_it else need["out_after"]
+        full = self.rows == PUSH_ENVELOPES
+        envelopes, more = self._out(after)
+        if more and journal.expected is None and after >= need["out_after"]:
+            all_of_it = False                   # nothing was ever published: the first part drops nothing
+        if all_of_it and more:                  # a part of a rewrite would drop the rest from the branch
+            self.pushed = now
+            if not full:
+                raise CarrierError("error", "rewrites")     # an earlier build used it up: the next pass goes on
+            self._no_rewrite(rewrite)
+            raise CarrierError("too_large", "rewrite")
         if not envelopes:
             return None
         if envelopes[-1][:2] > need["out_after"]:
             self.busy_until = now + records.FETCH_BUSY_FOR
         self.pushed = now
-        if whole or journal.expected is None:
+        if all_of_it or journal.expected is None:
             tip = self.carrier.build(None, chunk_files(envelopes))
         elif self.carrier.has(journal.expected):
             last = Branch(self.carrier, journal.expected, need["site"]).last()
@@ -790,7 +748,7 @@ class Loop:
         else:
             self.fetched = None         # the local copy was removed: fetch before adding to it
             return None
-        return {"candidate": tip, "through": list(envelopes[-1][:2]), "rewrite": rewrite if whole else None,
+        return {"candidate": tip, "through": list(envelopes[-1][:2]), "rewrite": rewrite if all_of_it else None,
                 "generation": rewrite}
 
     def _published(self, pending):

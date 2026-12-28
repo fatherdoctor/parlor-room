@@ -6,7 +6,9 @@ moves; two of them share one folder."""
 import base64
 import io
 import json
+import random
 import shutil
+import subprocess
 import tempfile
 import unittest
 import weakref
@@ -16,7 +18,7 @@ from unittest import mock
 
 import exchange_fakes as fakes
 from exchange_folder import FolderCarrier
-from parlor_room.exchange import carrier, records
+from parlor_room.exchange import carrier, carrier_journal, records
 
 
 class Stopped(BaseException):
@@ -135,6 +137,8 @@ class House:
         self.time += later
         self.offers.clear()
         word = self.loop.once()
+        # The loop goes on after any error of its carrier, so also after a failed check in a step of this file.
+        self.test.assertNotIn("AssertionError", self.loop.told or "")
         # Every envelope that reached the socket counts, whatever the server said of it.
         self.test.assertLessEqual(len(self.offers), records.PASS_ENVELOPES)
         self.test.assertLessEqual(sum(self.offers), records.PASS_BYTES)
@@ -311,6 +315,39 @@ class PassTests(CarrierCase):
         self.north.server.answer = answer
         self.assertEqual("ok", self.north.once())
         self.assertEqual(([1, 2, 3], 1), (self.north.numbers(), len(site.messages)))
+
+    def test_no_error_of_the_carrier_ends_the_loop(self):
+        make, good = self.north.make, self.north.site.repository
+
+        def strict(repository, *args):
+            if repository != good:
+                raise ValueError(f"{repository} is no address")
+            return make(repository, *args)
+        self.north.loop.make = strict
+        self.say(self.north, "one")
+        with mock.patch("sys.stderr", io.StringIO()) as told:
+            self.north.site.repository = "ftp://repository.invalid/x"
+            self.assertEqual(["error"] * 2, [self.north.once() for _ in range(2)])
+            self.assertEqual("stopped", self.north.loop.run(Ending(2)))
+            self.assertEqual("The carrier cannot start: error (ValueError)\n", told.getvalue())
+            self.north.site.repository = good
+            self.assertEqual("ok", self.north.once())
+            self.assertEqual([1], self.north.numbers())
+            for step, name in (("fetch", "fetch"), ("built", "push"), ("push", "push")):
+                for error in (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+                    with self.subTest(step=step, error=error.__name__):
+                        def fail(error=error):
+                            trouble = error("/invented/path")
+                            trouble.result = trouble.detail = "/invented/path"
+                            raise trouble
+                        self.north.at[step] = fail
+                        self.say(self.north, "next")
+                        self.assertEqual("error", self.north.once())
+                        self.assertEqual(("error", "local"), self.north.report(name))
+                        self.north.at.clear()
+                        self.assertEqual("ok", self.north.once())
+                        self.assertEqual("published", self.north.site.outbox.rows[-1]["state"])
+        self.assertNotIn("invented", told.getvalue())
 
     def test_run_goes_on_until_it_is_stopped(self):
         ending = Ending(3)
@@ -750,10 +787,52 @@ class ArrivalTests(CarrierCase):
         other.push("0" * 16, other.build(None, {FIRST: b"a" * (records.CHUNK_READ_MAX + 1)}), None, False)
         site.partner, offered = None, []
         site.inbox.take = lambda room, origin, epoch, n, line, mac: offered.append((origin, n)) or "origin"
-        self.north.once()
+        with mock.patch("random.sample", lambda names, count: names):
+            self.north.once()
         self.assertEqual([(self.south.site.site, 1), ("4" * 16, 1), ("5" * 16, 1)], offered)
         self.assertEqual(("too_large", "chunk"), self.north.report("fetch"))
         self.assertNotIn("tip", self.north.server.requests)
+
+    def test_no_number_of_other_branches_hides_the_partner(self):
+        site = self.north.site
+        other = FolderCarrier(self.shared, self.root / "elsewhere", site.pair)
+        site.partner, offered = None, []
+        site.inbox.take = lambda room, origin, epoch, n, line, mac: offered.append(origin) or "origin"
+        empty = other.build(None, {"note.txt": b"nothing for a carrier"})
+        hello = other.build(None, {FIRST: chunk(site.from_partner("hello", n=1))})
+        for before in (4, 11, 30):
+            with self.subTest(before=before):
+                for number in range(before):
+                    other.push(f"{number:016x}", empty, None, False)
+                last = "e" * 16
+                other.push(last, hello, None, False)
+                self.north.start()
+                offered.clear()
+                with mock.patch("random.sample", lambda names, count: names):
+                    for turn in range(before // records.PIN_OFFERS + 1):
+                        self.assertNotIn(last, offered)
+                        # A branch that comes later takes its turn after those that wait.
+                        late = f"f{turn:015x}"
+                        other.push(late, empty, None, False)
+                        self.assertEqual("ok", self.north.once())
+                        (other.branches / late).unlink()        # gone while it waits
+                self.assertIn(last, offered)
+                for branch in other.branches.iterdir():
+                    branch.unlink()
+
+    def test_a_carrier_that_starts_for_each_pass_gets_to_every_branch(self):
+        site, looked = self.north.site, set()
+        other = FolderCarrier(self.shared, self.root / "elsewhere", site.pair)
+        hello = other.build(None, {FIRST: chunk(site.from_partner("hello", n=1))})
+        for name in "123456789":
+            other.push(name * 16, hello, None, False)
+        site.partner = None
+        site.inbox.take = lambda room, origin, epoch, n, line, mac: looked.add(origin) or "origin"
+        with mock.patch("random.sample", random.Random(5).sample):
+            for _ in range(20):
+                self.north.start()
+                self.north.once()
+        self.assertEqual(9, len(looked))
 
 
 class RestartTests(CarrierCase):
@@ -889,6 +968,20 @@ class RestartTests(CarrierCase):
         self.north.start()
         self.assertEqual("habit_broken", self.north.once())
 
+    def test_a_journal_with_a_key_that_is_no_epoch_is_a_lost_one(self):
+        self.say(self.south, "one")
+        self.say(self.north, "one")
+        self.south.once()
+        self.north.once()
+        path, sound = self.north.state / f"{self.north.site.pair}.json", self.north.journal()
+        for name, value in (("seen", sound["seen"]["1"]), ("excused", [1, 1])):
+            for key in ("one", "", "0", "01", "-1", "1.0", "\u0661"):
+                with self.subTest(name=name, key=key):
+                    path.write_text(json.dumps({**sound, name: {key: value}}))
+                    self.north.start()
+                    self.assertEqual("habit_broken", self.north.once())
+                    self.assertEqual("journal_lost", self.north.journal()["stopped"]["why"])
+
     def test_a_tip_that_setup_check_recorded_is_the_carriers_own(self):
         tip = self.north.write({})
         carrier.Journal(self.north.state, self.north.site.pair).save(expected=tip)
@@ -910,7 +1003,7 @@ class RestartTests(CarrierCase):
                 tips.append(self.north.write({}))
         # It has no hold, so the status is not its own: another carrier may have said that it stopped.
         self.assertEqual([], self.north.site.reports)
-        self.assertEqual("The carrier cannot use its folder: error (busy)\n", told.getvalue())
+        self.assertEqual("The carrier cannot start: error (busy)\n", told.getvalue())
 
         def ends():         # the setup ends while the loop asks for the hold
             journal.save(expected=tips[-1])
@@ -1017,6 +1110,94 @@ class RewriteTests(CarrierCase):
         self.north.once()
         self.assertEqual(["v1/1/0000000003.jsonl"], list(self.north.chunks()))
         self.assertEqual([3, 4, 5], self.north.numbers())
+
+    def budget(self, rows, size=10 ** 9):
+        """Pages of two envelopes, and a small budget for one pass."""
+        self.addCleanup(mock.patch.stopall)
+        for name, value in (("records.OUT_LIMIT", 2), ("PUSH_ENVELOPES", rows), ("PUSH_BYTES", size)):
+            mock.patch(f"parlor_room.exchange.carrier.{name}", value).start()
+
+    def test_a_long_outbox_goes_out_in_parts(self):
+        """The first push, also when a rewrite waits already, and the ones that add to the branch."""
+        for rows, size in ((5, 10 ** 9), (100, 5 * 400), (100, 1)):       # one envelope always goes
+            with self.subTest(rows=rows, size=size):
+                self.budget(rows, size)
+                self.say(self.north, *["long " * 20] * 12)
+                self.north.site.outbox.rewrite += 1
+                sizes = []
+                for _ in range(20):
+                    before = len(self.north.numbers()) if self.north.ref.exists() else 0
+                    asked = self.north.server.requests.count("out")
+                    self.north.once(records.PUSH_EVERY_SECONDS)
+                    self.assertLessEqual(self.north.server.requests.count("out") - asked, 5)
+                    numbers = self.north.numbers()
+                    self.assertEqual(list(range(1, len(numbers) + 1)), numbers)
+                    sizes.append(len(numbers) - before)
+                self.assertEqual(len(self.north.site.outbox.rows), len(numbers))
+                self.assertLessEqual(max(sizes), 5)
+
+    def test_the_builds_of_one_pass_share_the_budget(self):
+        self.say(self.north, *["text"] * 4)
+        self.north.once()
+        before = self.north.ref.read_text()
+        self.budget(6)
+        self.north.site.outbox.rewrite += 1
+
+        def removed():
+            self.north.at.clear()
+            self.north.site.outbox.rewrite += 1
+        self.north.at["built"] = removed
+        asked = self.north.server.requests.count("out")
+        self.assertEqual("error", self.north.once(5))
+        self.assertEqual((before, ("error", "rewrites")), (self.north.ref.read_text(), self.north.report("push")))
+        self.assertLessEqual(self.north.server.requests.count("out") - asked, 4)
+        # The repository refused nothing: the same rewrite goes out with the budget of the next pass.
+        self.assertTrue(self.north.site.reports[-1]["rewrite_supported"])
+        self.assertEqual("ok", self.north.once(5))
+        self.assertIsNone(self.north.site.need()["rewrite"])
+
+    def test_a_rewrite_over_the_budget_pushes_nothing(self):
+        self.say(self.north, *["text"] * 6)
+        self.north.once()
+        before = self.north.ref.read_text()
+        self.budget(5)
+        self.say(self.north, "seven")
+        self.north.site.outbox.rewrite += 1
+        self.north.steps.clear()
+        self.assertEqual("too_large", self.north.once(5))
+        self.assertEqual((before, ("too_large", "rewrite")), (self.north.ref.read_text(), self.north.report("push")))
+        self.assertNotIn("built", self.north.steps)
+        self.assertFalse(self.north.site.reports[-1]["rewrite_supported"])
+        asked = self.north.server.requests.count("out")
+        self.north.once(records.PUSH_EVERY_SECONDS - 1)
+        self.assertEqual(asked, self.north.server.requests.count("out"))
+        # Chat goes on, and the rewrite still waits. The next one fits.
+        self.north.start()
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual([1, 2, 3, 4, 5, 6, 7], self.north.numbers())
+        self.assertIsNotNone(self.north.site.need()["rewrite"])
+        self.north.site.outbox.oldest = records.Position(1, 3)
+        self.north.site.outbox.rewrite += 1
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual([3, 4, 5, 6, 7], self.north.numbers())
+        self.assertIsNone(self.north.site.need()["rewrite"])
+
+    def test_a_branch_that_is_gone_does_not_come_back_in_part(self):
+        """What was published before would be missing between its first part and the next message."""
+        self.say(self.north, *["text"] * 6)
+        self.north.once()
+        self.north.ref.unlink()
+        (self.north.state / f"{self.north.site.pair}.json").unlink()
+        self.north.start()
+        self.assertEqual("habit_broken", self.north.once())
+        self.north.clear()
+        self.budget(5)
+        for _ in range(2):
+            self.assertEqual("too_large", self.north.once())
+            self.assertFalse(self.north.ref.exists())
+        self.budget(6)
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual([1, 2, 3, 4, 5, 6], self.north.numbers())
 
     def test_a_refused_forced_push_keeps_chat_going(self):
         self.removed()
@@ -1323,7 +1504,7 @@ class HabitTests(CarrierCase):
 
     def test_a_stop_that_the_disk_refuses_holds_and_is_written_later(self):
         self.north.write({"note.txt": b"not ours"})
-        with mock.patch.object(carrier, "write_atomic", side_effect=OSError):
+        with mock.patch.object(carrier_journal, "write_atomic", side_effect=OSError):
             for _ in range(2):
                 self.assertEqual("habit_broken", self.north.once())
         self.north.ref.unlink()
