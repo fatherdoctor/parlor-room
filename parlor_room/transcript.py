@@ -1366,21 +1366,18 @@ class TranscriptAdapter:
                     del self.answered[identifier]  # The terminal was first.
         return [card for card, _ in self.offered.values()]
 
-    def keep_answer(self, card, short, word, choice=None, at=None):
+    def keep_answer(self, card, short, word, choice=None, at=None, *, by=None):
         line = {"id": card["id"], "word": word, "summary": card["summary"], "short": short, "parts": card["parts"],
                 "at": int(time.time() if at is None else at)}
         if card.get("cut"):
             line["cut"] = True
+        if by is not None:
+            line["by"] = by
         self.answered[card["id"]] = line, choice
         while (len(self.answered) > MAX_ANSWERED_LINES
                or sum(len(part["text"]) for kept, _ in self.answered.values()
                       for part in kept["parts"]) > MAX_ANSWERED_TEXT):
             del self.answered[next(iter(self.answered))]
-
-    def name_permission_answer(self, identifier, name):
-        kept = self.answered.get(identifier)
-        if kept is not None and kept[1] is not None:
-            kept[0].setdefault("by", name)
 
     def parsed(self, line, offset, info=None):
         """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
@@ -1666,7 +1663,7 @@ class TranscriptAdapter:
                                                                                queued=result.get("queued") is True)]
         return self.delivery
 
-    def decide(self, approval_id, decision):
+    def decide(self, approval_id, decision, *, by=None):
         """Answer a request that the last snapshot showed: one `permission_answer`, never a second one. It returns when
         the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
         self.adopt()
@@ -1679,8 +1676,9 @@ class TranscriptAdapter:
         if decision not in [choice["id"] for choice in card["choices"]]:
             raise ValueError("This choice was not offered")
         del self.offered[approval_id]
-        # The confirmation can come after the next reply of the agent, and the line belongs before that one.
-        at = time.time()
+        # Capture the author and time with this reservation before the gate can act.
+        # A confirmation can come after the next reply, and the line belongs before that reply.
+        attempt = {"at": time.time(), "by": by}
         try:
             reply = self.exchange({"type": "permission_answer", "permission": approval_id, "choice": decision,
                                    "owner_generation": self.owner_generation}, timeout=3.5)
@@ -1691,17 +1689,17 @@ class TranscriptAdapter:
         word = reply.get("result")
         if word == "applied" and reply.get("accepted") is True:
             del self.asked[approval_id]
-            self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, at)
+            self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, **attempt)
         elif word in ("gone", "unavailable", "stale"):
             if self.provider == "gemini" and word == "gone":
                 del self.asked[approval_id]
-                self.keep_answer(card, short, "terminal", decision, at)
+                self.keep_answer(card, short, "terminal", decision, attempt["at"])
             raise DecisionRefused("closed")
         elif word == "off":
             raise DecisionRefused("disabled")
         else:
             del self.asked[approval_id]
-            self.keep_answer(card, short, "unsure", decision, at)
+            self.keep_answer(card, short, "unsure", decision, **attempt)
             raise DecisionRefused("unsure")
 
     def control(self, action, token, generation, message=None):

@@ -19,14 +19,17 @@ def decide(request):
             tap = under_tap(request.settings, session.id)
             if tap is not None and not tap.write:
                 raise DecisionRefused("disabled")
-        name = None
-        if session.provider == "gemini":
-            accounts = request.settings.access.accounts()["accounts"]
-            name = next((account["label"] for account in accounts if account["id"] == request.device.account_id), None)
         try:
-            session.decide(request_id, decision)
-            if name is not None:
-                session.adapter.name_permission_answer(request_id, name)
+            if session.provider == "gemini":
+                # on_session holds the session lock through the reservation and the gate reply.
+                if not session.approvals_enabled:
+                    raise ValueError("Answer in the terminal")
+                accounts = request.settings.access.accounts()["accounts"]
+                name = next((account["label"] for account in accounts
+                             if account["id"] == request.device.account_id), None)
+                session.adapter.decide(request_id, decision, by=name)
+            else:
+                session.decide(request_id, decision)
         finally:
             session.refreshed = 0  # Also after a refusal: the next snapshot shows what became of the request.
 

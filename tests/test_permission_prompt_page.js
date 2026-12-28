@@ -500,6 +500,7 @@ test("each word has its closed line, which opens with a click and with Enter", a
 test("Gemini shows a page answer and a terminal answer as closed rows", async () => {
   const { page, emit } = await open("gemini");
   const summary = questions.gemini.summary;
+  const markup = '<img src=x onerror="window.ran = true">';
   await emit([], { events: talk, answered: [
     line("first", "denied", 110, { summary, by: "Moss" }),
     line("next", "terminal", 120, { summary, short: markup }),
