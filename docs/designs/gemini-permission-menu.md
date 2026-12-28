@@ -98,6 +98,13 @@ time, a later card can show the whole command from the record, when its start is
 screen can be a line break or a wrap [open, A6]. The page shows the rows as the screen has them, in a box that does
 not wrap again, and says "As the terminal shows it at N columns." It claims no more than the terminal does.
 
+**Limit 2, a long line in a file.** In both file menus `agy` wraps a long line and cuts nothing [measured on 2026-12-28
+at 120 and 80 columns, with lines 60 and 300 characters too long]. A further row starts with exactly 8 spaces, has no
+line number and no sign, and can fill the pane to its last column. So a row up to the edge is whole there and gives
+buttons, and the card shows the rows as they stand. A row with a cut sign, a further row with no numbered row above it,
+a token that may go on in the next row, and every form that is not in the captures give nothing. In the command menu a
+row up to the edge still gives nothing.
+
 **Limit 9, the version.** Once for each owner process: the command of the registered process
 (`terminal_owner.process_command`), asked with `--version` in a clean environment as `probes/screen_check.py` does.
 No answer, a program file newer than the process, or a version with no list = no buttons. The list is
@@ -138,6 +145,15 @@ row of the thing asked, the question, the row of the number that is pressed, and
 number. A row with characters that cannot be written in a tmux condition without doubt = no buttons for this
 question. A tmux without this search = no buttons.
 
+Before a card comes, the gate asks tmux once whether this condition holds, with no key. In these cases there is no card:
+
+- a row of the menu holds `#`, which tmux reads in a format, or a character that cannot be printed;
+- a row of the menu stands a second time higher on the screen, because the search gives the first row that fits. The
+  word "Command" of a command that was denied before is such a row while it is still on the screen;
+- the page would show the text with a part hidden or written out. The rows stand in the arguments of the tmux command,
+  which other accounts of the host can read, so a text with a token in it stays out of them;
+- the condition is larger than 12 KiB.
+
 **What capture A5 showed.** A number 9 ms before a menu appears answers that menu; 41 and 49 ms before, it lands in
 the message box [measured, A5]. Look and number together take 20 to 57 ms on this host, median 27 [measured, A5]. So
 the ceiling of 25 ms between look and number, which stood here, does not hold and is gone. The look of step 1 stays,
@@ -147,10 +163,10 @@ for the fingerprint.
 screen. The next menu came 50 ms or more after the first one left [one measurement, `05`]; 41 ms was early enough
 [one measurement, A5].
 
-**Before card 2 is built: trial A8.** Two questions one after the other; the terminal answers the first, and the new
-condition sends a number at 0 to 80 ms after that key, at least 60 runs over the whole range. The second menu may
-never be answered. **One hit = the answer from the page is not built.** Card 2 also needs the owner's yes after he
-has heard of A5.
+**The result of trial A8b, and the decision.** The trial had one hit, in its fifth sent run: a person answers the first
+question in the terminal, the number of the page goes out in the same hundredth of a second, and it lands on the second
+question. The owner heard this on 2026-12-27, with the worst case (an "Allow once" for a command that nobody saw), and
+decided to build the answer. This left-over case is accepted; every other limit of sections 4 and 5 stands.
 
 **After the number (limit 5).** The gate looks every 15 ms for at most 0.6 s (a menu closes 53 to 67 ms after its
 number [measured, `04`]) and gives the first word that fits. No word sends a second number.
@@ -163,8 +179,9 @@ number [measured, `04`]) and gives the first word that fits. No word sends a sec
 | The same menu until the time is over | `uncertain` | The same, and no buttons until the episode ends |
 | Another menu | `uncertain`: the box cannot be seen. At the first look with a box the second row of this table applies | The same. The other menu has no buttons (limit 4) |
 
-A digit that stays in the box does not go out unseen: the gate refuses a send of the page into a box with text
-(`draft`) [code].
+A digit that stays in the box does not go out unseen: after a number the gate refuses a send of the page (`draft`) until
+a look shows the box empty, or as it was before the number [code]. Without a number before it, a send into a box with
+text goes out as today.
 
 **Two equal questions (limit 6).** The gate cannot count on seeing a gap of 50 ms. Three things stand in for it:
 
@@ -192,10 +209,9 @@ On the version that runs here, with invented names, no "always" or "Persist" row
 | A5 | Done: look and number together take 20 to 57 ms, median 27; a number 9 ms before a menu answers it, 41 and 49 ms before it does not | Limit 4: section 5, "What capture A5 showed" |
 | A6 | A one-row command that fills the width, and a command of two rows, at 120 and 80 columns | Limit 2, wrapped rows |
 | A7 | Three looks, 1 s apart, at one open menu | The fingerprint: no row above the menu may move |
-| A8 | Two questions one after the other: the terminal answers the first, and the condition of section 5 sends a number 0 to 80 ms after that key, at least 60 runs over the whole range | Limit 4: the second menu may never be answered. One hit = card 2 is not built |
+| A8 | Two questions one after the other: the terminal answers the first, and the condition of section 5 sends a number 0 to 80 ms after that key, at least 60 runs over the whole range | Limit 4. Done as A8b: one hit, in the fifth sent run. The owner accepted this case on 2026-12-27 (section 5) |
 
-Build card 1 needs `01` to `03`, A1, A3, A6 and A7. Build card 2 also needs A2, A4, A5 and A8, and the owner's yes
-after he has heard of A5.
+Build card 1 needs `01` to `03`, A1, A3, A6 and A7. Build card 2 also needs A2, A4, A5 and A8.
 
 One change to the copies in `probes/screens/agy-1.5.30-menus/`, made after the capture: in `02-cutoffs.json` the long filler of
 one repeated letter `a` is now the letter `z` at the same length, so that it does not read as a key. No cut-off place or width changed.
@@ -219,7 +235,10 @@ and section 5.
   version: all give nothing. A control sign in a command comes out written out. Two captures that differ only in a
   row above the menu have two fingerprints.
 
-**Card 2: the answer.** After card 1 and its captures.
+**Card 2: the answer.** After card 1 and its captures. It is built in two parts. Part 1 is the gate and the relay:
+`gemini_terminal.py`, `terminal_gate.py`, `permission_relay.py`, the row that may be cut in `gemini_menu.py`, and their
+tests. It switches nothing on: a gate has no `MenuAnswers` until the helper attaches one. Part 2 is the command that
+does so, the server and the page.
 
 - Files: `parlor_room/gemini_terminal.py` (the producer in `status`, the episode, the steps before and after the
   number); `parlor_room/terminal_gate.py` (the function that presses one digit); `parlor_room/permission_relay.py`

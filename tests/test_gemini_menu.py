@@ -19,6 +19,49 @@ BETA = "/var/tmp/demo-work/beta.txt  +1"
 GAMMA = "/var/tmp/demo-work/gamma.txt  +1 -1"
 READ = "Read: /var/tmp/demo-outside/note.txt"
 REASON = "Reason: outside workspace"
+FURTHER = "        the rest of the line"
+
+# Both file menus of agy 1.5.30 at 80 columns, with a line that is 300 characters too long. The CLI wraps it: the second
+# row of the thing asked fills the pane to its last column, and nothing is cut.
+LONG_FOOTER = "esc to cancel" + "Gemini Carbon · low".rjust(80 - len("esc to cancel"))
+LONG_CREATE = f"""Create file
+{"─" * 80}
+
+/var/tmp/demo-work/new_80_300.txt  +3
+  1  +  header_line_one
+  2  +  START_c80p300 amber00 birch01 cedar02 delta03 ember04 flint05 grove06
+        hazel07 ivory08 juniper09 kestrel10 linden11 maple12 nectar13 ochre14
+        pebble15 quartz16 redwood17 spruce18 thistle19 umber20 velvet21 willow22
+        yarrow23 amber24 birch25 cedar26 delta27 ember28 flint29 grove30 hazel31
+        ivory32 juniper33 kestrel34 linden35 maple36 nectar37 ochre38 pebble39
+        quartz40 re END_c80p300
+  3  +  footer_line_three
+
+Allow creation of this file?
+> 1. Yes, allow creation
+  2. No, deny creation
+
+  ↑/↓ Navigate · f full diff
+{LONG_FOOTER}""".split("\n")
+LONG_EDIT = f"""Pending edit
+{"─" * 80}
+
+/var/tmp/demo-work/sample_note.txt  +1 -1
+  1  -  target_placeholder_line
+  1  +  START_p80p300 amber00 birch01 cedar02 delta03 ember04 flint05 grove06
+        hazel07 ivory08 juniper09 kestrel10 linden11 maple12 nectar13 ochre14
+        pebble15 quartz16 redwood17 spruce18 thistle19 umber20 velvet21 willow22
+        yarrow23 amber24 birch25 cedar26 delta27 ember28 flint29 grove30 hazel31
+        ivory32 juniper33 kestrel34 linden35 maple36 nectar37 ochre38 pebble39
+        quartz40 re END_p80p300
+
+  shift+tab to auto-approve file edits
+Accept this file edit?
+> 1. Yes, accept this change
+  2. No, reject this change
+
+  ↑/↓ Navigate · f full diff
+{LONG_FOOTER}""".split("\n")
 
 
 def capture(name, *keys):
@@ -69,6 +112,13 @@ class ReaderTests(unittest.TestCase):
             text = "\n".join(" ".join(words[a:b]) for a, b in zip(breaks, breaks[1:]))
             cases.append((capture("12-A6-wrap-and-two-rows", "cases", f"one_row_wide_{columns}"), "command",
                           "   echo " + text, "1", "4", "always allow"))
+        # A long line of a file: every row as it stands, also one that fills the pane.
+        self.assertIn(80, map(len, LONG_CREATE[3:12]))
+        self.assertIn(80, map(len, LONG_EDIT[3:11]))
+        cases.append(((LONG_CREATE, 80), "create_file", "\n".join(LONG_CREATE[3:12]), "1", "2", "No, "))
+        cases.append(((LONG_EDIT, 80), "edit_file", "\n".join(LONG_EDIT[3:11]), "1", "2", "No, "))
+        full = "  1  +  " + "x" * 112
+        cases.append((self.changed("create_file", (HELLO, [full])), "create_file", f"{BETA}\n{full}", "1", "2", "No, "))
         for (rows, columns), kind, text, allow, deny, second in cases:
             with self.subTest(kind=kind, columns=columns, text=text):
                 menu = read_menu(rows, columns, self.listed)
@@ -88,7 +138,15 @@ class ReaderTests(unittest.TestCase):
                for menu in ("command", "create_file", "edit_file", "outside_file")},
             **{f"cut, {case}": capture("02-cutoffs", "cases", case)
                for case in ("long_cmd_2000", "multiline_cmd_40", "large_file_300")},
-            "cut at the edge with no sign": self.changed("create_file", (HELLO, ["  1  +  " + "x" * 112])),
+            "a command up to the edge": self.changed("command", (TOUCH, ["   " + "x" * 117])),
+            "a further row with no numbered row above it": self.changed("create_file", (HELLO, [FURTHER, HELLO])),
+            "a further row with one blank less": self.changed("create_file", (HELLO, [HELLO, FURTHER[1:]])),
+            "a further row with one blank more": self.changed("create_file", (HELLO, [HELLO, " " + FURTHER])),
+            "a further row with a cut sign": self.changed("create_file", (HELLO, [HELLO, FURTHER + "..."])),
+            "a cut sign as a further row": self.changed(
+                "create_file", (HELLO, [HELLO, "        … 5 more lines (f for full diff)"])),
+            "a token over two rows of one line": self.changed(
+                "create_file", (HELLO, ["  1  +  eyJ" + "x" * 20 + ".eyJ" + "x" * 85, " " * 8 + "x" * 60 + "." + "x" * 43])),
             "fewer rows than the file says": self.changed("create_file", (BETA, [BETA.replace("+1", "+2")])),
             "cut footer": (command[:-1] + [footer[:-4]], wide),
             "missing model in full-width footer": (command[:-1] + ["esc to cancel".ljust(wide)], wide),

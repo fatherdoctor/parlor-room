@@ -15,6 +15,10 @@ could show a request of its own, and could answer none.
                      {"type": "result", "request", "answer", "outcome": "applied" or "gone"}
     to the producer: registered, opened, rejected, closed, and {"type": "resolve", "request", "answer", "choice"}
 
+**A producer without a socket.** The gate of Antigravity CLI reads the question from the screen itself. Its producer
+(`InnerProducer`) lives in the helper: `attach` takes it, `offer` opens a request and `withdraw` closes one. No process
+can connect as one. The rules are those of a hook: one producer at a time, one generation, one answer for a request.
+
 **The page side** is the two verbs `permission_list` and `permission_answer` of the send gate. They are for the account
 of the server alone, and that account must be another one than the agent's: with one number for both, or with number 0,
 there is no relay. An agent account with administrator rights is not separated from the page.
@@ -173,6 +177,9 @@ class Connection:
         except OSError:
             pass
 
+    def carry(self, relay, resolve):
+        """The provider at the other end of the socket carries the answer out."""
+
     def lines(self, relay):
         """The lines of the producer until it, its registration or the relay ends. A line that is too long ends it
         too: nobody can say which request it changed."""
@@ -194,6 +201,31 @@ class Connection:
             if not chunk:
                 return
             held += chunk
+
+
+class InnerProducer:
+    """A producer in the helper itself. `answer(request, choice)` carries one answer out and gives APPLIED, GONE or
+    UNCERTAIN. The relay calls it without its lock, once for a request."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.generation = None
+
+    def send(self, message):
+        return True  # `carry` takes the one line that matters.
+
+    def end(self):
+        pass
+
+    def carry(self, relay, resolve):
+        try:
+            word = self.answer(resolve["request"], resolve["choice"])
+        except Exception:  # Whatever failed: nobody knows how far it came.
+            word = UNCERTAIN
+        with relay.lock:
+            entry = relay.entries.get(resolve["request"])
+            if entry is not None and entry.attempt is not None and entry.attempt.value == resolve["answer"]:
+                relay.settle(entry, {"answer": resolve["answer"], "outcome": word})
 
 
 class PermissionRelay:
@@ -307,13 +339,51 @@ class PermissionRelay:
         if (message != {"type": "register"} or uid != gate.uid or not gate.owner_current()
                 or not Identity.descends(pid, uid, process) or not self.is_wanted()):
             return False
+        return self.take(connection, generation) and connection.send({"type": "registered"})
+
+    def take(self, connection, generation):
+        """Make this the one producer, for this generation of the gate."""
         with self.lock:
-            if self.ended or self.producer is not None or generation != gate.generation:
+            if self.ended or self.producer is not None or generation != self.gate.generation:
                 return False
             connection.generation = generation
             self.producer = connection
         audit("permission_producer", "registered")
-        return connection.send({"type": "registered"})
+        return True
+
+    # The producer in the helper.
+
+    def attach(self, producer):
+        """True while this `InnerProducer` is the producer. It has no process to look at, all else is as in `register`."""
+        generation = self.gate.generation
+        if self.refresh():
+            return self.producer is producer
+        return self.is_wanted() and self.gate.owner_current() and self.take(producer, generation)
+
+    def holds(self, producer, request):
+        with self.lock:
+            return self.producer is producer and request in self.entries
+
+    def offer(self, producer, request, content):
+        """Open a request. True when it is open."""
+        message = {"type": "open", "request": request, "lifetime": MAX_LIFETIME, **content}
+        if not self.put(producer, message, request):
+            self.drop(producer, "renewed")
+        with self.lock:
+            entry = self.entries.get(request)
+            return self.producer is producer and entry is not None and entry.attempt is None
+
+    def withdraw(self, producer, request, *, answered):
+        """Close a request. `answered`: the provider's terminal had the last word, and the page says so. Else it goes
+        without a word, and one whose answer is unsure stays unsure."""
+        with self.lock:
+            entry = self.entries.get(request)
+            if entry is None or self.producer is not producer:
+                return
+            if answered:
+                self.retire(entry, "provider", GONE)
+            else:
+                self.retire(entry, "withdrawn", UNAVAILABLE if entry.attempt is None else UNCERTAIN)
 
     def receive(self, connection, line, pid, uid):
         """One line of a producer. False ends the connection."""
@@ -457,9 +527,10 @@ class PermissionRelay:
             attempt = entry.attempt = Attempt()
             self.answered.add(entry.request)
             # Under the lock, so that no closure or change comes between the check and the line.
-            if not connection.send({"type": "resolve", "request": entry.request, "answer": attempt.value,
-                                    "choice": choice}):
+            resolve = {"type": "resolve", "request": entry.request, "answer": attempt.value, "choice": choice}
+            if not connection.send(resolve):
                 self.drop(connection, "send_failed")
+        connection.carry(self, resolve)
         attempt.done.wait(ANSWER_SECONDS)
         return attempt.word
 

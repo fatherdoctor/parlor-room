@@ -27,6 +27,9 @@ WRAP_MARGIN = 4
 NUMBERED_ROW = re.compile(r"([> ]) ([1-9])\. (\S.*)")
 FILE_ROW = re.compile(r"\S.*  \+(\d+)(?: -(\d+))?")
 CHANGED_ROW = re.compile(r" {2,}\d+  ([+-])(?:  .*)?")
+# The CLI wraps a long line of a file and cuts nothing. The rest of the line stands behind exactly this many blanks.
+FURTHER_INDENT = 8
+FURTHER_ROW = re.compile(rf" {{{FURTHER_INDENT}}}\S.*")
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,8 @@ class Menu:
     labels: dict  # number -> the words of its row
     rows: tuple  # as captured, from the header to the footer
     above: tuple  # as captured, the rows over the header
+    places: tuple  # the rows of the screen, from 0, with the header, the thing asked, the question and the footer
+    numbered: dict  # number -> the row of the screen, from 0, that starts with it
 
 
 def load_menus(version, folder=SCREENS):
@@ -90,14 +95,20 @@ def read_menu(rows, columns, listed):
         return None
     thing = body[:start]
     labels = read_labels(body[end:], columns, menu["rows"])
-    if labels is None or not THINGS[menu["thing"]](thing, columns) or is_cut(thing, columns, listed):
+    if (labels is None or not THINGS[menu["thing"]](thing, columns)
+            or is_cut(thing, columns, listed, edge=menu["thing"] != "diff")):
         return None
     # A thing that draws a menu itself is not told apart from the real one with enough certainty.
     if any(row in menu["not_in_thing"] or any(words in row for words in menu_words(listed)) for row in thing):
         return None
     numbers = {row.get("answer"): str(number) for number, row in enumerate(menu["rows"], 1)}
+    first = rule + 1 + len(top)  # the first row of the thing asked
+    asked = first + end - 1
+    places = (rule - 1, *range(first, first + start), asked, len(rows) - 2, len(rows) - 1)
+    numbered = {found[2]: at for at, row in enumerate(rows[asked + 1:-3], asked + 1)
+                if (found := NUMBERED_ROW.fullmatch(row))}
     return Menu(kind, menu["header"], visible("\n".join(thing)), numbers["allow"], numbers["deny"], labels,
-                tuple(rows[rule - 1:]), tuple(rows[:rule - 1]))
+                tuple(rows[rule - 1:]), tuple(rows[:rule - 1]), places, numbered)
 
 
 def fingerprint(menu, *, pane, version, columns, height):
@@ -145,9 +156,10 @@ def read_labels(rows, columns, listed):
     return labels if len(starts) <= 1 else None
 
 
-def is_cut(thing, columns, listed):
-    """True for a sign of a cut, and for a row up to the edge: the terminal clips there without a sign."""
-    return any(cells(row) >= columns or any(re.search(sign, row) for sign in listed["signs_of_a_cut"])
+def is_cut(thing, columns, listed, *, edge):
+    """True for a sign of a cut. With `edge` also for a row up to the edge of the pane, where the terminal clips without
+    a sign. The file menus need no such test: the CLI wraps their long lines, and a whole row can fill the pane."""
+    return any((edge and cells(row) >= columns) or any(re.search(sign, row) for sign in listed["signs_of_a_cut"])
                for row in thing)
 
 
@@ -175,13 +187,22 @@ def splits_a_token(thing):
 
 
 def diff_fits(thing, columns):
-    """The file with its two counts, then exactly that many rows. Rows that did not change were never captured."""
+    """The file with its two counts, then exactly that many numbered rows, each with the further rows of its line. Rows
+    that did not change were never captured."""
     head = FILE_ROW.fullmatch(thing[0])
-    changed = [CHANGED_ROW.fullmatch(row) for row in thing[1:]]
-    if head is None or not all(changed):
+    if head is None:
         return False
-    signs = [row[1] for row in changed]
-    return bool(signs) and (signs.count("+"), signs.count("-")) == (int(head[1]), int(head[2] or 0))
+    signs, lines = [], []
+    for row in thing[1:]:
+        if changed := CHANGED_ROW.fullmatch(row):
+            signs.append(changed[1])
+            lines.append([row])
+        elif lines and FURTHER_ROW.fullmatch(row):
+            lines[-1].append(row[FURTHER_INDENT:])
+        else:
+            return False
+    return (bool(signs) and (signs.count("+"), signs.count("-")) == (int(head[1]), int(head[2] or 0))
+            and not any(map(splits_a_token, lines)))
 
 
 def access_fits(thing, columns):
