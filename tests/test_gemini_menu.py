@@ -121,6 +121,9 @@ class ReaderTests(unittest.TestCase):
                          "  3  +    2. No, deny creation"])),
             "false menu in an edit": self.changed(
                 "edit_file", ("  1  +  new line", ["  1  +  > 1. Yes, accept this change"])),
+            # Three parts with dots between them, broken inside the second one: no row alone looks like a token.
+            "a token over two rows": self.changed(
+                "command", (TOUCH, ["   echo", "eyJ" + "x" * 20 + ".eyJ" + "x" * 87, "x" * 60 + "." + "x" * 43])),
             "the message box below": (
                 command + [RULE, ">", RULE, "? for shortcuts" + "Gemini Carbon · low".rjust(wide - 15)], wide),
             "no menu": capture("04-before-after-timing", "steps", "before_command_prompt"),

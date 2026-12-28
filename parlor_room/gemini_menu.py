@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from parlor_room.masking import mask_text
 from parlor_room.onboard.claude_permissions import visible
 from parlor_room.terminal_readiness import cells
 
@@ -162,8 +163,15 @@ def menu_words(listed):
 # The thing asked: which rows it can have.
 
 def command_fits(thing, columns):
-    return all((row.startswith("   ") and bool(row.strip())) or (at > 0 and wraps(thing[at - 1], row, columns))
-               for at, row in enumerate(thing))
+    return (all((row.startswith("   ") and bool(row.strip())) or (at > 0 and wraps(thing[at - 1], row, columns))
+                for at, row in enumerate(thing))
+            and not splits_a_token(thing))
+
+
+def splits_a_token(thing):
+    """True when a token may go on in the next row: `visible` masks row by row and would show a part or all of it."""
+    # From each row on: a word that was before the break can hide the start of a token.
+    return any(mask_text("".join(thing[at:])) != "".join(map(mask_text, thing[at:])) for at in range(len(thing)))
 
 
 def diff_fits(thing, columns):

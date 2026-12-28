@@ -85,6 +85,9 @@ and not the wrap alone.
 **Limit 8, a menu inside the thing asked.** Its rows never count as rows of the menu. The reader goes one step
 further: a thing asked that holds a question or an Allow or Deny row of the list gives nothing.
 
+**Limit 8, a secret over two rows.** `agy` breaks a word that is longer than the row [measured, `02`], and the mask
+reads row by row. A command in which a token may go on in the next row gives nothing.
+
 **Limit 2, long things.** A command of one row is cut from about 1,250 characters, a command of more than 4 rows
 always, a new file from row 29 [measured, `02`]. These stay "Answer in the terminal". The record of the
 conversation has `CommandLine` in `tool_calls` [code, `gemini_calls`], but whether that row is on the disk while
