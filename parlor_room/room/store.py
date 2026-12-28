@@ -25,7 +25,7 @@ from urllib.parse import quote
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
-from .pipeline import Refusal, Stored
+from .pipeline import Refusal, Stored, outside_id
 
 
 # The clock of this file. Tests replace it.
@@ -477,6 +477,38 @@ class Notes:
                 f"{(total['characters'] - total['of_notes']) / reads:,.0f} without the notes")
 
 
+class Exchange:
+    """The seam to the exchange family for a room that has an `exchange` block (exchange design, section 3.4). A
+    local room never comes past `on`, so a site without such a room loads no module of the family."""
+
+    UNAVAILABLE = "exchange_unavailable"
+
+    @staticmethod
+    def on(room):
+        return getattr(room, "exchange", None) is not None
+
+    @classmethod
+    def ensure_schema(cls, tx):
+        """Run the `ensure_schema` of every module of the family that owns a table, in the order of the family.
+        A module that is not built, or that cannot create its tables, refuses the transaction: a room with an
+        exchange never runs on half of its tables."""
+        if not cls.on(tx.room):
+            return
+        from .. import exchange
+        from ..exchange import records
+        owners = {table.owner for table in records.TABLES.values()}
+        for name in exchange.MODULES:
+            if name not in owners:
+                continue
+            try:
+                ensure = getattr(exchange.module(name), "ensure_schema", None)
+            except exchange.NotBuilt as error:
+                raise Refusal(records.ERRORS[cls.UNAVAILABLE], cls.UNAVAILABLE) from error
+            if not callable(ensure):
+                raise Refusal(records.ERRORS[cls.UNAVAILABLE], cls.UNAVAILABLE)
+            ensure(tx)
+
+
 def configure(rooms):
     """Keep the records of the configured rooms by their `id`. No file is opened yet."""
     Database.configured = {room.id: Database(room) for room in rooms}
@@ -484,7 +516,8 @@ def configure(rooms):
 
 def ensure_schema(tx):
     """Create this module's tables and name the room in a new file, then run the `ensure_schema` of every other
-    module in the order of `room.MODULES`."""
+    module in the order of `room.MODULES`. For a room with an `exchange` block, and for no other, the modules of
+    the exchange family follow."""
     for statement in SCHEMA:
         tx.execute(statement)
     tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('store', 1)")
@@ -494,6 +527,7 @@ def ensure_schema(tx):
         ensure = getattr(import_module(f"{__package__}.{name}"), "ensure_schema", None)
         if name != "store" and ensure is not None:
             ensure(tx)
+    Exchange.ensure_schema(tx)
 
 
 @contextmanager
@@ -533,7 +567,12 @@ def append(tx, message):
         roster = import_module(f"{__package__}.members").roster(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
-        named = import_module(f"{__package__}.mentions").parse(message.body, others)
+        if outside_id(tx.room, message.sender_id):
+            # A bare `@handle` names a member of the sender's own site (exchange design, section 3.7), so a
+            # message of the other site cannot name a member of this site by it. Whom it asks here is decided by
+            # `pipeline.external_asks`, from the owner's grant, and never by this list.
+            others = [member for member in others if getattr(member, "site", "local") != "local"]
+        named =import_module(f"{__package__}.mentions").parse(message.body, others)
     msg_id = secrets.token_hex(16)
     cursor = tx.execute(
         "INSERT INTO messages (msg_id, sender_id, sender_role, client_msg_id, kind, body, mentions, trigger_id,"
