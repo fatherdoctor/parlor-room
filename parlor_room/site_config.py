@@ -726,7 +726,7 @@ def passkeys_missing(site):
 
 def load_site_config(config):
     """Upgrade a configuration and validate its site block, session IDs, rooms and sign-in name; return the upgraded
-    configuration and the site."""
+    configuration and the site. An exchange room is refused while a module of `parlor_room.exchange` is not built."""
     upgraded = upgrade(config)
     site = parse_site(upgraded.get("site", {}))
     sessions = upgraded.get("sessions")
@@ -744,5 +744,10 @@ def load_site_config(config):
     rooms = parse_rooms(upgraded)
     parse_wake_ledger(upgraded, rooms)
     room_data = parse_room_data(upgraded, rooms)
-    return upgraded, replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
-                             sign_in=parse_sign_in(upgraded))
+    site = replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
+                   sign_in=parse_sign_in(upgraded))
+    if any(room.exchange is not None for room in rooms):
+        # Last, so a mistake in the block is named first. A site with local rooms never reads the family.
+        from . import exchange
+        exchange.start_check(rooms)
+    return upgraded, site

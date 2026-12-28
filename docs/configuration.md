@@ -284,8 +284,8 @@ makes up to 8 group rooms, the configured one included. No two rooms share an `i
 ### The exchange block
 
 An exchange room is one group room that two sites share, each with its own Parlor Room. **The exchange is still being
-built. This version checks the block, and no message crosses to another site yet, so do not configure one on a site in
-use.**
+built. Until all of it is there, Parlor Room checks the block and then refuses the configuration, and names the parts
+that are missing.** Local rooms start as before.
 
 ```json
 {"id": "exchange", "label": "North and South", "kind": "shared",

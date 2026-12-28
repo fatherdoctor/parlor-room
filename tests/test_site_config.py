@@ -4,8 +4,9 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from parlor_room import site_config
+from parlor_room import exchange, site_config
 from parlor_room.sessions import Settings
 from parlor_room.site_config import DEFAULT_SITE, SCHEMA_VERSION, load_site_config, upgrade
 
@@ -185,10 +186,18 @@ def exchange_block(identifier="exchange", room=None, **fields):
 
 
 class ExchangeRoomTests(unittest.TestCase):
-    def load(self, *rooms, **fields):
-        upgraded, site = load_site_config(
-            {**legacy_config(), "access_file": f"{ACCESS}/access.json", "rooms": list(rooms), **fields})
+    def load(self, *rooms, modules=("records",), **fields):
+        """The rooms and the site of a configuration, in a version whose exchange has only these `modules`."""
+        with patch.object(exchange, "MODULES", modules):
+            upgraded, site = load_site_config(
+                {**legacy_config(), "access_file": f"{ACCESS}/access.json", "rooms": list(rooms), **fields})
         return site_config.parse_rooms(upgraded), site
+
+    def test_an_exchange_room_waits_until_every_module_is_built(self):
+        unfinished = ("records", "not_there")
+        with self.assertRaisesRegex(ValueError, "not_there"):
+            self.load(room_block(), exchange_block(), modules=unfinished)
+        self.assertEqual([room.id for room in self.load(room_block(), modules=unfinished)[0]], ["desk"])
 
     def test_an_exchange_room_stands_beside_the_local_group_room(self):
         # In both orders of the file the agents keep the socket of the local group room.
