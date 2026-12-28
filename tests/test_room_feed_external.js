@@ -157,6 +157,11 @@ test("external rows display stored identity and inert Markdown at phone width", 
       }
       assert.ok(await row.evaluate(node => node.getBoundingClientRect().right <= innerWidth &&
         node.scrollWidth <= node.clientWidth));
+      const faceBox = await row.locator(".face").boundingBox();
+      const chipBox = await row.locator(".external-chip").boundingBox();
+      assert.ok(faceBox && chipBox && (faceBox.x + faceBox.width <= chipBox.x ||
+        faceBox.y + faceBox.height <= chipBox.y || chipBox.x + chipBox.width <= faceBox.x ||
+        chipBox.y + chipBox.height <= faceBox.y));
     }
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);

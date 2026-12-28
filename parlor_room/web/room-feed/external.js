@@ -48,7 +48,6 @@ export function External({ item, member, origin, time, sent, children }) {
   const color = member?.look ? colorWords([{ id: member.id, color: member.look }]).get(member.id) : member?.color;
   const face = member && { ...member, color };
   const head = html`
-    <${ExternalMark} site=${origin.label} />
     <div class="by">
       <details class="external-sender">
         <summary class="name">${name}</summary>
@@ -61,7 +60,8 @@ export function External({ item, member, origin, time, sent, children }) {
         </div>
       </details>
       ${time}
-    </div>`;
+    </div>
+    <${ExternalMark} site=${origin.label} />`;
   return html`
     <${Bubble} id=${item.id} role=${role} name="external-message" face=${html`<${Face} member=${face} />`}
       head=${head} data-seq=${item.seq} data-color=${color} data-other="">
