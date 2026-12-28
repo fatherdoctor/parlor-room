@@ -221,11 +221,11 @@ class SocketLimitTests(SocketCase):
                 stream = north.stream(north.partner, 1)
                 self.assertEqual((stream["state"], stream["need"], len(north.messages)),
                                  ("open", 2, 1) if verdict == "taken" else ("held", 1, 0))
-                # A held stream takes nothing more, and no tip either.
+                # A verified tip leaves a hold in place.
                 following = north.from_partner("message")
                 tip = self.ask(north.request("tip", **fakes.offered(following)))
-                self.assertEqual(tip, {"ok": True, "newest": 2} if after == "taken"
-                                 else {"ok": False, "verdict": "held"})
+                self.assertEqual(tip, {"ok": True, "newest": following.n})
+                self.assertEqual((stream["need"], stream["state"]), (following.n, case["stream"]))
                 self.assertEqual(self.ask(north.request("in", **fakes.offered(following))), {"verdict": after})
 
     def test_a_line_over_the_socket_limit_is_refused_before_it_is_parsed(self):

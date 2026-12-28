@@ -372,7 +372,7 @@ class FakeInbox:
     def __init__(self, site):
         self.site = site
 
-    def _refused(self, origin, epoch, n):
+    def _refused(self, origin, epoch, n, *, tip=False):
         """The pairing, the origin and the epoch, before any hold or lookup: a verdict word, or None."""
         site = self.site
         if site.state == "cut":
@@ -389,7 +389,7 @@ class FakeInbox:
                 return "distrusted" if site.closed[epoch]["distrust"] else "epoch_closed"
         elif epoch != site.partner_epoch:
             return "epoch_closed"
-        if site.stream(origin, epoch)["state"] == "held":
+        if not tip and site.stream(origin, epoch)["state"] == "held":
             return "held"
         return None
 
@@ -481,6 +481,7 @@ class FakeInbox:
 
     def _settle(self, stream, place, line, payload, verdict):
         site = self.site
+        verified = payload is not None
         payload = payload or {}
         seq = None
         if verdict == "taken" and payload["type"] == "message":
@@ -498,7 +499,8 @@ class FakeInbox:
                             "sender_site": site.partner_slug, "hop": records.HOP_INBOUND, "verdict": verdict,
                             "seq": seq, "sent": payload.get("sent"), "taken_at": site.now}
         stream["need"] = n + 1
-        stream["newest_verified"] = max(stream["newest_verified"], n)
+        if verified:
+            stream["newest_verified"] = max(stream["newest_verified"], n)
         stream["state"] = site.rest(stream)
         if verdict == "taken" and payload["type"] == "hello":
             if payload["confirmed"]:
@@ -536,6 +538,7 @@ class FakeInbox:
             return self._hold(stream, "bad_mac", n)
         verdict, payload = self._read(origin, epoch, n, line)
         if verdict == "newer_format":
+            self._newer(stream, n)
             return self._hold(stream, verdict, n)
         pending = site.next is not None and epoch == site.next["epoch"]
         if verdict is None and (site.state != "confirmed" or pending) and payload["type"] != "hello":
@@ -547,15 +550,22 @@ class FakeInbox:
                        else "unknown_member")
         return self._settle(stream, place, line, payload, verdict or "taken")
 
+    @staticmethod
+    def _newer(stream, n):
+        if stream["newer"] is None or n > stream["newer"]["n"]:
+            stream["newer"] = position((stream["epoch"], n))
+
     def tip(self, room_id, origin, epoch, n, line, mac):
         """The answer of the verb `tip`. It takes nothing, moves no `need`, sets no hold and pins no partner."""
-        refused = self._refused(origin, epoch, n)
+        refused = self._refused(origin, epoch, n, tip=True)
         if refused is None and len(line) > records.MAX_LINE:
             refused = "too_large"
         if refused is None and not self._good(origin, epoch, line, mac):
             refused = "bad_mac"
         if refused is None:
             verdict, payload = self._read(origin, epoch, n, line)
+            if verdict == "newer_format":
+                self._newer(self.site.stream(origin, epoch), n)
             refused = verdict if payload is None else None
         if refused:
             return {"ok": False, "verdict": refused}
@@ -770,7 +780,7 @@ class FakeSite:
     def stream(self, origin, epoch):
         return self.streams.setdefault((origin, epoch), {
             "pair": self.pair, "origin": origin, "epoch": epoch, "need": 1, "newest_verified": 0, "state": "open",
-            "held_why": None, "held_n": None, "oldest_offered": 1})
+            "held_why": None, "held_n": None, "oldest_offered": 1, "newer": None})
 
     def from_partner(self, name="message", *, n=None, epoch=None, size=None, origin=None, line=None, **changes):
         """An envelope of the fixture as the partner would send it and a carrier would offer it: sealed under

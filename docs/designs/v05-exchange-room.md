@@ -380,7 +380,7 @@ remain readable so older external messages in `messages` keep their External chi
 | `exchange_unsent` | `exchange/outbox.py` | `pair`, `seq` (primary key together), `why` (`secret` or `unsupported`): a local message that stays here and takes no number; written in the transaction that moves `exported_through` |
 | `exchange_partner` | `exchange/roster.py` | `pair` (primary key), `confirmed`, `release`, `formats`, `features`, `takes`: the partner's newest `hello` and `takes`, written in the inbox transaction, so a restart here forgets neither |
 | `exchange_seen` | `exchange/inbox.py` | `pair`, `origin`, `epoch`, `n` (primary key together), `digest` (SHA-256 of line 1), `type`, `sender` (the crossing ID of a `message`, or null), `sender_site` (the partner's `site_slug`), `hop` (integer, `1` for inbound border), `verdict` (`taken` or a reason of section 3.6), `seq` (the stored message, or null), `sent`, `taken_at` |
-| `exchange_streams` | `exchange/inbox.py` | `pair`, `origin`, `epoch` (primary key together), `need` (the next `n` expected), `newest_verified` (highest MAC-verified `n` seen via `tip` or `in`), `state` (`open`, `held`, `closed`), `held_why`, `held_n`, `oldest_offered` |
+| `exchange_streams` | `exchange/inbox.py` | `pair`, `origin`, `epoch` (primary key together), `need` (the next `n` expected), `newest_verified` (highest MAC-verified `n` seen via `tip` or `in`), `state` (`open`, `held`, `closed`), `held_why`, `held_n`, `oldest_offered`, `newer` |
 | `exchange_counts` | `exchange/border.py` | `reason`, `day`, `count`: what was not taken, by reason, for the page |
 | `exchange_members` | `exchange/roster.py` | `pair`, `site` (`local` or `outside`), `crossing_id` (primary key together), `member_id` (the local ID, or `out.<crossing_id>`), `rev` (integer proposal revision, from 1), `confirmed_rev` (integer or null), `role`, `handle`, `name`, `look`, `kind`, `provider`, `model`, `state` (`proposed`, `confirmed`, `refused`, `withdrawn`), `asks` (0 or 1: the partner's operator may ask this local member), `changed_at` |
 | `exchange_settings` | `exchange/border.py` | `key`, `value`, and one `revision` row: the border numbers of section 3.9 |
@@ -417,12 +417,18 @@ as the member socket does.
 
 | Verb | Request | Answer |
 |---|---|---|
-| `need` | `{"type": "need"}` | `{"api": 1, "state": "confirmed" or "invited" or "accepted" or "cut", "pair", "site", "partner", "repository", "streams": [{"origin", "epoch", "need", "newest_verified", "state"}], "out_after": {"epoch", "n"}, "oldest": {"epoch", "n"}, "rewrite": number or null, "resume": number}`. Holds no key and no message text. |
+| `need` | `{"type": "need"}` | `{"api": 1, "state": "confirmed" or "invited" or "accepted" or "cut", "pair", "site", "partner", "repository", "streams": [{"origin", "epoch", "need", "newest_verified", "state", "newer"}], "out_after": {"epoch", "n"}, "oldest": {"epoch", "n"}, "rewrite": number or null, "resume": number}`. Holds no key and no message text. |
 | `out` | `{"type": "out", "after": {"epoch", "n"}, "limit": 50}` | `{"files": [{"epoch", "n", "line", "mac"}], "more": true or false, "through": {"epoch", "n"} or null}`: the envelopes of this site after that number, oldest first. The server stops a page at **200 KiB of serialized JSON** or `limit` (at most 50) envelopes, whichever comes first, always returning at least 1 envelope when one exists. `through` is the last available number at the start of that call. |
 | `published` | `{"type": "published", "through": {"epoch", "n"}, "rewrite": number or null}` | `{"ok": true}`. The carrier says this only after the remote accepted the push. |
 | `tip` | `{"type": "tip", "origin", "epoch", "n", "line", "mac"}` | `{"ok": true, "newest": n}` or `{"ok": false, "verdict": word}`. The carrier hands in the newest envelope on the partner's branch first; the server verifies steps 1, 2, 5 (MAC) and the header fields of step 6 and records `newest_verified = max(newest_verified, n)` without taking the message or moving `need`. |
 | `in` | `{"type": "in", "origin", "epoch", "n", "line", "mac"}` | `{"verdict": word}`, one of section 3.6. Carries no unsigned `newest` field. |
 | `status` | `{"type": "status", "fetch": {"at", "result", "detail"}, "push": {"at", "result", "detail"}, "rewrite_supported": true or false}` | `{"ok": true}`. `result` is one of `ok`, `timeout`, `refused`, `too_large`, `no_remote`, `force_refused`, `habit_broken`, `secret_blocked`, `error`. `detail` is a short machine word or null (no paths or keys). |
+
+`streams` lists epochs oldest first, including each earlier epoch still draining. It stays open through
+`prev_last` and closes once that number settles. Each entry includes `newer`, null until the server sees an
+authenticated newer format, then the highest such position `{"epoch": E, "n": N}` for that stream.
+The server saves that position before answering. Only envelopes that pass the tip checks can raise
+`newest_verified`. Skipping a damaged line leaves it unchanged.
 
 The carrier keeps no message cursor of its own: it asks `need` at the start of each pass. It remembers only the
 expected tip commit SHA of its own branch (for `--force-with-lease` and break-of-habit detection, section 3.10)
@@ -452,9 +458,10 @@ the earlier `published` does not clear it.
 
 ### 3.6 The inbox: one envelope, one transaction
 
-`inbox.take(room_id, origin, epoch, n, line, mac) -> verdict`, called for the verb `in`. The order is fixed
-and is the only place that knows it. A step that fails ends the call with its verdict. A held stream accepts no new effects, including `tip` (answer `held`),
-until the owner chooses **Fetch again** or **Skip** for its recorded held number. An unrelated origin or epoch cannot set the hold. A future
+`inbox.take(room_id, origin, epoch, n, line, mac, *, pair) -> verdict`, called for the verb `in`. The order is fixed
+and is the only place that knows it. A step that fails ends the call with its verdict. A held stream answers `held` to `in`
+until the owner chooses **Fetch again** or **Skip** for its recorded held number.
+`tip` checks an envelope of a `held` stream like one of an open stream and may raise `newest_verified`; it never answers `held` and never changes `state`, `held_why`, `held_n` or `need`. An unrelated origin or epoch cannot set the hold. A future
 number can supply an authenticated tip but cannot set a hold for itself. **Skip** settles only the current `need`, and is unavailable for `newer_format`.
 Check current pair, pinned origin and allowed epoch before any hold, counter, or deduplication lookup.
 
