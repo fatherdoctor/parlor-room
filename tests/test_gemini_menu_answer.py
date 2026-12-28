@@ -302,8 +302,22 @@ class AnswerTests(unittest.TestCase):
             finally:
                 go_on.set()
             self.assertEqual(first.result(WAIT), "applied")
-        self.assertEqual(self.answer(entry, "deny"), "gone")
+        self.assertEqual(self.answer(entry, "deny"), "uncertain")
         self.assertEqual(self.terminal.keys, ["1"])
+
+    def test_turning_approvals_off_during_input_lock_wait_prevents_the_digit(self):
+        wanted = [True]
+        self.fresh(wanted=lambda: wanted[0])
+        entry = self.card()
+        hold = self.gate.menu_answers.hold
+
+        def turn_off():
+            held = hold()
+            wanted[0] = False
+            return held
+
+        with patch.object(self.gate.menu_answers, "hold", side_effect=turn_off):
+            self.assertEqual((self.answer(entry), self.terminal.keys), ("gone", []))
 
     def test_what_each_look_without_a_number_does(self):
         def grown():
@@ -341,9 +355,11 @@ class AnswerTests(unittest.TestCase):
     def test_what_each_look_after_a_number_does(self):
         digit, more = with_text(AFTER, "1"), with_text(AFTER, "1 and more")
 
-        def typed_at_once():
-            self.terminal.show(digit)
-            self.terminal.before_press = self.shows(more)
+        def typed_at_once(replacement):
+            def replace():
+                self.terminal.show(digit)
+                self.terminal.before_press = self.shows(replacement)
+            return replace
 
         # What the terminal does at the number; the word of the answer and of the closed card, the keys, and whether the
         # next send is refused because of the digit.
@@ -351,7 +367,9 @@ class AnswerTests(unittest.TestCase):
             "the box as it was": (self.shows(AFTER), "applied", "applied", ["1"], False),
             "the digit alone in the box": (self.shows(digit), "gone", "gone", ["1", "C-u"], False),
             "another text in the box": (self.shows(more), "uncertain", "uncertain", ["1"], True),
-            "a key right before the digit is cleared": (typed_at_once, "uncertain", "uncertain", ["1"], True),
+            "the draft grows before clearing": (typed_at_once(more), "uncertain", "uncertain", ["1"], True),
+            "the digit is replaced before clearing": (
+                typed_at_once(with_text(AFTER, "x")), "uncertain", "uncertain", ["1"], True),
         }
         for name, (happens, word, closed, keys, draft) in cases.items():
             with self.subTest(name):
@@ -385,6 +403,13 @@ class AnswerTests(unittest.TestCase):
                     self.assertEqual(self.look(box), [])
                     self.assertEqual((self.closed(entry), self.terminal.keys), (word, keys))
                     self.assertEqual(len(self.look(OTHER)), 1)
+
+    def test_a_new_draft_after_the_empty_box_was_seen_can_take_a_send(self):
+        entry = self.card()
+        self.terminal.at_press["1"] = self.shows(AFTER)
+        self.assertEqual(self.answer(entry), "applied")
+        self.terminal.show(with_text(AFTER, "new draft"))
+        self.assertIsNotNone(self.gate.verify_submission())
 
     def test_only_a_listed_row_with_this_digit_is_pressed(self):
         self.terminal.show(MENU)

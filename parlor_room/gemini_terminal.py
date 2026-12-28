@@ -584,19 +584,22 @@ class MenuAnswers:
                 except BlockingIOError:
                     return  # No key left. The next look does it.
                 with held:
-                    taken = self.take_digit()
+                    taken = self.take_digit(number)
             self.relay.withdraw(self.producer, request, answered=taken)
         self.begin("" if taken else box)
         if box in ("", gate.digit_left):
             gate.digit_left = None
 
-    def take_digit(self):
+    def take_digit(self, number):
         """One guarded Ctrl+U for the digit of the gate that stands alone in the box, with the cursor behind it."""
         try:
+            look = self.gate.look
+            if look is None or self.gate.message_box(look) != number:
+                return False
             state = self.state()
-            _, _, x, y, _ = self.gate.look
+            _, rows, x, y, _ = look
             return state is not None and self.gate.guarded_key(
-                state, x, y, "C-u", time.monotonic() + self.after_seconds) == b"cleared"
+                state, x, y, "C-u", time.monotonic() + self.after_seconds, rows=rows) == b"cleared"
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -637,7 +640,7 @@ class MenuAnswers:
                 or gate.trial.word is not None):
             return GONE
         state = self.state()
-        if state is None:
+        if state is None or not self.relay.is_wanted():
             return GONE
         menu = shown.menu
         number = {"allow": menu.allow, "deny": menu.deny}[choice]
@@ -665,10 +668,12 @@ class MenuAnswers:
             if (shown is not None and shown.name != name) or time.monotonic() >= until:
                 return UNCERTAIN  # The next look at a box says what became of the digit.
             time.sleep(self.pause)
+        if box in ("", gate.digit_left):
+            gate.digit_left = None
         if box == self.box:
             self.begin(box)
             return APPLIED
-        if box == number and self.take_digit():
+        if box == number and self.take_digit(number):
             self.begin("")
             return GONE
         self.begin(box)
@@ -889,11 +894,12 @@ class GeminiGate(RegisteredGate):
         """The first four pane fields of every look that `inspect` accepts."""
         return f"{self.pane_pid}:0:0:0"
 
-    def message_box(self):
+    def message_box(self, look=None):
         """The text of the message box in the last steady look, or None when it shows no box that can be read."""
-        if self.look is None or not self.look[4]:
+        look = self.look if look is None else look
+        if look is None or not look[4]:
             return None
-        _, rows, cursor_x, cursor_y, _ = self.look
+        _, rows, cursor_x, cursor_y, _ = look
         _, empty_rows, prompt_cursor_x = self.screen_hints()
         return picture_box(rows, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x)
 

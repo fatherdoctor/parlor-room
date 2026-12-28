@@ -268,7 +268,10 @@ class PermissionRelay:
             shown = UNCERTAIN
         else:
             shown = EXPIRED if reason == EXPIRED else ENDED
-        self.closed[entry.id] = (GONE if word == APPLIED else word, shown)
+        late = GONE if word == APPLIED else word
+        if entry.attempt is not None and isinstance(self.producer, InnerProducer):
+            late = UNCERTAIN
+        self.closed[entry.id] = (late, shown)
         while len(self.closed) > MAX_CLOSED:
             self.closed.popitem(last=False)
         if entry.attempt is not None:

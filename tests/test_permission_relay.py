@@ -471,8 +471,8 @@ class RelayTests(unittest.TestCase):
         # What the producer says, what happens before the answer, what differs in it, its word, the word of the same
         # answer once more, and how many times the producer was asked in all.
         cases = {
-            "applied": (lambda *_: "applied", None, {}, "applied", "gone", 1),
-            "gone": (lambda *_: "gone", None, {}, "gone", "gone", 1),
+            "applied": (lambda *_: "applied", None, {}, "applied", "uncertain", 1),
+            "gone": (lambda *_: "gone", None, {}, "gone", "uncertain", 1),
             "not sure": (lambda *_: "uncertain", None, {}, "uncertain", "uncertain", 1),
             "a word that nobody knows": (lambda *_: "maybe", None, {}, "uncertain", "uncertain", 1),
             "a fault": (fault, None, {}, "uncertain", "uncertain", 1),

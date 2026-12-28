@@ -174,7 +174,7 @@ number [measured, `04`]) and gives the first word that fits. No word sends a sec
 | What the looks show | Word to the relay | The page |
 |---|---|---|
 | No menu, and the message box as it was | `applied` | "Allowed once on the page" / "Denied on the page" |
-| No menu, and the box holds exactly the digit of the gate with the cursor behind it | One guarded Ctrl+U (`guarded_key`, with the cursor in its condition). Then `gone` | "Answered in the terminal." |
+| No menu, and the box holds exactly the digit of the gate with the cursor behind it | One guarded Ctrl+U (`guarded_key`, with the cursor and the prompt row in its condition). Then `gone` | "Answered in the terminal." |
 | No menu, and the box holds something else | `uncertain`; the gate touches nothing | "Not sure it arrived. Look in the terminal." |
 | The same menu until the time is over | `uncertain` | The same, and no buttons until the episode ends |
 | Another menu | `uncertain`: the box cannot be seen. At the first look with a box the second row of this table applies | The same. The other menu has no buttons (limit 4) |

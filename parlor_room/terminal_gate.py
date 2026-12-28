@@ -692,8 +692,13 @@ class Gate:
         except (OSError, subprocess.SubprocessError):
             return True
 
-    def guarded_key(self, state, x, y, key, deadline, *, enable=False):
+    def guarded_key(self, state, x, y, key, deadline, *, enable=False, rows=None):
         condition = self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+        if rows is not None:
+            prompt = rows_condition(rows, (y,))
+            if prompt is None:
+                return b"stale"
+            condition = f"#{{&&:{condition},{prompt}}}"
         restore = f"select-pane -e -t {self.pane} ; " if enable else ""
         word = {"C-u": "cleared", "Enter": "sent", "C-s": "swapped"}[key]
         return self.call("if-shell", "-F", "-t", self.pane, condition,
