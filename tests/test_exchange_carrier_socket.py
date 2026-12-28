@@ -547,21 +547,24 @@ class RunningTests(SocketCase):
 
     def test_need_never_mixes_two_pairings(self):
         with carrier_socket.running(self.settings):
-            for module, name in ((inbox, "streams"), (outbox, "cursor")):
+            for name, expected in (("streams", ["streams"]), ("cursor", ["streams", "cursor"])):
                 with self.subTest(name=name):
-                    read = getattr(module, name)
-                    changed = []
+                    calls = []
 
-                    def between(*args, **kwargs):
-                        self.file.cut()
-                        self.file.invite()
-                        changed.append(True)
-                        return read(*args, **kwargs)
+                    def record_read(read, field):
+                        def between(*args, **kwargs):
+                            calls.append(field)
+                            if field == name:
+                                self.file.cut()
+                                self.file.invite()
+                            return read(*args, **kwargs)
+                        return between
 
-                    with patch.object(module, name, between):
+                    with (patch.object(inbox, "streams", record_read(inbox.streams, "streams")),
+                          patch.object(outbox, "cursor", record_read(outbox.cursor, "cursor"))):
                         self.assertEqual(self.ask(NEED, self.other), {"error": "unavailable"})
-                    self.assertEqual(len(changed), 1)
-                    self.assertEqual(self.ask(NEED, self.other), api.running(self.room).need())
+                    self.assertEqual(calls, expected)
+                    self.assertEqual(self.ask(NEED, self.other)["pair"], self.file.record()["pair"])
 
     def test_need_still_answers_after_a_cut(self):
         streams = inbox.streams
@@ -592,7 +595,12 @@ class RunningTests(SocketCase):
             left.bind(str(self.other))
         with carrier_socket.running(self.settings):
             self.assertEqual(self.other.stat().st_mode & 0o777, 0o660)
-            self.assertEqual(self.ask(NEED, self.other), api.running(self.room).need())
+            local = self.file.record()
+            self.assertEqual(self.ask(NEED, self.other), dict(
+                api=records.API_VERSION, state="accepted", pair=local["pair"], site=local["site"],
+                partner=row["site"], repository=self.settings.rooms[0].exchange.repository,
+                streams=[dict(origin=row["site"], epoch=1, need=1, newest_verified=0, state="open", newer=None)],
+                out_after=dict(epoch=1, n=0), oldest=dict(epoch=1, n=1), rewrite=None, resume=0))
             for verb, fields in requests.items():
                 with self.subTest(verb):
                     request = dict(type=verb, api=records.API_VERSION, pair=row["pair"], **fields)
