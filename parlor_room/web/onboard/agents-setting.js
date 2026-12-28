@@ -13,7 +13,7 @@ import { agentsState } from "./join-card.js";
 
 const { moveChat } = upcalls("moveChat");
 
-export function AgentsSetting({ TakeBack }) {
+export function AgentsSetting({ RemoveAccess }) {
   const entries = useStore(state => state.sessions) ?? [];
   const { byEntry } = useAgents(entries);
   const { agents } = useStore(agentsState);
@@ -148,13 +148,15 @@ export function AgentsSetting({ TakeBack }) {
             }}>Rename</button>
             <button type="button" class="secondary" aria-disabled=${String(busy !== null)}
               onClick=${event => save(entry, true, event.currentTarget)}>Hide</button>
-            ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
             ${!entry.host && html`<button type="button" class="secondary" aria-haspopup="dialog"
               onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>`}
+            ${agent && html`<${RemoveAccess} agent=${agent} onDone=${() =>
+              (document.querySelector("#settings-dialog .desktop-window-close button") ??
+                document.querySelector("#settings-dialog .settings-close button"))?.focus()} />`}
           </div>
-          ${agent && html`<div class="agents-setting-take" key="take"><${TakeBack} agent=${agent} onDone=${() =>
-            (document.querySelector("#settings-dialog .desktop-window-close button") ??
-              document.querySelector("#settings-dialog .settings-close button"))?.focus()} /></div>`}
+          <div class="agents-setting-moves">
+            ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
+          </div>
         </div>`;
       })}
       ${hiddenRows.length > 0 && html`<h4>Hidden from the list</h4>`}

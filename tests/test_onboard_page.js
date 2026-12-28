@@ -46,7 +46,7 @@ async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse
       };
       Object.defineProperty(navigator, "clipboard", { value: { writeText: async words => { window.copied = words; } } });
     });
-    const server = { agents: structuredClone(agents), chats, rooms: [], posts: [], asked: 0, reads: 0, signedIn };
+    const server = { agents: structuredClone(agents), chats, rooms: [], hidden: [], posts: [], asked: 0, reads: 0, signedIn };
     const find = id => server.agents.find(agent => agent.id === id);
     const does = {
       allow: ({ agent, handle, write, wake }) => Object.assign(find(agent), { state: "allowed", handle, write, wake }),
@@ -78,7 +78,7 @@ async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse
       if (pathname === "/api/sessions") {
         server.reads += 1;
         if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "sign in" } });
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [...server.chats,
+        return route.fulfill({ json: { site: { name: "Example site", hidden: server.hidden }, sessions: [...server.chats,
           ...listed().map(({ id, label, can_write: send }) => ({ id, label, provider: "claude", kind: "session", send })),
           ...server.rooms.map(({ id, label }) => ({ id, label, kind: "room", form: "group", room_kind: "local" }))] } });
       }
@@ -407,25 +407,95 @@ function laterTests() {
     }
   });
 
-  test("Take back asks once: Cancel sends nothing, yes takes the agent out of the list", async () => {
+  test("Remove access asks once: Cancel sends nothing, yes takes the agent out of the list", async () => {
     await withPage(async ({ page, server, list, streamOf, openChat, openDetails, hasFocus }) => {
       await openChat("claude-kite");
       const details = await openDetails();
-      await details.getByRole("button", { name: "Take back" }).click();
+      await details.getByRole("button", { name: "Remove access" }).click();
       const cancel = details.getByRole("button", { name: "Cancel" });
       await until(() => hasFocus(cancel), "the focus is on Cancel");
       await cancel.click();
       await cancel.waitFor({ state: "detached" });
       assert.equal(server.posts.length, 0);
-      await details.getByRole("button", { name: "Take back" }).click();
+      await details.getByRole("button", { name: "Remove access" }).click();
       await cancel.waitFor();
-      await details.getByRole("button", { name: "Take back" }).click();
+      await details.getByRole("button", { name: "Remove access" }).click();
       await page.locator("#events").getByText("Choose a chat").waitFor();
       await streamOf("claude-kite"); // No other chat is opened.
       assert.deepEqual(server.posts, [["take-back", { agent: "claude-kite" }]]);
       assert.equal(await list.locator('[data-session="claude-kite"]').count(), 0);
       assert.equal(await page.locator("dialog[open]").count(), 0);
     }, { agents: [allowedOf("Kite")] });
+  });
+
+  test("the row of an agent in Settings is short, and its buttons stand in one line", async () => {
+    const layouts = [
+      { width: 360, twoLines: true },
+      { width: 390, twoLines: true },
+      { width: 390, twoLines: true, largeText: true },
+      { width: 768, twoLines: true },
+      { width: 1180, twoLines: false },
+      { width: 2560, twoLines: false },
+    ];
+    for (const { width, twoLines, largeText } of layouts) {
+      await withPage(async ({ page, server }) => {
+        const phone = width < 700;
+        server.hidden = [{ id: "claude-moss", label: "Moss" }];
+        await page.locator("#session-list, #mobile-session-list").getByText("Rivet").first().waitFor({ state: "attached" });
+        await page.evaluate(() => document.getElementById("open-settings").click());
+        const dialog = page.locator("#settings-dialog");
+        if (!phone) await dialog.getByRole("button", { name: "Agents", exact: true }).click();
+        await dialog.getByRole("button", { name: "Show", exact: true }).waitFor();
+        const rows = dialog.locator(".agents-setting-row");
+        const rivet = rows.filter({ hasText: "Rivet" });
+        await rivet.locator(".agents-setting-actions").getByRole("button").nth(3).waitFor();
+        if (largeText) {
+          await page.addStyleTag({ content: ".agents-setting-actions > button { font-size: 24px; }" });
+        }
+        const seen = await rows.evaluateAll(nodes => {
+          const box = item => item.getBoundingClientRect().toJSON();
+          const words = button => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            return box(range);
+          };
+          return nodes.map(node => {
+            const actions = node.querySelector(".agents-setting-actions");
+            const buttons = [...actions.querySelectorAll("button")];
+            const title = node.parentNode.querySelector("h4");
+            return {
+              row: box(node), face: box(node.querySelector(".face")), name: box(node.querySelector(".agents-setting-name")),
+              arrows: [...node.querySelectorAll(".agent-move")].map(box),
+              buttons: buttons.map(box), words: buttons.map(words), cut: actions.scrollWidth - actions.clientWidth,
+              gap: box(title.nextElementSibling.querySelector("span")).top - box(title).bottom,
+            };
+          });
+        });
+        assert.ok(seen.length >= 2, String(width));
+        assert.ok(seen.some(row => row.buttons.length === 4), String(width));
+        for (const row of seen) {
+          const say = `${width} px${largeText ? " with large text" : ""}: ${JSON.stringify(row)}`;
+          const { buttons, words, arrows, face, name } = row;
+          assert.ok(buttons.every(({ top }) => Math.abs(top - buttons[0].top) < 1), say);
+          assert.ok(words.slice(1).every(({ left }, index) => left - words[index].right >= 8), say);
+          if (largeText && buttons.length === 4) assert.ok(row.cut > 0, say);
+          if (!largeText && width > 360) assert.ok(row.cut <= 0, say);
+          assert.ok(Math.abs(row.gap - 8) <= 1, say);
+          assert.equal(arrows.length, 2, say);
+          assert.ok(arrows.every(({ left }, index) => Math.abs(left - seen[0].arrows[index].left) < 1), say);
+          assert.ok(Math.abs(arrows[1].right - row.row.right) < 1, say);
+          assert.ok(arrows.every(({ top, bottom }) => top < face.bottom && bottom > face.top), say);
+          if (twoLines) {
+            assert.ok(row.row.height <= 104, say);
+            if (phone) assert.ok(buttons.every(({ height }) => height >= 44), say);
+            assert.ok(buttons[0].top >= name.bottom && buttons[0].left >= name.left - 1, say);
+          } else {
+            assert.ok(Math.abs(row.row.height - face.height - 8) <= 1, say);
+            assert.ok(buttons.at(-1).right <= arrows[0].left, say);
+          }
+        }
+      }, { width, agents: [allowedOf("Rivet")] });
+    }
   });
 
   test("a chat says that its agent does not run, and has the switch while the page may not write", async () => {
