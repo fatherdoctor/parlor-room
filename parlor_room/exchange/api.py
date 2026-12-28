@@ -109,17 +109,21 @@ def carrier(site):
 
 
 def snapshot(tx, record, reports):
-    """Both routes hold the room writer and pairing lock through commit, including receipt changes."""
+    """Both routes hold the room writer and pairing lock through commit, including receipt changes.
+
+    The marks and the removals belong to the messages of the room, so they are read for all pairings (section
+    3.4). Everything else belongs to the current pair. `crossings` is not given: no message counts as crossed."""
     pair, origin = record["pair"], record["partner"]
     rows = [dict(row) for row in tx.execute(
         "SELECT epoch,n,type,seq,state,why,published_at FROM exchange_outbox WHERE pair=?", (pair,))]
     for moved in receipts.unconfirmed(rows, tx.now):
         tx.execute("UPDATE exchange_outbox SET state=? WHERE pair=? AND epoch=? AND n=?",
                    (moved["state"], pair, moved["epoch"], moved["n"]))
-    seen = tx.execute("SELECT epoch,n,seq,sender_site,sent,taken_at FROM exchange_seen"
-                      " WHERE pair=? AND origin=? AND seq IS NOT NULL", (pair, origin))
+    # A repeat, also one under a later pairing, gets the seq of the stored message. The first crossing is its origin.
+    seen = tx.execute("SELECT epoch,n,seq,sender_site,sent,taken_at FROM exchange_seen WHERE rowid IN"
+                      " (SELECT MIN(rowid) FROM exchange_seen WHERE seq IS NOT NULL GROUP BY seq)")
     streams = tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? ORDER BY epoch", (pair, origin))
-    removed = tx.execute("SELECT seq FROM exchange_deleted WHERE pair=? ORDER BY seq", (pair,))
+    removed = tx.execute("SELECT DISTINCT seq FROM exchange_deleted ORDER BY seq")
     unsent = tx.execute("SELECT seq,why FROM exchange_unsent WHERE pair=?", (pair,))
     partner = dict(site=origin, slug=record["partner_slug"], label=record["partner_label"])
     return receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,

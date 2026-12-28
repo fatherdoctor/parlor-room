@@ -489,32 +489,43 @@ class HandleTests(MembersCase):
 
 class HeldRosterTests(ApiCase):
     def test_f17_a_held_stream_changes_no_roster_until_the_owner_fetches_again(self):
-        def outside_rows():
-            return call(api_members.members, role="viewer").data["outside"]
+        def rosters():
+            data = call(api_members.members, role="viewer").data
+            return {where: data[where] for where in records.MEMBER_SITES}
+
+        def scout():
+            return next(row for row in rosters()["local"] if row["member_id"] == "scout")
 
         self.confirm()
+        self.site.need()        # states the members of this site
+        said = [{"id": scout()["crossing_id"], "rev": scout()["rev"]}]
         members = [dict(AGENT, handle="notes"), dict(OPERATOR, name="Kite")]
         self.take(self.offer(2, "roster", members=members, confirmed=[], takes=None))
-        for n, why in enumerate(("bad_mac", "too_large"), 3):
+        # Each held statement would change both rosters: it adds a member, and confirms the local agent or no longer.
+        cases = (("bad_mac", said, "confirmed"), ("too_large", [], "proposed"))
+        for n, (why, confirmed, state) in enumerate(cases, 3):
             with self.subTest(why=why):
-                before = outside_rows()
+                before = rosters()
+                self.assertNotEqual(scout()["state"], state)
                 members.append(outside(n, "draft" + str(n), "Pebble"))
-                offer = self.offer(n, "roster", members=members, confirmed=[], takes=None)
+                offer = self.offer(n, "roster", members=members, confirmed=confirmed, takes=None)
                 damaged = (offer._replace(line=b"x" * (records.MAX_LINE + 1)) if why == "too_large"
                            else offer._replace(mac="0" * records.MAC_HEX))
                 self.take(damaged, why)
+                self.assertEqual(rosters(), before)
                 shown = self.status()
                 self.assertEqual((shown["link"], shown["held"]),
                                  ("held", {"origin": self.site.partner, "epoch": 1, "n": n, "why": why}))
                 self.take(offer, "held")
-                self.assertEqual(outside_rows(), before)
+                self.assertEqual(rosters(), before)
                 answer = self.write(api_members.handle, crossing_id=members[n - 3]["id"], decision="confirm", rev=1)
                 self.assertEqual(answer.code, 200)
                 answer = self.write(api.hold, pair=self.site.pair, origin=self.site.partner, epoch=1,
                                     held_n=n, action="again")
                 self.assertEqual(answer.code, 200)
                 self.take(offer)
-                self.assertEqual(len(outside_rows()), len(before) + 1)
+                self.assertEqual(len(rosters()["outside"]), len(before["outside"]) + 1)
+                self.assertEqual(scout()["state"], state)
 
 
 class AsksTests(MembersCase):

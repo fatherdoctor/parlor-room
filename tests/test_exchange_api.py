@@ -63,17 +63,17 @@ class ApiCase(unittest.TestCase):
     def hello(self):
         partner = self.other.record()
         self.other.confirm(partner["pair"], partner["revision"], through=0, apply=lambda row, intent: None)
-        self.take(self.offer(1, "hello", label="Kite", site_slug="south", release="1", formats=[1],
+        self.take(self.offer(1, "hello", label=self.other.label, site_slug=self.other.slug, release="1", formats=[1],
                              features=[], confirmed=self.other.record()["state"] == "confirmed", prev_last=0))
 
     def confirm(self):
         self.hello()
         self.assertEqual(call(api_members.confirm, dict(pair=self.site.pair, revision=self.site.revision)).code, 200)
 
-    def ready(self):
+    def ready(self, sender=None):
         self.confirm()
         self.site.need()
-        self.sender = secrets.token_hex(6)
+        self.sender = sender or secrets.token_hex(6)
         member = dict(id=self.sender, rev=1, role="operator", handle=None, name="Kite", look=None,
                       kind=None, provider=None, model=None)
         with store.transaction(ROOM) as tx:
@@ -141,6 +141,54 @@ class StatusTests(ApiCase):
         self.assertEqual(answer.data["revision"], self.site.revision)
         for name in records.PAIR_FILE_PRIVATE:
             self.assertNotIn(self.site.keys.record()[name], json.dumps([answer.data, shown]))
+
+    def test_an_older_outside_message_keeps_its_site_and_its_removal_after_a_new_pairing(self):
+        catalog.open_catalog(self.settings)
+        self.addCleanup(catalog.close_catalog)
+        self.assertIsNotNone(catalog.usable(self.settings))
+        events = room_api.ROUTES["GET", "/api/room/events"].handler
+
+        def both():
+            stream = call(events, role="viewer", settings=self.settings)
+            return (("status", self.status()), ("events", json.loads(next(stream.snapshots))["exchange"]))
+
+        self.ready()
+        first = self.incoming()
+        self.take(first)
+        older = self.messages()[-1]["seq"]
+        mark = self.status()["external"][str(older)]
+        self.assertEqual((mark["sender_site"], mark["origin_n"]), ("south", 3))
+        self.local()
+        self.assertEqual(self.write(api.cut).code, 200)
+        self.other = keys.Keys(self.site.keys.file.path.parent / "third", ROOM, "west", "Juniper")
+        self.other.accept(self.site.keys.invite())
+        for route, shown in both():
+            with self.subTest(route=route, state="invited"):
+                self.assertEqual((shown["external"], shown["outbound"]), ({str(older): mark}, {}))
+
+        # The new partner uses the same crossing ID, and its first message has the epoch and number of the older one.
+        self.ready(sender=self.sender)
+        own = self.local()
+        outbox.mark_published(ROOM, (own["epoch"], own["n"]), None, pair=self.site.pair)
+        self.take(self.incoming())
+        newer = self.messages()[-1]["seq"]
+        # A repeat of the older message is the same row of the room, and does not move it to the new site.
+        repeated = json.loads(first.line)
+        self.take(self.offer(4, "message", **{name: repeated[name] for name in
+                                              ("sender", "msg_id", "kind", "body", "seen")}))
+        self.assertEqual(self.messages()[-1]["seq"], newer)
+        for removed in ([], [older, newer]):
+            if removed:
+                self.assertEqual(self.write(api.purge).data, {"removed": len(removed)})
+            for route, shown in both():
+                with self.subTest(route=route, removed=removed):
+                    self.assertEqual({seq: (row["sender_site"], row["origin_n"], row["crossed"])
+                                      for seq, row in shown["external"].items()},
+                                     {str(older): ("south", 3, 0), str(newer): ("west", 3, 0)})
+                    self.assertEqual(shown["external"][str(older)], mark)
+                    self.assertEqual(shown["partner"]["slug"], "west")
+                    self.assertEqual(shown["outbound"], {str(own["seq"]): {"state": "published"}})
+                    self.assertEqual(shown["removed"], removed)
 
     def test_pairing_digits_and_owner_fields(self):
         self.assertIsNone(call(api.status).data["pending_confirm"])
