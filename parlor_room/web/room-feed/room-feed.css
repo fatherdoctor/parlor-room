@@ -207,7 +207,6 @@
     max-inline-size: none;
     padding: .5rem .875rem .625rem;
     border: 1px solid var(--line);
-    border-radius: .5rem;
     background: var(--raised);
   }
   /* A light tint of the main color marks the own message. The quiet text on it is stronger, so that it is readable with every

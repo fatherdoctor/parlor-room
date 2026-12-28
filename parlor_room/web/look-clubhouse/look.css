@@ -397,8 +397,6 @@
 @media (max-width: 44rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; margin: 7px 0 0 9px; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
   [data-look="clubhouse"] .message[data-kind] .body {
     padding: 8px 10px 9px;
     border: 1px solid var(--line);
@@ -410,7 +408,7 @@
   /* A message to the person: the name is filled, and a thin line runs down the edge. The bubble stays the same. */
   [data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
   [data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
-  /* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
+  /* The person's own messages stand out: filled, with the sharp corner at the top right. In a one-on-one chat there is no face. */
   [data-look="clubhouse"] .message[data-role="operator"] .body {
     border-color: var(--mine);
     border-radius: 14px 4px 14px 14px;
@@ -435,8 +433,6 @@
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { border-radius: 14px 4px 14px 14px; }
   /* The space of the bubble and its line. */
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] > .face { margin: calc(.5rem + 1px) calc(.875rem + 1px) 0; }
-  [data-look="clubhouse"] .room[data-form="group"] .message[data-role="operator"]:not([data-other]) > .face { justify-self: end; }
-  [data-look="clubhouse"] .room[data-form="group"] .message[data-role="operator"]:not([data-other]) .by { padding-inline: 0 2.125rem; }
   /* The plain line is made for the page and is hard to see on a bubble. */
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] :is(.copy :is(th, td, pre), .pitch) {
     border-color: color-mix(in srgb, var(--text) 20%, transparent);
