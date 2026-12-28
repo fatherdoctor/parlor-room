@@ -136,7 +136,8 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
       const ordered = sortHere(sessions);
       const first = ordered[0];
       return {
-        key: `via:${first.id}`,
+        // Not the ID of a sign-in: the box stays the same one when only some of its sign-ins end.
+        key: `via:${passkey.id}:${normalizeKind(first.kind) ?? first.id}`,
         kind: normalizeKind(first.kind),
         name: sessionName(first),
         here: ordered.some(isHere),
@@ -371,7 +372,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
         } else {
           sent.current = false;
           setBusy(false);
-          if (revoked.length) onGone(revoked, box.key, false);
+          if (revoked.length) onGone(revoked, box.key, false, false);
           setNote(failure(error));
           return;
         }
@@ -617,11 +618,12 @@ export function DevicesSetting() {
     });
   };
 
-  function signedOutSessions(ids, boxKey, focus) {
+  // `all` is false when a sign-in of the box is still there after a failure: the box then says so itself.
+  function signedOutSessions(ids, boxKey, focus, all = true) {
     const neighbor = focus ? neighborOf(boxKey) : null;
     dropSessions(ids);
     setSaid("");
-    setEnded(true);
+    setEnded(all);
     if (passkeys) void refreshMe();
     if (focus) setNext(({ turn }) => ({ key: neighbor, turn: turn + 1 }));
   }

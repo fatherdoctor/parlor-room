@@ -250,6 +250,26 @@ test("two sign-ins of the same kind with one passkey sign out both, except the o
     [["/api/devices/revoke", { device: "one" }], ["/api/devices/revoke", { device: "two" }]]);
   await cross.end();
 
+  // The second of the two fails: the box keeps its question and says why, and nothing says that the device is signed out.
+  const partly = await start("viewer", {
+    devices: [device("here", { this_device: true }),
+      device("one", { name: "Mac", kind: "computer", passkey: "phone" }),
+      device("two", { name: "Windows PC", kind: "computer", passkey: "phone" })],
+    answers: [200, 503],
+    more: { mode: "passkey", passkeys: [passkey("phone", "My phone", { kind: "phone" })] },
+  });
+  const rest = () => partly.rows().find(row => /Signs in with the passkey of My phone/.test(row.textContent));
+  await partly.press(rest(), "Sign out");
+  await partly.press(rest(), "Sign out");
+  assert.match(rest().textContent, /Could not sign out the device/);
+  assert.deepEqual(partly.buttons(rest()).map(node => node.textContent), ["Cancel", "Sign out"]);
+  assert.doesNotMatch(partly.host.textContent, /The device is signed out\./);
+  await partly.press(rest(), "Sign out");
+  assert.equal(rest(), undefined);
+  assert.deepEqual(partly.asked.filter(([url]) => url === "/api/devices/revoke").map(([, body]) => body.device), ["one", "two", "two"]);
+  assert.match(partly.host.textContent, /The device is signed out\./);
+  await partly.end();
+
   // One in use, one other: Sign out revokes only the other one and keeps this browser signed in.
   const withHere = await start("viewer", {
     devices: [

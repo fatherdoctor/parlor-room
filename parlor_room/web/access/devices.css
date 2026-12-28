@@ -156,6 +156,9 @@
 
 .device-person h4 { margin: 1rem 0 .45rem; font-size: .9375rem; overflow-wrap: anywhere; }
 
+/* The answers of a question; hosts/removal.js uses it. */
+.device-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
+
 /* "Add a device" link box and QR code. */
 .device-add p { margin-block: 0 .4rem; overflow-wrap: anywhere; }
 .device-add [role="status"]:empty { margin: 0; }
