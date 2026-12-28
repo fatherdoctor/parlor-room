@@ -22,7 +22,7 @@ TRIGGERS = ("message", "tombstone")
 STOPPED = ("habit_broken", "secret_blocked")
 
 # The stored record of the last receipt that one site made. It is a row of the store, never memory (F10).
-REPORTED_FIELDS = ("through", "listed_from", "at")
+REPORTED_FIELDS = ("through", "listed_from", "at", "through_by_epoch")
 # The two states of an own row that a receipt never moves again, of the five of `records.OUTBOX_STATES`.
 SETTLED_STATES = ("taken", "not_taken")
 
@@ -37,10 +37,21 @@ def _place(value):
     return value if isinstance(value, records.Position) else records.Position(value["epoch"], value["n"])
 
 
-def reported(through, listed_from, at):
+def reported(through, listed_from, at, previous=None):
     """The record to store beside one receipt that a site made: where it reached, where its coverage starts and
-    when. A record is a dictionary of `REPORTED_FIELDS`; a site that holds none has said nothing yet."""
-    return dict(zip(REPORTED_FIELDS, (through, listed_from, at)))
+    when. The record also holds the last reported number for each epoch, so alternating between epochs
+    preserves both cursors."""
+    by_epoch = _reported_epochs(previous)
+    through = _place(through)
+    by_epoch[str(through.epoch)] = through.n
+    return dict(zip(REPORTED_FIELDS, (through, listed_from, at, by_epoch)))
+
+
+def _reported_epochs(record):
+    if record is None:
+        return {}
+    through = _place(record["through"])
+    return {**record.get("through_by_epoch", {}), str(through.epoch): through.n}
 
 
 class Written(NamedTuple):
@@ -105,10 +116,9 @@ def receipt(seen, record, now, daily=False):
     A receipt covers one epoch, the oldest that is due, because no row says where an epoch ended.
     """
     rows = sorted(seen, key=place)
-    said = None if record is None else _place(record["through"])
-    # The rest of an old epoch is drained after the `hello` of the new one, so it can settle below `said`.
-    unreported = [row for row in rows if said is None or place(row) > said
-                  or row["epoch"] < said.epoch and row["taken_at"] >= record["at"]]
+    # The old epoch can still advance after the new epoch's hello has settled.
+    by_epoch = _reported_epochs(record)
+    unreported = [row for row in rows if row["n"] > by_epoch.get(str(row["epoch"]), 0)]
     # A statement says nothing about a message of the partner, so taking one makes no receipt of its own.
     due = [row for row in unreported if row["type"] in TRIGGERS]
     if daily:
@@ -133,7 +143,7 @@ def start_pass(seen, record, now, daily=False):
     fields = receipt(seen, record, now, daily=daily)
     if fields is None:
         return None
-    return Written(fields, reported(_place(fields["through"]), _place(fields["listed_from"]), now))
+    return Written(fields, reported(fields["through"], _place(fields["listed_from"]), now, record))
 
 
 def published(rows, through, now):
@@ -171,6 +181,8 @@ def apply(rows, fields):
     """
     through = _place(fields["through"])
     start = _place(fields["listed_from"])
+    if start.epoch != through.epoch:
+        return []
     # A reason that this release does not know is not shown, but the row is still not taken.
     named = {_place(item): item["why"] if item["why"] in records.NOT_TAKEN_REASONS else None
              for item in fields["not_taken"]}
@@ -220,15 +232,15 @@ def link(reports, now, *, state="confirmed", held=None):
         return "cut", None
     if state != "confirmed":
         return "pending", None
-    if held is not None:
-        return "held", None
     newest = reports[-1] if reports else None
     reason = None
     if newest is not None:
-        reason = next((word for word in records.LINK_REASONS
-                       if newest["fetch"]["result"] == word or newest["push"]["result"] == word), None)
+        results = (newest["fetch"]["result"], newest["push"]["result"])
+        reason = next((word for word in (*STOPPED, *records.LINK_REASONS) if word in results), None)
     if reason in STOPPED:
         return "stopped", reason
+    if held is not None:
+        return "held", reason
     return _healthy(reports, now), reason
 
 

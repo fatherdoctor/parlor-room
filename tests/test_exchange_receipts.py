@@ -236,7 +236,9 @@ class ReceiptOutTests(unittest.TestCase):
         cases = [("a receipt of the old epoch", says((1, 1), (1, 1), [(1, 1, "rate")]),
                   ["not_taken", "published", "published"]),
                  ("a receipt of the new epoch", says((2, 2), (2, 2)),
-                  ["published", "published", "taken"])]
+                  ["published", "published", "taken"]),
+                 ("a receipt spanning both epochs", says((2, 2), (1, 1)),
+                  ["published", "published", "published"])]
         for name, receipt_fields, wanted in cases:
             with self.subTest(name):
                 north, south = fakes.two_sites()
@@ -260,6 +262,7 @@ class ReceiptOutTests(unittest.TestCase):
             fields, record = receipts.start_pass(seen, record, now)
             self.assertEqual((fields["through"], fields["listed_from"]),
                              (fakes.position(through), fakes.position(start)))
+        self.assertIsNone(receipts.start_pass(seen, record, now + records.RECEIPT_EVERY_SECONDS))
 
     def test_a_refusal_with_an_unknown_reason_is_not_taken(self):
         made = self.south.outbox.add("message")
@@ -314,10 +317,12 @@ class LinkTests(unittest.TestCase):
             ("the repository refused a clean-up rewrite", "confirmed", None,
              [self.report(now, "ok", "force_refused")], "current", "force_refused"),
             ("a break of the habit", "confirmed", None,
-             [self.report(now, "ok", "habit_broken")], "stopped", "habit_broken"),
+             [self.report(now, "too_large", "habit_broken")], "stopped", "habit_broken"),
             ("a secret at the push", "confirmed", None,
              [self.report(now, "ok", "secret_blocked")], "stopped", "secret_blocked"),
             ("a held stream", "confirmed", held, [self.report(now, "ok")], "held", None),
+            ("a held stream and an oversized fetch", "confirmed", held,
+             [self.report(now, "too_large", detail="pack")], "held", "too_large"),
             ("a cut", "cut", None, [self.report(now, "ok")], "cut", None),
             ("a pairing that is not confirmed", "accepted", None, [], "pending", None),
         ]
@@ -345,34 +350,27 @@ class SnapshotTests(unittest.TestCase):
 
     def test_the_snapshot_key_equals_the_contract_fixture(self):
         north, south = self.north, self.south
-        north.outbox.add("message")                        # seq 400: the partner did not take it
-        north.outbox.add("message")                        # seq 401: the partner took it
-        receipts.published(north.outbox.rows, records.Position(1, 2), north.now)
-        receipts.apply(north.outbox.rows, says((1, 1), (1, 1), [(1, 1, "rate")]))
-        # One message of the partner is taken, and this site had two above the `seen` that it named.
+        expected = FIXTURE["snapshot"]
+        for seq in (402, 415, 417):
+            north.next_seq = seq
+            north.outbox.add("message")
+        north.retention.remove(1)
+        receipts.published(north.outbox.rows, records.Position(1, 3), expected["last_out"])
+        receipts.apply(north.outbox.rows, says((1, 2), (1, 2), [(1, 2, "rate")]))
         north.stream(north.partner, 1)["need"] = 97
-        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message", n=97)), "taken")
-        [external] = [row for row in north.seen.values() if row["seq"] is not None]
-        report = {"at": north.now, "result": "ok", "detail": None}
-        reports = [{"fetch": dict(report), "push": dict(report), "rewrite_supported": True}]
+        north.next_seq = 418
+        seen_place = records.Position(1, 1)
+        offer = north.from_partner("message", n=97, seen=fakes.position(seen_place))
+        self.assertEqual(north.inbox.take(ROOM, *offer), "taken")
+        reports = [{name: {"at": expected[field], "result": "ok", "detail": None}
+                    for name, field in (("fetch", "last_in"), ("push", "last_out"))}]
+        reports[0]["rewrite_supported"] = True
         value = receipts.snapshot(north.seen.values(), north.streams.values(), north.outbox.rows,
-                                  north.border.counts, reports, north.now, pair=north.pair, state=north.state,
-                                  site_slug=north.site_slug,
+                                  {"rate": 37, "late": 0}, reports, north.now, pair=north.pair,
+                                  state=north.state, site_slug=north.site_slug,
                                   partner={"site": south.site, "slug": south.site_slug, "label": south.label},
-                                  crossings={external["seq"]: (1, 0)})
-        self.assertEqual(set(value), set(records.SNAPSHOT_FIELDS))
-        self.assertEqual(fakes.shape_errors(FIXTURE["snapshot"], value), [])
-        self.assertEqual(value["pair"], north.pair)
-        for name in ("state", "site_slug", "partner", "link", "link_reason", "rewrite_supported", "held"):
-            self.assertEqual(value[name], FIXTURE["snapshot"][name])
-        self.assertEqual(value["external"], {str(external["seq"]):
-                                             {"origin_n": 97, "sender_site": south.site_slug,
-                                              "sent": FIXTURE["envelopes"]["message"]["sent"], "crossed": 2}})
-        self.assertEqual(value["outbound"], {"400": {"state": "not_taken", "why": "rate"},
-                                             "401": {"state": "published"}})
-        self.assertEqual(value["not_taken_here"], {})
-        self.assertEqual(value["removed"], [])
-        self.assertEqual((value["last_in"], value["last_out"]), (north.now, north.now))
+                                  crossings={418: seen_place}, removed=north.retention.rows)
+        self.assertEqual(value, expected)
 
     def test_a_site_that_heard_nothing_from_its_carrier(self):
         """No report at all: the link is `away`, and no time is shown that never happened."""
