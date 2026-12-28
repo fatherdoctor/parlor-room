@@ -199,23 +199,31 @@ def clean_up(tx, pair, *, site, epoch, seal):
     """The 14-day clean-up (sections 3.10 and 5.4): drop a contiguous prefix of envelopes older than
     `records.CLEANUP_DAYS` days that the partner confirmed (a receipt settled them: `taken` or `not_taken`).
     An unconfirmed envelope stays, and so does every envelope after the first one that stays, so a partner
-    that is away does not lose unread chat.
+    that is away does not lose unread chat. Two further envelopes always stay, stopping the prefix before
+    each: the newest published row (so `out_after` never falls to 0 before the checkpoint is published), and
+    the newest envelope of an epoch until a receipt from a later epoch has come (also while a key change is
+    confirmed on one side only, so the partner still has an envelope it can verify as proof).
 
     When eligible envelopes exist, number a `checkpoint` at the next free number of `epoch` naming the
-    oldest remaining `n` (`oldest` names the checkpoint's own number when no envelope remains), set the
-    `oldest` cursor and raise `rewrite`; the carrier rebuilds the branch from it, and the partner's site
-    shows the notice when it takes the checkpoint (F34). Section 3.10 numbers a new `hello` and `roster`
-    there too; their content belongs to `roster.py`, which is not built, so this module numbers only the
-    `checkpoint` and the caller numbers the other two with it. A number a clean-up dropped below a kept row
-    is never given back; an epoch cleared entirely may restart at 1, and the partner's durable `need` still
-    rejects older offers as `old` (section 3.4). Returns the number of envelopes dropped; 0 when none is
+    oldest remaining row, set the `oldest` cursor and raise `rewrite`; the carrier rebuilds the branch from
+    it, and the partner's site shows the notice when it takes the checkpoint (F34). Section 3.10 numbers a
+    new `hello` and `roster` there too; their content belongs to `roster.py`, which is not built, so this
+    module numbers only the `checkpoint` and the caller numbers the other two with it. A number a clean-up
+    dropped below a kept row is never given back. Returns the number of envelopes dropped; 0 when none is
     eligible, and then nothing is numbered and no cursor moves."""
     cutoff = tx.now - records.CLEANUP_DAYS * 86400
     number = _next_number(tx, pair, epoch)    # before the drop: the highest row still stands here
+    rows = tx.execute("SELECT epoch, n, state, made_at, published_at FROM exchange_outbox WHERE pair = ?"
+                      " ORDER BY epoch, n", (pair,)).fetchall()
+    newest_published = _newest_published(rows)
+    # Keep the newest envelope of an epoch until a receipt from a later epoch has come.
+    epoch_newest = {row["epoch"]: row["n"] for row in rows}
+    confirmed_epoch = max((row["epoch"] for row in rows if row["state"] in CONFIRMED), default=0)
     dropped = 0
-    for row in tx.execute("SELECT epoch, n, state, made_at FROM exchange_outbox WHERE pair = ?"
-                          " ORDER BY epoch, n", (pair,)).fetchall():
-        if row["state"] not in CONFIRMED or row["made_at"] >= cutoff:
+    for row in rows:
+        place = records.Position(row["epoch"], row["n"])
+        if (row["state"] not in CONFIRMED or row["made_at"] >= cutoff or place == newest_published
+                or (row["n"] == epoch_newest[row["epoch"]] and confirmed_epoch <= row["epoch"])):
             break
         tx.execute("DELETE FROM exchange_outbox WHERE pair = ? AND epoch = ? AND n = ?",
                    (pair, row["epoch"], row["n"]))
@@ -234,6 +242,18 @@ def clean_up(tx, pair, *, site, epoch, seal):
     _set_cursor(tx, pair, CURSOR_OLDEST, json.dumps(dict(zip(records.POSITION_FIELDS, (oldest.epoch, oldest.n)))))
     _raise_rewrite(tx, pair)
     return dropped
+
+
+def _newest_published(rows):
+    """The newest published row of the pairing (`published_at` set, matching `outbox.need`), or the newest
+    row that left `queued` if no row records `published_at`."""
+    for row in reversed(rows):
+        if row["published_at"] is not None:
+            return records.Position(row["epoch"], row["n"])
+    for row in reversed(rows):
+        if row["state"] != "queued":
+            return records.Position(row["epoch"], row["n"])
+    return None
 
 
 def checkpoint(tx, pair, origin, oldest, *, label):

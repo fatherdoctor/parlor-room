@@ -710,7 +710,12 @@ there is no single order of the room. A site that numbered for both would stop t
 
 **Keeping the repository small (14 days, confirmed only).** Clean-up drops only a contiguous prefix of envelopes older than **14 days**
 that the partner has confirmed (settled by a received `receipt`'s `through`). Unconfirmed
-envelopes are not dropped by the 14-day clean-up, so a partner that is away does not lose unread chat. Once a
+envelopes are not dropped by the 14-day clean-up, so a partner that is away does not lose unread chat. Clean-up
+also always keeps two envelopes that the carrier or partner still needs, stopping the prefix before each: the
+newest published row (so `out_after` never falls to 0 before the checkpoint is published and the carrier can
+still notice a lost journal), and the newest envelope of an epoch until a receipt from a later epoch has come
+(including while a key change is confirmed on one side only, so the partner still has an envelope it can verify
+as proof). Once a
 day when eligible confirmed envelopes exist (or on a removal, section 5.4), the site numbers a new `hello`,
 `roster` and `checkpoint` naming the oldest remaining `n`, raises `rewrite`, and the carrier builds a fresh
 single-commit orphan tree containing only the kept chunk files (from `oldest` onward) and pushes with:
