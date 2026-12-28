@@ -142,6 +142,9 @@ class ReaderTests(unittest.TestCase):
             "a further row with no numbered row above it": self.changed("create_file", (HELLO, [FURTHER, HELLO])),
             "a further row with one blank less": self.changed("create_file", (HELLO, [HELLO, FURTHER[1:]])),
             "a further row with one blank more": self.changed("create_file", (HELLO, [HELLO, " " + FURTHER])),
+            "a file change with a cut sign at the pane edge": (
+                [row if not row.startswith("        quartz40") else row.ljust(77, "z") + "..."
+                 for row in LONG_EDIT], 80),
             "a further row with a cut sign": self.changed("create_file", (HELLO, [HELLO, FURTHER + "..."])),
             "a cut sign as a further row": self.changed(
                 "create_file", (HELLO, [HELLO, "        … 5 more lines (f for full diff)"])),

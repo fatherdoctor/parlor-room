@@ -8,9 +8,8 @@ from .snapshot import DecisionRefused
 def decide(request):
     def act(session):
         request_id, decision = request.body.get("id"), request.body.get("decision")
-        # Claude Code offers its choices with each request, and its adapter knows them. All others have the two words
-        # of Codex.
-        offered = session.provider == "claude"
+        # Terminal requests offer their own choices. Codex uses its two fixed words.
+        offered = session.provider in ("claude", "gemini")
         if (not isinstance(request_id, str) or len(request_id) > 256 or not isinstance(decision, str)
                 or not (0 < len(decision) <= 128 and decision.isprintable() if offered
                         else decision in ("accept", "decline"))):
@@ -20,8 +19,14 @@ def decide(request):
             tap = under_tap(request.settings, session.id)
             if tap is not None and not tap.write:
                 raise DecisionRefused("disabled")
+        name = None
+        if session.provider == "gemini":
+            accounts = request.settings.access.accounts()["accounts"]
+            name = next((account["label"] for account in accounts if account["id"] == request.device.account_id), None)
         try:
             session.decide(request_id, decision)
+            if name is not None:
+                session.adapter.name_permission_answer(request_id, name)
         finally:
             session.refreshed = 0  # Also after a refusal: the next snapshot shows what became of the request.
 

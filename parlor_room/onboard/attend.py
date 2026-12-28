@@ -49,12 +49,10 @@ of the one agent that `find.agents` gives for this thread and this app-server so
 `wait_end` first, a start script as `python3 -m parlor_room.onboard.attend --wait-end PATH`. After the limit nothing may
 be started, and the note `app_server.json` names the old process for the bridge of each agent at that path.
 
-**The permission requests.** When the server runs as another account than the agent, a Claude Code terminal has a
-third socket beside its send gate, for the hook of `claude_permissions.py` (`permission_relay.py`). With one account
-for both there is none, and Gemini CLI has no producer, so it has none either. The relay takes a producer only while
-the mark `permissions.on` is there; it is read at each question, so `permissions off` ends an attached one at the next
-look or list. While the relay is there, the mark is there and the link lets the page send, each look puts
-`"approvals": true` into the link, and takes the field away otherwise.
+**The permission requests.** When the server runs as another account than the agent, the helper can relay answers
+from the page. Claude Code's hook connects on a private socket. The Antigravity CLI gate reads its own screen and
+opens requests directly with the relay. Each look puts `"approvals": true` in a writable link while the relay exists
+and the `permissions.on` mark is present. The relay checks the mark again before an answer.
 
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
@@ -94,13 +92,14 @@ try:
 
     from .. import codex_read_bridge as bridge
     from ..claude_terminal import ClaudeGate, ClaudeHandler
-    from ..gemini_terminal import GeminiGate, GeminiHandler
+    from ..gemini_terminal import GeminiGate, GeminiHandler, MenuAnswers
     from ..local_socket import clear_socket, unix_server
     from ..permission_relay import PermissionRelay, ProducerHandler, separated
     from ..pictures import owner_sweeps
     from ..room import cli
     from ..room.wake_first import FirstNote
     from ..room.wake_owner import NO_FILE, ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
+    from ..terminal_readiness import is_rule_line
     from ..terminal_owner import (AWAY_LOOK_SECONDS, END_WAIT_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial,
                                   read_registration)
     from . import find
@@ -212,7 +211,15 @@ if HOST:
             return super().stop(request, uid)
 
     class GeminiSend(Attended, GeminiGate):
-        pass
+        def classify_screen(self, lines, cursor_x, cursor_y):
+            reason = super().classify_screen(lines, cursor_x, cursor_y)
+            if self.helper.program == "agy":
+                # The last rule separates a menu from the text above it. A menu that cannot be answered on the
+                # page can still require an answer in the terminal.
+                rule = next((index for index in range(len(lines) - 1, 0, -1) if is_rule_line(lines[index])), None)
+                if rule is not None and lines[rule - 1] in ("Command", "Create file", "Pending edit", "File access"):
+                    return "dialog"
+            return reason
 
     class AttendedWake:
         """Stands before the wake gate class of a provider: the helper looks at the conversation before each wake. The
@@ -902,12 +909,15 @@ class Helper:
         self.open_permissions(send)
 
     def open_permissions(self, gate):
-        """The private endpoint for a producer of permission requests. The input of the agent does not depend on it, so
-        a path that is in use or too long leaves only this part out. Only Claude Code has a producer."""
-        if self.program != "claude" or not separated(gate.caller_uid, gate.uid):
+        """Attach the screen producer for Antigravity or bind the private producer socket for Claude Code."""
+        if self.program not in ("claude", "agy") or not separated(gate.caller_uid, gate.uid):
+            return
+        relay = PermissionRelay(gate, wanted=lambda: os.path.lexists(self.folder / PERMISSIONS_MARK))
+        if self.program == "agy":
+            gate.menu_answers = MenuAnswers(gate, relay)
+            self.permissions = gate.permissions = relay
             return
         endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")
-        relay = PermissionRelay(gate, wanted=lambda: os.path.lexists(self.folder / PERMISSIONS_MARK))
         try:
             self.bind(endpoint, ProducerHandler, relay=relay)
             # Only with its socket: the link must not offer answers that no hook can reach.

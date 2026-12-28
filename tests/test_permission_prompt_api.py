@@ -23,6 +23,7 @@ from unittest.mock import patch
 from parlor_room import approvals_api, sessions, sessions_api
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
+from parlor_room.gemini_terminal import MENU_CHOICES, MENU_PARTS
 from parlor_room.transcript import MAX_ANSWERED_TEXT
 
 ORIGIN = "http://parlor-room.test"
@@ -125,13 +126,13 @@ class PromptCase(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def decide(self, identifier, decision="allow", cookie=None):
+    def decide(self, identifier, decision="allow", cookie=None, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=8)
         try:
             connection.request("POST", "/api/decision",
                                json.dumps({"session": "demo", "id": identifier, "decision": decision}),
                                {"Host": "parlor-room.test", "Origin": ORIGIN, "Content-Type": "application/json",
-                                "Cookie": self.cookie if cookie is None else cookie})
+                                "Cookie": self.cookie if cookie is None else cookie, **(headers or {})})
             response = connection.getresponse()
             return response.status, json.loads(response.read())
         finally:
@@ -425,10 +426,55 @@ class CodexTests(PromptCase):
 class GeminiTests(PromptCase):
     provider = "gemini"
 
-    def test_gemini_shows_nothing(self):
-        snapshot = self.shown(entry())
-        self.assertEqual((snapshot["pending"], self.gate.count("permission_list")), ([], 0))
-        self.assertEqual(self.decide(secrets.token_hex(16))[0], 409)
+    def question(self, kind="command"):
+        tool, main = MENU_PARTS[kind]
+        item = entry(tool, main, text="echo '<b>Moss</b>'")
+        return {**item, "choices": MENU_CHOICES}
+
+    def test_gemini_cards_and_closed_rows(self):
+        self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
+        for kind, outcome in (("command", "allowed"), ("create_file", "denied"),
+                              ("edit_file", "terminal"), ("file_access", "terminal")):
+            with self.subTest(kind=kind):
+                item = self.question(kind)
+                identifier = item["id"]
+                pending, = self.shown(item)["pending"]
+                self.assertEqual(pending["id"], identifier)
+                self.assertEqual(pending["choices"], MENU_CHOICES)
+                self.assertEqual(pending["parts"][0]["text"], "echo '<b>Moss</b>'")
+                before = self.gate.count("permission_answer")
+                if outcome == "terminal":
+                    self.gate.closed[identifier] = "gone"
+                else:
+                    self.assertEqual(self.decide(identifier, "allow" if outcome == "allowed" else "deny")[0], 200)
+                    self.assertEqual(self.decide(identifier), (503, {"error": "unsure"}))
+                    before += 1
+                self.assertEqual(self.gate.count("permission_answer"), before)
+                snapshot = self.shown()
+                self.assertEqual(snapshot["pending"], [])
+                self.assertIn((identifier, outcome), self.words(snapshot))
+                row = next(line for line in snapshot["answered"] if line["id"] == identifier)
+                self.assertEqual(row.get("by"), None if outcome == "terminal" else "Moss")
+
+    def test_callers_without_browser_write_access_are_refused(self):
+        item = self.question()
+        self.shown(item)
+        viewer = {"id": "moss", "label": "Moss", "role": "viewer", "enabled": True, "mail": [], "revision": 1}
+        self.access.change(lambda record: record["accounts"].append(viewer))
+        view_cookie = "parlor_room_operator=" + self.access.redeem(self.access.issue(account="moss"))
+        elsewhere = type(self.access)(self.access.path.with_name("other-access.json"))
+        other_cookie = "parlor_room_operator=" + elsewhere.redeem(elsewhere.issue())
+        for caller, cookie, headers, write, status in (
+            ("viewer", view_cookie, {}, True, 403),
+            ("agent", "", {"Authorization": "Bearer " + secrets.token_urlsafe(32)}, True, 401),
+            ("room member", "", {}, True, 401),
+            ("another site", other_cookie, {}, True, 401),
+            ("writing off", None, {}, False, 409),
+        ):
+            with self.subTest(caller=caller), patch.object(approvals_api, "under_tap",
+                                                           return_value=SimpleNamespace(write=write)):
+                self.assertEqual(self.decide(item["id"], cookie=cookie, headers=headers)[0], status)
+        self.assertEqual(self.gate.count("permission_answer"), 0)
 
 
 if __name__ == "__main__":

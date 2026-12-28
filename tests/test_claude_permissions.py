@@ -374,7 +374,7 @@ class CommandTests(unittest.TestCase):
 
         cases = {
             "no person": (no_person, "yourself"),
-            "another program": (lambda: self.note("codex"), "not Claude Code"),
+            "another program": (lambda: self.note("codex"), "Claude Code or Antigravity CLI"),
             "no session": (lambda: (self.folder / "session.json").unlink(), "not linked"),
             "no helper": (lambda: (self.folder / "helper.json").unlink(), "not linked"),
             "one account": (lambda: put(self.folder / "session.json", {"caller_uid": os.geteuid()}), "two accounts"),

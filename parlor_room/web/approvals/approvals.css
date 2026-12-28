@@ -43,6 +43,9 @@
   max-height: max(4rem,
     min(calc(var(--visible-height, 100dvh) * .3), calc(var(--visible-height, 100dvh) * .5 - 19rem)));
 }
+.gemini-permission .approval-text { white-space: pre; overflow-wrap: normal; }
+.gemini-permission .approval-foot { align-items: flex-start; }
+.gemini-permission .approval-scope { padding-inline: 0; max-width: 11rem; }
 .approval-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .permission-request .approval-other { flex: 1 1 8rem; min-width: 0; }
 /* The buttons stay at the bottom of the strip, over what scrolls under them, out to the edges of the card. */

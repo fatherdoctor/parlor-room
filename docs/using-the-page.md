@@ -22,7 +22,7 @@ After a press the page says "Stopping…". "Stopped." means that the terminal go
 
 In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. Unless the page shows the question with its choices (see below), the line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
 
-One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal, or with **Allow once** where the page offers it. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open: answer it in the terminal.
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal, or with **Allow once** where the page offers it. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open. Use the permission card when one appears, or answer in the terminal.
 
 ## Permission questions of Claude Code
 
@@ -39,6 +39,16 @@ These stay in the terminal: a question of the agent itself, a plan, the tools of
 A question waits on the page for just under 10 minutes. Then its line says "Expired", and the terminal still asks. No time limit and no fault ever allows anything.
 
 A question that you answered on the page, or that expired there, leaves a line in the chat, such as "Allowed once: git status". It starts with **Allowed once**, **Denied**, **Expired** or **Not sure it arrived**. The last one means that nobody knows whether your answer counted: look in the terminal. Tap a line to see what was asked. A chat keeps at most 20 lines, fewer when their texts are long. They are gone after a restart of the server and when the session starts a new conversation. A question that was answered in the terminal leaves no line, and a viewer sees neither questions nor lines.
+
+## Permission questions of Antigravity CLI
+
+When the owner [turns page answers on](linking-agents.md#answer-antigravity-cli-permission-questions-from-the-page),
+the page can show a supported `agy` question about a command, a new file, a file edit, or access to a file. Read the
+text as the terminal shows it, including its line breaks. **Allow once** answers this question. **Deny** stops what
+Gemini was doing. Other choices are in the terminal. If the card is missing or the page is unsure whether an answer
+arrived, check the terminal.
+
+The chat keeps a closed row when the page confirms an answer or sees that the terminal answered first.
 
 ## When Send is blocked
 

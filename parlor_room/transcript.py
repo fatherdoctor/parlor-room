@@ -56,8 +56,14 @@ PERMISSION_TOOLS = {
     "Edit": ("Claude Code asks to change a file.", "File"),
     "WebFetch": ("Claude Code asks to read a web page.", "Address"),
     "WebSearch": ("Claude Code asks to search the web.", "Search for"),
+    "agy Command": ("Gemini asks to run a command.", "Command"),
+    "agy Create file": ("Gemini asks to create a file.", "File"),
+    "agy Pending edit": ("Gemini asks to change a file.", "File"),
+    "agy File access": ("Gemini asks to access a file.", "File"),
 }
 PERMISSION_CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}]
+GEMINI_PERMISSION_CHOICES = [PERMISSION_CHOICES[0], {**PERMISSION_CHOICES[1],
+                                                     "scope": "Gemini stops what it was doing."}]
 PERMISSION_WORDS = {"allow": "allowed", "deny": "denied"}
 # The lines about answered requests, which every snapshot carries: how many, how much text, how long the list is still
 # asked about one whose answer is unsure, and how long the line of one is.
@@ -925,7 +931,7 @@ def _process_start_owned(pid, uid):
     return process_start(pid)
 
 
-def permission_card(entry):
+def permission_card(entry, provider="claude"):
     """`(pending entry, short line)` for one entry of `permission_list`, or None. An entry is taken as a whole or not at
     all: a card with a part or a choice less would be another question."""
     if not isinstance(entry, dict) or set(entry) - {"cut"} != {"id", "context", "choices"}:
@@ -938,7 +944,10 @@ def permission_card(entry):
         return None
     summary, main = PERMISSION_TOOLS[context["Tool"]]
     # What is not all there can only be denied.
-    choices = PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
+    gemini = provider == "gemini"
+    if gemini != context["Tool"].startswith("agy ") or gemini and cut:
+        return None
+    choices = GEMINI_PERMISSION_CHOICES if gemini else PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
     whole = context.get(main, "").strip()
     if entry["choices"] != choices or not whole:
         return None
@@ -1006,7 +1015,7 @@ class TranscriptAdapter:
         # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
         self.stop_offer = None
         self.stop_shown = False
-        self.supports_approvals = provider == "claude" and bool(input_socket)
+        self.supports_approvals = provider in ("claude", "gemini") and bool(input_socket)
         # The permission requests, each `(pending entry, short line)` by ID: `asked` were shown and have no end yet,
         # `offered` are in the last snapshot, and only those take a decision.
         self.asked = {}
@@ -1317,7 +1326,6 @@ class TranscriptAdapter:
     def permission_requests(self, gate):
         """The pending cards of this snapshot. `gate` is the status of the send gate, or None when it gave none. With no
         list there are no cards, and what is known of the shown requests stays for the next look."""
-        # Only Claude Code: the gate of another agent has a relay too, and the page does not know its questions.
         if gate is None or not self.supports_approvals or not self.registered_input:
             return []
         now = time.time()
@@ -1334,17 +1342,28 @@ class TranscriptAdapter:
         if (reply.get("accepted") is not True or reply.get("owner_generation") != self.owner_generation
                 or not isinstance(entries, list) or not isinstance(closed, dict)):
             return []
-        for card, short in filter(None, map(permission_card, entries)):
-            self.offered[card["id"]] = self.asked[card["id"]] = card, short
+        for entry in entries:
+            parsed = permission_card(entry, self.provider)
+            if parsed is not None:
+                card, short = parsed
+                if self.provider == "gemini" and card["id"] in self.answered:
+                    continue
+                self.offered[card["id"]] = self.asked[card["id"]] = card, short
         for identifier in [identifier for identifier in self.asked if identifier not in self.offered]:
             card, short = self.asked.pop(identifier)
             if closed.get(identifier) == "expired":
                 self.keep_answer(card, short, "expired")
+            elif self.provider == "gemini" and closed.get(identifier) == "gone":
+                self.keep_answer(card, short, "terminal")
         for identifier, (line, choice) in list(self.answered.items()):
             if line["word"] == "unsure" and closed.get(identifier) == "applied":
                 line["word"] = PERMISSION_WORDS[choice]
             elif line["word"] == "unsure" and closed.get(identifier) == "gone":
-                del self.answered[identifier]  # The terminal was first.
+                if self.provider == "gemini":
+                    line["word"] = "terminal"
+                    line.pop("by", None)
+                else:
+                    del self.answered[identifier]  # The terminal was first.
         return [card for card, _ in self.offered.values()]
 
     def keep_answer(self, card, short, word, choice=None, at=None):
@@ -1357,6 +1376,11 @@ class TranscriptAdapter:
                or sum(len(part["text"]) for kept, _ in self.answered.values()
                       for part in kept["parts"]) > MAX_ANSWERED_TEXT):
             del self.answered[next(iter(self.answered))]
+
+    def name_permission_answer(self, identifier, name):
+        kept = self.answered.get(identifier)
+        if kept is not None and kept[1] is not None:
+            kept[0].setdefault("by", name)
 
     def parsed(self, line, offset, info=None):
         """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
@@ -1647,6 +1671,9 @@ class TranscriptAdapter:
         the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
         self.adopt()
         if approval_id not in self.offered:
+            kept = self.answered.get(approval_id)
+            if self.provider == "gemini" and kept is not None and kept[1] is not None:
+                raise DecisionRefused("unsure")
             raise DecisionRefused("closed")
         card, short = self.offered[approval_id]
         if decision not in [choice["id"] for choice in card["choices"]]:
@@ -1666,6 +1693,9 @@ class TranscriptAdapter:
             del self.asked[approval_id]
             self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, at)
         elif word in ("gone", "unavailable", "stale"):
+            if self.provider == "gemini" and word == "gone":
+                del self.asked[approval_id]
+                self.keep_answer(card, short, "terminal", decision, at)
             raise DecisionRefused("closed")
         elif word == "off":
             raise DecisionRefused("disabled")

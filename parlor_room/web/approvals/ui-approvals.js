@@ -126,7 +126,7 @@ function partBox({ name, text }, cut) {
   new ResizeObserver(() => {
     // A card that is not shown has no size, and says nothing about its text.
     if (!box.clientHeight) return;
-    const scrolls = box.scrollHeight > box.clientHeight + 1;
+    const scrolls = box.scrollHeight > box.clientHeight + 1 || box.scrollWidth > box.clientWidth + 1;
     const toEnd = holdEnd();
     more.hidden = !scrolls;
     toEnd();
@@ -160,11 +160,24 @@ function permissionNodes(sessionId, id, question) {
     const button = textElement("button", choice.label, choice.id === "allow" ? "" : "secondary");
     button.type = "button";
     takePresses(button, () => decide(sessionId, id, choice.id));
-    actions.append(button);
+    actions.append(choice.scope.trim() ? scopedChoice(button, choice.scope) : button);
   }
   // In the row of the buttons, so that nothing hides it.
   actions.append(textElement("p", "Other choices are in the terminal.", "approval-other"));
   return [...nodes, actions];
+}
+
+function scopedChoice(button, text) {
+  const row = document.createElement("div");
+  row.className = "approval-choice";
+  row.append(button);
+  if (text.trim()) {
+    const scope = textElement("p", text, "approval-scope");
+    scope.id = `approval-scope-${scopeCount += 1}`;
+    button.setAttribute("aria-describedby", scope.id);
+    row.append(scope);
+  }
+  return row;
 }
 
 // All choices look the same: the page does not know which one allows and which one refuses.
@@ -172,29 +185,21 @@ function choiceList(sessionId, id, question) {
   const list = document.createElement("div");
   list.className = "approval-choices";
   for (const choice of question.choices) {
-    const row = document.createElement("div");
-    row.className = "approval-choice";
     const button = textElement("button", choice.label);
     button.type = "button";
     takePresses(button, () => decide(sessionId, id, choice.id));
-    row.append(button);
-    if (choice.scope.trim()) {
-      const scope = textElement("p", choice.scope, "approval-scope");
-      scope.id = `approval-scope-${scopeCount += 1}`;
-      button.setAttribute("aria-describedby", scope.id);
-      row.append(scope);
-    }
-    list.append(row);
+    list.append(scopedChoice(button, choice.scope));
   }
   return list;
 }
 
-function makeTerminalCard(sessionId, id, question) {
+function makeTerminalCard(session, id, question) {
   const card = document.createElement("article");
   card.className = `approval terminal-question${question.parts ? " permission-request" : ""}`;
   card.dataset.id = id;
+  if (session.provider === "gemini" && question.parts) card.classList.add("gemini-permission");
   card.append(textElement("strong", "Permission required"), textElement("p", question.summary, "copy"),
-    ...(question.parts ? permissionNodes(sessionId, id, question) : [choiceList(sessionId, id, question)]));
+    ...(question.parts ? permissionNodes(session.id, id, question) : [choiceList(session.id, id, question)]));
   return card;
 }
 
@@ -203,7 +208,7 @@ function renderTerminalCard(session, state, item, question, old) {
   const shown = JSON.stringify(question);
   let card = old;
   if (!card || shownQuestions.get(card) !== shown) {
-    card = makeTerminalCard(session.id, id, question);
+    card = makeTerminalCard(session, id, question);
     shownQuestions.set(card, shown);
     if (old) old.replaceWith(card);
     else approvals.append(card);
