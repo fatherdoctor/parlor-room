@@ -4,6 +4,7 @@ import json
 import secrets
 import tempfile
 import unittest
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from parlor_room import routes
 from parlor_room.exchange import (api, api_members, carrier_socket, envelope, inbox, keys, outbox,
                                   records, retention, roster, running)
 from parlor_room.room import api as room_api, catalog, store, triggers
-from parlor_room.room.pipeline import Message
+from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Request
 from test_exchange_running import configure
 
@@ -61,8 +62,10 @@ class ApiCase(unittest.TestCase):
         self.assertEqual(inbox.take(ROOM, *offer, pair=self.site.pair), verdict)
 
     def hello(self):
+        partner = self.other.record()
+        self.other.confirm(partner["pair"], partner["revision"], through=0, apply=lambda row, intent: None)
         self.take(self.offer(1, "hello", label="Kite", site_slug="south", release="1", formats=[1],
-                             features=[], confirmed=True, prev_last=0))
+                             features=[], confirmed=self.other.record()["state"] == "confirmed", prev_last=0))
 
     def confirm(self):
         self.hello()
@@ -248,15 +251,24 @@ class CutTests(ApiCase):
 
     def test_cut_holds_when_cancellation_meets_a_busy_or_deleted_room(self):
         self.ask()
-        with patch.object(store, "BUSY_SECONDS", 0), store.transaction(ROOM):
-            self.refused(self.write(api.cut), "exchange_unavailable")
-            self.assertEqual(self.site.state, "cut")
-        self.assertEqual(self.states(), ["open"])
-        self.other.cut()
-        self.other.accept(self.site.keys.invite())
-        store.Database.configured[ROOM].close()
-        self.refused(self.write(api.cut), "exchange_unavailable")
-        self.assertEqual(self.site.state, "cut")
+        for word in ("policy_unavailable", "room_deleted"):
+            with self.subTest(store_refusal=word):
+                with ExitStack() as resources:
+                    if word == "policy_unavailable":
+                        resources.enter_context(patch.object(store, "BUSY_SECONDS", 0))
+                        resources.enter_context(store.transaction(ROOM))
+                    else:
+                        self.other.cut()
+                        self.other.accept(self.site.keys.invite())
+                        store.Database.configured[ROOM].close()
+                    with self.assertRaises(Refusal) as caught:
+                        with store.transaction(ROOM):
+                            self.fail("The writer should be unavailable")
+                    self.assertEqual(caught.exception.error, word)
+                    self.refused(self.write(api.cut), "exchange_unavailable")
+                    self.assertEqual(self.site.state, "cut")
+                if word == "policy_unavailable":
+                    self.assertEqual(self.states(), ["open"])
 
 
 class PurgeTests(ApiCase):
