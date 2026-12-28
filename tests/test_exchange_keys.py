@@ -85,6 +85,7 @@ class PairingTests(unittest.TestCase):
                 ("same slug", fake.from_partner("hello", site_slug=fake.site_slug)),
                 ("label", fake.from_partner("hello", label=" ")),
                 ("shape", fake.from_partner("hello", confirmed=1)),
+                ("previous epoch", fake.from_partner("hello", prev_last=1)),
                 ("extra", fake.from_partner("hello", trigger=True)),
                 ("own", fake.from_partner("hello", origin=fake.site)),
                 ("wrong direction", offer._replace(mac=fake.seal(fake.site, 1, offer.line))),
@@ -170,6 +171,19 @@ class PairingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.open_site("south").accept(invitation)
         self.assertEqual(self.south.record()["state"], "cut")
+
+    def test_retired_invitation_stays_used_after_clock_correction(self):
+        invitation = self.north.invite()
+        self.south.accept(invitation)
+        self.south.cut()
+        self.now = NOW + r.INVITATION_SECONDS
+        self.south.invite()
+        self.south.cut()
+        self.now = NOW + 1
+        reopened = self.open_site("south")
+        with self.assertRaises(ValueError):
+            reopened.accept(invitation)
+        self.assertEqual(reopened.record()["state"], "cut")
 
     def test_a_changed_slug_still_allows_the_cut_and_a_new_pair(self):
         self.north.invite()

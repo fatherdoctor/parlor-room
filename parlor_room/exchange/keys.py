@@ -170,7 +170,8 @@ def _hello(row, offer):
             or payload["site_slug"] == row["site_slug"] or not isinstance(payload["release"], str)
             or not isinstance(payload["formats"], list) or not all(type(x) is int for x in payload["formats"])
             or not isinstance(payload["features"], list) or not all(isinstance(x, str) for x in payload["features"])
-            or type(payload["confirmed"]) is not bool or not _number(payload["prev_last"])):
+            or type(payload["confirmed"]) is not bool or not _number(payload["prev_last"])
+            or (epoch == 1 and payload["prev_last"] != 0)):
         return "shape", None
     return None, payload
 
@@ -226,10 +227,10 @@ class Keys:
         _require(all(_matches(r.PAIR_ID, pair) and _number(end) for pair, end in used.items()))
         return used
 
-    def _retire(self, row, now):
-        """Before a cut pair leaves the key file, bar its invitation for the rest of its life."""
+    def _retire(self, row):
+        """Bar reuse of a cut pair before replacing it, even if the clock moves backward."""
         used = {**self._used(), row["pair"]: row["invited"] + r.INVITATION_SECONDS}
-        self._publish(self.used, {pair: end for pair, end in used.items() if end > now})
+        self._publish(self.used, used)
 
     def record(self):
         with self.locked():
@@ -270,7 +271,7 @@ class Keys:
             _require(old is None or old["state"] == _CUT)
             now = int(self.clock())
             if old is not None:
-                self._retire(old, now)
+                self._retire(old)
             row = self._new(now)
             self._save(row)
             return _encode(row, self.label, now)
@@ -284,7 +285,7 @@ class Keys:
                 _require(row is None or (row["state"] == _CUT and row["pair"] != other["pair"]))
                 _require(other["pair"] not in self._used())
                 if row is not None:
-                    self._retire(row, now)
+                    self._retire(row)
                 row = self._new(other["expires"] - r.INVITATION_SECONDS, other)
             else:
                 _require(row is not None and row["state"] == _CONFIRMED and "next" not in row
