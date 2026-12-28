@@ -112,6 +112,10 @@ async function main() {
       assert.equal(new Set(wing.members.map(({ id }) => crowded.get(id).face)).size, 6, wing.id);
     }
 
+    // No look, and a room that the server could not read: a row without a drawing, and no failure.
+    assert.equal(listAgents(entries, null).byEntry.get("rivet").face, "blank");
+    assert.equal(listAgents([row("rivet"), { ...desk, members: undefined }], look).byEntry.has("rivet"), true);
+
     // The two arrows of the dialog and the entry of the menu keep a chat of another computer out: the server holds no such
     // chat, so it answers `unknown_chat` to a name, a hide or a move of it.
     const { createSlice } = await load("core/store.js");
