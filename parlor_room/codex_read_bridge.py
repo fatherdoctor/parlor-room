@@ -187,11 +187,12 @@ def snapshot_bytes(data, limit, page=False):
     trimmed = dict(data, events=notice + kept)
     # With no older item dropped, the adapter's own cursor is still the right one. The line of an item whose ID is not
     # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one. A row
-    # with no time of its own is still a position to page from; only a row known to be older than a week is not,
-    # because the adapter stops at a week.
+    # with no time of its own is still a position to page from. The adapter walks from the newest row and stops at
+    # the first one older than a week, so with such a row among the kept ones it does not reach the cursor.
     if rows and rows[0] > 0:
         first = next((events[i] for i in rows if not str(events[i].get("id")).startswith(TOO_LARGE_ID)), None)
-        if first is not None and isinstance(first.get("id"), str) and (page or not stamped_before(first, now - 7 * 86400)):
+        reachable = page or not any(stamped_before(events[i], now - 7 * 86400) for i in rows)
+        if first is not None and isinstance(first.get("id"), str) and reachable:
             trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 

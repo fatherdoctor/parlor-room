@@ -135,6 +135,15 @@ class SnapshotLimitTests(unittest.TestCase):
         self.assertEqual(result["events"][-1], events[-1])
         self.assertNotIn("earlier", result)
 
+    def test_no_cursor_at_a_row_with_no_time_below_one_past_seven_days(self):
+        """The adapter stops at the row older than a week, before it finds the row with no time."""
+        between = item("between", "Example")
+        del between["timestamp"]
+        old = 8 * 24 * HOUR
+        result = self.trim(state([item("wide", "x" * 3000, old), between, item("last", "Example", old)]))
+        self.assertEqual([event["id"] for event in result["events"]], [NOTICE, "between", "last"])
+        self.assertNotIn("earlier", result)
+
     def test_random_snapshots_fit_in_order_with_the_newest_item(self):
         source = random.Random(486)
         for case in range(300):
