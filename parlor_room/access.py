@@ -39,12 +39,18 @@ PASSKEY_FIELDS = {"id", "account", "revision", "label", "algorithm", "key", "cou
 KEY_FIELDS = {-7: {"x", "y"}, -257: {"n", "e"}}  # ES256 and RS256, as `passkey.registration` gives them.
 # The devices that a passkey or a sign-in can be named after: the readable name and the kind. A row of a passkey or of
 # a device may hold `seen`, one key of this table, and nothing else of what a browser said. A row without it, as every
-# row of 0.4.0 and of the first beta of 0.5, has no name.
+# row of 0.4.0 and of the first beta of 0.5, has no name. A new session can also record that the device is unknown.
 SEEN = {"windows": ("Windows PC", "computer"), "mac": ("Mac", "computer"), "linux": ("Linux computer", "computer"),
         "android-phone": ("Android phone", "phone"), "android-tablet": ("Android tablet", "tablet"),
         "iphone": ("iPhone", "phone"), "ipad": ("iPad", "tablet")}
+UNKNOWN_DEVICE = "unknown"
 MAX_BROWSER_TEXT = 512
-_PLATFORM = re.compile(r"Mozilla/5\.0 \(([^()]{1,200})\)")
+_PLATFORM = re.compile(r"Mozilla/5\.0 \(([A-Za-z0-9 ._;:/,+-]{1,200})\)")
+_PRODUCTS = re.compile(r"(?: (?:[A-Za-z][A-Za-z0-9_-]*/[A-Za-z0-9.]+|Mobile|\([A-Za-z0-9 .,;_-]+\)))+")
+_BROWSER = re.compile(
+    r" (?:Chrome|CriOS|Firefox|FxiOS|Safari|Edg|EdgA|EdgiOS|OPR|SamsungBrowser)/[0-9]+(?:\.[0-9]+)*(?= |$)"
+)
+_MOBILE = re.compile(r" Mobile(?:/[A-Za-z0-9.]+)?(?= |$)")
 PRIVATE_ERROR = "The access folder must belong to this account and not be writable by others"
 RECOVERY = "Run parlor-room key to replace the old or damaged access file"
 
@@ -58,7 +64,7 @@ def _unique_fields(pairs):
 
 def seen_from(text):
     """The key of `SEEN` for the User-Agent text of a browser, or None. Only whole words of the platform part count,
-    the first brackets after `Mozilla/5.0`; a model, a version and the browser are not looked at. A text that is no
+    the first brackets after `Mozilla/5.0`. A known browser product must follow. A text that is no
     text, too long, not printable ASCII, of no known platform or of two of them gives None. The answer is a word of
     this file, never a part of the text."""
     if (not isinstance(text, str) or len(text) > MAX_BROWSER_TEXT or not text.isascii() or not text.isprintable()):
@@ -66,7 +72,11 @@ def seen_from(text):
     found = _PLATFORM.match(text)
     if not found:
         return None
+    products = text[found.end():]
+    if not _PRODUCTS.fullmatch(products) or not _BROWSER.search(products):
+        return None
     words = [word.strip() for word in found[1].split(";")]
+    mobile = "Mobile" in words or bool(_MOBILE.search(products))
     android = any(word == "Android" or word.startswith("Android ") for word in words)
     hits = {
         "windows": any(word.startswith("Windows NT ") for word in words),
@@ -74,8 +84,8 @@ def seen_from(text):
         "iphone": "iPhone" in words,
         "ipad": "iPad" in words,
         # A phone says `Mobile`, in the brackets or after them; a tablet does not.
-        "android-phone": android and "Mobile" in text,
-        "android-tablet": android and "Mobile" not in text,
+        "android-phone": android and mobile,
+        "android-tablet": android and not mobile,
         # Android names Linux too, without X11. Other systems behind X11 have no name.
         "linux": "X11" in words and any(word == "Linux" or word.startswith("Linux ") for word in words),
     }
@@ -89,9 +99,10 @@ def _named(row):
 
 
 def _fields(row, fields):
-    """Whether the row has exactly these fields, with or without a `seen` that is a key of `SEEN`."""
+    """Check the row fields and allow the unknown marker only on a session."""
     return (isinstance(row, dict) and set(row) - {"seen"} == fields
-            and ("seen" not in row or isinstance(row["seen"], str) and row["seen"] in SEEN))
+            and ("seen" not in row or isinstance(row["seen"], str)
+                 and (row["seen"] in SEEN or fields == DEVICE_FIELDS and row["seen"] == UNKNOWN_DEVICE)))
 
 
 def _is_day(value):
@@ -339,18 +350,18 @@ class Access:
     @contextmanager
     def browser(self, text):
         """While the request of this thread signs in: the passkey and the session that it makes are named after the
-        device that `text`, the User-Agent of the browser, reports. Only the key of `SEEN` is kept; the text is not
-        stored and not logged. Outside of it, and for an unknown browser, a new row has no name."""
-        self._local.seen = seen_from(text)
+        device that the User-Agent reports. Keep only the fixed device classification. An unknown browser has no
+        device name, but its session still records that it was made by this version."""
+        self._local.seen = seen_from(text) or UNKNOWN_DEVICE
         try:
             yield
         finally:
             self._local.seen = None
 
-    def _seen(self):
-        """The `seen` of a row that this thread makes now: nothing for an unknown browser, so the row is as before."""
+    def _seen(self, device=False):
+        """Distinguish new unnamed browser sessions from old ones for the public passkey association."""
         key = getattr(self._local, "seen", None)
-        return {"seen": key} if key else {}
+        return {"seen": key} if key and (device or key != UNKNOWN_DEVICE) else {}
 
     @staticmethod
     def _own(info, is_kind):
@@ -609,7 +620,7 @@ class Access:
             value = secrets.token_urlsafe(32)
             devices.append({"id": secrets.token_hex(6), "account": who, "revision": link["revision"],
                             "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
-                            "last_used_day": _day(now), "passkey": None, **self._seen()})
+                            "last_used_day": _day(now), "passkey": None, **self._seen(device=True)})
             self.write({**record, "devices": devices, "invitations": links})
             return value
 
@@ -749,7 +760,7 @@ class Access:
         value = secrets.token_urlsafe(32)
         devices.append({"id": secrets.token_hex(6), "account": who, "revision": person["revision"],
                         "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
-                        "last_used_day": _day(now), "passkey": passkey, **self._seen()})
+                        "last_used_day": _day(now), "passkey": passkey, **self._seen(device=True)})
         record["devices"] = devices
         record["invitations"] = _active(record, "invitations", now)  # A link ends with the session of its `by`.
         self.write(record)
@@ -782,11 +793,12 @@ class Access:
     def accounts(self):
         """The accounts, the live devices, the passkeys and the living reports of lost ones, for a page: no digest, no
         key, no whole credential ID. A device has the `name` and the `kind` of where it signed in, and a passkey the
-        `kind` of where it was made: both None for a row without `seen`. The name of a passkey is its label."""
+        `kind` of where it was made. An unknown device has neither a name nor a kind. The name of a passkey is its label."""
         record = self._read_cached() if self._folder_private() else None
         return {"accounts": copy.deepcopy(record["accounts"]) if record else [],
                 "devices": [{**{k: v for k, v in row.items() if k not in ("digest", "seen")},
                              "passkey": row["passkey"] and public_id(row["passkey"]),
+                             "has_browser_metadata": "seen" in row,
                              "name": _named(row)[0], "kind": _named(row)[1]}
                             for row in self.valid_sessions(record)],
                 "passkeys": [{"id": public_id(row["id"]), "label": row["label"], "account": row["account"],

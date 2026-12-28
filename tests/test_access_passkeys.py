@@ -305,6 +305,8 @@ class PasskeysTest(unittest.TestCase):
              "Android phone", "phone"),
             # No known browser, and texts that try to be more than a name.
             ("Zebra9/1.0", None, None),
+            ("Mozilla/5.0 (Windows NT 10.0) Zebra9/1.0", None, None),
+            ('Mozilla/5.0 (iPhone; Zebra9"="owner) Safari/604.1', None, None),
             ("", None, None),
             (None, None, None),
             (7, None, None),

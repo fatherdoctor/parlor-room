@@ -80,11 +80,12 @@ account: at that limit the oldest one of the account falls out.
 **The name of a device.** When a browser makes a passkey or signs in, the server reads its `User-Agent` once and keeps
 one word from a list of seven: Windows PC, Mac, Linux computer, Android phone, Android tablet, iPhone, iPad. The
 access file holds that word and nothing else of the text: no model, no version, no browser. The text itself is not
-stored and not logged. A text that is too long, has other than plain characters, or names no platform or two of them
-gives no name. The name is what the browser claims, so it is a help to tell devices apart and proves nothing; no
-check reads it. A sign-in also names the passkey that made it by the short public ID. Only the person, and an owner
-in the list of accounts, are shown these. An access file of 0.4.0 or of the first beta of 0.5 loads as it is, and its
-entries have no name; a file that holds a name is not read by those earlier versions.
+stored and not logged. The server names a device only when the text fits the length limit, uses plain characters,
+and identifies a known browser and exactly one known platform. The name helps tell devices apart. Access checks
+do not use it. A sign-in also names the passkey that made it by the short public ID. Only the person, and an owner
+in the list of accounts, are shown these. For an older sign-in or a link sign-in, the device list gives a null
+passkey ID. An access file of 0.4.0 or of the first beta of 0.5 loads as it is, and its entries have no name.
+Those earlier versions cannot read a file with the new device metadata.
 
 **Streams.** When a session loses a right (a removed passkey or device, a role, access off, `key`), its open streams
 close within a moment, not at its next request.

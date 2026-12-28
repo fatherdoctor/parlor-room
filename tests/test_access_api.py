@@ -383,6 +383,8 @@ class AccessApiTests(unittest.TestCase):
             self.assertEqual(owner_me.code, 200)
             self.assertEqual(owner_me.data["mode"], "passkey")
             self.assertTrue(owner_me.data["has_passkey"])
+            self.assertEqual(len(owner_me.data["devices"]), 2)
+            self.assertTrue(all(row["passkey"] is None for row in owner_me.data["devices"]))
             self.assertNotIn("passkey_status", owner_me.data)
             self.assertEqual([(item["id"], item["label"], item["syncs"], item["this"])
                               for item in owner_me.data["passkeys"]],
