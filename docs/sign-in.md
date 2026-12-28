@@ -80,6 +80,12 @@ was made first ends. The passkeys stay, and so do the sign-ins of other people.
 An ordinary link cannot sign you in at the four-session limit. Sign out a device in **Settings** > **Devices** first.
 Each account can have eight passkeys. At that limit, remove an unused passkey before making another.
 
+A new passkey is named after the device that made it: Windows PC, Mac, Linux computer, Android phone, Android tablet,
+iPhone or iPad. A name that you give it yourself replaces that. A new sign-in keeps the same kind of name for the
+device that signed in. Parlor Room takes the name from what the browser says and keeps only that word, with no model
+and no version; an iPad that asks for desktop pages says that it is a Mac. A browser that it does not know gets no
+name, and a passkey from it is called "Passkey". Passkeys and sign-ins from before this version stay as they were.
+
 ## A lost phone
 
 **If the site uses links**, open **Settings** > **Devices** on another signed-in device and press **Sign out**
