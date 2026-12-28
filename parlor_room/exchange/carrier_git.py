@@ -18,6 +18,7 @@ import os
 import re
 import resource
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -68,8 +69,7 @@ COMMANDS = {
     "has": (*CLONE, "cat-file", "-e", "{commit}^{{commit}}"),
     "head": (*CLONE, "cat-file", "commit", "{commit}"),
     "list": (*CLONE, "ls-tree", "-r", "-z", "-l", "--full-tree", "{commit}", records.CHUNK_ROOT + "/"),
-    "size": (*CLONE, "cat-file", "-s", "{commit}:{path}"),
-    "blob": (*CLONE, "cat-file", "blob", "{commit}:{path}"),
+    "blobs": (*CLONE, "cat-file", "--batch"),       # stays, and answers one object ID after another: `_blob`
     "store": (*CLONE, "hash-object", "-w", "--stdin"),
     "base": (*CLONE, "read-tree", "{commit}"),
     "place": (*CLONE, "update-index", "-z", "--index-info"),
@@ -81,9 +81,9 @@ COMMANDS = {
     "check": (*CLONE, "fsck", "--no-dangling", "--no-progress"),
 }
 # The most that one file written by a command may hold, its output included. The rest may write one pack.
-LIMITS = {**dict.fromkeys(("look", "refs", "list"), records.PASS_BYTES), "blob": records.CHUNK_READ_MAX}
+LIMITS = dict.fromkeys(("look", "refs", "list"), records.PASS_BYTES)
 # What was too large, for `detail`.
-LARGE = {"look": "branches", "refs": "branches", "fetch": "pack", "list": "files", "blob": "chunk"}
+LARGE = {"look": "branches", "refs": "branches", "fetch": "pack", "list": "files"}
 
 # The settings of the clone itself, in place of those that `init` writes. A clone with any other goes.
 CLONE_SETTINGS = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
@@ -147,6 +147,7 @@ def _mended(method):
             failed = error
         except OSError as error:
             failed = CarrierError("error", "disk_full" if error.errno == errno.ENOSPC else "local")
+        self._forget()
         if failed.result == "error":
             self._mend()
         try:
@@ -180,6 +181,24 @@ def _limits(size):
     return apply
 
 
+def _end(readers):
+    """End the `git` that answers reads, if there is one. It has no child and writes nothing."""
+    while readers:
+        reader = readers.pop()
+        reader.kill()
+        reader.stdin.close()
+        reader.stdout.close()
+        reader.wait()
+
+
+def _leave(lock, readers):
+    """What a carrier does at its end: the last of its processes, and then the lock of the folder."""
+    try:
+        _end(readers)
+    finally:
+        os.close(lock)
+
+
 class GitCarrier:
     def __init__(self, repository, folder, pair):
         if not records.PAIR_ID.fullmatch(pair):
@@ -189,7 +208,9 @@ class GitCarrier:
         self.fresh = self.clone.with_name(self.clone.name + ".new")
         self.names = {"protocol": protocol(repository), "repository": repository, "clone": self.clone,
                       "fresh": self.fresh, "branches": f"{records.BRANCH_PREFIX}{pair}/"}
-        self.close = None           # gives the lock of the folder back
+        self.close = None           # ends the reader and gives the lock of the folder back
+        self.readers = []           # the one `git` that answers reads, once it runs
+        self.listed = None, None    # the last commit that was listed, and its `_list`
         self.until = None           # when the fetch that runs now must be over
 
     def hold(self):
@@ -203,7 +224,8 @@ class GitCarrier:
         except BlockingIOError:
             os.close(lock)
             raise CarrierError("error", "busy") from None
-        self.lock, self.close = lock, weakref.finalize(self, os.close, lock)
+        self.lock, self.close = lock, weakref.finalize(self, _leave, lock, self.readers)
+        self.listed = None, None
 
     # --- What the loop calls ---
 
@@ -264,10 +286,13 @@ class GitCarrier:
         """The bytes of one of `files`. One above the read limit is `too_large`."""
         if not CHUNK.fullmatch(path):
             raise CarrierError("error", "no_chunk")
+        blob, size = self._list(tip).get(path, (None, 0))
+        if not blob:
+            raise CarrierError("error", "no_chunk")
         # The size first: git unpacks a whole blob in memory before it writes a byte.
-        if int(self._git("size", commit=self._commit(tip), path=path)) > records.CHUNK_READ_MAX:
+        if size > records.CHUNK_READ_MAX:
             raise CarrierError("too_large", "chunk")
-        return self._git("blob", commit=tip, path=path)
+        return self._blob(blob, size)
 
     def build(self, parent, files):
         """A local commit of `files` over the files of `parent`, or of `files` alone and with no history. Bytes
@@ -380,16 +405,49 @@ class GitCarrier:
         return tip
 
     def _list(self, tip):
-        """`{path: (blob, size)}` of the chunk files of a commit."""
+        """`{path: (blob, size)}` of the chunk files of a commit. The last one is kept: many reads follow."""
+        self.hold()
+        if self.listed[0] == self._commit(tip):
+            return self.listed[1]
         found = {}
-        for entry in self._git("list", commit=self._commit(tip)).split(b"\0"):
+        for entry in self._git("list", commit=tip).split(b"\0"):
             about, _, path = entry.decode("utf-8", "replace").partition("\t")
             if CHUNK.fullmatch(path) and about.startswith("100644 "):
                 _, _, blob, size = about.split()
                 if not size.isdigit():
                     raise CarrierError("error")     # a damaged object: the clone is checked and goes
                 found[path] = blob, int(size)
+        self.listed = tip, found
         return found
+
+    def _blob(self, blob, size):
+        """The bytes of one blob, whose size the listing gave. One `git` answers one question after another. After
+        anything but a whole and right answer it ends, so no answer is ever taken for that of another question.
+        It does not hold the lock: it only reads, and ends by itself when this process is gone."""
+        try:
+            if not self.readers:
+                self.readers.append(self._start("blobs", self._words("blobs"), stdin=subprocess.PIPE,
+                                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0))
+            reader, until = self.readers[0], time.monotonic() + self._left()
+            reader.stdin.write(f"{blob}\n".encode("ascii"))
+            head, answer = f"{blob} blob {size}\n".encode("ascii"), bytearray()
+            waiting = select.poll()             # `select` refuses a file number above 1023
+            waiting.register(reader.stdout, select.POLLIN)
+            whole = len(head) + size + 1
+            while len(answer) < whole:
+                left = until - time.monotonic()
+                if left <= 0 or not waiting.poll(left * 1000):
+                    raise CarrierError("timeout")
+                piece = reader.stdout.read(whole - len(answer))
+                answer += piece
+                if not piece or answer[:len(head)] != head[:len(answer)]:
+                    raise CarrierError("error")
+            if answer[-1:] != b"\n":
+                raise CarrierError("error")
+            return bytes(answer[len(head):-1])
+        except BaseException:
+            _end(self.readers)
+            raise
 
     def _there(self):
         return self._tips("look", "refs/heads/" + self.names["branches"])
@@ -430,6 +488,7 @@ class GitCarrier:
         """A clone that is whole, and small enough for one more fetch of so many branches. What a killed git left
         behind goes first."""
         self.hold()
+        self._forget()
         # One pack and its index, and the branches.
         need = 2 * records.FETCH_PACK_BYTES + branches * BRANCH_BYTES
         if need > records.CLONE_BYTES:
@@ -451,7 +510,13 @@ class GitCarrier:
             (self.fresh / "config").write_bytes(CLONE_SETTINGS)
             self.fresh.rename(self.clone)
 
+    def _forget(self):
+        """Nothing that was opened or listed in the clone outlives a change of it."""
+        _end(self.readers)
+        self.listed = None, None
+
     def _discard(self):
+        self._forget()
         shutil.rmtree(self.clone, ignore_errors=True)
 
     def _mend(self):
@@ -487,23 +552,30 @@ class GitCarrier:
                 clean.update({f"GIT_CONFIG_KEY_{index}": name, f"GIT_CONFIG_VALUE_{index}": value})
         return {**clean, **FIXED}
 
+    def _words(self, row, **values):
+        return [word.format(**self.names, **values) if "{" in word else word for word in (*SAFE, *COMMANDS[row])]
+
+    def _start(self, row, words, env=None, **options):
+        return subprocess.Popen(["git", *words], cwd=self.beside, env={**self._environment(row), **(env or {})},
+                                start_new_session=True,
+                                preexec_fn=_limits(LIMITS.get(row, records.FETCH_PACK_BYTES)), **options)
+
+    def _left(self):
+        """The seconds that the next call may take: the rest of the fetch that runs, or as many as a fetch has."""
+        return max(self.until - time.monotonic(), 0) if self.until else records.FETCH_SECONDS
+
     def _git(self, row, *more, data=None, env=None, **values):
         """Run one row of the table and return its output. Any failure is a `CarrierError`."""
-        words = [word.format(**self.names, **values) if "{" in word else word
-                 for word in (*SAFE, *COMMANDS[row])]
+        words = self._words(row, **values)
         self.hold()
-        environment = {**self._environment(row), **(env or {})}
         # A git that writes here holds the lock too, and so outlives a killed carrier without company. The other
         # two change nothing here, and may start a helper that keeps a password for longer than this process.
         shared = () if row in ("look", "push") else (self.lock,)
         source = {"stdin": subprocess.DEVNULL} if data is None else {"stdin": subprocess.PIPE}
         with tempfile.TemporaryFile(dir=self.beside) as out, tempfile.TemporaryFile(dir=self.beside) as errors:
-            process = subprocess.Popen(["git", *words, *more], cwd=self.beside, stdout=out, stderr=errors,
-                                       env=environment, start_new_session=True, pass_fds=shared,
-                                       preexec_fn=_limits(LIMITS.get(row, records.FETCH_PACK_BYTES)), **source)
+            process = self._start(row, [*words, *more], env, stdout=out, stderr=errors, pass_fds=shared, **source)
             try:
-                left = self.until - time.monotonic() if self.until else records.FETCH_SECONDS
-                process.communicate(data, timeout=max(left, 0))
+                process.communicate(data, timeout=self._left())
             except subprocess.TimeoutExpired:
                 raise CarrierError("timeout") from None
             finally:

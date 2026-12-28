@@ -7,10 +7,12 @@ to another repository, and another protocol that is open.
 """
 
 import errno
+import fcntl
 import gc
 import importlib
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -19,7 +21,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import exchange_fakes as fakes
 from parlor_room.exchange import records
@@ -216,11 +218,8 @@ class CommandTests(GitCase):
             "for-each-ref": [[at, "for-each-ref", "--format=%(objectname) %(refname)", "refs/parlor/"]],
             "ls-tree": [[at, "ls-tree", "-r", "-z", "-l", "--full-tree", tip, "v1/"]
                         for tip in (south, one, two, new)],
-            "cat-file": [row for tip, path in ((south, FIRST), (one, FIRST), (two, SECOND), (new, SECOND))
-                         for row in (*([[at, "cat-file", "commit", tip]] if tip != south else ()),
-                                     [at, "cat-file", "-s", f"{tip}:{path}"],
-                                     [at, "cat-file", "blob", f"{tip}:{path}"])]
-            + [[at, "cat-file", "-e", new + "^{commit}"]],
+            "cat-file": [[at, "cat-file", "--batch"], *([at, "cat-file", "commit", tip] for tip in (one, two, new)),
+                         [at, "cat-file", "-e", new + "^{commit}"]],
             "hash-object": [[at, "hash-object", "-w", "--stdin"]],
             "read-tree": [[at, "read-tree", one]],
             "update-index": [[at, "update-index", "-z", "--index-info"]],
@@ -240,7 +239,7 @@ class CommandTests(GitCase):
             if rest not in rows:
                 rows.append(rest)
         self.assertEqual(ran, table)
-        self.assertEqual(len(carrier_git.COMMANDS), len(table) + 3)      # `cat-file` has four rows
+        self.assertEqual(len(carrier_git.COMMANDS), len(table) + 2)      # `cat-file` has three rows
 
     def test_only_an_https_or_ssh_address_is_a_repository(self):
         for address, name in (("https://git.example.org/both/record.git", "https"), (URL, "ssh"),
@@ -417,9 +416,11 @@ class FetchTests(GitCase):
         carrier.fetch(NORTH, ANY)
         self.assertEqual(carrier.files(tip), {FIRST: len(full), SECOND: len(full) + 1})
         self.assertEqual(carrier.read(tip, FIRST), full)
-        with patch.object(carrier, "_git", wraps=carrier._git) as ran:
+        with patch.object(carrier, "_blob", wraps=carrier._blob) as asked:
             self.says("too_large", "chunk", carrier.read, tip, SECOND)
-        self.assertNotIn("blob", [call.args[0] for call in ran.call_args_list])     # its bytes were never asked for
+            self.assertEqual(asked.call_args_list, [])      # its bytes were never asked for
+            self.assertEqual(carrier.read(tip, FIRST), full)
+            self.assertEqual(len(asked.call_args_list), 1)
 
     def test_a_pack_above_the_limit_ends_the_pass(self):
         # Each file alone is below the limit of one pack: only the whole pack is above it.
@@ -599,6 +600,139 @@ class FetchTests(GitCase):
                     patch.object(carrier, "_ready"), patch.object(carrier, "_mend"), \
                     patch.object(carrier, "_sign_in", return_value=[]):
                 self.says(*expected, carrier.fetch, NORTH, ANY)
+
+
+class ReadTests(GitCase):
+    """One `git` answers all reads of a pass."""
+
+    def setUp(self):
+        super().setUp()
+        self.texts = {f"v1/1/{n:010d}.jsonl": LINE * n for n in range(1, 30)}
+        self.tips = {SOUTH: self.branch([("100644", path, data) for path, data in self.texts.items()])}
+        self.north = self.carrier()
+        self.north.fetch(NORTH, ANY)
+
+    def reader(self):
+        """The `git` that answers now."""
+        self.assertEqual(self.north.read(self.tips[SOUTH], FIRST), LINE)
+        return self.north.readers[0]
+
+    def assertGone(self, reader):
+        """Ended, and its parent took note of it: no such process is left, a dead one neither."""
+        self.assertIsNotNone(reader.returncode)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(reader.pid, 0)
+
+    def fake(self, text):
+        """A `git` that answers reads with this shell text, and is git for the rest."""
+        self.script(self.top / "bin/git", f'case " $* " in *" --batch "*) {text};; esac\n'
+                    f'exec {shutil.which("git")} "$@"')
+        return patch.dict(os.environ, PATH=f"{self.top / 'bin'}:{os.environ['PATH']}")
+
+    def test_all_reads_are_one_process_and_one_listing(self):
+        real = subprocess.Popen
+        with patch.object(carrier_git.subprocess, "Popen", side_effect=real) as started:
+            sizes = {path: len(data) for path, data in self.texts.items()}
+            for _ in range(2):
+                self.assertEqual(self.north.files(self.tips[SOUTH]), sizes)
+                for path, data in reversed(self.texts.items()):
+                    self.assertEqual(self.north.read(self.tips[SOUTH], path), data)
+            self.assertEqual(len(started.call_args_list), 2)
+            self.assertNotIn("pass_fds", started.call_args_list[1].kwargs)      # it holds no lock
+        # What came later is there too, and a path that is no file of the commit is asked of nobody.
+        new = self.branch([("100644", FIRST, b"")])
+        self.north.fetch(NORTH, ANY)
+        self.assertEqual(self.north.read(new, FIRST), b"")
+        self.says("error", "no_chunk", self.north.read, new, SECOND)
+        self.north.files(new)
+        self.assertEqual(self.north.read(self.tips[SOUTH], FIRST), LINE)    # a listing is that of its own commit
+
+    def test_a_process_that_dies_between_or_in_reads_is_replaced(self):
+        reader = self.reader()
+        reader.kill()
+        os.waitid(os.P_PID, reader.pid, os.WEXITED | os.WNOWAIT)
+        self.says("error", "local", self.north.read, self.tips[SOUTH], SECOND.replace("101", "007"))
+        self.assertGone(reader)
+        self.assertIsNot(self.reader(), reader)
+        self.north._forget()
+        blob = self.git("hash-object", "--stdin", data=LINE).decode().strip()
+        head = f"read id; printf '{blob} blob {len(LINE)}\\n"
+        for name, text in {"half a head": f"read id; printf '{blob} bl'; exit",
+                           "half the bytes": f"{head}0000'; exit",
+                           "another object": f"read id; printf '{'0' * 40} blob {len(LINE)}\\n'; exec sleep 60",
+                           "no such object": f"read id; echo '{blob} missing'; exec sleep 60",
+                           "more than its size": f"{head}%0{len(LINE) + 5}d' 0; exec sleep 60"}.items():
+            with self.subTest(answer=name), patch.object(carrier_git, "_end", wraps=carrier_git._end) as ended:
+                seen = []
+                ended.side_effect = lambda readers: seen.extend(readers) or DEFAULT
+                with self.fake(text):
+                    self.says("error", None, self.north.read, self.tips[SOUTH], FIRST)
+                self.assertGone(seen[0])
+                self.assertEqual(self.north.readers, [])
+                self.assertTrue(self.north.clone.exists())
+                self.reader()               # the next question has its own answer
+                self.north._forget()
+
+    def test_a_read_has_a_time_limit_and_a_stop_leaves_no_process(self):
+        self.north._forget()
+        with self.fake("exec sleep 60"), patch.object(records, "FETCH_SECONDS", 1):
+            began = time.monotonic()
+            self.says("timeout", None, self.north.read, self.tips[SOUTH], FIRST)
+            self.assertLess(time.monotonic() - began, 20)
+            self.assertEqual(self.north.readers, [])
+        reader = self.reader()
+        with patch.object(carrier_git.select, "poll", side_effect=Stopped), self.assertRaises(Stopped):
+            self.north.read(self.tips[SOUTH], FIRST)
+        self.assertGone(reader)
+        self.reader()                       # the answer that was under way is not the next one
+
+    def test_a_read_works_in_a_process_with_very_many_open_files(self):
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 2100:
+            self.skipTest("this system allows too few open files")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (2100, hard))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        reader = self.reader()
+        high = os.fdopen(fcntl.fcntl(reader.stdout, fcntl.F_DUPFD_CLOEXEC, 2000), "rb", buffering=0)
+        reader.stdout.close()
+        reader.stdout = high
+        self.assertEqual(self.north.read(self.tips[SOUTH], FIRST), LINE)
+
+    def test_no_process_is_left_after_a_failure_a_new_clone_or_the_end(self):
+        for name, end in {"another failure": lambda: self.says("error", "no_chunk", self.north.read, "1" * 40, "x"),
+                          "a new clone": self.north._discard, "a new pass": lambda: self.north.fetch(NORTH, ANY),
+                          "close": lambda: self.north.close()}.items():
+            with self.subTest(after=name):
+                self.north.fetch(NORTH, ANY)
+                reader = self.reader()
+                end()
+                self.assertGone(reader)
+        self.north.fetch(NORTH, ANY)
+        reader = self.reader()
+        self.open.clear()
+        self.north = None                   # dropped without `close`
+        self.assertGone(reader)
+        self.carrier().hold()
+
+    def test_a_killed_carrier_leaves_neither_a_reader_nor_a_lock(self):
+        self.north.close()
+        code = ("import sys, time; from parlor_room.exchange.carrier_git import GitCarrier\n"
+                "carrier = GitCarrier(*sys.argv[1:4]); carrier.read(*sys.argv[4:])\n"
+                "print(carrier.readers[0].pid, flush=True); time.sleep(60)")
+        process = subprocess.Popen([sys.executable, "-B", "-c", code, URL, str(self.north.clone), PAIR,
+                                    self.tips[SOUTH], FIRST], stdout=subprocess.PIPE,
+                                   cwd=Path(carrier_git.__file__).parents[2])
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        reader = Path("/proc", process.stdout.readline().decode().strip(), "cmdline")
+        process.kill()
+        process.wait()
+        self.north.hold()                   # at once
+        until = time.monotonic() + 20
+        while reader.exists() and b"--batch" in reader.read_bytes() and time.monotonic() < until:
+            time.sleep(0.02)
+        self.assertLess(time.monotonic(), until)
 
 
 class PushTests(GitCase):
@@ -902,7 +1036,7 @@ class StopTests(GitCase):
     """A stop at each write, and a full disk: the next carrier on the same folder goes on."""
 
     ROWS = ("init", "settings", "look", "fetch", "refs", "base", "store", "place", "tree", "commit", "head",
-            "list", "size", "blob", "push")
+            "list", "push")
 
     def finish(self, folder, tip, files):
         """What a new process does. In the end there is one commit more, whole."""
