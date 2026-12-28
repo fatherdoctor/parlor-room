@@ -280,6 +280,9 @@ def delete(request):
 
             # A gone can replace a message in an earlier epoch while the tombstone uses today's epoch.
             def sign(epoch, line):
+                # An open key change froze this epoch: a tombstone in it would pass the bound the partner was told.
+                if not outbox._may_send(tx, record, "tombstone"):
+                    raise Refusal(503, "exchange_unavailable")
                 for row in (record, *record["closed"]):
                     if row["epoch"] == epoch:
                         send = keys.send_key(bytes.fromhex(row["secret"]), record["pair"], record["site"], epoch)

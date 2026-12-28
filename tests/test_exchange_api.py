@@ -401,6 +401,20 @@ class DeleteTests(ApiCase):
         self.assertNotIn(str(row["seq"]), self.status()["outbound"])
         self.refused(call(api.delete, body), "not_own_message")
 
+    def test_delete_numbers_nothing_in_an_epoch_that_a_key_change_froze(self):
+        self.ready()
+        row = self.local()
+        self.site.keys.rekey()
+        last = self.outgoing()[-1]["n"]
+        with self.site._writer() as (tx, record):
+            self.site.keys.confirm(record["pair"], record["revision"], prev_last=last, settled=2,
+                                   apply=api_members.room_part(tx, self.site))
+        before = self.outgoing(), self.messages(), self.rows("SELECT * FROM exchange_cursor ORDER BY key")
+        self.assertEqual((before[0][-1]["epoch"], before[0][-1]["type"]), (2, "hello"))
+        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "exchange_unavailable")
+        self.assertEqual((self.outgoing(), self.messages(),
+                          self.rows("SELECT * FROM exchange_cursor ORDER BY key")), before)
+
     def test_delete_after_cut(self):
         self.ready()
         row = self.local()
