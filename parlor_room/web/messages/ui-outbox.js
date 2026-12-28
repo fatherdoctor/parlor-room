@@ -4,8 +4,8 @@
 //   delivered  the gate confirmed it
 //   unsent     refused before anything was typed; `line` says so, and a press sends it again
 //   unsure     nobody knows; `line` says so. A message must never be typed twice, so sending it again takes two presses
-// `stage` is "queued" before the request, "uploading" while its pictures go to the server, "asked" while the request runs, and
-// "answered" after it.
+// `stage` is "queued" before the request, "uploading" while its pictures go to the server, "asked" while awaiting an
+// answer or when the answer was lost, and "answered" after the request is settled with an answer.
 // `mark` names the message at the server. For a message with `pictures` or a `file` it is the ID of the submission: the server
 // keeps it, and one ID is one send for ever. `repeats` is then the ID of the uncertain submission that this one sends once more.
 // Such a message has its attachments (`attached`): each goes to the server first, and the message then names it.
@@ -100,7 +100,9 @@ export function restoreOutbox(state, snapshot) {
     Object.assign(copy, { mark: item.mark, at: item.at, messageId: item.messageId });
     if (picturesLost(copy)) settle(copy, "unsent", lostLine(copy));
     else if (item.stage === "queued" || item.stage === "uploading") settle(copy, "unsent");
-    else if (item.stage === "asked") settle(copy, "unsure");
+    else if (item.stage === "asked" && !attached(copy).length) {
+      settle(copy, item.delivery === "delivered" ? "delivered" : "unsure", item.line, "asked");
+    } else if (item.stage === "asked") settle(copy, "unsure");
     else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure", item.line);
     return copy;
   });
@@ -140,8 +142,8 @@ export function askFor(state, copy) {
   saveOutbox(state);
 }
 
-export function settle(copy, delivery, line = "") {
-  copy.stage = "answered";
+export function settle(copy, delivery, line = "", stage = "answered") {
+  copy.stage = stage;
   copy.asked = null;
   copy.delivery = delivery;
   copy.line = { sent: line, unsent: line || UNSENT, unsure: UNSURE, delivered: line }[delivery] ?? "";
@@ -294,11 +296,12 @@ export function reconcileOutbox(state) {
     release(state);
     changed = true;
   }
-  const named = state?.deliveryId && state.outbox?.find(copy => copy.mark === state.deliveryId && copy.stage === "answered");
+  const named = state?.deliveryId && state.outbox?.find(copy => copy.mark === state.deliveryId
+    && (copy.stage === "answered" || copy.delivery === "unsure"));
   const now = { confirmed: "delivered", unconfirmed: "unsure" }[state?.delivery];
   if (named && now && !state.takenBack?.includes(named.mark) && ["sent", "unsure"].includes(named.delivery) && named.delivery !== now) {
     // What the answer said about the queue stays true.
-    settle(named, now, now === "delivered" && named.line === QUEUED ? QUEUED : "");
+    settle(named, now, now === "delivered" && named.line === QUEUED ? QUEUED : "", named.stage);
     changed = true;
   }
   const matched = state?.matchedEventIds ?? new Set();

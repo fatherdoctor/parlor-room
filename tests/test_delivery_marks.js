@@ -205,11 +205,12 @@ async function test() {
     page.snapshot();
     await page.send("Refused", { status: 409 });
     await page.send("Lost", { status: 503 });
+    const mark = page.state.outbox[1].mark;
     assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Lost", "Not sure"]]);
     assert.deepEqual(page.lines(), ["Not sent. Tap to try again", UNSURE]);
     assert.equal(page.env.message.value, "");
     assert.equal(page.notice.text, "");
-    page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")] });
+    page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")], sent_as: { u2: mark } });
     assert.deepEqual(page.marks(), [["Refused", null], ["Lost", "Received"], ["Refused", "Not sent"]],
       "a refused message never left, so an equal text is another one");
     assert.equal(page.waits(), 0);
@@ -266,14 +267,17 @@ async function test() {
     assert.deepEqual(page.marks(), [["Lost answer", "Received"]]);
   }
   {
-    // The same words from another device, an hour later, are not the message that nobody could confirm.
+    // The same words from another device cannot confirm a send whose answer was lost.
     const page = openPage();
     page.snapshot();
     await page.send("Yes", { status: 503 });
+    const mark = page.state.outbox[0].mark;
     const seconds = Math.floor(Date.now() / 1000);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }] });
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }, { ...said("u2", "Yes"), timestamp: seconds + 30 }] });
+    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", null], ["Yes", "Not sure"]]);
+    page.snapshot({ sent_as: { u2: mark } });
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Received"]]);
   }
   {
@@ -368,7 +372,7 @@ async function test() {
     page.snapshot({ events: [said("u1", "Repeat")] });
     assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Not sure"]]);
     page.snapshot({ events: [said("u1", "Repeat"), said("u2", "Repeat")] });
-    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Received"]]);
+    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", null], ["Repeat", "Not sure"]]);
   }
   {
     // A reconnect, with the same generation or a new one, changes no mark.
@@ -406,6 +410,7 @@ async function test() {
     await page.send("Taken");
     await page.send("Refused", { status: 409 });
     page.press("On its way");
+    const mark = page.state.outbox.find(copy => copy.text === "On its way").mark;
     page.press("Waits behind it");
     assert.equal(page.waits(), 1);
 
@@ -415,6 +420,9 @@ async function test() {
       ["Waits behind it", "Not sent"]]);
     assert.equal(reloaded.waits(), 0);
     reloaded.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", null], ["Refused", "Not sent"],
+      ["On its way", "Not sure"], ["Waits behind it", "Not sent"]]);
+    reloaded.snapshot({ sent_as: { u2: mark } });
     assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", "Received"], ["Refused", "Not sent"],
       ["Waits behind it", "Not sent"]]);
 

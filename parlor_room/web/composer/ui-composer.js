@@ -589,7 +589,8 @@ async function put(session, state, copy) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
-    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "");
+    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "",
+      refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
   }
 }
