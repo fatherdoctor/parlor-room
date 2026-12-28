@@ -4,6 +4,7 @@ import json
 import secrets
 
 from ..room.pipeline import Refusal
+from ..site_config import chat_name_key
 from . import records
 
 
@@ -40,19 +41,25 @@ def address(site_slug, handle):
     return f"@{site_slug}/{handle}"
 
 
+def _names(member):
+    """What a reader can take for this member: the room's own key of the chat name, and the handle."""
+    return {chat_name_key(member["name"]).strip(), member["handle"]} - {None}
+
+
 def _clash(member, others):
     handle = member["handle"]
-    name = member["name"].strip().casefold()
-    if not name or name in records.RESERVED_HANDLES:
+    name = chat_name_key(member["name"]).strip()
+    # An invisible character would make a second name that looks like the first.
+    if not name or name in records.RESERVED_HANDLES or not member["name"].isprintable():
         return True
     if handle is None:
         if member["role"] != OPERATOR:
             return True
     elif not records.ROOM_HANDLE.fullmatch(handle) or handle in records.RESERVED_HANDLES:
         return True
-    return any((handle and handle == (other["handle"] or "").casefold())
-               or (name == other["name"].strip().casefold() and
-                   (member["role"] != OPERATOR or other["role"] != OPERATOR))
+    # The operators of one site may share one name.
+    return any((handle and handle == other["handle"])
+               or ((member["role"] != OPERATOR or other["role"] != OPERATOR) and _names(member) & _names(other))
                for other in others)
 
 

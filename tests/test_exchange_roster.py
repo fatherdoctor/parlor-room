@@ -114,7 +114,9 @@ class ExchangeRoster(unittest.TestCase):
 
     def test_same_site_conflicts_and_capacity(self):
         cases = ((dict(handle="review"), "handle_taken"), (dict(handle="everyone"), "handle_taken"),
-                 (dict(name=AGENT["name"].upper()), "handle_taken"), ({}, "no_free_place"))
+                 (dict(name=AGENT["name"].upper()), "handle_taken"), (dict(name="@Operator"), "handle_taken"),
+                 (dict(name="\uff2auniper"), "handle_taken"), (dict(name="Juniper\u200b"), "handle_taken"),
+                 (dict(name="Review"), "handle_taken"), ({}, "no_free_place"))
         for number, (change, error) in enumerate(cases, 1):
             with self.subTest(change=change), self.open(self.north, max_outside_members=1) as room:
                 other = dict(AGENT, id=f"{number:012x}", handle="draft", name="Scout")
