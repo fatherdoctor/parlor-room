@@ -106,7 +106,9 @@ class MembersCase(unittest.TestCase):
     def local(self, site, *members):
         """The local members of the room block; returns the proposals as this site states them."""
         with self.book(site) as book:
-            book.sync_local(list(members))
+            exchange = SimpleNamespace(operator_name=DESK["name"])
+            with patch.object(book.tx.room, "exchange", exchange, create=True):
+                book.sync_local(members, pairing=site.keys.record())
             return book.statement()["members"]
 
     def deliver(self, site, offer=None, **changes):
