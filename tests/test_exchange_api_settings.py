@@ -9,6 +9,7 @@ calls them, with no socket of any kind.
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +31,8 @@ class SettingsCase(unittest.TestCase):
         self.room = RoomConfig(ROOM, "North and South", str(self.folder / "exchange.sqlite3"),
                                str(self.folder / "member.sock"), (), kind="shared",
                                exchange={"site_slug": "north", "operator_name": "North desk"})
-        store.configure((self.room,))
+        # The store makes the whole exchange family for a room with the block; these routes need their own two tables.
+        store.configure((replace(self.room, exchange=None),))
         self.north, self.south = fakes.two_sites()
         for name in ("exchange_settings", "exchange_partner"):
             self.made(name)
@@ -239,7 +241,7 @@ class ChangeTests(SettingsCase):
 class RoomTests(SettingsCase):
     def test_a_room_that_is_unknown_or_holds_no_exchange_block_is_one_answer(self):
         local = RoomConfig("desk", "Attic", str(self.folder / "desk.sqlite3"), str(self.folder / "desk.sock"), ())
-        store.configure((self.room, local))
+        store.configure((replace(self.room, exchange=None), local))
         for method, room_id in (("GET", "no-such-room"), ("GET", "desk"), ("POST", "desk")):
             with self.subTest(method=method, room=room_id):
                 answer = self.ask(method, {"room": room_id} if method == "POST" else None, {"room": [room_id]})
