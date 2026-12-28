@@ -507,6 +507,18 @@ class GeminiTests(PromptCase):
                     {"name": "Command", "text": "   touch alpha.txt"},
                     {"name": "Terminal", "text": f"As the terminal shows it at {columns} columns."}])
 
+    def test_every_menu_of_antigravity_refuses_a_send(self):
+        # `dialog` is the word at which the gate takes no message, also at a width that gives no card.
+        looks = json.loads((SCREENS / "agy-1.5.30-menus" / "01-four-menus-widths.json").read_text(encoding="utf-8"))
+        gate = attend.GeminiSend.__new__(attend.GeminiSend)
+        gate.automatic, gate.helper = {}, SimpleNamespace(program="agy")
+        for kind, widths in looks["menus"].items():
+            for columns, look in widths.items():
+                with self.subTest(kind=kind, columns=columns):
+                    self.assertEqual(gate.classify_screen(look["rows"], *look["cursor"]), "dialog")
+        idle = ["Command", "─" * 80, "> ", "─" * 80, "? for shortcuts"]
+        self.assertNotEqual(gate.classify_screen(idle, 2, 2), "dialog")
+
     def test_callers_without_browser_write_access_are_refused(self):
         item = self.question()
         self.shown(item)
