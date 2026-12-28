@@ -13,8 +13,8 @@ A direct room has a socket of its own (`Listener`). All other rooms share the on
 agent first and its room then, and `read` without a room gives the room that waits longest.
 
 The configuration (`tx.room.members`) says who can be in the room, and the table `room_removed` who was taken out.
-The roster is the first without the second. The socket still knows a removed member, and answers its verbs with
-`403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
+The roster also includes the confirmed outside agents of an exchange room. The socket still knows a removed member,
+and answers its verbs with `403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
 methods of `Removal` with a module name beside them, as `mutes.set_muted` is. A member that comes back starts at the
 newest message, so `Removal` writes its rows in `deliveries` and `delivery_marks`, the tables of `fanout.py`.
 
@@ -975,14 +975,12 @@ def ensure_schema(tx):
 
 def active(tx, member_id):
     """The member is on the roster now and not offline. A live member is offline while its session is not listed
-    or its pinned owner process has ended; a runner member is active while it is on the roster."""
-    return (any(member.member_id == member_id for member in roster(tx))
-            and Roster.is_active(tx.room, member_id))
+    or its pinned owner process has ended. A shared room also requires confirmation at the current revision."""
+    return Roster.local_active(tx, member_id)
 
 
 def roster(tx):
-    """The `RoomMember` records of the room of `tx` without the removed members, as a tuple. Each has its present handle
-    and in `former` the old ones that still name it."""
+    """The local records still in the room and the confirmed outside agents, as a tuple."""
     return Roster.records(tx)
 
 

@@ -1,9 +1,12 @@
 """The room roster, member profiles, handles, and removals."""
 
+import json
 from dataclasses import replace
+from pathlib import Path
 
 from .. import terminal_owner
-from ..site_config import chat_name_key, chosen_handle, numbered_handle
+from ..exchange import records as exchange
+from ..site_config import Profile, RoomMember, chat_name_key, chosen_handle, numbered_handle
 from . import in_order, pipeline, triggers
 from .pipeline import PostContext, Principal, Refusal
 
@@ -339,16 +342,63 @@ class Profiles:
                 for member in Roster.records(tx)]
 
 
+class ExchangeRoster:
+    """Current confirmations for the pairing configured for this room."""
+
+    TABLE = next(name for name, table in exchange.TABLES.items()
+                 if table.owner == "roster" and "confirmed_rev" in table.columns)
+    LOCAL, OUTSIDE = exchange.MEMBER_SITES
+    CONFIRMED = exchange.MEMBER_STATES[1]
+    AGENT = exchange.MEMBER_ROLES[0]
+
+    @staticmethod
+    def pair(room):
+        block = getattr(room, "exchange", None)
+        if block is None:
+            return None
+        try:
+            pairing = json.loads(Path(block.pair_file).read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return None
+        if (isinstance(pairing, dict) and pairing.get("room") == room.id
+                and pairing.get("state") == exchange.PAIR_STATES[2]):
+            pair = pairing.get("pair")
+            if isinstance(pair, str) and exchange.PAIR_ID.fullmatch(pair):
+                return pair
+        return None
+
+    @classmethod
+    def confirmed(cls, tx, site):
+        pair = cls.pair(tx.room)
+        if pair is None:
+            return ()
+        return tx.execute(
+            f"SELECT member_id, crossing_id, handle, name, look, kind, provider FROM {cls.TABLE}"
+            " WHERE pair = ? AND site = ? AND role = ? AND state = ? AND confirmed_rev = rev"
+            " ORDER BY crossing_id",
+            (pair, site, cls.AGENT, cls.CONFIRMED),
+        )
+
+    @classmethod
+    def outside(cls, tx):
+        return tuple(RoomMember(None, row["handle"], None,
+                                member_id=exchange.OUTSIDE_PREFIX + row["crossing_id"],
+                                kind=row["kind"], site=cls.OUTSIDE, label=row["name"], provider=row["provider"],
+                                profile=Profile(row["name"], row["look"]))
+                     for row in cls.confirmed(tx, cls.OUTSIDE))
+
+
 class Roster:
     """The members of a room, from its configuration, and the owner of each as it is known now."""
 
     @staticmethod
     def records(tx):
-        """The room's configured members without removed members, with their present and former handles."""
+        """The current local roster with its handles, followed by confirmed outside agents."""
         listed = Roster.of(getattr(tx, "room", None))
         out = Removal.ids(tx) if listed else ()
         handles = Handles(tx)
-        return tuple(handles.record(member) for member in listed if member.member_id not in out)
+        local = tuple(handles.record(member) for member in listed if member.member_id not in out)
+        return local + ExchangeRoster.outside(tx) if getattr(tx, "room", None) is not None else local
 
     @staticmethod
     def of(room):
@@ -359,7 +409,7 @@ class Roster:
     def listed_session(member):
         """The session of a live member of this site as it is listed now, or None. A member of another site has no
         session here, also when a session of this site has the same ID."""
-        return Site.session(member.session) if member.kind != "runner" and member.site == "local" else None
+        return Site.session(member.session) if member.kind != "runner" and member.site == ExchangeRoster.LOCAL else None
 
     @classmethod
     def names(cls, member):
@@ -381,6 +431,8 @@ class Roster:
         A runner member is named by the `uid` of its row and has no owner process. A live member has the owner of
         its session, and none while that session is not listed. `every` is that of `Site.session`.
         """
+        if member.site != ExchangeRoster.LOCAL:
+            return None, None
         if member.kind == "runner":
             uid, process = member.uid, None
         else:
@@ -408,6 +460,16 @@ class Roster:
         # The pinned owner process still runs: the same PID with the same start.
         identity = terminal_owner.process_identity(process["pid"], uid)
         return identity is not None and identity[1] == process["start_ticks"]
+
+    @classmethod
+    def local_active(cls, tx, member_id):
+        """Whether this member may act locally in this room."""
+        room = tx.room
+        if not cls.is_active(room, member_id) or member_id in Removal.ids(tx):
+            return False
+        if getattr(room, "exchange", None) is None:
+            return getattr(room, "kind", None) != "shared"
+        return any(row["member_id"] == member_id for row in ExchangeRoster.confirmed(tx, ExchangeRoster.LOCAL))
 
     @staticmethod
     def works(session):
@@ -451,7 +513,6 @@ class Roster:
         mutes from the key `mute`. `profile` always has
         its three keys, and the page offers Rename for a member whose `profile` has the key `face`. `handles` starts with
         the present one; the old ones after it mark old messages, also when another member has one of them now."""
-        room = getattr(tx, "room", None)
         listed = cls.records(tx)
         owners = {member.member_id: cls.owner(member)[0] for member in listed}
         calls = cls.calls(tx) if any(member.kind == "runner" for member in listed) else set()
@@ -462,14 +523,15 @@ class Roster:
             session = cls.listed_session(member)
             names = cls.names(member)
             uid = owners[member.member_id]
+            outside = member.site == ExchangeRoster.OUTSIDE
             described.append({
-                "id": member.member_id, "handle": handles.present[member.member_id],
-                "handles": [handles.present[member.member_id], *handles.old(member.member_id)],
-                "reserved": handles.reserved(member.member_id), "label": names["label"],
+                "id": member.member_id, "handle": member.handle,
+                "handles": [member.handle] if outside else [member.handle, *handles.old(member.member_id)],
+                "reserved": [] if outside else handles.reserved(member.member_id), "label": names["label"],
                 "kind": member.kind, "site": member.site, "provider": names["provider"], "model": None,
                 "profile": Profiles.shown(member, profiles),
-                "state": "active" if cls.is_active(room, member.member_id) else "offline",
-                "paused": cls.paused(tx, member.member_id), "muted": False,
+                "state": "active" if outside or cls.local_active(tx, member.member_id) else "offline",
+                "paused": False if outside else cls.paused(tx, member.member_id), "muted": False,
                 # A live Codex member is woken through its session's own read socket.
                 "wake": member.wake_socket is not None or getattr(session, "provider", None) == "codex",
                 "shared_account": uid is not None and sum(other == uid for other in owners.values()) > 1,
