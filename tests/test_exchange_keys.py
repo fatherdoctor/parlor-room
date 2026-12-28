@@ -146,8 +146,19 @@ class PairingTests(unittest.TestCase):
         path.hardlink_to(target)
         self.refused()
 
+    def test_the_read_without_a_lock_gives_the_record_of_the_file(self):
+        self.assertIsNone(self.north.peek())
+        self.north.invite()
+        row = self.north.record()
+        # Another object of the same file holds the pairing lock, as the inbox does around a room transaction.
+        with self.north.locked(), patch.object(keys.Keys, "locked", side_effect=AssertionError("a lock was taken")):
+            self.assertEqual(self.open_site("north").peek(), row)
+        renamed = keys.Keys(self.root / "north", ROOM, "west", "West", clock=lambda: self.now)
+        with self.assertRaises(ValueError):
+            renamed.peek()
+
     def refused(self):
-        for operation in (self.north.record, self.north.cut):
+        for operation in (self.north.record, self.north.cut, self.north.peek):
             with self.assertRaises(PermissionError):
                 operation()
 

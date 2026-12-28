@@ -10,6 +10,8 @@ and nothing here opens a socket.
 
 import dataclasses
 import json
+import os
+import secrets
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,10 +19,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import records
+from parlor_room.exchange import inbox, keys, records, roster as exchange_roster
 from parlor_room.room import api, fanout, members, mutes, pipeline, policy, store, triggers, wake
 from parlor_room.room.pipeline import ExternalContext, Message, PostContext, Principal, Refusal
-from parlor_room.site_config import RoomExchange, RoomMember
+from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
 
 import exchange_fakes as fakes
 from room_fakes import FakeRoom, RoomRecord
@@ -256,6 +258,113 @@ class ExternalTriggerTests(SeamCase):
                          [(external, "claude-a")])
         self.assertEqual([(row["member_id"], row["source"], row["state"]) for row in self.triggers()],
                          [("claude-a", records.TRIGGER_SOURCE, "cancelled"), ("claude-a", "mention", "open")])
+
+
+class OutsideMentionTests(unittest.TestCase):
+    """What a name in a message of the other site marks. Here the room and the inbox are the real modules, over a
+    real key file that is made at run time; only the border, the clock and the wake are stand-ins. The agents of
+    this site are Rivet (`review`) and Moss (`kite`), and both allow asks from outside."""
+
+    AGENT, PERSON = fakes.FIXTURE["envelopes"]["roster"]["members"]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name)
+        self.site = fakes.FakeSite()
+        block = RoomExchange("north", self.site.repository, str(path / "pair"), str(path / "carrier.sock"),
+                             os.getuid(), "North")
+        file = keys.Keys(block.pair_file, ROOM, "north", "North", clock=lambda: fakes.NOW)
+        file.invite()
+        row = file.record()
+        self.pair = self.site.pair = row["pair"]
+        self.site.pairings[1] = bytes.fromhex(row[records.PAIR_FILE_PRIVATE[0]])
+        room = RoomConfig(ROOM, "North", str(path / "room" / "room.db"), str(path / "member.sock"),
+                          (RoomMember("rivet", "review", DIGEST), RoomMember("moss", "kite", DIGEST)),
+                          kind="shared", exchange=block)
+        store.configure((room,))
+        self.addCleanup(store.configure, ())
+        family = exchange.module
+        border = SimpleNamespace(ensure_schema=self.border_schema,
+                                 allow=lambda tx, payload: self.site.border.allow(payload["sender"]))
+        for target, name, value in (
+                (exchange, "module", lambda name: border if name == "border" else family(name)),
+                (store, "CLOCK", lambda: fakes.NOW),
+                (members, "active", lambda tx, member_id: member_id in ("rivet", "moss")),
+                (wake, "consider", lambda *args, **more: None),
+                (inbox, "audit", lambda *args, **more: None)):
+            self.enterContext(patch.object(target, name, value))
+        # The pairing is confirmed, both sites know the members of the other, and the owner allowed the asks.
+        self.assertEqual(self.take(self.site.from_partner("hello")), "taken")
+        file.confirm(self.pair, file.record()["revision"], apply=lambda *_: None, through=0, settled=2, prev_last=0)
+        with store.transaction(ROOM) as tx:
+            book = exchange_roster.Roster(tx, self.pair)
+            book.sync_local([dict(self.AGENT, member_id="rivet", name="Rivet", handle="review"),
+                             dict(self.AGENT, member_id="moss", name="Moss", handle="kite")])
+            confirmed = [{field: member[field] for field in records.ROSTER_CONFIRMED_FIELDS}
+                         for member in book.statement()["members"]]
+        self.assertEqual(self.take(self.site.from_partner("roster", n=2, confirmed=confirmed)), "taken")
+        with store.transaction(ROOM) as tx:
+            book = exchange_roster.Roster(tx, self.pair)
+            for member in (self.AGENT, self.PERSON):
+                book.decide(member["id"], 1, "confirm")
+            for member_id in ("rivet", "moss"):
+                book.asks(member_id, True)
+
+    @staticmethod
+    def border_schema(tx):
+        for name in ("exchange_settings", "exchange_counts"):
+            table = records.TABLES[name]
+            tx.execute(f"CREATE TABLE IF NOT EXISTS {name} ({','.join(table.columns)},"
+                       f"PRIMARY KEY ({','.join(table.primary)}))")
+
+    def take(self, offer):
+        return inbox.take(ROOM, *offer, pair=self.pair)
+
+    def steps(self):
+        with store.transaction(ROOM) as tx:
+            return [(row["member_id"], row["trigger_seq"], row["round"], row["source"]) for row in tx.execute(
+                "SELECT * FROM reply_triggers ORDER BY rowid")]
+
+    def test_a_member_that_an_outside_turn_passed_over_is_not_asked_later(self):
+        with store.transaction(ROOM) as tx:
+            tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
+            for key, value in (("order", ["rivet", "moss"]), ("preset", "scheduled")):
+                tx.execute("INSERT INTO room_policy (member_id,key,value) VALUES (?,?,?)",
+                           (policy.ROOM, key, json.dumps(value)))
+        # The first message makes `review` busy. The second one asks everybody and names `review` once more.
+        for n, body in ((3, "@north/review"), (4, "@everyone @north/review")):
+            offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body)
+            self.assertEqual(self.take(offer), "taken")
+        with store.transaction(ROOM) as tx:
+            first, second = (row["seq"] for row in tx.execute("SELECT seq FROM messages ORDER BY seq"))
+            self.assertEqual(store.get(tx, second)["mentions"], ["rivet"])
+        source = records.TRIGGER_SOURCE
+        asked = [("rivet", first, 0, source), ("moss", second, 1, source)]
+        self.assertEqual(self.steps(), asked)
+        # Both asks end, so `review` is free again. The next carrier pass still finds nobody left in the turn.
+        with store.transaction(ROOM) as tx:
+            for row in tx.execute("SELECT trigger_id, member_id FROM reply_triggers ORDER BY rowid").fetchall():
+                triggers.decline(tx, row["trigger_id"], row["member_id"], "declined")
+        inbox.streams(ROOM, pair=self.pair)
+        self.assertEqual(self.steps(), asked)
+
+    def test_the_same_name_marks_and_asks_the_member_for_a_sender_of_this_site_alone(self):
+        for name, sender, standing, marked in (("this site", OPERATOR, "shared", ["rivet"]),
+                                               ("the other site", OUTSIDE_OPERATOR, None, [])):
+            with self.subTest(sender=name):
+                with store.transaction(ROOM) as tx:
+                    stored = store.append(tx, Message(sender.member_id, sender.role, secrets.token_hex(16),
+                                                      "@north/review please look", standing=standing))
+                    deliveries = fanout.stage(tx, stored, sender)
+                    named = store.get(tx, stored.seq)["mentions"]
+                    opened = [(row["member_id"], row["source"]) for row in tx.execute(
+                        "SELECT member_id, source FROM reply_triggers WHERE trigger_seq = ?", (stored.seq,))]
+                # The stored message names the member for both senders; only what the name does differs.
+                self.assertEqual(named, ["rivet"])
+                self.assertLessEqual({"rivet", "moss"}, {row.member_id for row in deliveries})
+                self.assertEqual([row.member_id for row in deliveries if row.mentioned], marked)
+                self.assertEqual(opened, [(member_id, "mention") for member_id in marked])
 
 
 class SnapshotKeyTests(unittest.TestCase):

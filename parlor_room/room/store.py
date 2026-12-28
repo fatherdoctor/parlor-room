@@ -573,9 +573,9 @@ def append(tx, message):
         if block is not None:
             from ..exchange.keys import Keys
 
-            # The inbox can already hold the pairing lock. The file is replaced atomically.
+            # The inbox can already hold the pairing lock, so this is the read that takes none.
             try:
-                pairing = Keys(block.pair_file, tx.room.id, block.site_slug, block.operator_name)._read()
+                pairing = Keys(block.pair_file, tx.room.id, block.site_slug, block.operator_name).peek()
             except (OSError, ValueError):
                 pairing = None
             local, outside = MEMBER_SITES
