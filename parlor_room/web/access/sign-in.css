@@ -35,7 +35,7 @@
 }
 .nameit h3 { margin: 0; font-size: 1.25rem; }
 .nameit p { margin: 0; color: var(--muted); font-size: .9rem; }
-.nameit form { inline-size: 100%; display: grid; gap: .8rem; justify-items: center; }
+.nameit form { inline-size: 100%; box-sizing: border-box; padding-inline: .25rem; display: grid; gap: .8rem; justify-items: center; }
 .nameit input {
   inline-size: 100%;
   box-sizing: border-box;

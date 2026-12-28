@@ -211,6 +211,7 @@ label.lost-entry { cursor: pointer; }
   .dv > .act { grid-column: 1 / -1; margin-block-start: .55rem; }
   .dv > .act .bt { flex: 1; min-block-size: 2.75rem; min-inline-size: 2.75rem; }
   .dv .ask .bt { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+  .dv .ask .act:has(> :nth-child(3)) { flex-direction: column; align-items: stretch; }
   .dv .bt.link { min-block-size: 2.75rem; min-inline-size: 2.75rem; padding-inline: .35rem; }
   .dv-top > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
 }
