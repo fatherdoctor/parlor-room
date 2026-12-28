@@ -419,7 +419,7 @@ class Setup:
                 return False
             held = self.holders()
             if held != {doctor.FREE}:
-                if held == {doctor.UNVERIFIED}:
+                if doctor.UNVERIFIED in held:
                     # A listener that was not verified: no running room is reported, and the person checks the port.
                     raise join.Stop(doctor.UNCHECKED_PORT.format(port=self.settings.port))
                 raise join.Stop(WORDS["port_held"].format(port=self.settings.port))

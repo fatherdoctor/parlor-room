@@ -236,15 +236,14 @@ class DoctorTests(unittest.TestCase):
 
     def test_an_unverified_bind_outranks_the_other_binds(self):
         """Over two binds, a listener that cannot be verified counts as another program's port, whatever the other
-        bind answers: one port fault with the words that fit the other bind, and no server line."""
+        bind answers: one port fault with a check instruction, and no server line."""
         settings = SimpleNamespace(binds=(ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("127.0.0.2")),
                                    port=4321, clients=(), certificate=None, hosts={"parlor.localhost"})
         unchecked = doctor.UNCHECKED_PORT.format(port=4321)
         cases = (  # the name, the answers at the two binds, the line
             ("verified beside it", (doctor.OURS, doctor.UNVERIFIED), unchecked),
             ("free beside it", (doctor.FREE, doctor.UNVERIFIED), unchecked),
-            ("another program beside it", (doctor.OTHER, doctor.UNVERIFIED),
-             say("port_taken", path="/none", port=4321)),
+            ("another program beside it", (doctor.OTHER, doctor.UNVERIFIED), unchecked),
         )
         for name, answers, sentence in cases:
             with self.subTest(name):

@@ -231,11 +231,11 @@ def server_down(site, *, implicit):
 
 def port_lines(settings, path, site, *, implicit):
     answers = {ask_port(settings, address) for address in settings.binds}
-    if OTHER in answers:
-        return [Line("port", say("port_taken", path=shlex.quote(str(path)), port=settings.port))]
     if UNVERIFIED in answers:
         # A listener that was not verified counts as another program's port, and no running room is reported.
         return [Line("port", UNCHECKED_PORT.format(port=settings.port))]
+    if OTHER in answers:
+        return [Line("port", say("port_taken", path=shlex.quote(str(path)), port=settings.port))]
     down = server_down(site, implicit=implicit) if FREE in answers else None
     return [Line("server", down), Line("port")]
 

@@ -313,14 +313,15 @@ class SetupTests(unittest.TestCase):
 
     def test_a_mixed_set_of_holders_is_not_a_running_room(self):
         """Setup takes a set that holds a verified and an unverified bind, or a free and an unverified one, as a held
-        port: it stops with the words for a held port, and reports no running room."""
+        port: it explains how to check the port and reports no running room."""
         setup = wizard.Setup(SimpleNamespace(yes=True))
         setup.settings = SimpleNamespace(port=4321)
-        for holders in ({doctor.FREE, doctor.UNVERIFIED}, {doctor.OURS, doctor.UNVERIFIED}):
+        for holders in ({doctor.FREE, doctor.UNVERIFIED}, {doctor.OURS, doctor.UNVERIFIED},
+                        {doctor.OTHER, doctor.UNVERIFIED}):
             with self.subTest(holders=sorted(holders)), patch.object(setup, "holders", return_value=holders):
                 with self.assertRaises(join.Stop) as stopped:
                     setup.start()
-                self.assertEqual(str(stopped.exception), wizard.WORDS["port_held"].format(port=4321))
+                self.assertEqual(str(stopped.exception), doctor.UNCHECKED_PORT.format(port=4321))
 
     def test_the_unit_after_a_failed_update(self):
         """A unit that cannot start is away again, and an update that cannot start puts the old text back."""
