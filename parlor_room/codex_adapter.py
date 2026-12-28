@@ -27,11 +27,11 @@ from .masking import mask_text
 from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_context, shown_answer,
                        transcript_detail)
 from .messages import MAX_TEXT, approval_field, display_text, validate_message
+from .codex_adapter_more import FULL_WARNING, LIST_RETRY, OWN_WARNING, PROFILES, SETTINGS, is_wider, short_line
 from .codex_adapter_parts import (
-    APPROVALS, FULL_WARNING, LIST_RETRY, MAX_EVENTS, MAX_FRAME, MAX_ITEM_REPLY, OWN_WARNING, PAGE_LIMITS,
-    PROFILES, SETTINGS, TOOLS, TOO_LARGE, TOO_LARGE_ID, TOO_LARGE_TEXT, TOO_LARGE_TYPE, CodexRejected,
-    FrameTooLarge, TurnTiming, change_row, display_events, is_wider, item_clock, item_diff, keep_diff,
-    large_row, reply_item, short_line, tool_detail, turn_timing,
+    APPROVALS, MAX_EVENTS, MAX_FRAME, MAX_ITEM_REPLY, PAGE_LIMITS, TOOLS, TOO_LARGE, TOO_LARGE_ID,
+    TOO_LARGE_TEXT, TOO_LARGE_TYPE, CodexRejected, FrameTooLarge, TurnTiming, change_row, display_events,
+    item_clock, item_diff, keep_diff, large_row, reply_item, tool_detail, turn_timing,
 )
 
 
