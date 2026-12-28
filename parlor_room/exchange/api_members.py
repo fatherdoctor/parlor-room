@@ -1,32 +1,219 @@
 """The routes of the people of an exchange room: the confirmation of the pairing, both rosters, the decision about a
-proposed member, and the asks switch of a local member (docs/designs/v05-exchange-room.md, section 3.12).
+proposed member, and the asks switch of a local member (docs/designs/v05-exchange-room.md, sections 3.3, 3.7 and
+3.12).
 
-A placeholder: each route has its role and its audit word, and answers `503 exchange_unavailable`. `server.py`
-checks the origin, the cookie, the role and the touch before a handler. The task that fills this file removes
-`BUILT`.
+    POST /api/exchange/confirm     `room`, `pair`, `revision`: the owner's Confirm of a pairing or of a key change
+    GET  /api/exchange/members     both rosters with their states, `rev`, `confirmed_rev`, and the partner's `takes`
+    POST /api/exchange/handle      `room`, `crossing_id`, `rev`, `decision`, `revision`: the member row
+    POST /api/exchange/asks        `room`, `member_id`, `on`, `revision`: the member row
+
+`server.py` checks the Host, the Origin, the body size, the cookie, the role and the touch before a handler. The
+pairing of a room is the running exchange that `api.running(room_id)` finds, as for the routes of `api.py`; the
+members are read and written through `roster.Roster` in the one open transaction of the room, and never from the
+table itself: the partner's confirmation of this site's members stands beside the table, so only
+`Roster.members()` and `Roster.active()` say whether a local member is confirmed.
+
+What each write holds to, in this order: the caller is an owner; the room has an exchange; the pairing is not
+cut; `revision` is the revision of the pairing as the page read it. Then:
+
+    confirm   The body holds `room`, `pair` and `revision` and nothing else. The digits are compared by people:
+              a body with digits, or with any other value, is refused and not passed over, so no page can
+              take a comparison by the server for done. The `pair` is the one whose confirmation is open.
+    handle    The decision names the crossing ID and the `rev` of the proposal as the owner saw it. A `rev`
+              that is not the current one is refused for each of the three decisions, so a confirmation of
+              an older proposal never admits a renamed member (F22).
+    asks      Only a local agent of this room has the switch. The partner's member, and a member that is not
+              there, are `422 invalid_setting`.
+
+A table or a key file that cannot be read answers `503 exchange_unavailable`, and nothing is assumed: the number
+of free places is read in the transaction of the decision, and a row that cannot be read admits nobody.
 """
 
+from functools import wraps
+
+from .. import routes
+from ..room.pipeline import Refusal
 from ..routes import Response, Route
-from .records import ERRORS
+from . import api, api_settings, records, roster
 
 
-# `exchange.start_check` reads this: a site with an exchange room does not start while it is here.
-BUILT = False
-UNAVAILABLE = "exchange_unavailable"
+LOCAL, OUTSIDE = records.MEMBER_SITES
+PAIR, REKEY = records.CONFIRM_KINDS
+# What the body of a Confirm holds, and all of it (section 3.12).
+CONFIRM_FIELDS = ("room", "pair", "revision")
+# The columns of a member row that the page reads. The pair stands once, beside the rows.
+ROW_FIELDS = tuple(name for name in records.TABLES["exchange_members"].columns if name != "pair")
+PLACES = "max_outside_members"
 
 
-def unavailable(request):
-    return Response(ERRORS[UNAVAILABLE], {"error": UNAVAILABLE})
+def refused(word):
+    return Refusal(records.ERRORS[word], word)
 
+
+def answering(handler):
+    """Answer what a handler raises with a word of section 3.13: its code, the word, and nothing else. A room
+    that the store does not know is the room without an exchange; what cannot be read is unavailable."""
+    @wraps(handler)
+    def answer(request):
+        try:
+            return handler(request)
+        except Refusal as refusal:
+            word = refusal.error if refusal.error in records.ERRORS else "no_exchange"
+        except (OSError, ValueError, RecursionError):
+            word = "exchange_unavailable"
+        return Response(records.ERRORS[word], {"error": word}, audit={"code": word})
+    return answer
+
+
+def running(room_id):
+    """The running exchange of the room, or the one refusal for a room that is unknown or has none."""
+    site = api.running(room_id) if isinstance(room_id, str) else None
+    if site is None:
+        raise refused("no_exchange")
+    return site
+
+
+def write(request):
+    """The checks that every write of this file shares, in their order. Returns the site and the body."""
+    if not routes.permitted(getattr(request.device, "role", None), "owner"):
+        raise refused("exchange_not_owner")
+    body = request.body if isinstance(request.body, dict) else {}
+    site = running(body.get("room"))
+    if site.state == "cut":
+        raise refused("exchange_cut")
+    # Not `==` alone: True is not the revision 1.
+    if type(body.get("revision")) is not int or body["revision"] != site.revision:
+        raise refused("stale_revision")
+    return site, body
+
+
+def done(body, **data):
+    return Response(200, data, audit={"room_id": body["room"]})
+
+
+# --- POST /api/exchange/confirm ---
+
+def open_confirmation(record):
+    """The kind of the confirmation that is open, `pair` or `rekey`, or None when none is: a cut pairing, a
+    confirmed one without a key change, or an invited one whose partner is not pinned yet. It reads the state
+    of the key file only, and no private value of it."""
+    state = record["state"]
+    if state == "confirmed":
+        return REKEY if record.get("next") is not None else None
+    if state in ("invited", "accepted") and record["partner"] is not None:
+        return PAIR
+    return None
+
+
+@answering
+def confirm(request):
+    """The owner's Confirm (section 3.3), of a new pairing or of a key change: the one the page showed, named by
+    its pair and its revision. Nothing of the body is compared with a pairing value, and no such value is
+    answered."""
+    site, body = write(request)
+    if set(body) != set(CONFIRM_FIELDS):
+        raise refused("exchange_state")
+    record = site.keys.record()
+    kind = open_confirmation(record)
+    if kind is None or body["pair"] != record["pair"] or body["revision"] != record["revision"]:
+        raise refused("exchange_state")
+    # "Two sites used this invitation": the owners cut and pair again, and this pairing is never confirmed.
+    if kind == PAIR and getattr(site, "second_origin", None) is not None:
+        raise refused("exchange_state")
+    try:
+        site.keys.confirm()
+    except ValueError:
+        raise refused("exchange_state") from None
+    return done(body, state="confirmed")
+
+
+# --- GET /api/exchange/members ---
+
+def shown(book, site, row, rows):
+    """One member row as the page reads it: the stored columns, the `@site/handle` from the two slugs of the
+    pairing, whether the member is active in the exchange, and for a proposal of the partner whether its
+    handle or chat name is taken here."""
+    local = row["site"] == LOCAL
+    slug = site.site_slug if local else site.partner_slug
+    answer = {name: row[name] for name in ROW_FIELDS}
+    answer["asks"] = bool(row["asks"])
+    answer["address"] = roster.address(slug, row["handle"]) if slug and row["handle"] else None
+    # After a cut, no member is active (section 3.11).
+    answer["active"] = site.state == "confirmed" and book.active(row["member_id"])
+    confirmed = roster.CONFIRMED
+    answer["taken_here"] = (not local and row["state"] != confirmed and roster._clash(
+        row, [other for other in rows if other["site"] == OUTSIDE and other["state"] == confirmed
+              and other["crossing_id"] != row["crossing_id"]]))
+    return answer
+
+
+@answering
+def members(request):
+    """Both rosters and the numbers that the partner states. A read: it works after a cut too."""
+    room_id = request.query.get("room", [""])[0]
+    site = running(room_id)
+    with api_settings.room_tx(room_id) as tx:
+        book = roster.Roster(tx, site.pair)
+        rows = book.members()
+        partner = book.partner()
+        listed = {where: [shown(book, site, row, rows) for row in rows if row["site"] == where]
+                  for where in records.MEMBER_SITES}
+    return Response(200, {"pair": site.pair, "site_slug": site.site_slug, "partner_slug": site.partner_slug,
+                          **listed, "takes": partner["takes"] if partner else None})
+
+
+def row_of(book, site, where, name, value):
+    rows = book.members()
+    return shown(book, site, next(row for row in rows if row["site"] == where and row[name] == value), rows)
+
+
+# --- POST /api/exchange/handle ---
+
+@answering
+def handle(request):
+    """The owner's decision about one proposal of the partner (section 3.7): `confirm`, `refuse` or `remove`,
+    for the crossing ID at the `rev` the owner saw."""
+    site, body = write(request)
+    crossing_id, decision = body.get("crossing_id"), body.get("decision")
+    # Before both sites confirmed the pairing, no statement was taken and there is nothing to decide.
+    if (site.state != "confirmed" or not isinstance(crossing_id, str)
+            or not records.CROSSING_ID.fullmatch(crossing_id)
+            or not isinstance(decision, str) or decision not in records.HANDLE_DECISIONS):
+        raise refused("exchange_state")
+    with api_settings.room_tx(body["room"]) as tx:
+        places = records.BORDER[PLACES].default
+        if decision == "confirm":
+            # The number of this site, as stored now. A row that cannot be read refuses: it is never "no limit".
+            places = api_settings.read(tx)[0][PLACES]
+        book = roster.Roster(tx, site.pair, max_outside_members=places)
+        book.decide(crossing_id, body.get("rev"), decision)
+        return done(body, member=row_of(book, site, OUTSIDE, "crossing_id", crossing_id))
+
+
+# --- POST /api/exchange/asks ---
 
 def turns_on(request):
     """Whether the change of `asks` needs a touch: every one that does not plainly turn the switch off."""
     return request.body.get("on") is not False
 
 
+@answering
+def asks(request):
+    """The switch that lets the partner's operator ask one local agent (section 3.8). Off for every member
+    until its owner turns it on here."""
+    site, body = write(request)
+    member_id = body.get("member_id")
+    if not isinstance(member_id, str):
+        raise refused("invalid_setting")
+    with api_settings.room_tx(body["room"]) as tx:
+        book = roster.Roster(tx, site.pair)
+        book.asks(member_id, body.get("on"))
+        return done(body, member=row_of(book, site, LOCAL, "member_id", member_id))
+
+
 ROUTES = {
-    ("POST", "/api/exchange/confirm"): Route(handler=unavailable, action="exchange_confirm"),
-    ("GET", "/api/exchange/members"): Route(handler=unavailable),
-    ("POST", "/api/exchange/handle"): Route(handler=unavailable, action="exchange_handle"),
-    ("POST", "/api/exchange/asks"): Route(handler=unavailable, action="exchange_asks", touch=turns_on),
+    ("POST", "/api/exchange/confirm"): Route(handler=confirm, action="exchange_confirm"),
+    ("GET", "/api/exchange/members"): Route(handler=members),
+    ("POST", "/api/exchange/handle"): Route(handler=handle, action="exchange_handle"),
+    ("POST", "/api/exchange/asks"): Route(handler=asks, action="exchange_asks", touch=turns_on),
 }
