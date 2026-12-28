@@ -21,12 +21,13 @@ What this file holds — the five routes of the table, and `start_pass` beside t
 import hmac
 
 from .. import routes
+from ..room import store
+from ..room.pipeline import Refusal
 from ..routes import Response, Route
-from . import records
+from . import border, envelope, inbox, keys, outbox, receipts, records, retention
 
 
-# The words a removed message leaves behind (section 5.4): "removed from the room", never "erased".
-REMOVED_WORDS = "Removed from the room"
+FAILURES = (*store.DATABASE_ERRORS, Refusal, RecursionError)
 
 
 def running(room_id):
@@ -50,10 +51,10 @@ def _fields(request):
     return request.body if isinstance(request.body, dict) else {}
 
 
-def _stale(site, revision):
+def _stale(record, revision):
     """Whether a write names a revision the state has moved past (section 3.13, `stale_revision`).
     Not `==` alone: True is not the revision 1."""
-    return type(revision) is not int or revision != site.revision
+    return type(revision) is not int or revision != record["revision"]
 
 
 # --- GET /api/exchange/status ---
@@ -99,11 +100,31 @@ def pending_confirm(record):
 def carrier(site):
     """The last fetch and push with their results, whether the repository allows rewrites, and whether the
     carrier stopped at a break of habit (section 3.12)."""
-    report = site.reports[-1] if site.reports else None
+    reports = site.reports
+    report = reports[-1] if reports else None
     return {"fetch": report["fetch"] if report else None,
             "push": report["push"] if report else None,
             "rewrite_supported": report["rewrite_supported"] if report else None,
-            "habit_broken": bool(getattr(site, "habit_broken", False))}
+            "habit_broken": site.habit_broken}
+
+
+def snapshot(tx, record, reports):
+    """Both routes hold the room writer and pairing lock through commit, including receipt changes."""
+    pair, origin = record["pair"], record["partner"]
+    rows = [dict(row) for row in tx.execute(
+        "SELECT epoch,n,type,seq,state,why,published_at FROM exchange_outbox WHERE pair=?", (pair,))]
+    for moved in receipts.unconfirmed(rows, tx.now):
+        tx.execute("UPDATE exchange_outbox SET state=? WHERE pair=? AND epoch=? AND n=?",
+                   (moved["state"], pair, moved["epoch"], moved["n"]))
+    seen = tx.execute("SELECT epoch,n,seq,sender_site,sent,taken_at FROM exchange_seen"
+                      " WHERE pair=? AND origin=? AND seq IS NOT NULL", (pair, origin))
+    streams = tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? ORDER BY epoch", (pair, origin))
+    removed = tx.execute("SELECT seq FROM exchange_deleted WHERE pair=? ORDER BY seq", (pair,))
+    unsent = tx.execute("SELECT seq,why FROM exchange_unsent WHERE pair=?", (pair,))
+    partner = dict(site=origin, slug=record["partner_slug"], label=record["partner_label"])
+    return receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,
+                             state=record["state"], site_slug=record["site_slug"], partner=partner,
+                             removed=removed, unsent=unsent)
 
 
 def status(request):
@@ -111,26 +132,17 @@ def status(request):
     if site is None:
         return _error("no_exchange")
     try:
-        answer = {"exchange": site.receipts.snapshot(), "carrier": carrier(site)}
-        # The revision and the open confirmation are the owner's alone; a viewer and an operator get neither.
-        if _owner(request):
-            record = site.keys.record()
-            answer["revision"] = record["revision"]
-            answer["pending_confirm"] = pending_confirm(record)
-    except (OSError, ValueError, RecursionError):
+        with site._writer() as (tx, record):
+            answer = {"exchange": snapshot(tx, record, site.reports), "carrier": carrier(site)}
+            if _owner(request):
+                answer["revision"] = record["revision"]
+                answer["pending_confirm"] = pending_confirm(record)
+    except FAILURES:
         return _error("exchange_unavailable")
     return Response(200, answer)
 
 
 # --- POST /api/exchange/cut ---
-
-def cancel_external(site):
-    """Every open trigger whose source is `external` is cancelled (section 3.11, C4.3). The room owns its
-    triggers and cancels them in the transaction of the cut; the site performs the cancellation. A site that
-    holds no open trigger cancels none."""
-    cancel = getattr(site, "cancel_external", None)
-    return cancel() if cancel is not None else 0
-
 
 def cut(request):
     """The cut (section 3.11): one write of the key file under its lock, the open `external` triggers
@@ -143,12 +155,14 @@ def cut(request):
     site = running(body.get("room"))
     if site is None:
         return _error("no_exchange")
-    if _stale(site, body.get("revision")):
-        return _error("stale_revision")
     try:
-        site.keys.cut()
-        cancel_external(site)
-    except (OSError, ValueError, RecursionError):
+        with site.keys.locked():
+            if _stale(site.keys.record(), body.get("revision")):
+                return _error("stale_revision")
+            site.keys.cut()
+        # The cut must hold even if the writer is busy. Startup retries cancellation.
+        site.cancel_external()
+    except FAILURES:
         return _error("exchange_unavailable")
     return Response(200, {"state": "cut"})
 
@@ -159,7 +173,7 @@ def start_pass(site):
     write and its transaction leaves nothing asked open."""
     state = site.keys.record()["state"]
     if state == "cut":
-        cancel_external(site)
+        site.cancel_external()
     return state
 
 
@@ -176,18 +190,12 @@ def purge(request):
     site = running(body.get("room"))
     if site is None:
         return _error("no_exchange")
-    if _stale(site, body.get("revision")):
-        return _error("stale_revision")
     try:
-        removed = 0
-        for row in list(site.seen.values()):
-            if row["seq"] is None:
-                continue
-            for message in site.messages:
-                if message["seq"] == row["seq"]:
-                    message["body"] = REMOVED_WORDS
-                    removed += 1
-    except (OSError, ValueError, RecursionError):
+        with site._writer() as (tx, record):
+            if _stale(record, body.get("revision")):
+                return _error("stale_revision")
+            removed = retention.purge_external(tx)
+    except FAILURES:
         return _error("exchange_unavailable")
     return Response(200, {"removed": removed})
 
@@ -205,56 +213,50 @@ def hold(request):
     site = running(body.get("room"))
     if site is None:
         return _error("no_exchange")
-    if site.state == "cut":
-        return _error("exchange_cut")
-    if _stale(site, body.get("revision")):
-        return _error("stale_revision")
-    if body.get("pair") != site.pair:
-        return _error("exchange_state")
     action = body.get("action")
-    if action == "resume_habit":
-        return _resume_habit(site, body)
-    if action not in records.HOLD_ACTIONS:
-        return _error("exchange_state")
-    return _stream(site, body, action)
+    try:
+        with site._writer() as (tx, record):
+            if record["state"] == "cut":
+                return _error("exchange_cut")
+            if _stale(record, body.get("revision")):
+                return _error("stale_revision")
+            if body.get("pair") != record["pair"] or action not in records.HOLD_ACTIONS:
+                return _error("exchange_state")
+            if action == "resume_habit":
+                if body.get("held_n") is not None or not site.habit_broken:
+                    return _error("exchange_state")
+                outbox.raise_by_one(tx, record["pair"], "resume", "rewrite")
+                counters = tx.execute("SELECT key,value FROM exchange_cursor WHERE pair=?"
+                                      " AND key IN ('resume','rewrite')", (record["pair"],))
+                return Response(200, dict(counters))
+            stream = _stream(tx, record, body)
+            if (not stream or stream["state"] != "held" or type(body.get("held_n")) is not int
+                    or stream["held_n"] != body["held_n"]):
+                return _error("exchange_state")
+            if action == "skip" and (stream["held_why"] in records.UNSKIPPABLE
+                                     or stream["held_n"] != stream["need"]):
+                return _error("exchange_state")
 
-
-def _stream(site, body, action):
-    """`again` or `skip` on one held stream: the stream must be held at the number the body names, and an
-    unrelated origin or epoch cannot set or clear a hold."""
-    stream = site.streams.get((body.get("origin"), body.get("epoch")))
-    if (stream is None or stream["state"] != "held" or stream["held_n"] != body.get("held_n")
-            or stream["origin"] != site.partner):
-        return _error("exchange_state")
-    if action == "skip":
-        # Skip settles only the current `need`, and is unavailable for a newer format.
-        if stream["held_why"] in records.UNSKIPPABLE or stream["held_n"] != stream["need"]:
-            return _error("exchange_state")
+        # The inbox owns its writer and rechecks the pair and held number there.
+        release = inbox.skip if action == "skip" else inbox.again
         try:
-            site.inbox.skip(body["origin"], body["epoch"])
-        except ValueError:
+            release(site.room, body["origin"], body["epoch"], pair=body["pair"], held_n=body["held_n"])
+        except (records.StalePair, ValueError):
             return _error("exchange_state")
-        except OSError:
-            return _error("exchange_unavailable")
-    else:
-        try:
-            site.inbox.again(body["origin"], body["epoch"])
-        except OSError:
-            return _error("exchange_unavailable")
-    return Response(200, {"origin": stream["origin"], "epoch": stream["epoch"], "need": stream["need"],
-                          "state": stream["state"], "held_why": stream["held_why"], "held_n": stream["held_n"]})
+        with site._writer() as (tx, record):
+            stream = _stream(tx, record, body)
+            return Response(200, dict(stream)) if stream else _error("exchange_state")
+    except FAILURES:
+        return _error("exchange_unavailable")
 
 
-def _resume_habit(site, body):
-    """`resume_habit` clears a break of habit (section 3.10): `held_n` is none, the carrier must have
-    stopped, and one transaction raises `resume` and `rewrite` by one."""
-    if body.get("held_n") is not None:
-        return _error("exchange_state")
-    if not getattr(site, "habit_broken", False):
-        return _error("exchange_state")
-    site.outbox.resume += 1
-    site.outbox.rewrite += 1
-    return Response(200, {"resume": site.outbox.resume, "rewrite": site.outbox.rewrite})
+def _stream(tx, record, body):
+    epoch = body.get("epoch")
+    if (record["pair"] != body["pair"] or record["partner"] != body.get("origin")
+            or type(epoch) is not int or not 1 <= epoch <= records.MAX_EPOCH):
+        return None
+    return tx.execute("SELECT origin,epoch,need,state,held_why,held_n FROM exchange_streams"
+                      " WHERE pair=? AND origin=? AND epoch=?", (record["pair"], record["partner"], epoch)).fetchone()
 
 
 # --- POST /api/exchange/delete ---
@@ -268,20 +270,30 @@ def delete(request):
     site = running(body.get("room"))
     if site is None:
         return _error("no_exchange")
-    if site.state == "cut":
-        return _error("exchange_cut")
     seq = body.get("seq")
-    if type(seq) is not int:
-        return _error("not_own_message")
-    # Not of this site: a message that came from outside, or no message at all.
-    if any(row["seq"] == seq for row in site.seen.values()):
-        return _error("not_own_message")
-    row = next((row for row in site.outbox.rows if row["seq"] == seq), None)
-    if row is None:
-        return _error("not_own_message")
     try:
-        site.retention.remove(row["n"], row["epoch"])
-    except OSError:
+        with site._writer() as (tx, record):
+            if record["state"] == "cut":
+                return _error("exchange_cut")
+            if type(seq) is not int or not 0 < seq < 2 ** 63:
+                return _error("not_own_message")
+
+            # A gone can replace a message in an earlier epoch while the tombstone uses today's epoch.
+            def sign(epoch, line):
+                for row in (record, *record["closed"]):
+                    if row["epoch"] == epoch:
+                        send = keys.send_key(bytes.fromhex(row["secret"]), record["pair"], record["site"], epoch)
+                        return envelope.check_value(send, line)
+                raise Refusal(503, "exchange_unavailable")
+
+            try:
+                retention.delete(tx, seq, pair=record["pair"], site=record["site"], epoch=record["epoch"], seal=sign)
+            except ValueError as error:
+                # Leave the writer with an exception so no partial removal can commit.
+                raise Refusal(records.ERRORS["not_own_message"], "not_own_message") from error
+    except Refusal as refusal:
+        return _error("not_own_message" if refusal.error == "not_own_message" else "exchange_unavailable")
+    except FAILURES:
         return _error("exchange_unavailable")
     return Response(200, {"removed": True, "partner": "asked"})
 
