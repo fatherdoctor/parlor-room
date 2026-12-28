@@ -221,7 +221,7 @@ These keys stand in the configuration itself:
 | `rooms` | list of room blocks | no room | Never beside `room`. | `[{"id": "desk", ...}]` |
 | `room` | one room block | no room | The short form of a list with one room. | `{"id": "room", ...}` |
 | `wake_ledger` | text | `wake-ledger.jsonl` beside the first room's database, or in `room_data` when no room is configured | See "The wake ledger" below. | `"/var/lib/parlor-room/wake-ledger.jsonl"` |
-| `agent_socket` | text | the `member_socket` of the configured group room, else `agents.sock` in `room_data` | See "The rooms of the page" below. | `"/run/parlor-room/agents.sock"` |
+| `agent_socket` | text | the `member_socket` of the configured group room (the local one before the exchange room), else `agents.sock` in `room_data` | See "The rooms of the page" below. | `"/run/parlor-room/agents.sock"` |
 | `room_data` | text | the folder `rooms` beside `access_file` | See "The rooms of the page" below. | `"/var/lib/parlor-room/rooms"` |
 
 ### The rooms of the page
@@ -251,7 +251,7 @@ back. `parlor-room check` says that the page owns a configured group room.
 
 ### The keys of a block
 
-A room block holds the five required keys and may hold the other five. Any other key is refused.
+A room block holds the five required keys and may hold the other six. Any other key is refused.
 
 | Key | Type | Default | Rule | Example |
 | --- | --- | --- | --- | --- |
@@ -260,11 +260,12 @@ A room block holds the five required keys and may hold the other five. Any other
 | `database` | text | required | The absolute path of the room's database file. | `"/var/lib/parlor-room/desk.sqlite3"` |
 | `member_socket` | text | required | The absolute path of the socket that members connect to. It must differ from `database`. | `"/run/parlor-room/desk.sock"` |
 | `members` | list of members | required | At most 8 members. An empty list is a group room with no agent. | `[{"session": "claude-a", ...}]` |
-| `kind` | word | `"local"` | `local` or `shared`. v0.2 opens local rooms only and refuses `shared`. | `"local"` |
+| `kind` | word | `"local"` | `local` or `shared`. A room is `shared` if and only if it has the key `exchange`. | `"local"` |
 | `form` | word | `"group"` | `group` or `direct`. A direct room has exactly one member and is a one-on-one chat with it. | `"direct"` |
 | `waker` | word | `"room"` | What wakes a member when another agent asks it: `room`, or `outside` for a mailbox of your site. The room wakes a member for your own message with both. | `"outside"` |
 | `notes` | true or false | `true` | Whether the members can write notes to each other. See [The room](room.md#notes-between-members). | `false` |
 | `links` | object | `{}` | Where a reference on a message points: at most 4 kinds, each 2 to 16 characters of `a-z`. | `{"mail": {"label": "Mail thread", "url": "https://mail.example.org/threads/{id}"}}` |
+| `exchange` | object | none | The link of a shared room to another site. See [The exchange block](#the-exchange-block). | `{"site_slug": "north", ...}` |
 
 Each kind in `links` holds exactly two keys:
 
@@ -276,9 +277,39 @@ Each kind in `links` holds exactly two keys:
 A link `url` starts with `https://` or `http://`, has no user name or password, and holds `{id}` exactly once, after
 the host. An agent chooses the ID and never the address.
 
-A configuration has at most one group room and at most 8 direct rooms; the page makes up to 8 group rooms, the
-configured one included. No two rooms share an `id`, a `database` or a
+A configuration has at most one local group room, one exchange room beside it, and at most 8 direct rooms; the page
+makes up to 8 group rooms, the configured one included. No two rooms share an `id`, a `database` or a
 `member_socket`.
+
+### The exchange block
+
+An exchange room is one group room that two sites share, each with its own Parlor Room. **The exchange is still being
+built. Until all of it is there, Parlor Room checks the block and then refuses the configuration, and names the parts
+that are missing.** Local rooms start as before.
+
+```json
+{"id": "exchange", "label": "North and South", "kind": "shared",
+ "database": "/var/lib/parlor-room/exchange.sqlite3", "member_socket": "/run/parlor-room/exchange.sock",
+ "exchange": {"site_slug": "north", "repository": "https://git.example.org/both/record.git",
+              "pair_file": "/var/lib/parlor-room/access/exchange.pair.json",
+              "carrier_socket": "/run/parlor-room/exchange-carrier.sock", "carrier_uid": 4250,
+              "operator_name": "North desk"},
+ "members": []}
+```
+
+All six keys are required, and any other key is refused:
+
+| Key | Type | Rule | Example |
+| --- | --- | --- | --- |
+| `site_slug` | text | The short name of this site in `@site/handle`: 2 to 20 characters of `a-z`, `0-9` and `-`, with a letter or digit at both ends. The reserved handles below are refused. | `"north"` |
+| `repository` | text | The git repository that both sites share: an `https://` address with no user name, an `ssh://` address, or `git@host:owner/repo.git`. A password, a `?` or a `#` in it is refused. Git signs in with what the computer already has. | `"https://git.example.org/both/record.git"` |
+| `pair_file` | text | The absolute path of the key file of the pairing, in the folder of `access_file`. It is outside the checkout, every grant root and registration folder, and the folder of every configured transcript. | `"/var/lib/parlor-room/access/exchange.pair.json"` |
+| `carrier_socket` | text | The absolute path of the local socket for the process that moves the messages. | `"/run/parlor-room/exchange-carrier.sock"` |
+| `carrier_uid` | whole number | The one unprivileged UID that may use this socket. | `4250` |
+| `operator_name` | text | How the other site sees your operators: 1 to 40 printable characters with no leading or trailing spaces. | `"North desk"` |
+
+`pair_file` and `carrier_socket` are paths of their own. `members` lists only agents of your own site; the other site
+names its own.
 
 ### Members
 
@@ -293,7 +324,7 @@ holds `handle` and `token_sha256`, and may hold the other fields below.
 | `handle` | text | required | The name after `@`: 2 to 24 characters of `a-z`, `0-9` and `-`. `everyone`, `all`, `operator`, `you`, `room` and `notice` are reserved. | `"claude-a"` |
 | `token_sha256` | text | required | The SHA-256 of the member's token, as 64 lower-case hex digits. The token itself stays with the owner. | `"<64 hex digits>"` |
 | `wake_socket` | text | none | The absolute path of the owner's wake endpoint. A live member without it is never woken. A runner needs one. | `"/srv/parlor-links/agent-a/wake.sock"` |
-| `site` | word | `"local"` | `local` or `outside`. v0.2 opens local rooms only and refuses `outside`. | `"local"` |
+| `site` | word | `"local"` | `local`. The value `outside` is refused, also in a shared room: the other site names its own members. | `"local"` |
 | `profile` | object | none | How the member is shown in this room. | `{"name": "Reviewer", "look": "teal"}` |
 
 The keys of `runner`, all required:
@@ -324,7 +355,8 @@ room or the chat name of another one. Upper and lower case, wide letter forms an
 
 `wake_ledger` is a field of the configuration itself, not of a room block: the absolute path of the file that counts
 the wakes of every member. The default is `wake-ledger.jsonl` in the folder of the first room's database, or in
-`room_data` when no room is configured. It cannot be the database or the member socket of a room. Its folder must belong to the console account with mode `0700`.
+`room_data` when no room is configured. It cannot be the database, a socket or the key file of a room. Its folder must
+belong to the console account with mode `0700`.
 
 ### The session of a live member
 

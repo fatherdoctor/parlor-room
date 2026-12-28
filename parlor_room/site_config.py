@@ -6,11 +6,13 @@ settings editor) passes through `load_site_config`, so one set of rules validate
 
 import copy
 import ipaddress
+import os
 import posixpath
 import re
 import subprocess
 import unicodedata
 from dataclasses import dataclass, replace
+from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -30,11 +32,14 @@ MAX_ROOM_MEMBERS = 8
 # A later version raises this after its whole-room test passes with two rooms. Direct rooms have their own limit.
 MAX_GROUP_ROOMS = 1
 MAX_DIRECT_ROOMS = 8
+# The room that is shared with another site. It takes no place of a local group room.
+MAX_EXCHANGE_ROOMS = 1
 MAX_ROOM_LINKS = 4
 MAX_ROOM_LINK_LABEL = 40
 MAX_CHAT_NAME = 40
 ROOM_KEYS = frozenset({"id", "label", "database", "member_socket", "members"})
-ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links", "notes"})
+ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links", "notes", "exchange"})
+EXCHANGE_KEYS = frozenset({"site_slug", "repository", "pair_file", "carrier_socket", "carrier_uid", "operator_name"})
 MEMBER_KEYS = frozenset({"session", "runner", "handle", "wake_socket", "token_sha256", "site", "profile"})
 RUNNER_KEYS = frozenset({"id", "label", "provider", "uid"})
 ROOM_KINDS = ("local", "shared")
@@ -43,7 +48,6 @@ ROOM_WAKERS = ("room", "outside")
 MEMBER_SITES = ("local", "outside")
 RUNNER_PROVIDERS = ("claude", "codex", "gemini")
 LOOKS = ("teal", "blue", "violet", "rose", "amber", "green", "slate", "brown")
-LOCAL_ONLY = "v0.2 opens local rooms only"
 # The operator's member ID. A message's `sender_id` is a member ID, so no agent may have this one.
 OPERATOR_ID = "operator"
 RESERVED_HANDLES = frozenset({"everyone", "all", "operator", "you", "room", "notice"})
@@ -54,6 +58,13 @@ ROOM_HANDLE = re.compile(r"[a-z0-9-]{2,24}")
 MAX_CHOSEN_HANDLE = 20
 CHOSEN_HANDLE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])")
 ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
+# The remote of an exchange room: https:// with no user, ssh://, or user@host:path. The text goes to the `git` program, so
+# no host and no path starts with "-". A user name is as short as an account name, so that no token passes for one.
+_HOST = r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"
+_USER_AT = r"[A-Za-z_][A-Za-z0-9_-]{0,31}@"
+_REMOTE_PATH = r"[A-Za-z0-9._~%+/-]*[A-Za-z0-9_-]/?"
+REPOSITORY = re.compile(rf"(?:https://|ssh://(?:{_USER_AT})?){_HOST}(?::(?P<port>[0-9]{{1,5}}))?/{_REMOTE_PATH}"
+                        rf"|{_USER_AT}{_HOST}:(?!-){_REMOTE_PATH}")
 TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
 WAKE_LEDGER_NAME = "wake-ledger.jsonl"
 # The folder of the rooms that the page makes, beside the access file, and what stands in it.
@@ -115,6 +126,18 @@ class RoomLink:
 
 
 @dataclass(frozen=True)
+class RoomExchange:
+    """The key `exchange` of a shared room: this site's side of the link to the other site. No browser gets it."""
+
+    site_slug: str
+    repository: str
+    pair_file: str
+    carrier_socket: str
+    carrier_uid: int
+    operator_name: str
+
+
+@dataclass(frozen=True)
 class RoomConfig:
     """One room block: the room and its roster of agent members."""
 
@@ -129,6 +152,14 @@ class RoomConfig:
     links: tuple[RoomLink, ...] = ()
     # Whether the members can write notes. Off, the room takes none, gives none to a member and shows none.
     notes: bool = True
+    # Set if and only if `kind` is "shared".
+    exchange: RoomExchange | None = None
+
+    @property
+    def paths(self):
+        """Every path that the room has for itself."""
+        own = (self.database, self.member_socket)
+        return own if self.exchange is None else (*own, self.exchange.pair_file, self.exchange.carrier_socket)
 
 
 @dataclass(frozen=True)
@@ -423,7 +454,7 @@ def parse_member(row):
         raise ValueError("A runner needs a wake_socket: the wake is the only way it ever runs")
     site = room_choice(row, "site", MEMBER_SITES, "A room member site")
     if site != "local":
-        raise ValueError(f"A room member of another site is refused: {LOCAL_ONLY}")
+        raise ValueError("A room member of another site is refused: the other site names its own members")
     profile = parse_profile(row["profile"]) if "profile" in row else None
     return RoomMember(session, handle, token, wake_socket, site=site, profile=profile, **runner)
 
@@ -440,6 +471,61 @@ def check_chat_names(members):
         if key in taken:
             raise ValueError("Two room members share one chat name")
         taken.add(key)
+
+
+def parse_exchange(raw):
+    """The key `exchange` of a room block. No refusal repeats the repository, which can hold a password by mistake."""
+    # Here and not above: the records take names from this module, and a site with local rooms never reads the family.
+    from .exchange import records
+    if not isinstance(raw, dict) or set(raw) != EXCHANGE_KEYS:
+        raise ValueError("The exchange block holds exactly " + ", ".join(sorted(EXCHANGE_KEYS)))
+    slug, repository = raw["site_slug"], raw["repository"]
+    if not isinstance(slug, str) or not records.SITE_SLUG.fullmatch(slug) or slug in RESERVED_HANDLES:
+        raise ValueError("The exchange site_slug is 2 to 20 characters of a-z, 0-9 and -, with a letter or digit at both "
+                         "ends, and not a reserved word")
+    remote = REPOSITORY.fullmatch(repository) if isinstance(repository, str) and len(repository) <= MAX_LINK_URL else None
+    port = remote.group("port") if remote else None
+    if remote is None or port is not None and not 1 <= int(port) <= 65535:
+        raise ValueError("The exchange repository is an https:// address with no user name or password, an ssh:// address "
+                         "with no password, or git@host:owner/repo.git")
+    pair_file = room_path(raw["pair_file"], "The exchange pair_file")
+    carrier_socket = room_path(raw["carrier_socket"], "The exchange carrier_socket")
+    if type(raw["carrier_uid"]) is not int or raw["carrier_uid"] <= 0:
+        raise ValueError("The exchange carrier_uid is one unprivileged UID")
+    name = room_text(raw["operator_name"], "The exchange operator_name", records.MAX_LABEL)
+    return RoomExchange(slug, repository, pair_file, carrier_socket, raw["carrier_uid"], name)
+
+
+def lies_in(path, folder):
+    """Whether a path is a folder or lies in it, as both are written or with their links followed."""
+    pairs = ((plain_path(path), plain_path(folder)), (os.path.realpath(path), os.path.realpath(folder)))
+    return any(one == other or one.startswith(other.rstrip("/") + "/") for one, other in pairs)
+
+
+def check_pair_file(path, config):
+    """The key file of a pairing stands beside the access file, and in no folder that an agent or a commit can reach."""
+    if lies_in(path, str(Path(__file__).resolve().parents[1])):
+        raise ValueError("The exchange pair_file must be outside the checkout of Parlor Room")
+    # The grants are checked after the rooms (`registry.parse_grants`), so a malformed one is passed over here.
+    grants = config.get("registrations")
+    folders = []
+    for grant in grants if isinstance(grants, list) else ():
+        if isinstance(grant, dict):
+            roots = grant.get("roots")
+            folders += [grant.get("dir"), *(roots if isinstance(roots, list) else ())]
+    folders += [posixpath.dirname(row["transcript"]) for row in config["sessions"] if isinstance(row.get("transcript"), str)]
+    for folder in folders:
+        if isinstance(folder, str) and folder.startswith("/") and "\x00" not in folder and lies_in(path, folder):
+            raise ValueError("The exchange pair_file must be outside every grant root, registration folder and "
+                             "transcript folder")
+    access = config.get("access_file")
+    if isinstance(access, str) and "\x00" not in access:
+        access = posixpath.abspath(access)
+        if os.path.realpath(posixpath.dirname(path)) != os.path.realpath(posixpath.dirname(access)):
+            raise ValueError("The exchange pair_file must stand in the folder of the access_file")
+        access_paths = (access, str(Path(access).with_suffix(".lock")))
+        if any(plain_path(path) == other or os.path.realpath(path) == os.path.realpath(other) for other in access_paths):
+            raise ValueError("The exchange pair_file needs a path of its own, not the access_file or its lock")
 
 
 def parse_room(raw):
@@ -459,9 +545,12 @@ def parse_room(raw):
     if plain_path(database) == plain_path(member_socket):
         raise ValueError("The room database and the member socket need different paths")
     kind = room_choice(raw, "kind", ROOM_KINDS, "The room kind")
-    if kind != "local":
-        raise ValueError(f"A shared room is refused: {LOCAL_ONLY}")
+    if (kind == "shared") != ("exchange" in raw):
+        raise ValueError("A shared room needs an exchange block, and a local room has none")
     form = room_choice(raw, "form", ROOM_FORMS, "The room form")
+    if kind == "shared" and form != "group":
+        raise ValueError("A shared room is a group room")
+    exchange = parse_exchange(raw["exchange"]) if "exchange" in raw else None
     waker = room_choice(raw, "waker", ROOM_WAKERS, "The room waker")
     links = parse_room_links(raw.get("links", {}))
     notes = raw.get("notes", True)
@@ -481,7 +570,7 @@ def parse_room(raw):
         if len(set(values)) != len(values):
             raise ValueError(f"Two room members share one {what}")
     check_chat_names(members)
-    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links, notes)
+    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links, notes, exchange)
 
 
 def parse_rooms(config):
@@ -493,10 +582,13 @@ def parse_rooms(config):
     if not isinstance(raw, list):
         raise ValueError("Configure rooms as a list of room blocks")
     rooms = tuple(parse_room(block) for block in raw)
-    groups = sum(room.form == "group" for room in rooms)
+    shared = [room for room in rooms if room.exchange is not None]
+    groups = sum(room.form == "group" for room in rooms) - len(shared)
     if groups > MAX_GROUP_ROOMS:
         raise ValueError(f"This version opens at most {MAX_GROUP_ROOMS} group room")
-    if len(rooms) - groups > MAX_DIRECT_ROOMS:
+    if len(shared) > MAX_EXCHANGE_ROOMS:
+        raise ValueError(f"This version opens at most {MAX_EXCHANGE_ROOMS} exchange room")
+    if len(rooms) - groups - len(shared) > MAX_DIRECT_ROOMS:
         raise ValueError(f"Configure at most {MAX_DIRECT_ROOMS} direct rooms")
     # The file is the room and the socket is its door. A repeat would mix two rosters.
     databases = {plain_path(room.database) for room in rooms}
@@ -506,6 +598,11 @@ def parse_rooms(config):
             raise ValueError(f"Two rooms share one {what}")
     if databases & sockets:
         raise ValueError("The database of one room is the member socket of another")
+    used = [plain_path(path) for room in rooms for path in room.paths]
+    if len(set(used)) != len(used):
+        raise ValueError("The exchange pair_file and carrier_socket need paths of their own")
+    for room in shared:
+        check_pair_file(room.exchange.pair_file, config)
     check_room_ids(rooms, {row["id"] for row in config["sessions"]})
     return rooms
 
@@ -533,8 +630,8 @@ def parse_wake_ledger(config, rooms):
     else:
         return None
     # The ledger is written whole and renamed into place, which would replace a room's file.
-    if plain_path(path) in {plain_path(used) for room in rooms for used in (room.database, room.member_socket)}:
-        raise ValueError("The wake_ledger needs a path of its own, not a room's database or member socket")
+    if plain_path(path) in {plain_path(used) for room in rooms for used in room.paths}:
+        raise ValueError("The wake_ledger needs a path of its own, not a room's database, socket or key file")
     return path
 
 
@@ -550,7 +647,7 @@ def parse_room_data(config, rooms):
     # The catalog and the files of a deleted room are the server's own. No room, socket or ledger may lie on them.
     own, deleted = posixpath.join(folder, CATALOG_NAME), posixpath.join(folder, DELETED_NAME)
     ledger = parse_wake_ledger(config, rooms)
-    for path in [used for room in rooms for used in (room.database, room.member_socket)] + ([ledger] if ledger else []):
+    for path in [used for room in rooms for used in room.paths] + ([ledger] if ledger else []):
         if plain_path(path) == own or plain_path(path) == deleted or plain_path(path).startswith(deleted + "/"):
             raise ValueError("A path of the configuration lies on the catalog or the deleted rooms of room_data")
     return folder
@@ -558,15 +655,16 @@ def parse_room_data(config, rooms):
 
 def parse_agent_socket(config, rooms, room_data):
     """The member socket for every room but the direct ones: the key `agent_socket`, or the member socket of the
-    configured group room, so that the member files of before keep their path. A site with neither has it in `room_data`,
-    which only agents of the server's own account can reach."""
-    group = next((room for room in rooms if room.form == "group"), None)
+    configured group room, so that the member files of before keep their path. The local one goes before the exchange
+    room, in any order of the file. A site with neither has it in `room_data`, which only agents of the server's own
+    account can reach."""
+    group = min((room for room in rooms if room.form == "group"), key=lambda room: room.exchange is not None, default=None)
     if "agent_socket" not in config:
         if group is not None:
             return group.member_socket
         return None if room_data is None else posixpath.join(room_data, SOCKET_NAME)
     path = plain_path(room_path(config["agent_socket"], "The agent_socket"))
-    used = [room.database for room in rooms] + [room.member_socket for room in rooms if room is not group]
+    used = [other for room in rooms for other in room.paths if room is not group or other != room.member_socket]
     ledger = parse_wake_ledger(config, rooms)
     if (path in {plain_path(other) for other in used + ([ledger] if ledger else [])}
             or room_data is not None and (path == room_data or path.startswith(room_data + "/"))):
@@ -631,7 +729,7 @@ def passkeys_missing(site):
 
 def load_site_config(config):
     """Upgrade a configuration and validate its site block, session IDs, rooms and sign-in name; return the upgraded
-    configuration and the site."""
+    configuration and the site. An exchange room is refused while a module of `parlor_room.exchange` is not built."""
     upgraded = upgrade(config)
     site = parse_site(upgraded.get("site", {}))
     sessions = upgraded.get("sessions")
@@ -649,5 +747,10 @@ def load_site_config(config):
     rooms = parse_rooms(upgraded)
     parse_wake_ledger(upgraded, rooms)
     room_data = parse_room_data(upgraded, rooms)
-    return upgraded, replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
-                             sign_in=parse_sign_in(upgraded))
+    site = replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
+                   sign_in=parse_sign_in(upgraded))
+    if any(room.exchange is not None for room in rooms):
+        # Last, so a mistake in the block is named first. A site with local rooms never reads the family.
+        from . import exchange
+        exchange.start_check(rooms)
+    return upgraded, site
