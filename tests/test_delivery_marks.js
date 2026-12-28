@@ -306,6 +306,38 @@ async function test() {
     assert.deepEqual(page.marks(), [["Yes", null], ["Other words", "Received"]]);
   }
   {
+    // A send without its answer is matched by its ID only, never by its text; matching by text comes after the
+    // answer. An entry with the same text is another device's while the answer has not come back.
+    for (const [name, answerFirst, named, gone] of [
+      ["an equal text before the answer is another device's", false, false, false],
+      ["the ID matches the send before its answer", false, true, true],
+      ["an equal text after the answer is the message", true, false, true],
+    ]) {
+      const page = openPage();
+      page.snapshot();
+      page.press("Same words");
+      const mark = page.state.outbox[0].mark;
+      assert.equal(page.state.outbox[0].stage, "asked", name);
+      if (answerFirst) await page.answer({ ok: true, delivery: "pending" });
+      page.snapshot({ events: [said("u1", "Same words")], ...(named ? { sent_as: { u1: mark } } : {}) });
+      assert.equal(page.state.outbox.length, gone ? 0 : 1, name);
+      assert.deepEqual(page.marks(), gone ? [["Same words", "Received"]]
+        : [["Same words", null], ["Same words", "Sent"]], name);
+    }
+  }
+  {
+    // The transcript can be faster than the answer: an entry with the same text that came while the message had no
+    // answer is not its own then, and the answer that settles takes it, without waiting for the next snapshot.
+    const page = openPage();
+    page.snapshot();
+    page.press("Race");
+    page.snapshot({ events: [said("u1", "Race")] });
+    assert.equal(page.state.outbox.length, 1, "while the answer has not come back, the row stays");
+    await page.answer({ ok: true, delivery: "pending" });
+    assert.equal(page.state.outbox.length, 0, "the answer settles, and the entry takes the row at once");
+    assert.deepEqual(page.marks(), [["Race", "Received"]], "one row, the entry of the transcript");
+  }
+  {
     // A message that itself holds the marks of a paste: the server shows it without them.
     const page = openPage();
     page.snapshot();

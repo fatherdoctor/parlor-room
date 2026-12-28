@@ -317,8 +317,11 @@ export function reconcileOutbox(state) {
     // The server forgets after some messages, so the page remembers it.
     if (mark) others.add(item.id);
     if (others.has(item.id)) continue;
-    // Not one that never left. Of two messages with the same text, the one on its way comes before the uncertain one.
-    const waiting = state.outbox.filter(copy => copy.stage !== "queued" && copy.delivery !== "unsent" && !attached(copy).length);
+    // Not one that never left, and not one still without its answer: a send whose answer has not come back is matched
+    // by its ID alone, for an equal text can belong to another device. Of two messages with the same text, the one on
+    // its way comes before the uncertain one.
+    const waiting = state.outbox.filter(copy => copy.stage === "answered" && copy.delivery !== "unsent"
+      && !attached(copy).length);
     const soon = copy => copy.delivery !== "unsure" || !item.timestamp
       || (item.timestamp > copy.at - CLOCKS_S && item.timestamp < copy.at + LATE_ENTRY_S);
     const brought = broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure")) ?? broughtBy(item, waiting.filter(soon));
