@@ -96,6 +96,8 @@ PAIR_STATES = ("invited", "accepted", "confirmed", "cut")
 PAIR_FILE_FIELDS = ("schema", "pair", "room", "site", "site_slug", "partner", "partner_slug", "partner_label",
                     "state", "epoch", "secret", "local_secret", "closed", "invited", "revision")
 PAIR_FILE_OPTIONAL = ("next",)
+PAIR_FILE_NEXT_FIELDS = ("epoch", "secret", "state", "distrust")    # the pending epoch of an open key change
+PAIR_FILE_CLOSED_FIELDS = ("epoch", "secret", "last")   # an earlier epoch; `last` is the last `n` still taken
 # Never in a settings backup, a preview, an answer of a route or an audit record.
 PAIR_FILE_PRIVATE = ("secret", "local_secret")
 PAIR_FILE_MODE = 0o600

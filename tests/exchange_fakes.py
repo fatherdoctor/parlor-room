@@ -21,8 +21,17 @@ requests and closes with no answer; `server.piece = 7` writes each answer seven 
 gets short reads; `site.api = 2` answers `need` with a version that no carrier knows; `server.restart()` stops
 and starts the socket while the site keeps what it stored.
 
-The inbox of the stand-in keeps the order of section 3.6 with plain checks. It pins no partner and closes no
-epoch by itself: a test sets `site.partner` and `site.partner_epoch`. All sites, members and text are
+The first exchange of a pairing, and a key change:
+
+    north, south = invited_sites()                # North invited and knows no partner; South accepted
+    north.inbox.take(ROOM, *north.from_partner("hello"))    # pins South; then north.keys.confirm()
+
+    south.keys.accept(north.keys.rekey())         # both hold the pending epoch 2
+    south.keys.confirm()                          # freezes epoch 1 and numbers the one hello at (2, 1)
+    north.keys.confirm()                          # from here North takes that hello, drains epoch 1, goes on
+
+The inbox of the stand-in keeps the order of section 3.6 with plain checks. The effects of the control types
+on other rows (a roster statement, a receipt, a tombstone) are not played. All sites, members and text are
 invented. Nothing here reaches further than a Unix socket on a path that the test gives.
 """
 
@@ -103,12 +112,187 @@ def _place(value):
     return None
 
 
+def wire(answer):
+    """The bytes of one answer line, as the stand-in server writes it."""
+    return json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def _read_json(data):
+    """The JSON value of UTF-8 bytes. Everything that is none is a ValueError, nesting without end too."""
+    try:
+        return json.loads(data.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+
+
+def _filled(payload, size):
+    """The payload as line 1. With a `size`, the free object is filled until the line has that many bytes."""
+    if size is not None:
+        payload = {**payload, records.FREE_FIELD: {"pad": ""}}
+        payload[records.FREE_FIELD]["pad"] = "a" * (size - len(as_line(payload)))
+    return as_line(payload)
+
+
+# --- The shape of each field (section 3.2) ---
+
+def _from(low):
+    return lambda value: _whole(value) and value >= low
+
+
+def _like(pattern):
+    return lambda value: isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _object(value, names):
+    return isinstance(value, dict) and set(value) == set(names)
+
+
+def _list(check, most=None):
+    return lambda value: (isinstance(value, list) and (most is None or len(value) <= most)
+                          and all(check(item) for item in value))
+
+
+def _is_text(value):
+    return isinstance(value, str)
+
+
+def _is_flag(value):
+    return isinstance(value, bool)
+
+
+def _is_label(value):
+    return (isinstance(value, str) and 1 <= len(value) <= records.MAX_LABEL and value.strip() != ""
+            and value.isprintable())
+
+
+def _is_body(value):
+    """The check of the room itself: not blank, bounded, printable characters with newline and tab."""
+    return (isinstance(value, str) and value.strip() != "" and len(value) <= records.MAX_BODY
+            and all(char.isprintable() or char in "\n\t" for char in value))
+
+
+def _is_place(value):
+    return _place(value) is not None
+
+
+def _is_envelope(value):
+    """The place of one envelope: its number is from 1."""
+    return _is_place(value) and value["n"] >= 1
+
+
+def _is_proposal(value):
+    return (_object(value, records.ROSTER_CONFIRMED_FIELDS) and _like(records.CROSSING_ID)(value["id"])
+            and _from(1)(value["rev"]))
+
+
+def _is_member(value):
+    return (_object(value, records.ROSTER_MEMBER_FIELDS) and value["role"] in records.MEMBER_ROLES
+            and _is_proposal({name: value[name] for name in records.ROSTER_CONFIRMED_FIELDS})
+            and _is_text(value["name"]) and all(value[name] is None or _is_text(value[name])
+                                                for name in ("handle", "look", "kind", "provider", "model")))
+
+
+def _is_answered(value):
+    return (_object(value, records.FOR_FIELDS) and _like(records.SITE_ID)(value["origin"])
+            and _is_envelope({name: value[name] for name in records.POSITION_FIELDS}))
+
+
+def _is_reference(value):
+    return (_object(value, records.REF_FIELDS) and _like(records.REF_KIND)(value["kind"])
+            and _like(records.REF_ID)(value["id"]))
+
+
+def _is_outcome(value):
+    return _object(value, ("state", "key")) and value["state"] == "uncertain" and _is_text(value["key"])
+
+
+def _is_refusal(value):
+    return (_object(value, records.NOT_TAKEN_FIELDS) and _is_text(value["why"])
+            and _is_envelope({name: value[name] for name in records.POSITION_FIELDS}))
+
+
+def _is_counts(value):
+    return isinstance(value, dict) and all(_from(0)(count) for count in value.values())
+
+
+FIELD_CHECKS = {
+    "hello": {"label": _is_label, "site_slug": _like(records.SITE_SLUG), "release": _is_text,
+              "formats": _list(_whole), "features": _list(_is_text), "confirmed": _is_flag,
+              "prev_last": _from(0)},
+    "roster": {"members": _list(_is_member, records.ROOM_MEMBERS), "confirmed": _list(_is_proposal),
+               "takes": lambda value: value is None or isinstance(value, dict)},
+    "message": {"sender": _like(records.CROSSING_ID), "msg_id": _like(records.MSG_ID), "kind": _is_text,
+                "body": _is_body, "seen": _is_place, "for": _is_answered, "ref": _is_reference,
+                "image": lambda value: _object(value, ("withheld",)) and value["withheld"] is True,
+                "outcome": _is_outcome},
+    "receipt": {"through": _is_place, "not_taken": _list(_is_refusal, records.RECEIPT_NOT_TAKEN),
+                "listed_from": _is_place, "counts": _is_counts},
+    "tombstone": {"target": _is_envelope},
+    "checkpoint": {"oldest": _is_envelope},
+    "gone": {},
+}
+
+
 class FakeKeys:
-    """The pairing of a site, in place of the key file."""
+    """The pairing of a site, in place of the key file: the first Confirm, a key change and the cut."""
 
     def __init__(self, site):
         self.site = site
         self.local = secrets.token_bytes(32)
+
+    def rekey(self, distrust=False):
+        """Start epoch N+1. Returns the invitation for `accept` of the partner. Refused unless confirmed."""
+        site = self.site
+        if site.state != "confirmed" or site.next is not None:
+            raise ValueError("exchange_state")
+        epoch = site.epoch + 1
+        self._pending(epoch, secrets.token_bytes(32), "invited", distrust)
+        return epoch, site.pairings[epoch]
+
+    def accept(self, invitation):
+        """Take the invitation of a key change of the same pair."""
+        site = self.site
+        if site.state != "confirmed" or site.next is not None or invitation[0] != site.epoch + 1:
+            raise ValueError("exchange_state")
+        self._pending(*invitation, "accepted", False)
+
+    def _pending(self, epoch, pairing, state, distrust):
+        site = self.site
+        site.pairings[epoch] = pairing
+        site.next = {"epoch": epoch, "state": state, "distrust": distrust, "confirmed": False}
+        site.revision += 1
+
+    def confirm(self):
+        """The local **Confirm**, of a new pairing or of a key change. It numbers the `hello` that says so."""
+        site, pending = self.site, self.site.next
+        if site.state == "confirmed" and pending is not None and not pending["confirmed"]:
+            pending["confirmed"] = True
+            if pending["distrust"]:
+                # The old epoch ends at what is settled here now, whatever the partner still sends in it.
+                old = site.stream(site.partner, site.partner_epoch)
+                site.closed[site.partner_epoch] = {"last": old["need"] - 1, "distrust": True}
+                old.update(state="closed", held_why=None, held_n=None)
+            site.stream(site.partner, pending["epoch"])     # `need` now asks for the first envelope of it
+            site.outbox.number("hello", pending["epoch"], confirmed=True, prev_last=site.outbox.last(site.epoch))
+        elif site.state in ("invited", "accepted") and site.partner is not None:
+            site.state = "confirmed"
+            site.outbox.add("hello", confirmed=True, prev_last=0)
+        else:
+            raise ValueError("exchange_state")
+        site.revision += 1
+
+    def switch(self, last):
+        """The confirmed `hello` of the pending epoch was taken: `last` is the partner's number that ends the
+        old epoch. The old one is drained up to it, and the chat that waited here is numbered."""
+        site, old = self.site, self.site.partner_epoch
+        site.closed.setdefault(old, {"last": last, "distrust": False})
+        site.epoch = site.partner_epoch = site.next["epoch"]
+        site.next = None
+        site.revision += 1
+        stream = site.stream(site.partner, old)
+        if stream["state"] != "held":
+            stream["state"] = site.rest(stream)
+        site.outbox.flush()
 
     def record(self):
         """What the key file holds. The two private values are made at run time."""
@@ -116,10 +300,18 @@ class FakeKeys:
         record = dict.fromkeys(records.PAIR_FILE_FIELDS)
         record.update(schema=records.PAIR_FILE_SCHEMA, pair=site.pair, room=site.room, site=site.site,
                       site_slug=site.site_slug, partner=site.partner, partner_slug=site.partner_slug,
-                      partner_label=site.partner_label, state=site.state, epoch=site.epoch, closed=[],
-                      invited=NOW, revision=site.revision)
+                      partner_label=site.partner_label, state=site.state, epoch=site.epoch,
+                      closed=[dict(zip(records.PAIR_FILE_CLOSED_FIELDS,
+                                       (epoch, site.pairings[epoch].hex(), closed["last"])))
+                              for epoch, closed in sorted(site.closed.items())],
+                      invited=site.invited, revision=site.revision)
         for name, value in zip(records.PAIR_FILE_PRIVATE, (site.pairing, self.local)):
             record[name] = value.hex()
+        if site.next is not None:
+            epoch = site.next["epoch"]
+            record["next"] = dict(zip(records.PAIR_FILE_NEXT_FIELDS,
+                                      (epoch, site.pairings[epoch].hex(), site.next["state"],
+                                       site.next["distrust"])))
         return record
 
     def cut(self):
@@ -171,7 +363,7 @@ class FakeInbox:
     def __init__(self, site):
         self.site = site
 
-    def _closed(self, origin, epoch):
+    def _refused(self, origin, epoch, n):
         """The pairing, the origin and the epoch, before any hold or lookup: a verdict word, or None."""
         site = self.site
         if site.state == "cut":
@@ -180,30 +372,80 @@ class FakeInbox:
             return "full"
         if origin != site.partner:
             return "origin"
-        if epoch != site.partner_epoch:
+        if site.next is not None and epoch == site.next["epoch"]:
+            if not site.next["confirmed"]:
+                return "unpaired"       # a pending epoch opens with the local Confirm
+        elif epoch in site.closed:
+            if n > site.closed[epoch]["last"]:
+                return "distrusted" if site.closed[epoch]["distrust"] else "epoch_closed"
+        elif epoch != site.partner_epoch:
             return "epoch_closed"
         if site.stream(origin, epoch)["state"] == "held":
             return "held"
         return None
 
+    def _first_hello(self, origin, epoch, n, line, mac):
+        """`(verdict, None)`, or `(None, payload)` for a valid first `hello` before the invitation expires.
+        No stream is there yet, so a refusal holds and settles nothing."""
+        site = self.site
+        if (site.state not in ("invited", "accepted")
+                or site.now >= site.invited + records.INVITATION_SECONDS):
+            return "unpaired", None
+        if len(line) > records.MAX_LINE:
+            return "too_large", None
+        if epoch != site.partner_epoch:
+            return "epoch_closed", None
+        if n != 1:
+            return "gap", None
+        if not self._good(origin, epoch, line, mac):
+            return "bad_mac", None
+        verdict, payload = self._read(origin, epoch, n, line)
+        if verdict is None and payload["type"] != "hello":
+            verdict = "unpaired"
+        return verdict, None if verdict else payload
+
+    def _stranger(self, origin, epoch, n, line, mac):
+        """An offer of an origin that is not the pinned partner: the first valid `hello` pins it (None), and
+        everything else is refused. A second valid one before **Confirm** is noted for the page."""
+        site = self.site
+        if site.state == "cut":
+            return "cut"
+        if site.broken:
+            return "full"
+        if origin == site.site or not records.SITE_ID.fullmatch(origin):
+            return "origin"
+        verdict, payload = self._first_hello(origin, epoch, n, line, mac)
+        if site.partner is not None:
+            if verdict is None:
+                site.second_origin = origin
+            return "origin"
+        if verdict is None:
+            site.partner, site.partner_slug, site.partner_label = origin, payload["site_slug"], payload["label"]
+            site.revision += 1
+        return verdict
+
     def _good(self, origin, epoch, line, mac):
-        return isinstance(mac, str) and hmac.compare_digest(self.site.seal(origin, epoch, line), mac)
+        return (records.MAC.fullmatch(mac) is not None
+                and hmac.compare_digest(self.site.seal(origin, epoch, line), mac))
 
     def _read(self, origin, epoch, n, line):
-        """Step 6: `(verdict or None, payload or None)`."""
+        """Step 6: `(verdict or None, payload or None)`. The payload is None when the header is not good."""
         try:
-            payload = json.loads(line)
+            payload = _read_json(line)
         except ValueError:
             return "shape", None
-        if not isinstance(payload, dict) or not _whole(payload.get("v")):
+        if not isinstance(payload, dict) or not _whole(payload.get("v")) or payload["v"] < 1:
             return "shape", None
         if payload["v"] > records.CONTRACT_VERSION:
             return "newer_format", None
         header = (payload.get("pair"), payload.get("origin"), payload.get("epoch"), payload.get("n"))
-        if (header != (self.site.pair, origin, epoch, n) or set(payload) & set(records.FORBIDDEN_FIELDS)
+        if (b"\n" in line or b"\r" in line or header != (self.site.pair, origin, epoch, n)
+                or not _whole(header[2]) or not _whole(header[3])
+                or set(payload) & set(records.FORBIDDEN_FIELDS)
                 or not set(records.ENVELOPE_FIELDS) <= set(payload)):
             return "shape", None
-        if not isinstance(payload["type"], str):
+        if (not isinstance(payload["type"], str) or not _from(0)(payload["sent"])
+                or not isinstance(payload.get(records.FREE_FIELD, {}), dict)):
             return "shape", None
         if payload["type"] not in records.TYPE_FIELDS:
             return "unknown_type", payload
@@ -211,8 +453,14 @@ class FakeInbox:
         names = set(payload) - set(records.ENVELOPE_FIELDS) - {records.FREE_FIELD}
         if not set(required) <= names or names - set(required) - set(optional):
             return "shape", payload
-        if payload["type"] == "message" and payload["kind"] not in records.MESSAGE_KINDS:
+        if (payload["type"] == "message" and isinstance(payload["kind"], str)
+                and payload["kind"] not in records.MESSAGE_KINDS):
             return "unknown_kind", payload
+        checks = FIELD_CHECKS[payload["type"]]
+        if (not all(checks[name](payload[name]) for name in names)
+                or payload["type"] == "roster" and len(line) > records.ROSTER_BYTES
+                or payload["type"] == "hello" and payload["site_slug"] == self.site.site_slug):
+            return "shape", payload
         return None, payload
 
     def _hold(self, stream, why, n):
@@ -242,13 +490,17 @@ class FakeInbox:
                             "seq": seq, "sent": payload.get("sent"), "taken_at": site.now}
         stream["need"] = n + 1
         stream["newest_verified"] = max(stream["newest_verified"], n)
+        stream["state"] = site.rest(stream)
+        if verdict == "taken" and site.next is not None and epoch == site.next["epoch"]:
+            site.keys.switch(payload["prev_last"])
         return verdict
 
     def take(self, room_id, origin, epoch, n, line, mac):
         site = self.site
-        closed = self._closed(origin, epoch)
-        if closed:
-            return closed
+        refused = self._stranger(origin, epoch, n, line, mac) if origin != site.partner else None
+        refused = refused or self._refused(origin, epoch, n)
+        if refused:
+            return refused
         stream = site.stream(origin, epoch)
         if len(line) > records.MAX_LINE:
             return self._hold(stream, "too_large", n)
@@ -264,14 +516,19 @@ class FakeInbox:
             if "gone" in (was["type"], (payload or {}).get("type")):
                 return "duplicate"
             return self._hold(stream, "fork", n)
-        if n != stream["need"]:
-            return "old" if n < stream["need"] else "gap"
+        if n < stream["need"]:
+            return "old"
+        if n > stream["need"] or site.draining(epoch):
+            return "gap"                # after a key change, the rest of the old epoch comes first
         if not good:
             return self._hold(stream, "bad_mac", n)
         verdict, payload = self._read(origin, epoch, n, line)
         if verdict == "newer_format":
             return self._hold(stream, verdict, n)
-        if verdict is None and site.state != "confirmed" and payload["type"] != "hello":
+        pending = site.next is not None and epoch == site.next["epoch"]
+        if verdict is None and (site.state != "confirmed" or pending) and payload["type"] != "hello":
+            return "unpaired"
+        if verdict is None and pending and not payload["confirmed"]:
             return "unpaired"
         if verdict is None and payload["type"] == "message":
             verdict = (site.border.allow(payload["sender"]) if site.roster.confirmed(payload["sender"])
@@ -279,8 +536,8 @@ class FakeInbox:
         return self._settle(stream, place, line, payload, verdict or "taken")
 
     def tip(self, room_id, origin, epoch, n, line, mac):
-        """The answer of the verb `tip`. It takes nothing, moves no `need` and sets no hold."""
-        refused = self._closed(origin, epoch)
+        """The answer of the verb `tip`. It takes nothing, moves no `need`, sets no hold and pins no partner."""
+        refused = self._refused(origin, epoch, n)
         if refused is None and len(line) > records.MAX_LINE:
             refused = "too_large"
         if refused is None and not self._good(origin, epoch, line, mac):
@@ -296,7 +553,8 @@ class FakeInbox:
 
     def again(self, origin, epoch):
         """The owner's **Fetch again**: the stream opens, and the carrier offers the held number again."""
-        self.site.stream(origin, epoch).update(state="open", held_why=None, held_n=None)
+        stream = self.site.stream(origin, epoch)
+        stream.update(state=self.site.rest(stream), held_why=None, held_n=None)
 
     def skip(self, origin, epoch):
         """The owner's **Skip**: the current `need` is settled as `skipped`. Not for a newer format."""
@@ -318,42 +576,69 @@ class FakeOutbox:
         self.rewrite = 0
         self.rewritten = 0
         self.resume = 0
+        self.waiting = []           # what `add` got between the Confirm of a key change and the new epoch
 
-    def add(self, name="message", **changes):
-        """Number and seal one envelope of the fixture, with `changes` to its payload. Returns its row, or
-        None after a cut: nothing is numbered then."""
+    def last(self, epoch):
+        """The last number of one epoch, or 0."""
+        return sum(row["epoch"] == epoch for row in self.rows)
+
+    def add(self, name="message", *, size=None, **changes):
+        """Number and seal one envelope of the fixture, with `changes` to its payload; `size` is that of
+        `from_partner`. Returns its row, or None when nothing is numbered: after a cut, and after the Confirm
+        of a key change until the new epoch is open (the envelope waits and is numbered then)."""
         site = self.site
         if site.state == "cut":
             return None
-        n = sum(row["epoch"] == site.epoch for row in self.rows) + 1
-        payload = {**FIXTURE["envelopes"][name], "pair": site.pair, "origin": site.site, "epoch": site.epoch,
-                   "n": n, "sent": site.now, **changes}
+        if site.next is not None and site.next["confirmed"]:
+            self.waiting.append((name, size, changes))
+            return None
+        return self.number(name, site.epoch, size=size, **changes)
+
+    def flush(self):
+        waiting, self.waiting = self.waiting, []
+        for name, size, changes in waiting:
+            self.add(name, size=size, **changes)
+
+    def number(self, name, epoch, *, size=None, **changes):
+        site = self.site
+        n = self.last(epoch) + 1
+        payload = {**FIXTURE["envelopes"][name], "pair": site.pair, "origin": site.site, "epoch": epoch,
+                   "n": n, "sent": site.now}
+        if name == "hello":
+            payload.update(label=site.label, site_slug=site.site_slug, confirmed=site.state == "confirmed")
+        payload.update(changes)
         seq = None
         if payload["type"] == "message":
             seq = site.next_seq
             site.next_seq += 1
-        line = as_line(payload)
-        row = {"pair": site.pair, "epoch": site.epoch, "n": n, "type": payload["type"], "seq": seq, "line": line,
-               "mac": site.seal(site.site, site.epoch, line), "state": "queued", "why": None,
+        line = _filled(payload, size)
+        row = {"pair": site.pair, "epoch": epoch, "n": n, "type": payload["type"], "seq": seq, "line": line,
+               "mac": site.seal(site.site, epoch, line), "state": "queued", "why": None,
                "made_at": site.now, "published_at": None}
         self.rows.append(row)
         return row
 
+    def offers(self):
+        """Every envelope of this site, as the carrier of the partner hands it in."""
+        return [records.Offer(self.site.site, row["epoch"], row["n"], row["line"], row["mac"])
+                for row in self.rows]
+
     def page(self, after, limit):
         """The answer of the verb `out`: the envelopes after one place, oldest first, in one bounded page."""
         waiting = [row for row in self.rows if (row["epoch"], row["n"]) > tuple(after)]
-        files, size = [], 0
+        newest = self.rows[-1] if self.rows else None
+        through = position((newest["epoch"], newest["n"])) if newest else None
+        # The size is that of the whole answer line on the wire: its frame, each entry and each comma.
+        files, size = [], len(wire({"files": [], "more": False, "through": through}))
         for row in waiting:
             entry = {"epoch": row["epoch"], "n": row["n"],
                      "line": base64.b64encode(row["line"]).decode("ascii"), "mac": row["mac"]}
-            size += len(json.dumps(entry))
+            size += len(wire(entry)) - 1 + bool(files)
             # Always one envelope when one exists, then the count and the size stop the page.
             if files and (len(files) >= limit or size > records.OUT_PAGE_BYTES):
                 break
             files.append(entry)
-        newest = self.rows[-1] if self.rows else None
-        return {"files": files, "more": len(files) < len(waiting),
-                "through": position((newest["epoch"], newest["n"])) if newest else None}
+        return {"files": files, "more": len(files) < len(waiting), "through": through}
 
     def mark_published(self, through, rewrite):
         """The verb `published`. Safe to say twice. An older rewrite number does not clear a newer one."""
@@ -402,7 +687,8 @@ class FakeReceipts:
                     if row["seq"] is not None and row["type"] != "gone"}
         return {"pair": site.pair, "state": site.state, "site_slug": site.site_slug,
                 "partner": {"site": site.partner, "slug": site.partner_slug, "label": site.partner_label},
-                "link": "cut" if site.state == "cut" else "held" if held else "current", "link_reason": None,
+                "link": ("cut" if site.state == "cut" else "pending" if site.state != "confirmed"
+                         else "held" if held else "current"), "link_reason": None,
                 "rewrite_supported": True, "last_in": site.now, "last_out": site.now,
                 "held": held and {"origin": held["origin"], "epoch": held["epoch"], "n": held["held_n"],
                                   "why": held["held_why"]},
@@ -416,11 +702,18 @@ class FakeSite:
     def __init__(self, name="north", partner="south", *, pairing=None, state="confirmed"):
         here, there = FIXTURE["sites"][name], FIXTURE["sites"][partner]
         self.pair, self.room = FIXTURE["pair"], ROOM
-        self.site, self.site_slug = here["site"], here["slug"]
-        self.partner, self.partner_slug, self.partner_label = there["site"], there["slug"], there["label"]
-        # 32 random bytes for this run. Both sites of `two_sites` hold the same ones.
-        self.pairing = pairing or secrets.token_bytes(32)
+        self.site, self.site_slug, self.label = here["site"], here["slug"], here["label"]
+        self.other = there          # the invented partner of `from_partner`, also while none is pinned
+        # The inviter learns its partner from the first valid `hello`.
+        self.partner, self.partner_slug, self.partner_label = (
+            (None, None, None) if state == "invited" else (there["site"], there["slug"], there["label"]))
+        self.second_origin = None   # another site that used the invitation before **Confirm**
         self.state, self.epoch, self.partner_epoch, self.revision = state, 1, 1, 1
+        # epoch -> 32 random bytes for this run. Both sites of `two_sites` hold the same ones.
+        self.pairings = {1: pairing or secrets.token_bytes(32)}
+        self.invited = NOW
+        self.next = None            # the pending epoch of an open key change
+        self.closed = {}            # earlier epoch -> its last number that is still taken, and `distrust`
         self.api = records.API_VERSION
         self.repository = FIXTURE["socket"]["need"]["answer"]["repository"]
         self.now = NOW
@@ -438,9 +731,24 @@ class FakeSite:
         self.retention = FakeRetention(self)
         self.receipts = FakeReceipts(self)
 
+    @property
+    def pairing(self):
+        return self.pairings[self.epoch]
+
+    def rest(self, stream):
+        """The state of a stream that is not held: `closed` when its epoch is over and drained."""
+        closed = self.closed.get(stream["epoch"])
+        return "closed" if closed and stream["need"] > closed["last"] else "open"
+
+    def draining(self, epoch):
+        """True while an earlier epoch still has numbers to settle."""
+        return any(old < epoch and self.stream(self.partner, old)["need"] <= closed["last"]
+                   for old, closed in self.closed.items())
+
     def seal(self, origin, epoch, line):
         """The check value of one line under the send value of its origin, as 64 hex digits."""
-        send = hmac.digest(self.pairing, records.SEND_LABEL + self.pair.encode("ascii") + origin.encode("ascii")
+        send = hmac.digest(self.pairings.get(epoch, self.pairing),
+                           records.SEND_LABEL + self.pair.encode("ascii") + origin.encode("ascii")
                            + epoch.to_bytes(4, "big"), "sha256")
         return hmac.new(send, records.MAC_LABEL + line, "sha256").hexdigest()
 
@@ -449,19 +757,21 @@ class FakeSite:
             "pair": self.pair, "origin": origin, "epoch": epoch, "need": 1, "newest_verified": 0, "state": "open",
             "held_why": None, "held_n": None, "oldest_offered": 1})
 
-    def from_partner(self, name="message", *, n=None, epoch=None, size=None, **changes):
+    def from_partner(self, name="message", *, n=None, epoch=None, size=None, origin=None, line=None, **changes):
         """An envelope of the fixture as the partner would send it and a carrier would offer it: sealed under
         the partner's send value, at the number this site needs next (or `n`), with `changes` to the payload.
-        `size` fills the free object until line 1 has exactly that many bytes."""
+        `size` fills the free object until line 1 has exactly that many bytes. `line` seals these bytes as
+        they are, and `origin` seals as another site that holds the same invitation."""
         epoch = self.partner_epoch if epoch is None else epoch
-        n = self.stream(self.partner, epoch)["need"] if n is None else n
-        payload = {**FIXTURE["envelopes"][name], "pair": self.pair, "origin": self.partner, "epoch": epoch,
-                   "n": n, **changes}
-        if size is not None:
-            payload[records.FREE_FIELD] = {"pad": ""}
-            payload[records.FREE_FIELD]["pad"] = "a" * (size - len(as_line(payload)))
-        line = as_line(payload)
-        return records.Offer(self.partner, epoch, n, line, self.seal(self.partner, epoch, line))
+        origin = origin or self.partner or self.other["site"]
+        if n is None:
+            n = self.streams.get((origin, epoch), {"need": 1})["need"]
+        payload = {**FIXTURE["envelopes"][name], "pair": self.pair, "origin": origin, "epoch": epoch, "n": n}
+        if name == "hello":
+            payload.update(label=self.other["label"], site_slug=self.other["slug"])
+        if line is None:
+            line = _filled({**payload, **changes}, size)
+        return records.Offer(origin, epoch, n, line, self.seal(origin, epoch, line))
 
     def request(self, verb, **fields):
         """One request after `need`, with the version and the pair that each must carry."""
@@ -480,6 +790,8 @@ class FakeSite:
     def need(self):
         """The answer of the verb `need`. It holds no pairing value and no message text."""
         outbox = self.outbox
+        if self.partner is not None:
+            self.stream(self.partner, self.partner_epoch)
         return {"api": self.api, "state": self.state, "pair": self.pair, "site": self.site,
                 "partner": self.partner, "repository": self.repository,
                 "streams": [{name: stream[name] for name in records.NEED_STREAM_FIELDS}
@@ -493,6 +805,12 @@ def two_sites():
     """North and South of one confirmed pairing: an envelope that one seals passes the check of the other."""
     north = FakeSite("north", "south")
     return north, FakeSite("south", "north", pairing=north.pairing)
+
+
+def invited_sites():
+    """North and South right after `invite` and `accept`: no **Confirm** yet, and North knows no partner."""
+    north = FakeSite("north", "south", state="invited")
+    return north, FakeSite("south", "north", pairing=north.pairing, state="accepted")
 
 
 def _error(word):
@@ -599,7 +917,7 @@ class StandInServer:
             pass
 
     def _write(self, channel, answer):
-        data = json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n"
+        data = wire(answer)
         step = self.piece or len(data)
         try:
             for start in range(0, len(data), step):
@@ -613,10 +931,11 @@ class StandInServer:
         """The answer to one request line. The version comes before the pair, and both before any effect."""
         site = self.site
         try:
-            request = json.loads(raw)
+            request = _read_json(raw)
         except ValueError:
             return _error("bad_request")
-        if not isinstance(request, dict) or request.get("type") not in records.SOCKET_REQUESTS:
+        # The tuple of verbs compares: a type that is a list or an object is no error of its own.
+        if not isinstance(request, dict) or request.get("type") not in records.SOCKET_VERBS:
             return _error("bad_request")
         verb = request["type"]
         if set(request) != set(records.SOCKET_REQUESTS[verb]):
@@ -674,7 +993,9 @@ class StandInServer:
         for name in ("fetch", "push"):
             report = request[name]
             if (not isinstance(report, dict) or set(report) != set(records.REPORT_FIELDS)
-                    or report["result"] not in records.CARRIER_RESULTS):
+                    or report["result"] not in records.CARRIER_RESULTS
+                    or not (report["at"] is None or _whole(report["at"]))
+                    or not (report["detail"] is None or isinstance(report["detail"], str))):
                 return _error("bad_request")
         if not isinstance(request["rewrite_supported"], bool):
             return _error("bad_request")

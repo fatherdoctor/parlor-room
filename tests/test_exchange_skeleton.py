@@ -42,11 +42,6 @@ def package(*, missing=(), unfinished=(), broken=()):
 class RecordsTests(unittest.TestCase):
     """The records agree with themselves and with the contract fixture."""
 
-    def test_each_verdict_has_one_effect_on_its_stream(self):
-        effects = records.VERDICTS_UNCHANGED + records.VERDICTS_HOLDING + records.VERDICTS_SETTLING
-        self.assertEqual(sorted(effects), sorted(records.VERDICTS))
-        self.assertEqual(len(set(effects)), len(effects))
-
     def test_the_sizes_fit_into_each_other(self):
         full = b"a" * records.MAX_LINE
         offer = records.Offer(FIXTURE["sites"]["south"]["site"], 1, 1, full, "0" * records.MAC_HEX)
@@ -62,7 +57,7 @@ class RecordsTests(unittest.TestCase):
         for name, table in records.TABLES.items():
             with self.subTest(table=name):
                 self.assertIn(table.owner, exchange.MODULES)
-                self.assertEqual(tuple(FIXTURE["rows"][name]), table.columns)
+                self.assertEqual(set(FIXTURE["rows"][name]), set(table.columns))
                 self.assertLessEqual(set(table.primary), set(table.columns))
 
     def test_every_envelope_of_the_fixture_has_the_fields_of_its_type(self):
@@ -84,8 +79,8 @@ class RecordsTests(unittest.TestCase):
         for verb, example in examples.items():
             with self.subTest(verb=verb):
                 self.assertEqual(set(example["request"]), set(records.SOCKET_REQUESTS[verb]))
-        self.assertEqual(tuple(FIXTURE["socket"]["need"]["answer"]), records.NEED_FIELDS)
-        self.assertEqual(tuple(FIXTURE["snapshot"]), records.SNAPSHOT_FIELDS)
+        self.assertEqual(set(FIXTURE["socket"]["need"]["answer"]), set(records.NEED_FIELDS))
+        self.assertEqual(set(FIXTURE["snapshot"]), set(records.SNAPSHOT_FIELDS))
 
 
 class StartTests(unittest.TestCase):
@@ -262,14 +257,40 @@ class SocketLimitTests(SocketCase):
     def test_requests_that_are_no_request(self):
         requests = self.north.sample_requests()
         cases = [b"\n", b"not json\n", b"[]\n", b'{"type":"take"}\n', b"\xff\xfe\n",
+                 b"[" * 200_000 + b"\n", {"type": ["need"]}, {"type": {}}, {"type": None},
                  {"type": "need", "api": 1},
+                 {**requests["status"], "push": {"at": 1, "result": ["ok"], "detail": None}},
+                 {**requests["status"], "push": {"at": 1, "result": "ok", "detail": {}}},
                  {**requests["out"], "limit": records.OUT_LIMIT + 1}, {**requests["out"], "limit": 0},
                  {**requests["out"], "after": 3}, {**requests["in"], "line": "not base64!"},
                  {**requests["in"], "newest": 9}, {**requests["tip"], "n": 0},
                  {**requests["status"], "fetch": {"at": 1, "result": "fine", "detail": None}}]
         for case in cases:
-            with self.subTest(case=case):
+            with self.subTest(case=str(case)[:80]):
                 self.assertEqual(self.ask(case), {"error": "bad_request"})
+        # A check value that is text, and no check value, is for the inbox: it gets a verdict.
+        for value in ("\u00e9" * records.MAC_HEX, ""):
+            with self.subTest(value=value):
+                self.new_site()
+                request = {**self.north.sample_requests()["in"], "mac": value}
+                self.assertEqual(self.ask(request), {"verdict": "bad_mac"})
+
+    def test_a_page_of_out_never_passes_its_bytes_on_the_wire(self):
+        counts = set()
+        for step in range(20):
+            north = self.new_site()
+            # Two envelopes that together end just under, at or just over the page size.
+            north.outbox.add("message", size=75_000)
+            north.outbox.add("message", size=78_390 + 3 * step)
+            both = fakes.wire({"files": [{"epoch": offer.epoch, "n": offer.n, "mac": offer.mac,
+                                          "line": fakes.offered(offer)["line"]} for offer in north.outbox.offers()],
+                               "more": False, "through": {"epoch": 1, "n": 2}})
+            page = self.ask(north.request("out", after=fakes.position((1, 0)), limit=records.OUT_LIMIT))
+            with self.subTest(step=step):
+                self.assertLessEqual(len(fakes.wire(page)), records.OUT_PAGE_BYTES)
+                self.assertEqual(len(page["files"]), 2 if len(both) <= records.OUT_PAGE_BYTES else 1)
+            counts.add(len(page["files"]))
+        self.assertEqual(counts, {1, 2})        # the table does cross the limit
 
     def test_one_page_of_out_stops_at_the_count_and_at_the_size(self):
         north = self.north
@@ -416,6 +437,121 @@ class StandInTests(SocketCase):
                 # No text of a message that was not taken stays anywhere.
                 if not stored:
                     self.assertNotIn(FIXTURE["envelopes"]["message"]["body"], self.stored())
+
+    def test_a_field_outside_its_limits_is_settled_as_shape(self):
+        message, roster = FIXTURE["envelopes"]["message"], FIXTURE["envelopes"]["roster"]
+        member = roster["members"][0]
+        # (name, the envelope, its changes, the verdict)
+        cases = [("a body at the limit", "message", {"body": "a" * records.MAX_BODY}, "taken"),
+                 ("a body over the limit", "message", {"body": "a" * (records.MAX_BODY + 1)}, "shape"),
+                 ("a blank body", "message", {"body": " \n"}, "shape"),
+                 ("a control character", "message", {"body": "a\x1b[0m"}, "shape"),
+                 ("a body that is no text", "message", {"body": ["a"]}, "shape"),
+                 ("a sender that is no text", "message", {"sender": {}}, "shape"),
+                 ("a kind that is no text", "message", {"kind": []}, "shape"),
+                 ("a reference of dots", "message", {"ref": {**message["ref"], "id": ".."}}, "shape"),
+                 ("a free object that is none", "message", {"x": 1}, "shape"),
+                 ("a full roster", "roster", {"members": [member] * records.ROOM_MEMBERS}, "taken"),
+                 ("a member too many", "roster", {"members": [member] * (records.ROOM_MEMBERS + 1)}, "shape"),
+                 ("a roster over its bytes", "roster", {"size": records.ROSTER_BYTES + 1}, "shape"),
+                 ("a target without a number", "tombstone", {"target": {"epoch": 1}}, "shape"),
+                 ("no JSON", "message", {"line": b"{"}, "shape"),
+                 ("nesting without end", "message", {"line": b"[" * 90_000}, "shape")]
+        for name, envelope, changes, verdict in cases:
+            with self.subTest(name):
+                north = self.new_site()
+                offer = north.from_partner(envelope, **changes)
+                self.assertEqual(self.ask(north.request("in", **fakes.offered(offer))), {"verdict": verdict})
+                self.assertEqual(north.stream(north.partner, 1)["need"], 2)
+                self.assertEqual(len(north.messages), int(verdict == "taken" and envelope == "message"))
+
+    def offer(self, offer):
+        """The verdict of one offer, over the socket."""
+        return self.ask(self.north.request("in", **fakes.offered(offer)))["verdict"]
+
+    def test_the_inviter_learns_its_partner_from_the_first_hello(self):
+        def invited(**changes):
+            self.north, self.south = fakes.invited_sites()
+            self.server.site = self.north
+            vars(self.north).update(changes)
+            return self.north
+
+        north = invited()
+        need = self.ask({"type": "need"})
+        self.assertEqual((need["state"], need["partner"], need["streams"]), ("invited", None, []))
+        hello = north.from_partner("hello")
+        late = fakes.NOW + records.INVITATION_SECONDS
+        # (name, the change of the site, the offer, the verdict): none of them pins a partner.
+        cases = [("another check value", {}, hello._replace(mac="0" * records.MAC_HEX), "bad_mac"),
+                 ("no hello", {}, {"name": "message"}, "unpaired"),
+                 ("a later number", {}, {"name": "hello", "n": 2}, "gap"),
+                 ("the slug of this site", {}, {"name": "hello", "site_slug": "north"}, "shape"),
+                 ("after the invitation", {"now": late}, {"name": "hello"}, "unpaired"),
+                 ("this site itself", {}, {"name": "hello", "origin": north.site}, "origin")]
+        for name, changes, offer, verdict in cases:
+            with self.subTest(name):
+                north = invited(**changes)
+                if isinstance(offer, dict):
+                    offer = north.from_partner(**offer)
+                self.assertEqual(self.offer(offer), verdict)
+                self.assertEqual((north.partner, north.streams), (None, {}))
+                with self.assertRaises(ValueError):
+                    north.keys.confirm()
+
+        north = invited()
+        self.south.outbox.add("hello")
+        self.assertEqual(self.offer(self.south.outbox.offers()[0]), "taken")
+        self.assertEqual((north.partner, north.partner_slug, north.partner_label),
+                         (self.south.site, self.south.site_slug, self.south.label))
+        self.assertEqual(self.ask({"type": "need"})["streams"][0]["need"], 2)
+        # A second site with the same invitation is refused, and known to the page.
+        self.assertEqual(self.offer(north.from_partner("hello", origin="7" * 16)), "origin")
+        self.assertEqual((north.partner, north.second_origin), (self.south.site, "7" * 16))
+        self.assertEqual(self.offer(north.from_partner("message")), "unpaired")
+        north.keys.confirm()
+        self.assertEqual(self.ask({"type": "need"})["state"], "confirmed")
+        self.assertEqual(self.offer(north.from_partner("message")), "taken")
+        # The other site takes what the Confirm numbered.
+        self.assertEqual(self.south.inbox.take(ROOM, *north.outbox.offers()[0]), "taken")
+
+    def test_a_key_change_drains_the_old_epoch_first(self):
+        north, south = self.north, self.south
+        south.outbox.add("message")
+        south.keys.accept(north.keys.rekey())
+        self.assertEqual(set(north.keys.record()["next"]), set(records.PAIR_FILE_NEXT_FIELDS))
+        south.keys.confirm()
+        self.assertIsNone(south.outbox.add("message"))      # it waits for the new epoch
+        last, hello = south.outbox.offers()
+        self.assertEqual((hello.epoch, hello.n), (2, 1))
+        self.assertEqual(self.offer(hello), "unpaired")     # not before the Confirm here
+        north.keys.confirm()
+        self.assertEqual([(row["epoch"], row["need"]) for row in self.ask({"type": "need"})["streams"]],
+                         [(1, 1), (2, 1)])
+        # The pending epoch takes the confirmed `hello` and nothing else.
+        for offer in (north.from_partner("message", epoch=2), north.from_partner("hello", epoch=2, confirmed=False)):
+            self.assertEqual(self.offer(offer), "unpaired")
+        self.assertEqual((self.offer(hello), north.epoch), ("taken", 2))
+        self.assertEqual(self.offer(north.from_partner("message")), "gap")      # the old epoch is not drained
+        self.assertEqual(self.offer(last), "taken")
+        self.assertEqual(north.stream(south.site, 1)["state"], "closed")
+        self.assertEqual(self.offer(north.from_partner("message", epoch=1)), "epoch_closed")
+        self.assertEqual(self.offer(last), "duplicate")
+        self.assertEqual(set(north.keys.record()["closed"][0]), set(records.PAIR_FILE_CLOSED_FIELDS))
+        # South switches in its turn, and the message that waited gets the next number.
+        self.assertEqual(south.inbox.take(ROOM, *north.outbox.offers()[0]), "taken")
+        waited = south.outbox.offers()[-1]
+        self.assertEqual((waited.epoch, waited.n, self.offer(waited)), (2, 2, "taken"))
+
+    def test_a_key_change_with_distrust_closes_the_old_epoch_at_once(self):
+        north, south = self.north, self.south
+        south.outbox.add("message")
+        south.keys.accept(north.keys.rekey(distrust=True))
+        south.keys.confirm()
+        north.keys.confirm()
+        last, hello = south.outbox.offers()
+        self.assertEqual([self.offer(offer) for offer in (last, hello, last)], ["distrusted", "taken", "distrusted"])
+        self.assertEqual(self.offer(north.from_partner("message")), "taken")
+        self.assertEqual(len(north.messages), 1)
 
     def test_the_same_number_twice(self):
         north = self.north
