@@ -164,6 +164,33 @@ class SchemaHookTests(SeamCase):
 
 
 class ExternalTriggerTests(SeamCase):
+    def test_local_session_with_an_outside_prefix_can_ask_and_be_asked(self):
+        local = RoomMember(records.OUTSIDE_PREFIX + "moss", "moss", DIGEST)
+        with patch.object(members, "roster", lambda tx: ROSTER + (local,)), \
+                patch.object(members, "active", lambda tx, member_id: True):
+            ctx = PostContext("desk", OPERATOR, self.next_id(), "@moss please review")
+            pipeline.operator_post(self.gates, ctx)
+            self.assertEqual([row["member_id"] for row in self.triggers("desk")], [local.member_id])
+            with store.transaction("desk") as tx:
+                stored = store.append(tx, Message(local.member_id, "agent", self.next_id(), "@claude-a please review"))
+                self.assertEqual(store.get(tx, stored.seq)["mentions"], ["claude-a"])
+
+    def test_an_import_has_only_local_deliveries(self):
+        north, _ = fakes.two_sites()
+        row = next(row for row in north.roster.rows if row["role"] == "agent")
+        outside = RoomMember(None, row["handle"], "", member_id=row["member_id"], site=row["site"])
+        with patch.object(members, "roster", lambda tx: ROSTER + (outside,)):
+            seq = self.arrive("Please review")
+        with store.transaction(ROOM) as tx:
+            rows = tx.execute("SELECT member_id FROM deliveries WHERE seq = ?", (seq,))
+            self.assertCountEqual([row["member_id"] for row in rows], [member.member_id for member in ROSTER])
+
+    def test_a_suppressed_delivery_cannot_open_an_external_ask(self):
+        self.asks = [member.member_id for member in ROSTER]
+        with patch.object(mutes, "hides", lambda tx, member_id, message: member_id == "claude-a"):
+            self.arrive("@north/claude-a @north/codex-c please review")
+        self.assertEqual([row["member_id"] for row in self.triggers()], ["codex-c"])
+
     def test_only_a_stored_message_of_an_outside_operator_opens_an_external_ask(self):
         self.assertIn(records.TRIGGER_SOURCE, triggers.SOURCES)
         asked = self.put(ROOM, OUTSIDE_OPERATOR)

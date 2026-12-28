@@ -37,7 +37,7 @@ import secrets
 from importlib import import_module
 
 from ..exchange import records as exchange_records
-from .pipeline import Message, PostContext, Principal, Refusal
+from .pipeline import Message, PostContext, Principal, Refusal, outside_id
 
 
 # The life of a trigger: 60 minutes from the mention that opened or refreshed it.
@@ -218,11 +218,6 @@ class Rows:
             tuple(trigger_ids))}
 
     @staticmethod
-    def outside(member_id):
-        """The ID is that of a member of the other site. No local member can have such an ID."""
-        return isinstance(member_id, str) and member_id.startswith(exchange_records.OUTSIDE_PREFIX)
-
-    @staticmethod
     def close(tx, trigger_ids, state, reason=None, closed_by="room", outcome=None, outcome_key=None):
         """End open triggers, and the wake work for them."""
         for trigger_id in trigger_ids:
@@ -283,13 +278,13 @@ class Rows:
         message = Room.message(tx, trigger_seq)
         if message is None or message["kind"] != "message" or message["sender_id"] != source_sender_id:
             return None
-        if source_sender_id == member_id or Rows.outside(member_id):
+        if source_sender_id == member_id or outside_id(tx.room, member_id):
             return None
         if source == EXTERNAL:
-            asked = (Rows.outside(message["sender_id"]) and message["sender_role"] == "operator"
-                     and message["standing"] is None and getattr(tx.room, "exchange", None) is not None)
+            asked = (outside_id(tx.room, message["sender_id"]) and message["sender_role"] == "operator"
+                     and message["standing"] is None)
             return (trigger_seq, 0) if asked else None
-        if Rows.outside(message["sender_id"]):
+        if outside_id(tx.room, message["sender_id"]):
             return None
         if source != "handoff":
             return (trigger_seq, 0) if message["sender_role"] == "operator" else None

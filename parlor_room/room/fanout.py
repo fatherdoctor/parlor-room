@@ -196,6 +196,8 @@ def stage(tx, stored, sender):
                          or (not message["mentions"] and Audience.unnamed(tx)))
     deliveries = []
     roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
+    if sender.site == exchange_records.MEMBER_SITES[1]:
+        roster = [member for member in roster if member.site == exchange_records.MEMBER_SITES[0]]
     settings = triggers.Room.settings(tx) if asks else {}
     turn = asks and in_order.Order.on(settings) and len(roster if everyone else message["mentions"]) > 1
     if turn:

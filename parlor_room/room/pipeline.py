@@ -347,7 +347,14 @@ def member_note(gates, ctx):
     return stored
 
 
-def external_asks(gates, tx, ctx, stored):
+def outside_id(room, member_id):
+    """Only exchange rooms reserve the crossing ID form. Local session IDs may share its prefix."""
+    prefix = exchange_records.OUTSIDE_PREFIX
+    return (getattr(room, "exchange", None) is not None and isinstance(member_id, str)
+            and member_id.startswith(prefix) and exchange_records.CROSSING_ID.fullmatch(member_id[len(prefix):]) is not None)
+
+
+def external_asks(gates, tx, ctx, stored, deliveries):
     """Step 3 of `external_post`: open the triggers of the source `external` that this message may open; return
     their IDs. Everything that is not a clear yes opens nothing, and the message stays text.
 
@@ -372,10 +379,11 @@ def external_asks(gates, tx, ctx, stored):
     asked = asks(tx, stored, sender, sent)
     if not isinstance(asked, (list, tuple)):
         return []
+    # A grant cannot override a mute or an unclear delivery decision.
+    visible = {row.member_id for row in deliveries if row.state == "staged" and not row.offline}
     opened = []
-    for member_id in dict.fromkeys(asked):
-        # An ID that is no local member's is no ask: nobody of the other site is woken from here.
-        if not isinstance(member_id, str) or member_id.startswith(exchange_records.OUTSIDE_PREFIX):
+    for member_id in dict.fromkeys(value for value in asked if isinstance(value, str)):
+        if member_id not in visible or outside_id(tx.room, member_id):
             continue
         trigger_id = gates.triggers.open(tx, member_id, stored.seq, sender.member_id,
                                          exchange_records.TRIGGER_SOURCE)
@@ -408,10 +416,9 @@ def external_post(gates, tx, ctx):
     # has an exchange. A local sender has its own order, with its own gates.
     if (not isinstance(sender, Principal) or sender.site != OUTSIDE_SITE
             or sender.role not in exchange_records.MEMBER_ROLES
-            or not isinstance(sender.member_id, str)
-            or not sender.member_id.startswith(exchange_records.OUTSIDE_PREFIX)
+            or not outside_id(tx.room, sender.member_id)
             or ctx.kind not in exchange_records.MESSAGE_KINDS
-            or getattr(tx.room, "exchange", None) is None or tx.room.id != ctx.room_id):
+            or tx.room.id != ctx.room_id):
         raise Refusal(403, "member_auth_refused")
     duplicate = gates.store.find_duplicate(tx, sender.member_id, ctx.msg_id, ctx.body)
     if duplicate is not None:
@@ -420,9 +427,9 @@ def external_post(gates, tx, ctx):
     stored = gates.store.append(tx, Message(sender.member_id, sender.role, ctx.msg_id, ctx.body, kind=ctx.kind,
                                             standing=None, ref_kind=ctx.ref_kind, ref_id=ctx.ref_id))
     # 2.
-    gates.fanout.stage(tx, stored, sender)
+    deliveries = gates.fanout.stage(tx, stored, sender)
     # 3.
-    external_asks(gates, tx, ctx, stored)
+    external_asks(gates, tx, ctx, stored, deliveries)
     return stored
 
 

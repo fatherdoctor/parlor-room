@@ -25,7 +25,7 @@ from urllib.parse import quote
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
-from .pipeline import Refusal, Stored
+from .pipeline import Refusal, Stored, outside_id
 
 
 # The clock of this file. Tests replace it.
@@ -487,12 +487,6 @@ class Exchange:
     def on(room):
         return getattr(room, "exchange", None) is not None
 
-    @staticmethod
-    def outside(sender_id):
-        """The sender is a member of the other site. No local member can have such an ID."""
-        from ..exchange import records
-        return isinstance(sender_id, str) and sender_id.startswith(records.OUTSIDE_PREFIX)
-
     @classmethod
     def ensure_schema(cls, tx):
         """Run the `ensure_schema` of every module of the family that owns a table, in the order of the family.
@@ -573,7 +567,7 @@ def append(tx, message):
         roster = import_module(f"{__package__}.members").roster(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
-        if Exchange.outside(message.sender_id):
+        if outside_id(tx.room, message.sender_id):
             # A bare `@handle` names a member of the sender's own site (exchange design, section 3.7), so a
             # message of the other site cannot name a member of this site by it. Whom it asks here is decided by
             # `pipeline.external_asks`, from the owner's grant, and never by this list.
