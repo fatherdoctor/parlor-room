@@ -161,7 +161,7 @@ def room_part(tx, site):
         outbox.confirm(tx, row, intent["through"])
         # Without the `hello` the partner never learns of this Confirm, so the Confirm fails with it.
         if BOUNDARY not in written and outbox.number(tx, row, "hello", {**hello, "confirmed": True}) is None:
-            raise ValueError("exchange_state")
+            raise refused("exchange_state")
     return apply
 
 
@@ -178,23 +178,27 @@ def approving(site, body):
 
         def apply(row, intent):
             if (intent["pair"], intent["revision"]) != (body["pair"], body["revision"]):
-                raise ValueError("stale_revision")
+                raise refused("stale_revision")
             part(row, intent)
 
-        try:
-            yield tx, apply
-        except ValueError as error:
-            # Before the transaction of the room reads it as a table that cannot be used.
-            word = "stale_revision" if str(error) == "stale_revision" else "exchange_state"
-            raise refused(word) from None
+        yield tx, apply
 
 
-def prepare(site, body, record, kind):
+def prepare(site, body, kind):
     """The first transaction: the intent beside the key file and the room's part, and no `confirmed` yet. An
     intent that an earlier Confirm left is used as it is, with its own numbers."""
     with approving(site, body) as (tx, apply), site.keys.locked():
+        record = site.keys.record()
+        if record["state"] == "cut":
+            raise refused("exchange_cut")
+        if (record["pair"], record["revision"]) != (body["pair"], body["revision"]):
+            raise refused("stale_revision")
         # Pinning a second origin does not bump the revision. Keep the lock through approval.
         if kind == PAIR and second_origin(site):
+            raise refused("exchange_state")
+
+        intent = site.keys.intent_record()
+        if intent is not None and intent["revision"] != record["revision"]:
             raise refused("exchange_state")
 
         def hold(row, intent):
@@ -203,7 +207,6 @@ def prepare(site, body, record, kind):
 
         try:
             site.keys.recover(hold)
-            # No intent was left. The key file checks the pair and the revision again under its lock.
             site.keys.confirm(body["pair"], body["revision"], apply=hold, **bounds(tx, site, record, kind))
         except Applied:
             pass                # so the transaction commits
@@ -234,7 +237,7 @@ def confirm(request):
     kind = open_confirmation(record)
     if kind is None or body["pair"] != record["pair"] or body["revision"] != record["revision"]:
         raise refused("exchange_state")
-    prepare(site, body, record, kind)
+    prepare(site, body, kind)
     publish(site, body)
     return done(body, state="confirmed")
 

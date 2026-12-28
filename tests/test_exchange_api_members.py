@@ -278,15 +278,19 @@ class ConfirmTests(MembersCase):
             return transaction(room)
 
         for action in ("pair", "handle", "asks"):
-            for event in (("origin",) if action == "pair" else ("cut", "rekey")):
+            for event in (("origin", "cut") if action == "pair" else ("cut", "rekey")):
                 with self.subTest(action=action, event=event):
                     site = self.pinned()
                     _, body = self.open(site)
                     if action == "pair":
-                        offer = self.hello(site, secrets.token_hex(8))
-                        change = lambda: self.assertEqual(site.keys.pin(*offer), "origin")
+                        if event == "origin":
+                            offer = self.hello(site, secrets.token_hex(8))
+                            change = lambda: self.assertEqual(site.keys.pin(*offer), "origin")
+                            word = "exchange_state"
+                        else:
+                            change = site.keys.cut
+                            word = "exchange_cut"
                         send = lambda: call(api_members.confirm, body)
-                        word = "exchange_state"
                     else:
                         self.assertEqual(call(api_members.confirm, body).code, 200)
                         self.local(site, LOCAL)
@@ -304,7 +308,29 @@ class ConfirmTests(MembersCase):
                     self.assertEqual((answer.code, answer.data), refused(409, word))
                     self.assertEqual(self.rows(), before)
                     if action == "pair":
-                        self.assertEqual((site.state, site.keys.intent_record(), self.said(site)), ("invited", None, []))
+                        state = "cut" if event == "cut" else "invited"
+                        self.assertEqual((site.state, site.keys.intent_record(), self.said(site)), (state, None, []))
+
+    def test_confirm_reports_an_unreadable_intent_as_unavailable(self):
+        site, _ = self.ready(PAIR)
+        _, body = self.open(site)
+        with patch.object(outbox, "number", side_effect=OSError("an invented reason")):
+            self.assertEqual(call(api_members.confirm, body).code, 503)
+        site.keys.intent.path.write_text("{")
+        answer = call(api_members.confirm, body)
+        self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
+        self.assertEqual((site.state, self.said(site)), ("invited", []))
+
+    def test_rekey_confirm_refuses_digits_and_pairing_material(self):
+        site, _ = self.ready(CHANGE)
+        pending, body = self.open(site)
+        record = site.keys.record()
+        private = records.PAIR_FILE_PRIVATE[0]
+        before = self.said(site)
+        for extra in ({"digits": pending["digits"]}, {private: record["next"][private]}):
+            answer = call(api_members.confirm, {**body, **extra})
+            self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
+        self.assertEqual((site.keys.record(), site.keys.intent_record(), self.said(site)), (record, None, before))
 
     def test_confirm_refuses_digits_a_pairing_value_and_every_state_that_does_not_fit(self):
         north = self.pinned()
