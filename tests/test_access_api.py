@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import parlor_room.audit as records
 from parlor_room import access_api, passkeys_command, routes
-from parlor_room.access import Access, digest, public_id
+from parlor_room.access import MAX_MADE, Access, digest, public_id
 from parlor_room.challenges import Pending
 from parlor_room.passkey_verify import DEFAULT_OPENSSL
 from parlor_room.sessions import Settings
@@ -422,6 +422,31 @@ class AccessApiTests(unittest.TestCase):
             for devices in (mine["devices"], everybody["devices"], everybody["accounts"][0]["devices"]):
                 self.assertEqual([(device["name"], device["kind"], device["passkey"]) for device in devices],
                                  [("Android phone", "phone", public_id("cred-0"))])
+
+    def test_the_browser_words_that_wait_are_bounded_and_the_oldest_go(self):
+        android = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 "
+                   "Mobile Safari/537.36")
+        windows = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/126.0.0.0 Safari/537.36")
+        made = [f"cred-{number}" for number in range(MAX_MADE + 1)]
+        # One more than the bound was made on the phone; each proof comes from the computer. The word of the oldest
+        # is gone, so its passkey is named after the proof, and its sign-in works as that of the newest does.
+        for name, ident, label in (("the oldest", made[0], "Windows PC"), ("the newest", made[-1], "Android phone")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                access = Access(Path(folder) / "access.json")
+                value = access.mode_change_link()
+                row = next(row for row in access.read()["invitations"] if row["digest"] == digest(value))
+                with access.browser(android):
+                    for each in made:
+                        access.registered(value, each)
+                with access.browser(windows):
+                    cookie = access.store_passkey(
+                        Pending(credential=ident, key=None, link=row["digest"], account=row["account"],
+                                revision=row["revision"], purpose=row["purpose"], link_row=row),
+                        {"id": ident, "algorithm": -7, "key": {"x": "KEYX", "y": "KEYY"}, "count": 0,
+                         "backup_eligible": False, "backed_up": False})
+                self.assertTrue(access.allows(cookie))
+                self.assertEqual([item["label"] for item in access.accounts()["passkeys"]], [label])
 
     def test_device_link_refuses_in_link_mode_and_without_passkey(self):
         for who in self.values:
