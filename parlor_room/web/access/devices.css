@@ -23,6 +23,19 @@
   font-size: .875rem;
   font-weight: 600;
 }
+/* Keeps the primary ground and contrast over .secondary hover/active in shell/app.css. */
+@media (hover: hover) {
+  .dv-top > .device-add > button:first-child:hover:not(:disabled, [aria-disabled="true"]) {
+    background-color: var(--accent);
+    color: var(--on-accent);
+    filter: brightness(1.12);
+  }
+}
+.dv-top > .device-add > button:first-child:active:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--accent);
+  color: var(--on-accent);
+  filter: brightness(.92);
+}
 .dv-top > .device-add > :not(button:first-child) { grid-column: 1 / -1; }
 .dv-top > .device-add > :not(button:first-child, :empty) { margin-block-start: .5rem; }
 .dv-top > .device-add > .show-current-link { justify-self: start; margin-inline-start: 0; }

@@ -468,6 +468,14 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
         };
         const panel = parse(getComputedStyle(document.getElementById("settings-dialog")).backgroundColor);
         const out = [];
+        const addBtn = document.querySelector("#settings-dialog .dv-top > .device-add > button:first-child");
+        if (addBtn) {
+          const style = getComputedStyle(addBtn);
+          const rawBg = parse(style.backgroundColor);
+          const bg = (rawBg[3] ?? 1) < 1 ? over(rawBg, panel) : rawBg;
+          const fg = over(parse(style.color), bg);
+          out.push([addBtn.textContent.trim(), ratio(fg, bg)]);
+        }
         for (const box of document.querySelectorAll("#settings-dialog .dv")) {
           const boxBg = over(parse(getComputedStyle(box).backgroundColor), panel);
           for (const node of box.querySelectorAll(".nm, .st, .pill, button")) {
@@ -482,6 +490,54 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
       });
       for (const [label, value] of ratios) {
         assert.ok(value >= 4.5, `${width} ${colorScheme} "${label}": contrast ${value.toFixed(2)} < 4.5`);
+      }
+
+      // "Add a device" keeps its accent ground and readable text on hover and while pressed in both schemes.
+      if (!phone) {
+        const add = dialog.getByRole("button", { name: "Add a device" });
+        const addColors = () => add.evaluate(node => {
+          const parse = value => {
+            const nums = value.match(/\d+(\.\d+)?/g).map(Number);
+            if (value.startsWith("color(srgb")) return [nums[0] * 255, nums[1] * 255, nums[2] * 255, nums[3] ?? 1];
+            return [nums[0], nums[1], nums[2], nums[3] ?? 1];
+          };
+          const over = (fg, bg) => {
+            const a = fg[3] ?? 1;
+            return [0, 1, 2].map(i => fg[i] * a + bg[i] * (1 - a));
+          };
+          const lum = rgb => rgb.map(v => {
+            const c = v / 255;
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+          }).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+          const ratio = (a, b) => {
+            const [low, high] = [lum(a), lum(b)].sort((x, y) => x - y);
+            return (high + 0.05) / (low + 0.05);
+          };
+          const panel = parse(getComputedStyle(document.getElementById("settings-dialog")).backgroundColor);
+          const style = getComputedStyle(node);
+          const rawBg = parse(style.backgroundColor);
+          const bg = (rawBg[3] ?? 1) < 1 ? over(rawBg, panel) : rawBg;
+          const fg = over(parse(style.color), bg);
+          return { bg: style.backgroundColor, color: style.color, filter: style.filter, contrast: ratio(fg, bg) };
+        });
+        const rest = await addColors();
+        await add.hover();
+        const hovered = await addColors();
+        assert.equal(hovered.bg, rest.bg, `${width} ${colorScheme}: hover ground`);
+        assert.equal(hovered.color, rest.color, `${width} ${colorScheme}: hover text`);
+        assert.notEqual(hovered.filter, "none", `${width} ${colorScheme}: hover brightness`);
+        assert.ok(hovered.contrast >= 4.5, `${width} ${colorScheme}: hover contrast ${hovered.contrast.toFixed(2)} < 4.5`);
+
+        const [btnBox, titleBox] = await Promise.all([add.boundingBox(), dialog.locator("#devices-title").boundingBox()]);
+        await page.mouse.move(btnBox.x + btnBox.width / 2, btnBox.y + btnBox.height / 2);
+        await page.mouse.down();
+        const pressed = await addColors();
+        await page.mouse.move(titleBox.x + titleBox.width / 2, titleBox.y + titleBox.height / 2);
+        await page.mouse.up();
+        assert.equal(pressed.bg, rest.bg, `${width} ${colorScheme}: active ground`);
+        assert.equal(pressed.color, rest.color, `${width} ${colorScheme}: active text`);
+        assert.notEqual(pressed.filter, "none", `${width} ${colorScheme}: active brightness`);
+        assert.ok(pressed.contrast >= 4.5, `${width} ${colorScheme}: active contrast ${pressed.contrast.toFixed(2)} < 4.5`);
       }
 
       // Sign out the second device (passkey-backed): turns signed out, keeping its box and moving focus to Remove.
