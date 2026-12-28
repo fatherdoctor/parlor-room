@@ -1,0 +1,255 @@
+// The exchange room of the page: the link status above a shared room, the state of an own message, the held
+// banner, the habit stop and the cut (docs/designs/v05-exchange-room.md, section 7, task 26). The words below are
+// the shared words of parlor_room/exchange/records.py; tests/test_exchange_status.js reads the real tuples from
+// that file, the removal words from parlor_room/exchange/api.py and the contract fixture from
+// tests/exchange_fakes.py, and compares them with the mirrors here, so a word added on one side alone turns
+// the test red.
+//
+// Source (design section 6, "Uncertain delivery across a reconnect"): OpenClaw · chat-outbox-retry.ts (MIT),
+// adapted. What is taken: one stable ID for each outgoing item across its states — the local seq of the message —
+// and a state that says "not confirmed" without inferring a failure. What is not taken: a retry from the page.
+// This module sets no timer and sends nothing on its own; every request it can make is the owner's own press.
+import { request } from "../core/api.js";
+import { can } from "../core/me.js";
+import { useStore } from "../core/store.js";
+import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
+
+// The mirrors of the tuples of records.py that this module draws.
+export const LINK_WORDS = ["current", "slow", "away", "held", "stopped", "cut", "pending"];
+export const LINK_REASONS = ["too_large", "force_refused", "habit_broken", "secret_blocked"];
+export const OUTBOX_STATES = ["queued", "published", "taken", "not_taken", "unconfirmed"];
+export const NOT_SENT = "not_sent";   // the `outbound` of a message that stayed local, with its `why`
+export const UNSENT_REASONS = ["secret", "unsupported"];
+export const NOT_TAKEN_REASONS = ["shape", "unknown_type", "unknown_kind", "unknown_member", "rate", "paused",
+  "muted", "window", "late", "skipped"];
+export const HELD_REASONS = ["too_large", "bad_mac", "fork", "newer_format"];
+export const HOLD_ACTIONS = ["again", "skip", "resume_habit"];
+export const UNSKIPPABLE = ["newer_format"];
+// The fetch pack limit of records.py (FETCH_PACK_BYTES), in MiB, for the `too_large` notice (F38).
+export const FETCH_PACK_MIB = 32;
+// The words of a removal (design 5.4, as api.py REMOVED_WORDS): "removed from the room" and never "erased".
+export const REMOVED_WORDS = "Removed from the room";
+
+const PARTNER = "the partner";
+
+// The line of the link above the room (F6, F15): every word of LINK_WORDS, and `cut` said as the task words.
+// A word the contract does not have draws no line.
+export function linkLine(link) {
+  if (link === "cut") return "Cut off";
+  return typeof link === "string" && LINK_WORDS.includes(link) ? `Link: ${link}` : null;
+}
+
+// The notice of one `link_reason` (F33, F37, F38, F39): the page shows the exact cause. `habit_broken` and
+// `secret_blocked` stop the carrier; the page says so until the owner inspects and clears or cuts (3.10).
+export function reasonNotice(reason, partner = PARTNER) {
+  switch (reason) {
+    case "too_large":
+      return `Link paused: repository fetch exceeded the ${FETCH_PACK_MIB} MiB size limit.`;
+    case "force_refused":
+      return "Clean-up rewrite refused by repository rules: chat goes on, and old messages stay longer on your branch.";
+    case "habit_broken":
+      return `Stopped: an unexpected commit appeared on your branch, or ${partner}'s message numbers jumped back. `
+        + "The carrier stops until the owner inspects and clears the stop or cuts the pairing.";
+    case "secret_blocked":
+      return "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent.";
+    default:
+      return null;
+  }
+}
+
+// The ways an own message is not taken that the page names (design 3.10). A reason of NOT_TAKEN_REASONS that this
+// release does not name still shows the row as not taken, as receipts.py keeps it.
+const NOT_TAKEN_WAYS = {
+  rate: "over their limit",
+  paused: "paused there",
+  muted: "muted there",
+  window: "outside their hours",
+  late: "too late",
+  unknown_member: "not confirmed there",
+};
+
+// The line of one own message (design 3.10, F15, F32, F39). `entry` is one `outbound` value of the snapshot:
+// {state, why?}. The local seq is the stable ID of the message across its states (the adaptation of OpenClaw's
+// outbox); `unconfirmed` says "not confirmed" and infers no failure, and nothing is sent again because of it.
+export function outboundLine(entry, partner = PARTNER) {
+  if (!entry || typeof entry.state !== "string") return null;
+  const { state, why } = entry;
+  if (state === "queued") return "Queued";
+  if (state === "published") return "Published";
+  if (state === "taken") return "Taken";
+  if (state === "unconfirmed") return "Not confirmed";
+  if (state === "not_taken") {
+    const way = Object.hasOwn(NOT_TAKEN_WAYS, why) ? NOT_TAKEN_WAYS[why] : null;
+    return way ? `Not taken: ${way}` : "Not taken";
+  }
+  if (state === NOT_SENT) {
+    if (why === "secret") return "Not sent: looked like a secret; stayed local";
+    if (why === "unsupported") return `Not sent: ${partner}'s release does not read this`;
+    return "Not sent: it stayed local";
+  }
+  return null;
+}
+
+// F23 and design 3.10: a message from the partner crossed with own messages. `count` is how many of this site's
+// own messages the partner had not taken when it wrote; the row says so.
+export function crossedLine(count) {
+  if (!Number.isSafeInteger(count) || count <= 0) return null;
+  return count === 1 ? "Written before your last message arrived there"
+    : `Written before your last ${count} messages arrived there`;
+}
+
+// The held banner (F17, F19, F31): `held` is the snapshot's `held` value {origin, epoch, n, why}, the reasons of
+// HELD_REASONS. A reason this release does not name is still held, and the banner says so in plain words.
+const HELD_WORDS = {
+  too_large: partner => `Held: a message from ${partner} exceeded the size limit`,
+  bad_mac: partner => `Held: a message from ${partner} failed its check`,
+  fork: partner => `Held: ${partner} sent two different messages with one number`,
+  newer_format: partner => `Held: ${partner} uses a newer format; update this site`,
+};
+
+export function heldNotice(held, partner = PARTNER) {
+  if (!held || typeof held.why !== "string") return null;
+  const word = Object.hasOwn(HELD_WORDS, held.why) ? HELD_WORDS[held.why] : null;
+  return word ? word(partner) : `Held: a message from ${partner} could not be taken`;
+}
+
+// Skip settles only the current need, and is unavailable for a newer format (records.UNSKIPPABLE, api.py hold).
+export function heldSkippable(why) {
+  return typeof why === "string" && !UNSKIPPABLE.includes(why);
+}
+
+// The cut (3.11, F28): one question before the one write. The partner is sent nothing about it, and its later
+// messages stay "Not confirmed".
+export function cutQuestion(partner = PARTNER) {
+  return `Cut off ${partner}? Nothing is sent about it, their later messages stay "Not confirmed", and the room stays here.`;
+}
+
+// The result of the removal of this site's local copies of external messages (5.4, C4.4): the words of a removal,
+// the count, and that nothing was sent. It is allowed after a cut and sends nothing either way.
+export function purgeLine(count, partner = PARTNER) {
+  const howMany = Number.isSafeInteger(count) && count > 0 ? count : 0;
+  return `${REMOVED_WORDS} here: ${howMany} ${howMany === 1 ? "message" : "messages"}. `
+    + `Nothing was sent to ${partner}.`;
+}
+
+// The words of a failed write. The request error carries the server's line when there is one (core/api.js).
+const errorText = error => typeof error?.message === "string" && error.message
+  ? error.message : "The request did not go through.";
+
+// The panel above the open shared room. `exchange` is the snapshot's `exchange` key — absent in a local room, so
+// the banner part draws nothing there — and `owner` is can("administer"). The owner's writes carry the key-file
+// revision (design 3.12), read from GET /api/exchange/status, owner only; a write button stays disabled until it
+// arrives, because the server refuses a write without it as stale.
+export function ExchangeStatus({ roomId, exchange, owner = false }) {
+  const [revision, setRevision] = useState(null);
+  const [asking, setAsking] = useState(false);
+  const [cut, setCut] = useState(false);
+  const [note, setNote] = useState(null);
+  const flow = useRef({ pending: false, token: 0 });
+  const link = exchange?.link ?? null;
+  const reason = exchange?.link_reason ?? null;
+  const held = exchange?.held ?? null;
+  const partner = exchange?.partner?.label ?? PARTNER;
+  const isCut = cut || link === "cut";
+  const ready = Number.isSafeInteger(revision);
+
+  useEffect(() => {
+    if (!owner) return undefined;
+    let live = true;
+    request(`/api/exchange/status?${new URLSearchParams({ room: roomId })}`).then(answer => {
+      if (live) setRevision(Number.isSafeInteger(answer?.revision) ? answer.revision : null);
+    }, () => { if (live) setRevision(null); });
+    return () => { live = false; };
+  }, [roomId, owner]);
+
+  // Another room takes the local words away: a note of one room is no word of another, and the revision of one
+  // room is no revision of another until its own GET answers. The token goes with them, so a write still out
+  // for the old room lands in no room (the pattern of hosts/host-list.js).
+  useEffect(() => {
+    flow.current.token += 1;
+    setRevision(null);
+    setAsking(false);
+    setCut(false);
+    setNote(null);
+  }, [roomId]);
+  // The local "Cut off" word ends when the snapshot says another link: a new pairing after a cut is a new
+  // pairing (3.11). The answer of the cut shows the word until the next snapshot arrives.
+  const seenLink = useRef(link);
+  useEffect(() => {
+    if (seenLink.current === link) return;
+    seenLink.current = link;
+    setAsking(false);
+    if (link !== "cut") setCut(false);
+  }, [link]);
+
+  // One write at a time, so a double press sends one request (the pattern of hosts/host-list.js). A write that
+  // is still out when the room changes carries its token no more, so its answer and its error are dropped.
+  const write = (path, body, done) => {
+    if (flow.current.pending || !ready) return;
+    flow.current.pending = true;
+    const token = flow.current.token;
+    setNote(null);
+    request(path, body).then(answer => {
+      if (token === flow.current.token) done(answer);
+    }, error => {
+      if (token === flow.current.token) setNote(errorText(error));
+    }).finally(() => { flow.current.pending = false; });
+  };
+  const streamBody = action => ({
+    room: roomId, pair: exchange?.pair ?? null, origin: held.origin, epoch: held.epoch,
+    held_n: held.n, action, revision,
+  });
+  const again = () => write("/api/exchange/hold", streamBody("again"), () => {});
+  const skip = () => write("/api/exchange/hold", streamBody("skip"), () => {});
+  const clearStop = () => write("/api/exchange/hold", {
+    room: roomId, pair: exchange?.pair ?? null, held_n: null, action: "resume_habit", revision,
+  }, () => {});
+  const cutOff = () => {
+    setAsking(false);
+    write("/api/exchange/cut", { room: roomId, revision }, answer => {
+      if (answer?.state === "cut") setCut(true);
+    });
+  };
+  const purge = () => write("/api/exchange/purge-external", { room: roomId, revision },
+    answer => setNote(purgeLine(answer?.removed, partner)));
+
+  if (!exchange) return null;
+  const linkText = linkLine(isCut ? "cut" : link);
+  const notice = isCut ? null : reasonNotice(reason, partner);
+  const heldText = isCut ? null : heldNotice(held, partner);
+  const stopped = reason === "habit_broken" && !isCut;
+  return html`<section class="exchange-status" aria-label="Exchange">
+    ${linkText ? html`<p class="exchange-note">${linkText}</p>` : null}
+    ${notice ? html`<p class="exchange-note">${notice}</p>` : null}
+    ${heldText ? html`<p class="exchange-note">${heldText}${owner && held ? html`
+      <button type="button" class="secondary" disabled=${!ready} onClick=${again}>Fetch again</button>
+      ${heldSkippable(held.why) ? html`<button type="button" class="secondary" disabled=${!ready} onClick=${skip}>Skip</button>` : null}` : null}</p>` : null}
+    ${owner && stopped ? html`<p class="exchange-note"><button type="button" class="secondary" disabled=${!ready} onClick=${clearStop}>Clear the stop</button></p>` : null}
+    ${owner && !isCut ? (asking ? html`<p class="exchange-note">${cutQuestion(partner)}
+      <button type="button" class="secondary" disabled=${!ready} onClick=${cutOff}>Cut off</button>
+      <button type="button" class="secondary" onClick=${() => setAsking(false)}>Cancel</button></p>`
+      : html`<p class="exchange-note"><button type="button" class="secondary" disabled=${!ready} onClick=${() => setAsking(true)}>Cut off</button></p>`) : null}
+    ${owner ? html`<p class="exchange-note"><button type="button" class="secondary" disabled=${!ready} onClick=${purge}>Remove external messages</button></p>` : null}
+    ${note ? html`<p class="exchange-note" role="status">${note}</p>` : null}
+  </section>`;
+}
+
+// The open shared room, read the way index.js reads it: the kind of the open room comes from its snapshot first
+// and from the list after it. A local room, a session and no open chat draw nothing.
+function openSharedId({ sessions = [], activeId = null, rooms = {} }) {
+  const entry = sessions.find(row => row.id === activeId);
+  if (entry?.kind !== "room") return null;
+  const kind = rooms[activeId]?.room?.kind ?? entry.room_kind;
+  return kind === "shared" ? entry.id : null;
+}
+
+// The part of the banner slot (task 25's slot "banner"): the status panel of the open shared room. It shows what
+// the person may read and offers what they may write; a later task wires it into index.js in place of the
+// placeholder.
+export function ExchangeStatusBanner() {
+  const roomId = useStore(openSharedId);
+  const exchange = useStore(state => (roomId ? state.rooms?.[roomId]?.exchange ?? null : null));
+  const owner = useStore(state => can("administer", state));
+  if (!roomId || !exchange) return null;
+  return html`<${ExchangeStatus} roomId=${roomId} exchange=${exchange} owner=${owner} />`;
+}
