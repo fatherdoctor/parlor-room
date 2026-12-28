@@ -16,10 +16,30 @@ from .messages import MessageError
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
-MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
-           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
-            "passkey_api", "search.api", "devices_api", "files_api", "trophies_api",
-           "exchange.api", "exchange.api_members", "exchange.api_settings")
+# One name per line, in alphabetical order: two changes that each add a module then rarely meet in one line. The order
+# means nothing to the table, because a path belongs to one module (`build_table`).
+MODULES = (
+    "access_api",
+    "approvals_api",
+    "devices_api",
+    "exchange.api",
+    "exchange.api_members",
+    "exchange.api_settings",
+    "files_api",
+    "mail_api",
+    "onboard.allow_api",
+    "passkey_api",
+    "pictures_api",
+    "room.api",
+    "room.api_images",
+    "room.rooms_api",
+    "room.settings_api",
+    "search.api",
+    "sessions_api",
+    "settings_api",
+    "trophies_api",
+    "usage_api",
+)
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 # The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
