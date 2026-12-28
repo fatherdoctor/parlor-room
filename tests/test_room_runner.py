@@ -414,13 +414,8 @@ class RequestTests(RunnerCase):
     def ask(self, request):
         """What the handler answers to one line, and the turns that it began.
 
-        The handler runs on its own thread, because the send has to drain while a reader exists: a line of up to
-        MAX_JSON is too long for the socketpair buffer alone. The wait for that thread is bounded and then
-        checked. Without the check a starved thread could outlive the wait and the test would go on with a live
-        thread: the reply of an accepted request is sent before `runner.spawn` runs, so `begun` and the handler's
-        work could land after the checks of the test, and a refusal read of a starved thread has no end of its
-        own. Here the read happens only once the handler has ended, so the answer, the audit entry and `begun`
-        are all complete when this returns; a handler that outlives the wait fails here instead.
+        The handler runs on its own thread, because a line of up to MAX_JSON is too long for the socketpair
+        buffer alone: the send needs a reader.
         """
         data = request if isinstance(request, bytes) else json.dumps(request).encode() + b"\n"
         begun = []
@@ -553,8 +548,10 @@ class RequestTests(RunnerCase):
         asked, slow = threading.Event(), threading.Event()
         self.addCleanup(slow.set)
         done = queue.Queue()
-        release = self.runner.release
-        self.runner.release = lambda turn: (release(turn), done.put(turn))
+        run = self.runner.run
+        # After `run`, not after `release`: the replies are posted behind the release, and their audit entries
+        # would land in the list of the next test.
+        self.runner.run = lambda turn: (run(turn), done.put(turn))
 
         def late(request):
             asked.set()
