@@ -139,8 +139,22 @@ class SiteTests(unittest.TestCase):
         room = page[page.index("\n## The room\n"):]
         listed = set(re.findall(r"^\| `([a-z0-9_]+)` \|", room, re.MULTILINE))
         wanted = (site_config.ROOM_KEYS | site_config.ROOM_OPTIONAL_KEYS | site_config.MEMBER_KEYS
-                  | site_config.RUNNER_KEYS | site_config.EXCHANGE_KEYS | {"room", "rooms", "wake_ledger"})
+                  | site_config.RUNNER_KEYS | site_config.EXCHANGE_KEYS | site_config.EXCHANGE_OPTIONAL_KEYS
+                  | {"room", "rooms", "wake_ledger"})
         self.assertEqual(wanted - listed, set())
+
+    def test_the_page_gives_the_exchange_block_one_row_of_four_cells_per_key(self):
+        """A row of more cells than its header loses its last one on the page, so the last column is not what it says.
+        The table of the exchange block names every key of the block, the one optional key among them."""
+        page = (ROOT / "docs" / "configuration.md").read_text()
+        section = page[page.index("### The exchange block\n"):]
+        table = section[section.index("| Key | Type | Rule | Example |"):]
+        rows = [[cell.strip() for cell in row.strip("|").split("|")] for row in table.split("\n\n")[0].splitlines()]
+        listed = {row[0].strip("`"): row for row in rows[2:]}
+        self.assertEqual(sorted(listed), sorted(site_config.EXCHANGE_KEYS | site_config.EXCHANGE_OPTIONAL_KEYS))
+        for name, row in listed.items():
+            with self.subTest(key=name):
+                self.assertEqual(len(row), len(rows[0]))
 
 
 class SessionIdTests(unittest.TestCase):
@@ -210,7 +224,8 @@ class ExchangeRoomTests(unittest.TestCase):
                 self.assertEqual({room.id: room.kind for room in rooms}, {"desk": "local", "exchange": "shared"})
                 found = {room.id: room.exchange for room in rooms}
                 self.assertIsNone(found["desk"])
-                self.assertEqual(vars(found["exchange"]), exchange_block()["exchange"])
+                # The record holds the one optional key of the block at its default, whether the file names it or not.
+                self.assertEqual(vars(found["exchange"]), {**exchange_block()["exchange"], "secret_files": ()})
                 self.assertEqual(site.agent_socket, room_block()["member_socket"])
         self.assertEqual(self.load(exchange_block())[1].agent_socket, exchange_block()["member_socket"])
 
@@ -225,6 +240,24 @@ class ExchangeRoomTests(unittest.TestCase):
                 with self.subTest(field=field, value=value):
                     rooms, _ = self.load(exchange_block(**{field: value}))
                     self.assertEqual(getattr(rooms[0].exchange, field), value)
+
+    def test_the_secret_files_of_the_exchange_block(self):
+        """One table: what the optional key takes, and what it refuses. A refusal names no path of a file."""
+        rooms, _ = self.load(exchange_block())
+        self.assertEqual(rooms[0].exchange.secret_files, ())
+        for given in ([], ["/srv/invented/one.txt"], ["/srv/invented/one.txt", "/srv/invented/two.json"]):
+            with self.subTest(given=given):
+                rooms, _ = self.load(exchange_block(secret_files=given))
+                self.assertEqual(rooms[0].exchange.secret_files, tuple(given))
+        value = "x" * 40
+        for bad, reason in (("auth.txt", "list of texts"), (None, "list of texts"), (7, "list of texts"),
+                            ([None], "list of texts"), ([7], "list of texts"), ([f"/srv/{value}\x00"], "list of texts"),
+                            ([""], "must be absolute"), ([f"{value}/one"], "must be absolute"),
+                            ([f"/srv/one\ntwo"], "must be absolute")):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, reason) as refused:
+                    self.load(exchange_block(secret_files=bad))
+                self.assertNotIn(value, str(refused.exception))
 
     def test_what_is_refused(self):
         checkout = ROOT / "exchange.pair.json"

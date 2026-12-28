@@ -40,6 +40,8 @@ MAX_CHAT_NAME = 40
 ROOM_KEYS = frozenset({"id", "label", "database", "member_socket", "members"})
 ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links", "notes", "exchange"})
 EXCHANGE_KEYS = frozenset({"site_slug", "repository", "pair_file", "carrier_socket", "carrier_uid", "operator_name"})
+# The one optional key of the exchange block: the files that a message of the room may not hold.
+EXCHANGE_OPTIONAL_KEYS = frozenset({"secret_files"})
 MEMBER_KEYS = frozenset({"session", "runner", "handle", "wake_socket", "token_sha256", "site", "profile"})
 RUNNER_KEYS = frozenset({"id", "label", "provider", "uid"})
 ROOM_KINDS = ("local", "shared")
@@ -135,6 +137,8 @@ class RoomExchange:
     carrier_socket: str
     carrier_uid: int
     operator_name: str
+    # The files whose lines no message of this room may hold. The rules are the runner's key of the same name.
+    secret_files: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -473,12 +477,25 @@ def check_chat_names(members):
         taken.add(key)
 
 
+def exchange_secret_files(raw):
+    """The optional key `secret_files` of the exchange block, under the rules of the runner's key of the same name:
+    a list of texts, and each of them an absolute printable path. A refusal names no path of a file."""
+    value = raw.get("secret_files", [])
+    if not isinstance(value, list) or not all(isinstance(part, str) and "\x00" not in part for part in value):
+        raise ValueError("The exchange secret_files must be a list of texts")
+    if not all(os.path.isabs(part) and part.isprintable() for part in value):
+        raise ValueError("Each path of the exchange secret_files must be absolute")
+    return tuple(value)
+
+
 def parse_exchange(raw):
     """The key `exchange` of a room block. No refusal repeats the repository, which can hold a password by mistake."""
     # Here and not above: the records take names from this module, and a site with local rooms never reads the family.
     from .exchange import records
-    if not isinstance(raw, dict) or set(raw) != EXCHANGE_KEYS:
-        raise ValueError("The exchange block holds exactly " + ", ".join(sorted(EXCHANGE_KEYS)))
+    if (not isinstance(raw, dict) or not EXCHANGE_KEYS <= set(raw)
+            or set(raw) - EXCHANGE_KEYS - EXCHANGE_OPTIONAL_KEYS):
+        raise ValueError("The exchange block holds exactly " + ", ".join(sorted(EXCHANGE_KEYS))
+                         + "; it may hold " + ", ".join(sorted(EXCHANGE_OPTIONAL_KEYS)))
     slug, repository = raw["site_slug"], raw["repository"]
     if not isinstance(slug, str) or not records.SITE_SLUG.fullmatch(slug) or slug in RESERVED_HANDLES:
         raise ValueError("The exchange site_slug is 2 to 20 characters of a-z, 0-9 and -, with a letter or digit at both "
@@ -493,7 +510,8 @@ def parse_exchange(raw):
     if type(raw["carrier_uid"]) is not int or raw["carrier_uid"] <= 0:
         raise ValueError("The exchange carrier_uid is one unprivileged UID")
     name = room_text(raw["operator_name"], "The exchange operator_name", records.MAX_LABEL)
-    return RoomExchange(slug, repository, pair_file, carrier_socket, raw["carrier_uid"], name)
+    return RoomExchange(slug, repository, pair_file, carrier_socket, raw["carrier_uid"], name,
+                        exchange_secret_files(raw))
 
 
 def lies_in(path, folder):

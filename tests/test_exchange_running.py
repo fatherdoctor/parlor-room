@@ -38,6 +38,7 @@ def configure(folder, socket_folder=None):
 class RunningTests(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
+        self.folder = folder
         self.settings = configure(folder)
         self.addCleanup(store.configure, ())
         self.room = self.settings.rooms[0].id
@@ -71,6 +72,17 @@ class RunningTests(unittest.TestCase):
         with store.transaction(self.room) as tx:
             for text in texts:
                 store.append(tx, Message("scout", "agent", secrets.token_hex(16), text))
+
+    def offer_from(self, file, kind="hello", **fields):
+        """One envelope of another site that took the same invitation, sealed with its own key file."""
+        row = file.record()
+        return envelope.build(keys.send_key(bytes.fromhex(row["secret"]), row["pair"], row["site"], 1),
+                              dict(v=records.CONTRACT_VERSION, pair=row["pair"], origin=row["site"], epoch=1,
+                                   n=1, type=kind, sent=int(store.CLOCK()), **fields))
+
+    def bodies(self):
+        """The body of every message envelope of the partner, in order."""
+        return [line["body"] for line in self.lines() if line["type"] == "message"]
 
     def run_site(self):
         return carrier_socket.running(self.settings)
@@ -379,3 +391,75 @@ class RunningTests(unittest.TestCase):
         with self.run_site(), store.transaction(self.room) as tx:
             self.assertEqual(dict(tx.execute("SELECT source,state FROM reply_triggers")),
                              {"mention": "open", "external": "cancelled"})
+
+    def test_the_secret_files_of_the_room_keep_a_message_local(self):
+        """The paths of the `exchange` block reach the secret check of the outgoing messages."""
+        value = secrets.token_hex(16)
+        sign_in = self.folder / "sign-in.txt"
+        sign_in.write_text(value + "\n")
+        self.pending()
+        self.hello()
+        self.settings.access.issue()
+        with self.run_site():
+            site = api.running(self.room)
+            self.confirm_stated()
+            self.say(value)
+            site.need()
+            self.assertEqual(self.bodies(), [value])
+        # The same text, with the file of the block: it stays here and takes no number.
+        room = self.settings.rooms[0]
+        self.settings.rooms = (replace(room, exchange=replace(room.exchange, secret_files=(str(sign_in),))),)
+        store.configure(self.settings.rooms)
+        with self.run_site():
+            site = api.running(self.room)
+            self.say(value)
+            site.need()
+            self.assertEqual(self.bodies(), [value])
+            with store.transaction(self.room) as tx:
+                self.assertEqual([row[0] for row in tx.execute("SELECT why FROM exchange_unsent")], ["secret"])
+
+    def test_a_second_origin_stops_the_recovery_of_an_interrupted_confirmation(self):
+        """The recovery at the start reads the second origin again before it publishes. Two sites used one
+        invitation, so nothing is published, the approval stays open, and the partner hears nothing of it."""
+        invitation = self.file.invite()
+        self.other.accept(invitation)
+        self.hello()                            # the partner is pinned; the state stays `invited`
+        west = keys.Keys(self.folder / "west", self.room, "west", "Scout")
+        west.accept(invitation)                 # a second site uses the same invitation
+        row = self.file.record()
+
+        def interrupt(*args):
+            raise InterruptedError
+
+        with self.assertRaises(InterruptedError):
+            self.file.confirm(row["pair"], row["revision"], through=0, apply=interrupt)
+        offer = self.offer_from(west, label="Scout", site_slug="west", release="1",
+                               formats=[records.CONTRACT_VERSION], features=[], confirmed=True, prev_last=0)
+        writer = running.Running._writer
+
+        def arriving(site, how):
+            """The second origin, after the room part committed and before the publication."""
+            if how == "the key file":
+                self.assertEqual(site.keys.pin(*offer), "origin")
+            else:
+                self.assertEqual(inbox.take(self.room, *offer, pair=row["pair"]), "origin")
+
+        for how in ("the key file", "the room"):
+            with self.subTest(how=how):
+                opened = []
+
+                def between(site):
+                    opened.append(site)
+                    if len(opened) == 2:        # the second writer: the room part has committed
+                        arriving(site, how)
+                    return writer(site)
+
+                with patch.object(running.Running, "_writer", between):
+                    with self.assertRaisesRegex(ValueError, "exchange_state"):
+                        with self.run_site():
+                            self.fail()
+                # The room part of the approval is committed and stays; what stops is the publication.
+                self.assertEqual([line["confirmed"] for line in self.lines()], [True])
+                self.assertEqual(self.file.record()["state"], "invited")
+                self.assertIsNotNone(self.file.intent_record())
+        self.assertFalse(self.path.exists())
