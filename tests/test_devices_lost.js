@@ -1,6 +1,7 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// Settings, "Devices": naming and removing a passkey, and "This device is lost". The test plays the server and
-// `navigator.credentials`, and no request leaves it. All people, devices and passkeys are invented.
+// Settings, "Devices": naming and removing a device, "I lost it: remove, and show what it did", and past lost reports.
+// The test plays the server and `navigator.credentials`, and no request leaves it. All people, devices and passkeys
+// are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium } = require("playwright");
@@ -10,9 +11,9 @@ const origin = "http://localhost";
 const TOUCH = { status: 401, json: { error: "touch_needed", publicKey: {
   challenge: "Y2hhbGxlbmdl", rpId: "localhost", userVerification: "required", allowCredentials: [],
 } } };
-const passkey = (id, label, more = {}) => ({ id, label, syncs: false, last_used_day: "2020-12-20", this: false, ...more });
-const HERE = passkey("p1", "Desk", { this: true, syncs: true });
-const OLD = passkey("p2", "<b>Phone</b>", { syncs: true });
+const passkey = (id, label, more = {}) => ({ id, label, syncs: false, last_used_day: "2020-12-20", kind: "phone", this: false, ...more });
+const HERE = passkey("p1", "Desk", { this: true, syncs: true, kind: "computer" });
+const OLD = passkey("p2", "<b>Phone</b>", { syncs: true, kind: "phone" });
 const entry = (id, more) => ({ id, account: "moss", label: "Moss", at: 1764763200, removable: true, this: false, ...more });
 const ENTRIES = [
   entry("e1", { kind: "passkey", name: "<i>Tablet</i>" }),
@@ -21,10 +22,11 @@ const ENTRIES = [
   entry("e4", { kind: "passkey", name: "Desk", this: true }),
   entry("e5", { kind: "passkey", name: "Slate", removable: false, only: true }),
 ];
-const person = (passkeys, extra = { mode: "passkey" }) => ({
+const person = (passkeys, extra = { mode: "passkey" }, devices = [
+  { id: "here", issued: 1764763200, last_used_day: "2020-12-20", name: "Linux computer", kind: "computer", passkey: "p1", this: true, this_device: true },
+]) => ({
   account: "kite", label: "Kite", role: "viewer", revision: 1, capabilities: ["read"],
-  mail: [{ id: "box", label: "Garden" }], passkeys, ...extra,
-  devices: [{ id: "here", issued: 1764763200, last_used_day: "2020-12-20", this_device: true }],
+  mail: [{ id: "box", label: "Garden" }], passkeys, devices, ...extra,
 });
 
 // Opens Settings. `answers` holds, for each path, the answers in turn: an object, or "silent" for none. A request that
@@ -59,8 +61,8 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
         const given = answers[path]?.shift() ?? { json: { ok: true } };
         if (given === "silent") return route.abort();
         // What the server did shows in the next answer about the person.
-        if (!given.status && path === "label") me = person(me.passkeys.map(item => (item.id === body.passkey ? { ...item, label: body.label } : item)));
-        if (!given.status && (path === "remove" || path === "lost")) me = person(me.passkeys.filter(item => item.id !== body.passkey));
+        if (!given.status && path === "label") me = { ...me, passkeys: me.passkeys.map(item => (item.id === body.passkey ? { ...item, label: body.label } : item)) };
+        if (!given.status && (path === "remove" || path === "lost")) me = { ...me, passkeys: me.passkeys.filter(item => item.id !== body.passkey) };
         return route.fulfill(given);
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
@@ -71,8 +73,8 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
     await page.locator("#open-menu").click();
     await page.locator("#open-settings").click();
     const dialog = page.locator("#settings-dialog");
-    await dialog.locator(".device").first().waitFor();
-    const rows = dialog.getByRole("list", { name: "Your passkeys" }).locator(":scope > li");
+    await dialog.locator(".dv").first().waitFor();
+    const rows = dialog.getByRole("list", { name: "Devices" }).locator(":scope > li");
     await run({
       page, dialog, sends, rows,
       titles: () => page.evaluate(() => window.titles),
@@ -84,41 +86,57 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
   }
 }
 
-test("a passkey is renamed without a touch and removed with one", async () => {
+test("a device is renamed without a touch and removed with one, and Remove names other boxes it signs out", async () => {
   await withDevices(async ({ dialog, rows, press, says, sends, titles }) => {
-    await says("New phone? Add the new device first");
+    await says("The devices that can open Parlor as you.");
+    assert.equal(await rows.first().getByRole("button", { name: "Remove" }).count(), 0, "the box in use has no Remove");
     await press(rows.nth(1), "Rename");
     await rows.nth(1).getByRole("textbox").fill("<u>Old phone</u>");
     await press(rows.nth(1), "Save");
     await says("<u>Old phone</u>");
     await press(rows.nth(1), "Remove");
-    await says("removing it ends every copy at once.");
+    await says("Remove <u>Old phone</u>? It is signed out now, and its passkey stops working. To use it again, you add it as a new device.");
     await press(rows.nth(1), "Remove");
     await says("<u>Old phone</u> is removed.");
     assert.deepEqual(sends, [["label", { passkey: "p2", label: "<u>Old phone</u>" }, false], ["remove", { passkey: "p2" }, true]]);
     assert.match((await titles())[0], /remove the passkey "<u>Old phone<\/u>"/);
-    // The one that is left cannot be removed here.
     assert.equal(await rows.count(), 1);
-    assert.deepEqual(await rows.getByRole("button").allTextContents(), ["Rename"]);
-    await says("Removed with parlor-room key");
+    assert.deepEqual(await rows.getByRole("button").allTextContents(), ["Rename", "Sign out"]);
     assert.equal(await dialog.locator("b, i, u").count(), 0, "a name is only text");
   });
+
+  // When a passkey also signed in the device in use of another kind, Remove names it in the question.
+  const crossMe = person(
+    [passkey("p2", "My phone", { kind: "phone", this: true }), passkey("p3", "Tablet", { kind: "tablet" })],
+    { mode: "passkey" },
+    [{ id: "here", issued: 1764763200, last_used_day: "2020-12-20", name: "Mac", kind: "computer", passkey: "p2", this: true, this_device: true }],
+  );
   await withDevices(async ({ rows, press, says }) => {
-    assert.equal(await rows.first().getByRole("button", { name: "This device is lost" }).count(), 0);
-    await press(rows.first(), "Remove");
-    await says("This device is signed out then.");
-  });
+    await says("Signs in with the passkey of My phone");
+    await press(rows.nth(1), "Remove");
+    await says("This also signs out Mac (You are here).");
+  }, { me: crossMe });
+
+  // A sole passkey that is not the box in use cannot be removed here.
+  const soleMe = person(
+    [passkey("p2", "My phone", { kind: "phone", this: true })],
+    { mode: "passkey" },
+    [{ id: "here", issued: 1764763200, last_used_day: "2020-12-20", name: "Mac", kind: "computer", passkey: "p2", this: true, this_device: true }],
+  );
+  await withDevices(async ({ rows, says }) => {
+    assert.deepEqual(await rows.nth(1).getByRole("button").allTextContents(), ["Rename"]);
+    await says("Removed with parlor-room key");
+  }, { me: soleMe });
 });
 
-test("a lost device: the report, the list, one box cleared, and what is left", async () => {
+test("a lost device: Remove opens the lost action, the list, one box cleared, and what is left", async () => {
   const after = ENTRIES.map(item => ({ ...item, removable: item.id !== "e1" && item.removable }));
   const answers = { lost: ["silent", { json: { report: "r1", entries: ENTRIES } }], clean: [{ json: { ok: true, entries: after } }] };
   await withDevices(async ({ dialog, rows, press, says, sends, titles }) => {
-    await press(rows.nth(1), "This device is lost");
-    await says("This ends its sign-ins at once.");
-    await press(rows.nth(1), "Report as lost");
+    await press(rows.nth(1), "Remove");
+    await press(rows.nth(1), "I lost it: remove, and show what it did");
     await says("No answer came.");
-    await press(rows.nth(1), "Report as lost");
+    await press(rows.nth(1), "I lost it: remove, and show what it did");
     await says("<b>Phone</b> is signed out everywhere. In its last 30 days it allowed this:");
     assert.match((await titles())[0], /report "<b>Phone<\/b>" as lost/);
     for (const words of [/A passkey "<i>Tablet<\/i>" of Moss, on /, "role from Viewer to Owner, mailbox Garden, access turned on",
@@ -136,8 +154,8 @@ test("a lost device: the report, the list, one box cleared, and what is left", a
     assert.equal(await rows.count(), 1);
   }, { answers });
   await withDevices(async ({ dialog, rows, press, says, sends }) => {
-    await press(rows.nth(1), "This device is lost");
-    await press(rows.nth(1), "Report as lost");
+    await press(rows.nth(1), "Remove");
+    await press(rows.nth(1), "I lost it: remove, and show what it did");
     await says("It allowed nothing else in its last 30 days.");
     assert.equal(await dialog.getByRole("button", { name: "Remove what is ticked" }).count(), 0);
     await press(rows.nth(1), "Done");
@@ -174,12 +192,11 @@ test("a refusal is words at its place", async () => {
     const found = { json: { report: "r1", entries: ENTRIES } };
     const answers = { lost: [found, found], [path]: [answer] };
     await withDevices(async ({ dialog, rows, press, says, sends }) => {
+      await press(rows.nth(1), "Remove");
       if (path === "remove") {
         await press(rows.nth(1), "Remove");
-        await press(rows.nth(1), "Remove");
       } else {
-        await press(rows.nth(1), "This device is lost");
-        await press(rows.nth(1), "Report as lost");
+        await press(rows.nth(1), "I lost it: remove, and show what it did");
         if (path === "clean") await press(dialog, "Remove what is ticked");
       }
       await says(words);
@@ -191,24 +208,24 @@ test("a refusal is words at its place", async () => {
   }
 });
 
-test("link mode and an old server show nothing new", async () => {
+test("link mode and an old server show no passkey actions", async () => {
   for (const extra of [{ mode: "link" }, {}]) {
     await withDevices(async ({ dialog }) => {
-      assert.equal(await dialog.getByText(/Rename|is lost|New phone/).count(), 0);
+      assert.equal(await dialog.getByText(/Rename|I lost it|Remove/).count(), 0);
     }, { me: person([HERE, OLD], extra) });
   }
 });
 
-test("at 360 px the rows and the list fit, and each button has room for a finger", async () => {
+test("at 360 px the boxes and the list fit, and each button has room for a finger", async () => {
   const long = "Gardenlaptop".repeat(5);
   const entries = ENTRIES.map(item => ({ ...item, label: long }));
   await withDevices(async ({ dialog, rows, press, says }) => {
-    await press(rows.nth(1), "This device is lost");
-    await press(rows.nth(1), "Report as lost");
+    await press(rows.nth(1), "Remove");
+    await press(rows.nth(1), "I lost it: remove, and show what it did");
     await says("everywhere");
     await press(rows.first(), "Rename");
     assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nothing scrolls sideways");
-    for (const box of await dialog.locator(".device button, label.lost-entry, .passkey-name input").all()) {
+    for (const box of await dialog.locator(".dv button, label.lost-entry, .passkey-name input").all()) {
       const { width, height } = await box.boundingBox();
       assert.ok(width >= 44 && height >= 44, `a finger has ${width} x ${height} px`);
     }

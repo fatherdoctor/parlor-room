@@ -145,6 +145,31 @@ export function signedOut() {
   tabs()?.postMessage(SIGNED_OUT);
 }
 
+// Signs out this browser: asks the server to end its cookie, clears all local drafts and reloads to the sign-in screen.
+export async function signOut() {
+  try {
+    await request("/api/logout", {});
+  } catch (error) {
+    // Without a cookie this device is signed out already.
+    if (error.status !== 401) throw error;
+  }
+  // No draft is offered for recovery, because the next person at this computer would read it.
+  const { element, upcalls } = await import("./legacy-dom.js");
+  upcalls("endSession").endSession();
+  element("settings-dialog")?.close();
+  clearDrafts(browserStorage());
+  try {
+    // A room message that was not confirmed waits here, with its text, for a reload of the tab.
+    sessionStorage.clear();
+  } catch {
+    // Storage can be turned off. It then holds nothing.
+  }
+  // Room drafts, images and requests on their way live in other modules. A reload drops them all, and the page then
+  // starts at its sign-in screen. The address loses the name of the open chat first.
+  window.history.replaceState(null, "", window.location.pathname);
+  window.location.reload();
+}
+
 // A link was used, so another person can be here now. The other tabs ask the server, and stay as they are for the same one.
 export function signedIn() {
   forgetPairOrder();

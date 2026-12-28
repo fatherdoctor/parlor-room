@@ -18,7 +18,9 @@ Parlor Room).
    Do this before pressing Enter if setup waits. If the passkey checks fail on a new site, setup explains why
    and prints an ordinary sign-in link. If setup cannot issue a link, follow its terminal instructions.
 2. Open the link in the browser. An ordinary link signs you in directly. For a passkey link, press **Make a passkey**.
-   First make the passkey, then use it to sign in. Only then are passkeys on.
+   First make the passkey, then use it to sign in. Only then are passkeys on. Right after that, Parlor Room asks
+   what you call this device, with suggestions you can press; save a name or close the prompt to keep the name the
+   server chose.
 
 Keep the link private. It works once for up to ten minutes. A new link for the same account replaces the old one.
 Five failed passkey attempts end the link. Canceling a prompt does not count.
@@ -42,7 +44,7 @@ There are three ways. Use the first that works.
   browser may offer to use a phone. The browser decides this; not every device offers it.
 - **The new device shares nothing:** on a signed-in device open **Settings**, **Devices**, **Add a device**, and touch.
   On a wide page the link opens in a window. Scan the code if shown, or copy the link and open it on the new
-  device. Press **Make a passkey**.
+  device. Press **Make a passkey**, then name the device.
 
 ## A new person
 
@@ -81,10 +83,18 @@ An ordinary link cannot sign you in at the four-session limit. Sign out a device
 Each account can have eight passkeys. At that limit, remove an unused passkey before making another.
 
 A new passkey is named after the device that made it: Windows PC, Mac, Linux computer, Android phone, Android tablet,
-iPhone or iPad. A name that you give it yourself replaces that. A new sign-in keeps the same kind of name for the
-device that signed in. Parlor Room takes the name from what the browser says and keeps only that word, with no model
-and no version; an iPad that asks for desktop pages says that it is a Mac. A browser that it does not know gets no
-name, and a passkey from it is called "Passkey". Passkeys and sign-ins from before this version stay as they were.
+iPhone or iPad. A name that you give it yourself (right after **Make a passkey**, or later with **Rename** in
+**Settings** > **Devices**) replaces that. A new sign-in keeps the same kind of name for the device that signed in.
+Parlor Room takes the name from what the browser says and keeps only that word, with no model and no version; an iPad
+that asks for desktop pages says that it is a Mac. A browser that it does not know gets no name, and a passkey from it
+is called "Passkey". Passkeys and sign-ins from before this version stay as they were.
+
+In **Settings** > **Devices**, each device is shown as one box. The device you are using comes first and is labeled
+**You are here** (with **Sign out** only). **Sign out** ends the browser sign-in and keeps the passkey so you can sign
+in again with your passkey. **Remove** signs the device out and removes its passkey so it stops working; to use that
+device again, add it as a new device. If a passkey also signed in another kind of device, that sign-in appears as its
+own box ("Signs in with the passkey of …") with **Sign out** only, and **Remove** on the passkey names every other box
+it signs out too.
 
 ## A lost phone
 
@@ -93,14 +103,14 @@ for the lost device. If you cannot sign in, ask an owner to sign out the lost de
 At the host terminal, `parlor-room key` in link mode ends all sign-ins and replaces all outstanding links on
 the site. Only an enabled owner can be selected for the replacement link.
 
-**If the site uses passkeys**, sign in with a different passkey from the lost one. **This device is lost** is
-hidden for the passkey in use here and for your only passkey. If the lost phone shares the passkey in use here,
-use **Add a device** to make a separate passkey on a safe device, then report the shared one from there.
+**If the site uses passkeys**, sign in with a different passkey from the lost one. **Remove** is hidden for the
+device in use (**You are here**) and for your only passkey. If the lost phone shares the passkey in use here,
+use **Add a device** to make a separate passkey on a safe device, then remove the shared one from there.
 If you cannot do this, use the recovery steps below.
 
 ```text
-Settings  >  Devices  >  Your passkeys
-On the lost passkey:  [This device is lost]  ->  [Report as lost]  ->  your touch
+Settings  >  Devices
+On the lost device:  [Remove]  ->  [I lost it: remove, and show what it did]  ->  your touch
 The passkey and all its sign-ins end now.
 
 Review the last 30 days, including actions by passkeys made through the lost one.

@@ -1,18 +1,13 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot. Also the person and
 // the gear in the foot of the side menu.
 import { anchorDialog } from "../lib/anchored-dialog.js";
-import { browserStorage, clearDrafts } from "../lib/device-prefs.js";
-import { request } from "../core/api.js";
-import { element, upcalls } from "../core/legacy-dom.js";
+import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { useStore } from "../core/store.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { usePerson } from "./person.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
-
-// A call into the module above this one (see core/legacy-dom.js).
-const { endSession } = upcalls("endSession");
 
 const TEXT_SIZES = [["small", "Small"], ["standard", "Standard"], ["large", "Large"], ["extra-large", "Extra large"]];
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -59,100 +54,10 @@ function Theme() {
   `;
 }
 
-async function signOut() {
-  try {
-    await request("/api/logout", {});
-  } catch (error) {
-    // Without a cookie this device is signed out already.
-    if (error.status !== 401) throw error;
-  }
-  // No draft is offered for recovery, because the next person at this computer would read it.
-  endSession();
-  element("settings-dialog").close();
-  clearDrafts(browserStorage());
-  try {
-    // A room message that was not confirmed waits here, with its text, for a reload of the tab.
-    sessionStorage.clear();
-  } catch {
-    // Storage can be turned off. It then holds nothing.
-  }
-  // Room drafts, images and requests on their way live in other modules. A reload drops them all, and the page then
-  // starts at its sign-in screen. The address loses the name of the open chat first.
-  window.history.replaceState(null, "", window.location.pathname);
-  window.location.reload();
-}
-
 const wideScreen = () => typeof window.matchMedia === "function" && window.matchMedia("(min-width: 44.0625rem)").matches;
 
-function ThisDevice() {
-  // A server from before passkeys gives no `mode`, and signs in with links.
-  const way = useStore(state => me(state).mode === "passkey" ? "your passkey" : "a new access link");
-  const loss = `You need ${way} to sign in again. Drafts on this page are lost.`;
-  const [asking, setAsking] = useState(false);
-  const [note, setNote] = useState("");
-  const [wide, setWide] = useState(false);
-  const question = useRef(null);
-  const sent = useRef(false);
-  const drawn = useRef(false);
-  const opener = useRef(null);
-  const cancel = useRef(null);
-  // The pressed button goes away with each change, so the focus moves to the one that took its place.
-  useLayoutEffect(() => {
-    if (drawn.current) {
-      if (asking && wide) question.current?.showModal();
-      (asking ? cancel : opener).current?.focus();
-    }
-    drawn.current = true;
-  }, [asking]);
-
-  function ask(value) {
-    if (value) setWide(wideScreen());
-    setAsking(value);
-    setNote("");
-  }
-
-  async function confirm(event) {
-    // The second press of a double click answers no question.
-    if (event.detail > 1 || sent.current) return;
-    sent.current = true;
-    setNote("Signing out…");
-    try {
-      await signOut();
-    } catch {
-      sent.current = false;
-      setNote("Could not sign out. This device may still be signed in. Try again.");
-    }
-  }
-
-  return html`
-    <h3>This device</h3>
-    ${!asking || wide ? html`
-      <p class="dialog-note">Other devices stay signed in.</p>
-      <button type="button" key="ask" class="secondary" ref=${opener} onClick=${() => { if (!asking) ask(true); }}>Sign out this device</button>
-    ` : null}
-    ${asking && !wide ? html`
-      <p>Sign out this device? ${loss}</p>
-      <button type="button" key="cancel" class="secondary" ref=${cancel} onClick=${() => ask(false)}>Cancel</button>
-      ${" "}<button type="button" key="confirm" class="secondary" onClick=${confirm}>Sign out</button>
-    ` : null}
-    ${asking && wide ? html`
-      <dialog class="desktop-window desktop-question" ref=${question} aria-labelledby="sign-out-title"
-              onClose=${() => ask(false)}>
-        <h3 id="sign-out-title">Sign out this device?</h3>
-        <p>${loss}</p>
-        <div class="desktop-actions">
-          <button type="button" class="secondary" ref=${cancel} onClick=${() => question.current.close()}>Cancel</button>
-          <button type="button" class="primary" onClick=${confirm}>Sign out</button>
-        </div>
-        <p class="dialog-note" role="status">${note}</p>
-      </dialog>
-    ` : null}
-    ${!wide || !asking ? html`<p class="dialog-note" role="status">${note}</p>` : null}
-  `;
-}
-
-// One section for each entry of the slot, by order, and the one of this device last. An entry that draws nothing
-// leaves its section empty, and settings.css hides that section.
+// One section for each entry of the slot, by order. An entry that draws nothing leaves its section empty, and
+// settings.css hides that section.
 function Settings() {
   useStore(me);
   const entries = useSlot("settings");
@@ -199,7 +104,6 @@ function Settings() {
       ${wide && html`<form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>`}
       <div class="settings-sections" ref=${container}>
         ${entries.map(Entry => html`<section key=${Entry} class="settings-section"><${Entry} /></section>`)}
-        <section key="this-device" class="settings-section this-device"><${ThisDevice} /></section>
       </div>
       <form method="dialog" class="settings-close">
         <button type="submit" class="secondary" autofocus>Done</button>
