@@ -74,6 +74,7 @@ table and the new folders.
 | **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new), `trophies_api.py` | site and session settings, preview, revision check, rollback |
 | **search** | `search/` (new), `transcript_file.py` | `/api/search`: it reads what the page shows, stores nothing |
 | **room** | `room/` (new package, section 4) | the shared room |
+| **exchange** | `exchange/` (new package, v0.5, section 11) | the exchange room: one room shared by two sites |
 
 **Sessions: the optional fields of an event for file changes and turns (`snapshot.py`, `Event`).** A field that does
 not apply is absent.
@@ -114,7 +115,8 @@ ROUTES = {
   `/api/passkey/sign-in`.
 - `routes.py` builds the table from a fixed tuple of modules: `sessions_api`, `approvals_api`, `settings_api`,
   `usage_api`, `room.api`, `room.settings_api`, `room.api_images`, `room.rooms_api`, `onboard.allow_api`,
-  `pictures_api`, `access_api`, `mail_api`, `passkey_api`, `search.api`, `devices_api`, `files_api`, `trophies_api`.
+  `pictures_api`, `access_api`, `mail_api`, `passkey_api`, `search.api`, `devices_api`, `files_api`, `trophies_api`,
+  and (v0.5, section 11) `exchange.api`, `exchange.api_members`, `exchange.api_settings`.
   A path that two modules name stops the start with an error. Every route has a minimum role (viewer, operator or
   owner) or is one of the four without a cookie.
 - The module tuple changes only with a change to this page.
@@ -243,7 +245,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 
 | Module file | Owns | Tables it creates | Step |
 |---|---|---|---|
-| `pipeline.py` | the order of the gates for an operator post, a member post, a member decline and a wake (section 4.3) | none | A1; frozen after the second skeleton step (design task 36) |
+| `pipeline.py` | the order of the gates for an operator post, a member post, a member decline, an acknowledgement, an external post (v0.5, section 11) and a wake (section 4.3) | none | A1; frozen after the second skeleton step (design task 36) |
 | `store.py` | one database file for each room, the transaction, messages, duplicate posts, pages, pruning | `messages`, `schema_versions` | R1 |
 | `image_check.py` (2026-12-21) | the type of an image from its bytes, its pixels from its header, the clean copy (pure functions) | none | R1 |
 | `images.py` (2026-12-21) | the image files of a room, one image for each message, the total limit, which member took an image | `images`, `image_reads` | R1 |
@@ -301,7 +303,7 @@ own database file, so no call below needs a room argument beside `tx` (2026-12-2
 | `mentions.parse(body, roster) -> [member_id]` | the members a message names; quotes, edits, code and a member's own mention name nobody | none |
 | `fanout.stage(tx, stored, sender) -> [Delivery]` | one row per other member; asks `mutes.hides`; for an operator mention asks `triggers.open`; `@everyone` of the operator (`mentions.whole_room`) mentions every member. A `Delivery` is `(member_id, state, offline, mentioned)` (2026-12-21) | none |
 | `fanout.feed(tx, member_id, after_seq, limit)`, `fanout.ack(tx, member_id, through_seq)` | the member's read and acknowledgment | none |
-| `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention` or `handoff` (2026-12-21) | none |
+| `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention` or `handoff` (2026-12-21), and `external` from v0.5 (section 11) | none |
 | `triggers.handoff(tx, consumed_trigger_id, stored, deliveries) -> [trigger_id]` (2026-12-21) | records the reply on the consumed trigger and opens the handoff triggers the reply may open, inside the cap of five for its root | none |
 | `policy.allows_handoff(tx, ctx) -> int` (2026-12-21) | the number of handoffs allowed for each operator message in this room: 0 to 5 | none |
 | `mentions.whole_room(body) -> bool` (2026-12-21) | the text asks every member (`@everyone` or `@all` outside code, quotes and escapes) | none |
@@ -355,6 +357,19 @@ the reason. Commit, then `wake.consider(room_id, seq)`.
 **Member acknowledgement** (socket verb `working`, second round), one transaction: `store.find_duplicate`,
 `members.active`, `policy.gate_pause`, `policy.gate_window`, `triggers.working`, `store.append`, `fanout.stage`.
 No budget gate, no handoff and no wake follow.
+
+**External post** (`pipeline.external_post`, v0.5, section 11), the fifth order: one transaction that the
+exchange inbox (`exchange/inbox.py`, `take`) runs after the receiving site's border allowed one envelope
+(design sections 3.6 and 3.8):
+1. `store.append` with the sender `out.<crossing ID>`, the sender's role, `standing` null, the envelope's
+   `kind`, `body` and `ref`.
+2. `fanout.stage`, with a sender whose `site` is `outside`: it asks `mutes.hides` as usual and opens no
+   mention trigger (a mention trigger opens only for an operator of the local site).
+3. For an outside **operator's** message only, when the local owner allowed asks for a local member and every
+   external-ask number has room (design section 3.8): `triggers.open` with the source `external` (section 4.2).
+4. Commit. Then `wake.consider(room_id, seq)` outside the transaction, as after every post.
+No `rate.charge("human_post")`, no `images.attach`, no `triggers.consume` and no `triggers.handoff` on this
+path.
 
 **Wake** (`wake.consider`), its own transaction per target: `policy.allows_wake`, `policy.reply_allowed`,
 `mutes.hides`, `wake_ledger.charge` with the cause of the attempt and the member's kind, and for an automatic
@@ -1005,3 +1020,83 @@ member. The same call twice gives the same answer and changes nothing. A member 
    messages stay. A member that comes back starts at the newest message.
 4. **`offers`** in the snapshot names the routes that work for the room. A one-to-one chat has only `nudge` and `mute`,
    and the other two answer `409 not_offered` there.
+
+---
+
+## 11. The exchange room design: what it adds to this page
+
+The exchange room design is [docs/designs/v05-exchange-room.md](designs/v05-exchange-room.md) (called "the
+exchange design" below). Two teams at two sites share one room beside the record they both push to. The
+[roadmap](../ROADMAP.md#v05-exchange-room) calls this room the exchange room. This section puts the parts of
+the exchange design that this page owns. Beside the package, the carrier socket and the server/carrier split
+below, the exchange adds to the room the fifth pipeline order, `pipeline.external_post` (section 4.3), and
+the third trigger source, `external` (section 4.2). The design's section 3.14 names every other file the
+exchange changes, each in the task that owns it.
+
+### 11.1 The package (`parlor_room/exchange/`, design section 3.14)
+
+A new package `parlor_room/exchange/`, one row of the map in section 3.1. It follows the approved-module
+pattern of `parlor_room/remote/__init__.py` (`MODULES` + `NotBuilt`): a configuration with an `exchange`
+block refuses to start while any exchange module is missing or not built, while local rooms start unaffected
+(the fail-closed start check of section 4.4, kept inside the exchange package).
+
+| File (under `parlor_room/exchange/`) | Owns |
+|---|---|
+| `__init__.py` | `MODULES`, `NotBuilt`, `start_check`, `start(settings)` |
+| `records.py` | every shared record, constant, limit and word of the design's section 3; no logic |
+| `envelope.py` | build, check value, chunk line format, parse and shape of one envelope (pure functions) |
+| `keys.py` | the key file, the invitation, the keys, the check digits, epochs |
+| `outbox.py` | numbering local messages (`hop == 0`) into envelopes, the pre-outbox secret check; `exchange_outbox`, `exchange_cursor` |
+| `inbox.py` | `take` and `tip`, the order of the design's section 3.6; `exchange_seen`, `exchange_streams` |
+| `border.py` | `allow`, the numbers of the design's section 3.9; `exchange_counts`, `exchange_settings` |
+| `roster.py` | statements, `@site/handle`, `rev` confirmation, asks; `exchange_members` |
+| `receipts.py` | receipts out and in, the state of an own message, the snapshot key `exchange` |
+| `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, the 14-day confirmed checkpoints; `exchange_deleted` |
+| `carrier_socket.py` | the server side of the carrier socket (section 11.2) |
+| `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), the habit check, the folder carrier for tests |
+| `carrier_git.py` | every call of the `git` program (section 11.3): the only file of the package that starts a process |
+| `api.py`, `api_members.py`, `api_settings.py` | the routes of the design's section 3.12: the three new route modules of section 3.2 |
+| `cli.py` | the five terminal commands and `parlor-room exchange carrier FILE` |
+
+In the page, the design names one new folder `web/exchange/`, one line of `web/modules.js`, one stylesheet
+link in `web/index.html`, and `web/room-feed/message.js` with a new `web/room-feed/external.js`.
+
+### 11.2 The carrier socket (`api: 1`, design section 3.5)
+
+The server opens one local Unix stream socket at `exchange.carrier_socket`, owned by the console account, and
+the carrier of section 11.3 is its one caller. The server reads the caller's UID from the kernel
+(`local_socket.peer_uid`) and refuses every UID but `carrier_uid`, before it parses a byte, as the member
+socket does: a caller with another UID gets a closed connection, no answer, and one audit record
+(`exchange_carrier`, `peer_refused`).
+
+- **Framing and size.** One JSON line ending in `\n` for each request and each answer. The socket line limit
+  is 256 KiB (262,144 bytes), separate from `MAX_JSON`; on the socket only, `line` is standard padded base64
+  of the raw envelope bytes. A line over the limit answers `{"error": "too_large"}` before JSON parse.
+- **Concurrency.** One connection at a time, with a 0.5 second read timeout; a second concurrent connection
+  receives `{"error": "busy"}` and closes. Half a line at EOF or on timeout changes nothing and closes cleanly.
+- **Version and errors.** `need` includes `"api": 1`. A carrier that sees an unsupported `api` stops and
+  reports a version mismatch. Each request after `need` also carries `api: 1` and the `pair` returned by
+  `need`; an unsupported request version is `bad_request`, a stale pair is `unavailable` and changes nothing.
+  Every socket-level error uses one shape: `{"error": word}`, where `word` is one of `bad_request`,
+  `too_large`, `busy`, `unavailable`.
+- **The verbs** are `need`, `out`, `published`, `tip`, `in` and `status` (design section 3.5). `need` holds no
+  key and no message text. `tip` hands in the newest envelope of the partner's branch; the server records
+  `newest_verified` from a MAC-verified envelope only, so a carrier cannot forge a number and drop a backlog.
+
+### 11.3 The server and the carrier: the one narrow addition
+
+The exchange adds one narrow fact to the split between the server process and the rest of the site (design
+sections 2.1 and 4.2): **the separate carrier process, and only it, calls the `git` program for the room's
+configured repository** (`exchange.repository` of the room block, design section 3.1).
+
+- **The server** holds the room and the pairing key. It opens no network connection of its own, starts no
+  process for the exchange, and never sees, asks for or saves any git key or token. No file of the package
+  but `carrier_git.py` imports a process starter (the design's promise C1.2).
+- **The carrier** is a small separate process running under `carrier_uid` (`exchange.carrier_uid` of the room
+  block). It talks to the server over the carrier socket of section 11.2 and to the shared repository through
+  the `git` program with a fixed argument list, and it stores no new credential: by default it runs `git` with
+  the sign-in the person already uses on that machine. `carrier_git.py` owns every call of the `git` program
+  (the setup try, `--force-with-lease`, the pre-push secret check) and is the only file of the package that
+  starts a process.
+- **Both connections go out.** Each carrier connects to the host of the repository. Nothing connects to a
+  site, and no site opens a port.
