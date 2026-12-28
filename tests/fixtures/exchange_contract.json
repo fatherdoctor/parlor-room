@@ -1,0 +1,120 @@
+{
+ "about": "The frozen contract of the exchange room (docs/designs/v05-exchange-room.md, section 3). All sites, members and text are invented. A value in angle brackets stands for bytes that tests/exchange_fakes.py makes at run time; the envelopes are the JSON objects before they become line 1.",
+ "v": 1,
+ "api": 1,
+ "pair": "5e0c1f7a9b2d4e68",
+ "room": "exchange",
+ "sites": {
+  "north": {"site": "a41f0b77c2d95e13", "slug": "north", "label": "North"},
+  "south": {"site": "0c93e5d1a7b84f26", "slug": "south", "label": "South"}
+ },
+ "envelopes": {
+  "hello": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 1,
+            "type": "hello", "sent": 1797724700, "label": "South", "site_slug": "south", "release": "0.5.0",
+            "formats": [1], "features": [], "confirmed": true, "prev_last": 0},
+  "roster": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 2,
+             "type": "roster", "sent": 1797724710,
+             "members": [
+              {"id": "5d2e9a41c07b", "rev": 1, "role": "agent", "handle": "review", "name": "Juniper",
+               "look": "teal", "kind": "live", "provider": "claude", "model": "claude-sonnet-5-6"},
+              {"id": "81f3c6d07a2e", "rev": 1, "role": "operator", "handle": null, "name": "South desk",
+               "look": null, "kind": null, "provider": null, "model": null}],
+             "confirmed": [{"id": "3b7a0e94d1c5", "rev": 1}],
+             "takes": {"member_per_hour": 12, "partner_per_hour": 40, "partner_per_minute": 10, "late_days": 7,
+                       "long_absence": 500}},
+  "message": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 3,
+              "type": "message", "sent": 1797724760, "sender": "5d2e9a41c07b",
+              "msg_id": "aa000000000000000000000000000003", "kind": "message",
+              "body": "The review of the draft is in the record.", "seen": {"epoch": 1, "n": 96},
+              "ref": {"kind": "record", "id": "card-12"}, "image": {"withheld": true}, "x": {}},
+  "working": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 4,
+              "type": "message", "sent": 1797724770, "sender": "5d2e9a41c07b",
+              "msg_id": "aa000000000000000000000000000004", "kind": "working", "body": "Reading the draft.",
+              "seen": {"epoch": 1, "n": 96}, "for": {"origin": "a41f0b77c2d95e13", "epoch": 1, "n": 96},
+              "outcome": {"state": "uncertain", "key": "k-south-working-4"}},
+  "receipt": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 5,
+              "type": "receipt", "sent": 1797724780, "through": {"epoch": 1, "n": 96},
+              "not_taken": [{"epoch": 1, "n": 95, "why": "rate"}], "listed_from": {"epoch": 1, "n": 90},
+              "counts": {"rate": 1}},
+  "tombstone": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 6,
+                "type": "tombstone", "sent": 1797724785, "target": {"epoch": 1, "n": 3}},
+  "checkpoint": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 7,
+                 "type": "checkpoint", "sent": 1797724790, "oldest": {"epoch": 1, "n": 2}},
+  "gone": {"v": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 8,
+           "type": "gone", "sent": 1797724795}
+ },
+ "socket": {
+  "need": {
+   "request": {"type": "need"},
+   "answer": {"api": 1, "state": "confirmed", "pair": "5e0c1f7a9b2d4e68", "site": "a41f0b77c2d95e13",
+              "partner": "0c93e5d1a7b84f26", "repository": "https://git.example.org/both/record.git",
+              "streams": [{"origin": "0c93e5d1a7b84f26", "epoch": 1, "need": 98, "newest_verified": 97,
+                           "state": "open"}],
+              "out_after": {"epoch": 1, "n": 411}, "oldest": {"epoch": 1, "n": 1}, "rewrite": null,
+              "resume": 0}
+  },
+  "out": {
+   "request": {"type": "out", "api": 1, "pair": "5e0c1f7a9b2d4e68", "after": {"epoch": 1, "n": 411},
+               "limit": 50},
+   "answer": {"files": [{"epoch": 1, "n": 412, "line": "<standard padded base64 of line 1>",
+                         "mac": "<64 hex digits>"}],
+              "more": false, "through": {"epoch": 1, "n": 412}}
+  },
+  "published": {
+   "request": {"type": "published", "api": 1, "pair": "5e0c1f7a9b2d4e68", "through": {"epoch": 1, "n": 412},
+               "rewrite": null},
+   "answer": {"ok": true}
+  },
+  "tip": {
+   "request": {"type": "tip", "api": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1,
+               "n": 99, "line": "<standard padded base64 of line 1>", "mac": "<64 hex digits>"},
+   "answer": {"ok": true, "newest": 99},
+   "refused": {"ok": false, "verdict": "bad_mac"}
+  },
+  "in": {
+   "request": {"type": "in", "api": 1, "pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1,
+               "n": 98, "line": "<standard padded base64 of line 1>", "mac": "<64 hex digits>"},
+   "answer": {"verdict": "taken"}
+  },
+  "status": {
+   "request": {"type": "status", "api": 1, "pair": "5e0c1f7a9b2d4e68",
+               "fetch": {"at": 1797724790, "result": "ok", "detail": null},
+               "push": {"at": 1797724795, "result": "force_refused", "detail": "rule"},
+               "rewrite_supported": false},
+   "answer": {"ok": true}
+  },
+  "error": {"error": "bad_request"}
+ },
+ "rows": {
+  "exchange_outbox": {"pair": "5e0c1f7a9b2d4e68", "epoch": 1, "n": 412, "type": "message", "seq": 417,
+                      "line": "<the exact bytes of line 1>", "mac": "<64 hex digits>", "state": "published",
+                      "why": null, "made_at": 1797724790, "published_at": 1797724795},
+  "exchange_cursor": {"pair": "5e0c1f7a9b2d4e68", "key": "exported_through", "value": 417},
+  "exchange_unsent": {"pair": "5e0c1f7a9b2d4e68", "seq": 416, "why": "unsupported"},
+  "exchange_partner": {"pair": "5e0c1f7a9b2d4e68", "confirmed": 1, "release": "0.5.0", "formats": [1],
+                       "features": [], "takes": {"member_per_hour": 12}},
+  "exchange_seen": {"pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "n": 97,
+                    "digest": "<64 hex digits>", "type": "message", "sender": "5d2e9a41c07b",
+                    "sender_site": "south", "hop": 1, "verdict": "taken", "seq": 418, "sent": 1797724760,
+                    "taken_at": 1797724790},
+  "exchange_streams": {"pair": "5e0c1f7a9b2d4e68", "origin": "0c93e5d1a7b84f26", "epoch": 1, "need": 98,
+                       "newest_verified": 97, "state": "open", "held_why": null, "held_n": null,
+                       "oldest_offered": 1},
+  "exchange_counts": {"reason": "rate", "day": 20804, "count": 37},
+  "exchange_members": {"pair": "5e0c1f7a9b2d4e68", "site": "outside", "crossing_id": "5d2e9a41c07b",
+                       "member_id": "out.5d2e9a41c07b", "rev": 1, "confirmed_rev": 1, "role": "agent",
+                       "handle": "review", "name": "Juniper", "look": "teal", "kind": "live",
+                       "provider": "claude", "model": "claude-sonnet-5-6", "state": "confirmed", "asks": 0,
+                       "changed_at": 1797724710},
+  "exchange_settings": {"key": "member_per_hour", "value": 12},
+  "exchange_deleted": {"pair": "5e0c1f7a9b2d4e68", "origin": "a41f0b77c2d95e13", "epoch": 1, "n": 402,
+                       "seq": 402, "by": "local", "at": 1797724799}
+ },
+ "snapshot": {"pair": "5e0c1f7a9b2d4e68", "state": "confirmed", "site_slug": "north",
+              "partner": {"site": "0c93e5d1a7b84f26", "slug": "south", "label": "South"},
+              "link": "current", "link_reason": null, "rewrite_supported": true,
+              "last_in": 1797724790, "last_out": 1797724795, "held": null,
+              "external": {"418": {"origin_n": 97, "sender_site": "south", "sent": 1797724760, "crossed": 2}},
+              "outbound": {"417": {"state": "published"}, "415": {"state": "not_taken", "why": "rate"}},
+              "not_taken_here": {"rate": 37, "late": 0}, "removed": [402]}
+}
