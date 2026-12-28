@@ -61,10 +61,10 @@ ASK_SECONDS = 5
 LEAVE_SECONDS = 2
 HELPER_SECONDS = 10
 END_SECONDS = 5
-WORD_SECONDS = 20
 SEARCH_SECONDS = 5
 MAX_LOGS = 5000
 MAX_SOCKET = 107  # The longest path that a Unix socket takes.
+WORD_PROMPT = "Press Enter here after sending the phrase there, or Ctrl-D to cancel: "
 # What the helper gets of this environment. An agent can have keys of other services in its own.
 KEPT = ("PATH", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "TMUX_TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
 
@@ -282,7 +282,8 @@ def logs(folders):
 
 
 def with_conversation(agent, found, roots):
-    """The agent with its conversation: the one that is known, else the file that grows when the person types a word."""
+    """The agent with its conversation: the one that is known, else the file that holds the word the person typed in
+    the session of this very agent. A file that only grew is no evidence: another agent at work makes its own longer."""
     path = agent.conversation or linked_before(agent, member_files.matched(found).get(agent.pid))
     if path is None:
         if agent.program == "codex" or under_agent() or not at_terminal():
@@ -294,12 +295,20 @@ def with_conversation(agent, found, roots):
         elif not roots:
             # With `--site` no grant can be read here. Antigravity and Gemini keep their files below this folder.
             roots = [Path.home() / ".gemini"]
-        others ={os.path.realpath(other.conversation) for other in found if other.conversation}
-        candidates = [log for log in logs(roots) if os.path.realpath(log) not in others]
-        print(say("type_word", name=agent.name), flush=True)
-        path = find.grows(candidates, WORD_SECONDS)
+        # A fresh phrase prevents an older message in another session from serving as proof.
+        phrase = "link-" + secrets.token_hex(8)
+        print(f"Send this phrase in the session of {agent.name}: {phrase}", flush=True)
+        try:
+            input(WORD_PROMPT)
+        except EOFError:
+            raise Stop(f"Linking {agent.name} canceled.") from None
+        others = {os.path.realpath(other.conversation) for other in found if other.conversation}
+        # Walk logs after the prompt so a chat created by the message is seen too.
+        candidates = (log for log in logs(roots) if os.path.realpath(log) not in others)
+        path = find.said(candidates, phrase)
         if path is None:
-            raise Stop(say("no_word", name=agent.name, short=short(agent.name)))
+            raise Stop(f"No unique conversation of {agent.name} contained the phrase. "
+                       f"Run again: parlor-room join {short(agent.name)}")
     if agent.program == "codex":
         return agent
     path = os.path.realpath(path)
