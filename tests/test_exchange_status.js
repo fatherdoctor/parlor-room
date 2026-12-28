@@ -50,15 +50,20 @@ const viewer = { account: "moss", role: "viewer", capabilities: ["read"] };
 const response = (status, body = {}) => ({ ok: status === 200, status, json: async () => body });
 
 // The answers of the routes the panel uses, from tables a test can change: `fail` names the route that refuses.
+// As in api.py, a write with another revision than the current one is refused, and a cut raises the revision.
 function answers({ snapshot = fixture.snapshot, revision = 3, cut = { state: "cut" }, removed = 2, hold = {},
   fail = null } = {}) {
-  return async url => {
+  return async (url, options) => {
     const [route] = url.split("?");
     if (route === "/api/exchange/status") {
       return response(200, { exchange: snapshot, revision, pending_confirm: null, carrier: {} });
     }
     if (fail && route === fail) return response(503, { error: "exchange_unavailable" });
-    if (route === "/api/exchange/cut") return response(200, cut);
+    if (JSON.parse(options.body).revision !== revision) return response(409, { error: "stale_revision" });
+    if (route === "/api/exchange/cut") {
+      revision += 1;
+      return response(200, cut);
+    }
     if (route === "/api/exchange/purge-external") return response(200, { removed });
     if (route === "/api/exchange/hold") return response(200, hold);
     return response(404, { error: "not_found" });
@@ -166,8 +171,7 @@ test("every state of an own message has its line", async () => {
   for (const [state, line] of Object.entries(states)) {
     assert.equal(outboundLine({ state }, PARTNER_LABEL), line, state);
   }
-  // `unconfirmed` says "not confirmed" and infers no failure: the adaptation of the outbox takes no retry and no
-  // inference (design section 6).
+  // `unconfirmed` says "not confirmed" and infers no failure (design section 3.10).
   assert.equal(outboundLine({ state: "unconfirmed" }), "Not confirmed");
 
   // Each reason of records.NOT_TAKEN_REASONS: the named ways of design 3.10, and a plain "Not taken" for the rest.
@@ -300,12 +304,12 @@ test("the cut asks once, shows Cut off, and keeps Remove external messages after
   assert.ok(plainLines(page.host).includes("Cut off"));
   assert.equal(button(page.host, "Cut off"), undefined);
   assert.equal(button(page.host, "Cancel"), undefined);
-  // Remove external messages stays available after the cut (C4.4) and works (5.4): it sends nothing.
+  // Remove external messages stays available after the cut (C4.4) and works (5.4), with the revision the cut raised.
   const purge = button(page.host, "Remove external messages");
   assert.ok(purge);
   purge.fire("click");
   await settle();
-  assert.deepEqual(bodies(page.asked, "/api/exchange/purge-external"), [{ room: ROOM, revision: 3 }]);
+  assert.deepEqual(bodies(page.asked, "/api/exchange/purge-external"), [{ room: ROOM, revision: 4 }]);
   assert.ok(page.host.textContent.includes("Removed from the room here: 2 messages. Nothing was sent to South."));
   await page.end();
 });
@@ -320,8 +324,11 @@ test("a new pairing after a cut ends the local Cut off word (3.11)", async () =>
   // The two owners pair again: a new pair ID, and the next snapshot is not cut. The local "Cut off" line ends,
   // and the cut is offered again.
   const again = { ...fixture.snapshot, link: "pending", pair: "1111222233334444" };
+  const reads = () => page.asked.filter(([url]) => url.startsWith("/api/exchange/status")).length;
+  const before = reads();
   page.draw(again);
   await settle();
+  assert.equal(reads(), before + 1, "a new pairing has a new revision, so the panel reads it");
   assert.ok(plainLines(page.host).includes("Link: pending"));
   assert.equal(plainLines(page.host).includes("Cut off"), false);
   assert.ok(button(page.host, "Cut off"));
@@ -484,6 +491,12 @@ test("a late answer of one room is no word of another", async () => {
   assert.equal(posts(asked, "/api/exchange/purge-external").length, 1);
   draw("third-room", third);
   await settle();
+  // The removal that is still out for the second room holds back no cut of the third.
+  button(host, "Cut off").fire("click");
+  await settle();
+  button(host, "Cut off").fire("click");
+  await settle();
+  assert.equal(bodies(asked, "/api/exchange/cut").at(-1).room, "third-room");
   releasePurge();
   await settle();
   assert.equal(host.textContent.includes("Removed from the room here"), false, "the late note is the old room's");
@@ -533,17 +546,20 @@ test("the revision of one room is no revision of another, and no late answer rev
   button(host, "Remove external messages").fire("click");
   await settle();
   assert.deepEqual(bodies(asked, "/api/exchange/purge-external"), [{ room: "second-room", revision: 7 }]);
+  gates[2].release();            // the read that follows the write
+  await settle();
   // A late answer of the first room revives no revision of the new one.
-  draw(ROOM, fixture.snapshot);  // gates[2]: the first room's GET, still out
+  draw(ROOM, fixture.snapshot);  // gates[3]: the first room's GET, still out
   await settle();
-  draw("second-room", second);   // gates[3]: back to the new room
+  draw("second-room", second);   // gates[4]: back to the new room
   await settle();
-  gates[3].release();            // the new room answers revision 7 again
+  gates[4].release();            // the new room answers revision 7 again
   await settle();
-  gates[2].release();            // the old room's answer lands late
+  gates[3].release();            // the old room's answer lands late
   await settle();
   button(host, "Remove external messages").fire("click");
   await settle();
+  assert.equal(posts(asked, "/api/exchange/purge-external").length, 2);
   assert.deepEqual(bodies(asked, "/api/exchange/purge-external").at(-1), { room: "second-room", revision: 7 });
 });
 

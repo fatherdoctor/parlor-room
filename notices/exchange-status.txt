@@ -3,16 +3,13 @@ Sources of the exchange status in the page module: parlor_room/web/exchange/stat
 One source is named for this file (docs/designs/v05-exchange-room.md, section 6, "Uncertain delivery across a
 reconnect", and section 7, task 26):
 
-- OpenClaw (MIT), ui/src/pages/chat/chat-outbox-retry.ts:17-73 at commit 45efc6cf1bad: the state of an own message is
-  kept under one stable ID across its states, and a state of uncertainty says "not confirmed" without inferring a
-  failure. The file itself was not opened; its page docs/sources/projects/openclaw.md was read for the behavior
-  above, and the adaptation takes its shape from that page and from the design, not from any line of the source.
+- OpenClaw (MIT), ui/src/pages/chat/chat-outbox-retry.ts:17-73 at commit 45efc6cf1bad: a scheduler that keeps one
+  retry timer for each key. Nothing of it is adapted or copied: the design takes no retry from the page, and
+  status.js sets no timer.
 
-What the adaptation takes: the stable ID of each outgoing item (here the local seq of the message) and the
-"not confirmed" state. What it does not take: a retry from the page — status.js sets no timer and sends nothing on
-its own; every request it can make is the owner's own press.
+The code was written from the design. The "not confirmed" state is the design's own (section 3.10).
 
-No line of the source was copied. The reasons of the link, of the receipts and of the held banner are the
+The reasons of the link, of the receipts and of the held banner are the
 shared words of parlor_room/exchange/records.py (LINK_WORDS, LINK_REASONS, NOT_TAKEN_REASONS, UNSENT_REASONS
 and HELD_REASONS); the sentences that carry them are the design's own (section 3.10 and the failure rows of
 section 5), and the words of a removal are those of parlor_room/exchange/api.py. tests/test_exchange_status.js

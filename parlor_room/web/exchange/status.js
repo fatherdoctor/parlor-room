@@ -5,10 +5,9 @@
 // tests/exchange_fakes.py, and compares them with the mirrors here, so a word added on one side alone turns
 // the test red.
 //
-// Source (design section 6, "Uncertain delivery across a reconnect"): OpenClaw · chat-outbox-retry.ts (MIT),
-// adapted. What is taken: one stable ID for each outgoing item across its states — the local seq of the message —
-// and a state that says "not confirmed" without inferring a failure. What is not taken: a retry from the page.
-// This module sets no timer and sends nothing on its own; every request it can make is the owner's own press.
+// The design names OpenClaw · chat-outbox-retry.ts (MIT) as a source. Nothing of it is adapted here: that file is a
+// retry timer, and this page retries nothing (notices/exchange-status.txt). This module sets no timer, and every
+// write it can make is the owner's own press.
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
 import { useStore } from "../core/store.js";
@@ -69,8 +68,7 @@ const NOT_TAKEN_WAYS = {
 };
 
 // The line of one own message (design 3.10, F15, F32, F39). `entry` is one `outbound` value of the snapshot:
-// {state, why?}. The local seq is the stable ID of the message across its states (the adaptation of OpenClaw's
-// outbox); `unconfirmed` says "not confirmed" and infers no failure, and nothing is sent again because of it.
+// {state, why?}. `unconfirmed` says "not confirmed" and infers no failure, and nothing is sent again because of it.
 export function outboundLine(entry, partner = PARTNER) {
   if (!entry || typeof entry.state !== "string") return null;
   const { state, why } = entry;
@@ -145,28 +143,35 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
   const [asking, setAsking] = useState(false);
   const [cut, setCut] = useState(false);
   const [note, setNote] = useState(null);
+  // `round` counts the ended writes, and `read` is the round of the last answered status: the buttons wait between.
+  const [round, setRound] = useState(0);
+  const [read, setRead] = useState(0);
   const flow = useRef({ pending: false, token: 0 });
   const link = exchange?.link ?? null;
   const reason = exchange?.link_reason ?? null;
   const held = exchange?.held ?? null;
   const partner = exchange?.partner?.label ?? PARTNER;
   const isCut = cut || link === "cut";
-  const ready = Number.isSafeInteger(revision);
+  const ready = Number.isSafeInteger(revision) && read === round;
 
+  // The revision is read again after each write, because a cut raises it and the removal after the cut needs the new
+  // one, and when the snapshot shows another pairing or link. A failed read keeps the old number: the server refuses
+  // a stale write, and a cut must stay within reach.
   useEffect(() => {
     if (!owner) return undefined;
     let live = true;
     request(`/api/exchange/status?${new URLSearchParams({ room: roomId })}`).then(answer => {
       if (live) setRevision(Number.isSafeInteger(answer?.revision) ? answer.revision : null);
-    }, () => { if (live) setRevision(null); });
+    }, () => {}).finally(() => { if (live) setRead(round); });
     return () => { live = false; };
-  }, [roomId, owner]);
+  }, [roomId, owner, exchange?.pair, exchange?.state, link, round]);
 
   // Another room takes the local words away: a note of one room is no word of another, and the revision of one
   // room is no revision of another until its own GET answers. The token goes with them, so a write still out
   // for the old room lands in no room (the pattern of hosts/host-list.js).
   useEffect(() => {
     flow.current.token += 1;
+    flow.current.pending = false;   // a write still out for the old room holds back no write of this one
     setRevision(null);
     setAsking(false);
     setCut(false);
@@ -193,7 +198,11 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
       if (token === flow.current.token) done(answer);
     }, error => {
       if (token === flow.current.token) setNote(errorText(error));
-    }).finally(() => { flow.current.pending = false; });
+    }).finally(() => {
+      if (token !== flow.current.token) return;
+      flow.current.pending = false;
+      setRound(count => count + 1);
+    });
   };
   const streamBody = action => ({
     room: roomId, pair: exchange?.pair ?? null, origin: held.origin, epoch: held.epoch,
@@ -205,6 +214,7 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
     room: roomId, pair: exchange?.pair ?? null, held_n: null, action: "resume_habit", revision,
   }, () => {});
   const cutOff = () => {
+    if (flow.current.pending) return;   // the question stays until its write can go
     setAsking(false);
     write("/api/exchange/cut", { room: roomId, revision }, answer => {
       if (answer?.state === "cut") setCut(true);
