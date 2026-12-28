@@ -19,7 +19,9 @@ from types import SimpleNamespace
 
 from ..audit import audit
 from ..local_socket import clear_socket, peer_uid, unix_server
+from ..room import catalog
 from . import has_exchange, module, records
+from .running import registered
 from .records import StalePair
 
 # An answer is written within this time, or its reader would keep the one place for good.
@@ -111,21 +113,11 @@ class Site:
     - `mark_published` raises for a place after the newest numbered envelope. A call that raises changes nothing.
     """
 
-    def __init__(self, room):
-        self.room, self.settings = room.id, room.exchange
+    def __init__(self, site):
+        self.room, self.keys, self.need = site.room, site.keys, site.need
         self.inbox, outbox = module("inbox"), module("outbox")
-        self.outbox = SimpleNamespace(page=partial(outbox.page, room.id), cursor=partial(outbox.cursor, room.id),
-                                      mark_published=partial(outbox.mark_published, room.id))
-        self.keys = SimpleNamespace(record=partial(module("keys").record, room.exchange.pair_file))
-
-    def need(self):
-        # `cursor` gives `out_after`, `oldest`, `rewrite` and `resume`. Both reads name the pair of the first one, so
-        # one answer never mixes two pairings. `streams` has the oldest epoch first: the carrier drains it first.
-        pairing = self.keys.record()
-        return {"api": records.API_VERSION, **_only(("state", "pair", "site", "partner"), pairing),
-                "repository": self.settings.repository,
-                "streams": self.inbox.streams(self.room, pair=pairing["pair"]),
-                **self.outbox.cursor(pair=pairing["pair"])}
+        self.outbox = SimpleNamespace(page=partial(outbox.page, site.room),
+                                      mark_published=partial(outbox.mark_published, site.room))
 
 
 class CarrierSocket:
@@ -327,10 +319,16 @@ def running(settings):
     """Serve the carrier socket of the one exchange room while the block runs. A socket that does not open is an
     OSError or a ValueError, and stops the start."""
     room = next(room for room in settings.rooms if has_exchange(room))
-    server = CarrierSocket(Site(room), room.exchange.carrier_socket, room.exchange.carrier_uid)
-    server.start()
-    try:
+    if catalog.is_deleted(settings, room.id):
+        # The page deleted the room and its block is still in the configuration: there is nothing to serve, and the
+        # other rooms start.
         yield
-    finally:
-        server.stop()
-        REPORTS.pop(room.id, None)
+        return
+    with registered(room, settings) as site:
+        server = CarrierSocket(Site(site), room.exchange.carrier_socket, room.exchange.carrier_uid)
+        server.start()
+        try:
+            yield
+        finally:
+            server.stop()
+            REPORTS.pop(room.id, None)

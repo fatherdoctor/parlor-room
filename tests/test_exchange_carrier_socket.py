@@ -14,11 +14,12 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import audit
-from parlor_room.exchange import carrier_socket, records
+from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, outbox, records
+from parlor_room.room import store
+from test_exchange_running import configure
 
 import exchange_fakes as fakes
 from exchange_fakes import FIXTURE, ROOM
@@ -530,67 +531,86 @@ class SizeTests(SocketCase):
 
 
 class RunningTests(SocketCase):
-    """`running(settings)`, with a module of the family behind each name."""
+    """The server context uses the registered room and its pairing file."""
 
     def setUp(self):
         super().setUp()
-        north, self.other = self.north, self.folder / "running.sock"
-        self.behind = behind = Behind(north)
-        self.modules = {
-            "keys": SimpleNamespace(record=lambda path: {"pair.json": north.keys.record()}[path]),
-            "inbox": SimpleNamespace(take=behind.take, tip=behind.tip, streams=behind.streams),
-            "outbox": SimpleNamespace(**{name: self.of_room(getattr(behind, name))
-                                         for name in ("page", "mark_published", "cursor")})}
-        exchange = SimpleNamespace(repository=north.repository, pair_file="pair.json", carrier_uid=os.getuid(),
-                                   carrier_socket=str(self.other))
-        self.settings = SimpleNamespace(rooms=(SimpleNamespace(id="desk"), SimpleNamespace(id=ROOM, exchange=exchange)))
-        change = patch.object(carrier_socket, "module", self.modules.__getitem__)
-        change.start()
-        self.addCleanup(change.stop)
-
-    @staticmethod
-    def of_room(call):
-        return lambda room, *values, **named: {ROOM: call}[room](*values, **named)
+        private = self.folder / "private"
+        private.mkdir(mode=0o700)
+        self.settings = configure(private, self.folder)
+        self.addCleanup(store.configure, ())
+        self.room = self.settings.rooms[0].id
+        self.other = self.folder / "running.sock"
+        self.partner = keys.Keys(self.folder / "other", self.room, "south", "Kite")
+        self.file = keys.Keys(private / "pair", self.room, "north", "Moss")
+        self.file.accept(self.partner.invite())
 
     def test_need_never_mixes_two_pairings(self):
-        old = self.north.pair
         with carrier_socket.running(self.settings):
-            for reads in (1, 2):        # a new pairing before the first read behind the key file, and before the second
-                with self.subTest(reads):
-                    self.north.pair, made = old, []
+            for name, expected in (("streams", ["streams"]), ("cursor", ["streams", "cursor"])):
+                with self.subTest(name=name):
+                    calls = []
 
-                    def between():
-                        made.append(None)
-                        if len(made) == reads:
-                            self.north.pair = "0123456789abcdef"
+                    def record_read(read, field):
+                        def between(*args, **kwargs):
+                            calls.append(field)
+                            if field == name:
+                                self.file.cut()
+                                self.file.invite()
+                            return read(*args, **kwargs)
+                        return between
 
-                    self.behind.between = between
-                    self.assertEqual(self.ask(NEED, self.other), {"error": "unavailable"})
-                    self.assertEqual(len(made), reads)      # the first read after the change refuses
-            self.behind.between = lambda: None
-            self.assertEqual(self.ask(NEED, self.other), self.north.need())
+                    with (patch.object(inbox, "streams", record_read(inbox.streams, "streams")),
+                          patch.object(outbox, "cursor", record_read(outbox.cursor, "cursor"))):
+                        self.assertEqual(self.ask(NEED, self.other), {"error": "unavailable"})
+                    self.assertEqual(calls, expected)
+                    self.assertEqual(self.ask(NEED, self.other)["pair"], self.file.record()["pair"])
 
     def test_need_still_answers_after_a_cut(self):
+        streams = inbox.streams
+
+        def between(*args, **kwargs):
+            result = streams(*args, **kwargs)
+            self.file.cut()
+            return result
+
         with carrier_socket.running(self.settings):
-            self.behind.between = self.north.keys.cut       # the first answer is of just before it
-            self.assertEqual([self.ask(NEED, self.other).get("state") for _ in range(2)], ["confirmed", "cut"])
+            with patch.object(inbox, "streams", between):
+                self.assertEqual(self.ask(NEED, self.other)["state"], "cut")
+            self.assertEqual(self.ask(NEED, self.other)["state"], "cut")
 
     def test_every_verb_and_the_end(self):
-        north = self.north
-        north.outbox.add("hello")
-        with socket.socket(socket.AF_UNIX) as left:     # a socket of a server that was killed
+        row = self.partner.record()
+        send = keys.send_key(bytes.fromhex(row["secret"]), row["pair"], row["site"], 1)
+        hello = envelope.build(send, dict(v=records.CONTRACT_VERSION, pair=row["pair"], origin=row["site"],
+                                          epoch=1, n=1, type="hello", sent=int(time.time()), label="Kite",
+                                          site_slug="south", release="1", formats=[1], features=[],
+                                          confirmed=False, prev_last=0))
+        report = dict(at=1, result="ok", detail=None)
+        requests = {"out": dict(after=dict(epoch=1, n=0), limit=1),
+                    "published": dict(through=dict(epoch=1, n=1), rewrite=None),
+                    "tip": fakes.offered(hello), "in": fakes.offered(hello),
+                    "status": dict(fetch=report, push=report, rewrite_supported=True)}
+        with socket.socket(socket.AF_UNIX) as left:
             left.bind(str(self.other))
         with carrier_socket.running(self.settings):
             self.assertEqual(self.other.stat().st_mode & 0o777, 0o660)
-            north.stream(self.south.site, 1)
-            self.assertEqual(self.ask(NEED, self.other), north.need())
-            for verb, request in north.sample_requests().items():
+            local = self.file.record()
+            self.assertEqual(self.ask(NEED, self.other), dict(
+                api=records.API_VERSION, state="accepted", pair=local["pair"], site=local["site"],
+                partner=row["site"], repository=self.settings.rooms[0].exchange.repository,
+                streams=[dict(origin=row["site"], epoch=1, need=1, newest_verified=0, state="open", newer=None)],
+                out_after=dict(epoch=1, n=0), oldest=dict(epoch=1, n=1), rewrite=None, resume=0))
+            for verb, fields in requests.items():
                 with self.subTest(verb):
+                    request = dict(type=verb, api=records.API_VERSION, pair=row["pair"], **fields)
                     answer = self.ask(request, self.other)
                     self.assertEqual(fakes.shape_errors(FIXTURE["socket"][verb]["answer"], answer), [])
-            self.assertIn(ROOM, carrier_socket.REPORTS)
+                    if verb == "in":
+                        self.assertEqual(answer["verdict"], "taken")
+            self.assertIn(self.room, carrier_socket.REPORTS)
         self.assertFalse(self.other.exists())
-        self.assertNotIn(ROOM, carrier_socket.REPORTS)
+        self.assertNotIn(self.room, carrier_socket.REPORTS)
         self.assertNotIn("parlor-exchange-carrier", [thread.name for thread in threading.enumerate()
                                                      if thread is not self.server.thread])
 
@@ -643,6 +663,7 @@ class RunningTests(SocketCase):
         with self.assertRaises(ValueError), carrier_socket.running(self.settings):
             pass
         self.assertFalse(self.other.exists())
+        self.assertIsNone(api.running(self.room))
 
 
 if __name__ == "__main__":

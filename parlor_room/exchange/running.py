@@ -1,0 +1,258 @@
+"""One registered exchange per room and the server's part of a carrier pass (design 8.1–8.2)."""
+
+import json
+from contextlib import ExitStack, contextmanager
+
+from ..audit import audit
+from ..room import members, store, triggers, wake
+from ..room.pipeline import Refusal
+from ..room.roster import Profiles
+from ..version import version
+from . import api, api_members, api_settings, envelope, inbox, keys, outbox, receipts, records, retention, roster
+
+
+# `sync_local` refuses the whole list with one of these before it writes a row: the last stated list stays.
+ROSTER_REFUSALS = ("handle_taken", "no_free_place", "exchange_state")
+
+_sites = {}
+
+
+def get(room_id):
+    return _sites.get(room_id) if isinstance(room_id, str) else None
+
+
+@contextmanager
+def registered(room, settings):
+    if room.id in _sites:
+        raise ValueError("Exchange already running")
+    site = Running(room, settings)
+    try:
+        site.start()
+    except Refusal as refusal:
+        # The start of the server knows an OSError and a ValueError, and ends with their text.
+        raise ValueError(refusal.error) from refusal
+    _sites[room.id] = site
+    try:
+        yield site
+    finally:
+        del _sites[room.id]
+
+
+def _profiles(tx, access, people):
+    """The agents of the room, and each account that may write or that is stated already. A withdrawn account ID never
+    comes back, so a disabled account and one that became a viewer keep their entry: only a deleted one leaves."""
+    stated = {row["member_id"] for row in people.members()
+              if row["site"] == roster.LOCAL and row["role"] == roster.OPERATOR}
+    stored = Profiles.stored(tx)
+    for member in members.roster(tx):
+        if member.site != "local":
+            continue
+        profile = Profiles.shown(member, stored)
+        yield dict(member_id=member.member_id, role="agent", handle=member.handle,
+                   name=profile["name"] or member.handle, look=profile["look"], kind=member.kind,
+                   provider=member.provider, model=None)
+    for account in access["accounts"]:
+        if account["role"] in ("owner", "operator") or account["id"] in stated:
+            yield dict(member_id=account["id"], role="operator", handle=None,
+                       name=tx.room.exchange.operator_name, look=None, kind=None, provider=None, model=None)
+
+
+def _meta(tx, name):
+    row = tx.execute("SELECT value FROM room_meta WHERE key=?", (name,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _save(tx, name, value):
+    tx.execute("INSERT OR REPLACE INTO room_meta (key,value) VALUES (?,?)", (name, json.dumps(value)))
+
+
+def _last(tx, pair, kind):
+    """The newest numbered envelope of one type, or an empty object."""
+    row = tx.execute("SELECT line FROM exchange_outbox WHERE pair=? AND type=?"
+                     " ORDER BY epoch DESC,n DESC LIMIT 1", (pair, kind)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
+def _due(tx, name):
+    """Whether a day has passed since the stored time, or none is stored."""
+    checked = _meta(tx, name)
+    return checked is None or tx.now - checked >= records.RECEIPT_DAILY_SECONDS
+
+
+def _receipts(tx, row):
+    pair = row["pair"]
+    published = tx.execute("SELECT epoch,n,state,published_at FROM exchange_outbox"
+                           " WHERE pair=? AND state='published'", (pair,))
+    for moved in receipts.unconfirmed(map(dict, published), tx.now):
+        tx.execute("UPDATE exchange_outbox SET state=? WHERE pair=? AND epoch=? AND n=?",
+                   (moved["state"], pair, moved["epoch"], moved["n"]))
+
+    name = "exchange_receipt:" + pair
+    seen = tx.execute("SELECT * FROM exchange_seen WHERE pair=? AND origin=?", (pair, row["partner"])).fetchall()
+    record = _meta(tx, name)
+    written, daily = receipts.start_pass(seen, record, tx.now), "exchange_daily:" + pair
+    is_daily = not written and _due(tx, daily)
+    if is_daily:
+        written = receipts.start_pass(seen, record, tx.now, daily=True)
+    if written and outbox.number(tx, row, "receipt", written.fields):
+        if is_daily:
+            # Only now: a day on which nothing was due yet must not put the next receipt off by another day.
+            _save(tx, daily, tx.now)
+        # Positions are named tuples. Store objects so the next read has the same shape as the wire.
+        saved = written.record.copy()
+        for field in ("through", "listed_from"):
+            saved[field] = saved[field]._asdict()
+        _save(tx, name, saved)
+
+
+def seal(row):
+    def sign(epoch, line):
+        if epoch != row["epoch"]:
+            raise ValueError("Unexpected epoch")
+        send = keys.send_key(bytes.fromhex(row["secret"]), row["pair"], row["site"], epoch)
+        return envelope.check_value(send, line)
+    return sign
+
+
+class Running:
+    def __init__(self, room, settings):
+        self.room, self.exchange = room.id, room.exchange
+        self.settings = settings
+        self.refused = None     # the word that the log has about the roster now
+        self.keys = keys.Keys(self.exchange.pair_file, room.id, self.exchange.site_slug, self.exchange.operator_name)
+
+    def __getattr__(self, name):
+        if name in ("state", "pair", "partner", "revision", "site_slug", "partner_slug", "partner_label"):
+            return self.keys.record()[name]
+        raise AttributeError(name)
+
+    @property
+    def reports(self):
+        from .carrier_socket import REPORTS
+        report = REPORTS.get(self.room)
+        return [report] if report and report["pair"] == self.pair else []
+
+    @property
+    def habit_broken(self):
+        return any(report[action]["result"] == "habit_broken"
+                   for report in self.reports for action in ("fetch", "push"))
+
+    def cancel_external(self):
+        with store.transaction(self.room) as tx:
+            return triggers.cancel(tx, {"source": wake.EXTERNAL_SOURCE}, wake.CUT_REASON)
+
+    @contextmanager
+    def _writer(self):
+        # Release the pairing lock only after the writer has committed or rolled back.
+        with ExitStack() as locks, store.transaction(self.room) as tx:
+            locks.enter_context(self.keys.locked())
+            yield tx, self.keys.record()
+
+    def start(self):
+        try:
+            self.keys.file.path.lstat()
+        except FileNotFoundError:
+            return
+        if api.start_pass(self) == "cut":
+            return
+        with self._writer() as (tx, row):
+            intent = self.keys.intent_record()
+            if intent and intent["revision"] == row["revision"]:
+                api_members.room_part(tx, self)(row, intent)
+            else:
+                self._renew_hello(tx, row)
+                self._maintain(tx, row)
+                return
+        # Only the intent whose room part committed may publish.
+        with self._writer() as (tx, row):
+            if row["revision"] != intent["revision"] or self.keys.intent_record() != intent:
+                raise ValueError("exchange_state")
+            self.keys.recover(api_members.room_part(tx, self))
+            row = self.keys.record()
+            self._renew_hello(tx, row)
+            self._maintain(tx, row)
+
+    def _hello(self, row, confirmed):
+        return dict(label=self.keys.label, site_slug=row["site_slug"], release=version(), confirmed=confirmed,
+                    formats=[records.CONTRACT_VERSION], features=sorted(set(outbox.FEATURES.values())))
+
+    def _renew_hello(self, tx, row):
+        """After an update of this site the partner reads once what the new release can do."""
+        last, hello = _last(tx, row["pair"], "hello"), self._hello(row, row["state"] == "confirmed")
+        if last and any(last[field] != hello[field] for field in ("release", "formats", "features")):
+            outbox.number(tx, row, "hello", hello)
+
+    def _access(self):
+        """The access record, or None for a file that is missing, damaged, not private or not readable."""
+        try:
+            return self.settings.access.read() or None if self.settings.access.private() else None
+        except OSError:
+            return None
+
+    def _sync(self, tx, row, people, access):
+        """State the people of this site, or keep the last stated list and say why in the log, once for each reason."""
+        refused = None
+        if access is None:
+            # Nobody is withdrawn: an account ID that left the list could never come back.
+            refused = "exchange_unavailable"
+        else:
+            try:
+                people.sync_local(_profiles(tx, access, people), pairing=row)
+            except Refusal as refusal:
+                if refusal.error not in ROSTER_REFUSALS:
+                    raise
+                refused = refusal.error
+        if refused and refused != self.refused:
+            audit(records.AUDIT_CARRIER, refused, room_id=self.room)
+        self.refused = refused
+
+    def _maintain(self, tx, row):
+        if row["state"] != "confirmed" or not outbox._may_send(tx, row, "roster"):
+            return
+        pair, access = row["pair"], self._access()
+        people = roster.Roster(tx, pair)
+        self._sync(tx, row, people, access)
+        numbers = api_settings.read(tx)[0]
+        statement = people.statement(numbers if numbers["show_limits"] else None)
+        previous = _last(tx, pair, "roster")
+        if any(field not in previous or previous[field] != value for field, value in statement.items()):
+            outbox.number(tx, row, "roster", statement)
+
+        # Without the access digests a sign-in value in a message could not be seen, so the messages wait.
+        if access is not None:
+            digests = (item["digest"] for kind in ("devices", "invitations") for item in access[kind])
+            # No secret files here: the runner checks its own files before a reply enters the room.
+            outbox.export(tx, row, outbox.SecretCheck(digests=digests))
+        _receipts(tx, row)
+        # The clean-up has its own time: it rewrites the branch, so it runs once a day also without a daily receipt.
+        name = "exchange_clean_up:" + pair
+        if _due(tx, name):
+            if retention.clean_up(tx, pair, site=row["site"], epoch=row["epoch"], seal=seal(row)):
+                if (not outbox.number(tx, row, "hello", self._hello(row, True))
+                        or not outbox.number(tx, row, "roster", statement)):
+                    raise ValueError("exchange_unavailable")
+            _save(tx, name, tx.now)
+
+    def need(self):
+        with self._writer() as (tx, row):
+            pair = row["pair"]
+            if row["state"] in ("invited", "accepted"):
+                first = tx.execute("SELECT type FROM exchange_outbox WHERE pair=? AND epoch=? AND n=1",
+                                   (pair, row["epoch"])).fetchone()
+                if first is None:
+                    if outbox.number(tx, row, "hello", self._hello(row, False)) != (row["epoch"], 1):
+                        raise ValueError("exchange_unavailable")
+                elif first[0] != "hello":
+                    raise ValueError("exchange_unavailable")
+            else:
+                self._maintain(tx, row)
+
+        streams = inbox.streams(self.room, pair=pair)
+        cursor = outbox.cursor(self.room, pair=pair)
+        current = self.keys.record()
+        if current["pair"] != pair:
+            raise records.StalePair
+        return dict(api=records.API_VERSION, state=current["state"], pair=pair, site=current["site"],
+                    partner=current["partner"], repository=self.exchange.repository, streams=streams,
+                    out_after=cursor["out_after"], oldest=cursor["oldest"], rewrite=cursor["rewrite"],
+                    resume=cursor["resume"])

@@ -61,9 +61,9 @@ def start_check(rooms):
 
 
 def start(settings):
-    """The context manager of the running exchange of a site, entered by the serve path before the room and
-    the page open: the server side of the carrier socket. It refuses as `start_check` does. For a site
-    without an exchange room it is a manager that does nothing."""
+    """The context manager of the running exchange of a site: the start steps and the server side of the
+    carrier socket. The room service enters it after the rooms are open, and before the wakes and the page. It
+    refuses as `start_check` does. For a site without an exchange room it is a manager that does nothing."""
     rooms = tuple(getattr(settings, "rooms", None) or ())
     start_check(rooms)
     if not any(has_exchange(room) for room in rooms):
