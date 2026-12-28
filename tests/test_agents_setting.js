@@ -1,4 +1,6 @@
-// Settings follows the visible list and only offers Remove access for an allowed agent.
+// Settings follows the visible list and only offers Remove access for an allowed agent. A row of a chat of another
+// computer offers no control that the server would refuse, and the open conversation of such a chat says offline while
+// its computer is not connected.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -62,29 +64,36 @@ async function main() {
   assert.equal(host.all(node => node.localName === "details").length, 0);
   assert.equal(host.all(node => node.localName === "summary").length, 0);
   assert.deepEqual(rows().map(nameOf), entries.slice(0, 4).map(row => row.label));
-  // One table of like cases: the face, the name, the chat name under it, and the words on the buttons of each row.
-  for (const [index, name, chat, faces] of [
-    [0, "Friendly one", null, 1],
-    [1, "Friendly two", "Moss at home", 1],
-    [2, "Friendly three", null, 1],
-    [3, "Unknown", null, 0],
+  // The words that a row offers: the text of each button, and the name of each arrow.
+  const offered = row => ["Rename", "Hide", "Move up", "Move down", "Trophies"].filter(word =>
+    row.all(node => node.localName === "button" && (node.textContent === word || node.getAttribute("aria-label") === word)).length);
+  const here = ["Rename", "Hide", "Move up", "Move down", "Trophies"];
+  // One table of like cases: the face, the name, the chat name under it, and the words on the buttons of each row. A row of
+  // a chat of another computer offers nothing: the server does not hold that chat, so every one of those would fail.
+  for (const [index, name, chat, faces, words] of [
+    [0, "Friendly one", null, 1, here],
+    [1, "Friendly two", "Moss at home", 1, here],
+    [2, "Friendly three", null, 1, []],
+    [3, "Unknown", null, 0, here],
   ]) {
     const row = rows()[index];
     assert.equal(nameOf(row), name);
     assert.equal(chatOf(row), chat, "the chat name stands below, and only when it is another one");
     assert.equal(part(row, "face").length, faces);
+    assert.deepEqual(offered(row), words, "the words on the buttons of the row");
     // The two arrows keep their signs and take their words from their name and their tool tip.
     const [up, down] = arrows(row);
-    assert.deepEqual([up.textContent, up.getAttribute("aria-label"), up.getAttribute("title")], ["↑", "Move up", "Move up"]);
-    assert.deepEqual([down.textContent, down.getAttribute("aria-label"), down.getAttribute("title")], ["↓", "Move down", "Move down"]);
+    if (up) assert.deepEqual([up.textContent, up.getAttribute("aria-label"), up.getAttribute("title")], ["↑", "Move up", "Move up"]);
+    if (down) assert.deepEqual([down.textContent, down.getAttribute("aria-label"), down.getAttribute("title")], ["↓", "Move down", "Move down"]);
   }
-  // Every button of a row is a plain button of the look, and the two that open a window say so.
+  // Every button of a row is a plain button of the look, and the ones that open a window say so.
   for (const [index, row] of rows().entries()) {
     const buttons = row.all(node => node.localName === "button");
-    assert(buttons.length > 0 && buttons.every(button => button.getAttribute("type") === "button"
-      && (button.getAttribute("class") ?? "").split(" ").includes("secondary")));
+    assert(buttons.every(button => button.getAttribute("type") === "button"
+      && (button.getAttribute("class") ?? "").split(" ").includes("secondary"))
+      && (index === 2 || buttons.length > 0), index === 2 ? "a chat of another computer offers no button" : "the row has a button");
     assert.deepEqual(buttons.filter(button => button.getAttribute("aria-haspopup") === "dialog").map(button => button.textContent),
-      index === 2 ? ["Rename"] : ["Rename", "Trophies"]);
+      index === 2 ? [] : ["Rename", "Trophies"]);
   }
   // The button of Trophies opens the window of its own agent, and the row of an agent of another host has none.
   // The window of the trophies looks for one part of itself by class, so a node answers for that here.
@@ -108,8 +117,11 @@ async function main() {
   await settle();
   const descriptions = rows().slice(0, 2).map(row => actions(row).at(-1).getAttribute("aria-describedby"));
   assert(descriptions[0] && descriptions[1] && descriptions[0] !== descriptions[1]);
-  const cases = [[0, 0, "true", null], [0, 1, "false", ["one", "three"]],
-    [1, 0, "false", ["direct", "one"]], [3, 1, "true", null], [3, 0, "false", ["unknown", "three"]]];
+  // The arrows of a row move it among the local rows alone: the pair is [the row, the row before the one it goes to], and
+  // `null` stands for the end of the group. A chat of another computer is never named, before or after.
+  const cases = [[0, 0, "true", null], [0, 1, "false", ["one", "unknown"]],
+    [1, 0, "false", ["direct", "one"]], [1, 1, "false", ["direct", null]],
+    [3, 1, "true", null], [3, 0, "false", ["unknown", "direct"]]];
   for (const [index, buttonIndex, disabled, expected] of cases) {
     const button = arrows(rows()[index])[buttonIndex];
     assert.equal(button.getAttribute("aria-disabled"), disabled);
@@ -195,5 +207,18 @@ async function main() {
   assert.equal(doc.activeElement, close);
   doc.querySelector = asked;
   FakeNode.prototype.fire = oldFire;
+  // The same chat of another computer in the open conversation: the top bar and the row under the last message take the
+  // word of parlor_room/remote/adapter.py for a computer that is not connected as offline, and keep it as their words,
+  // while a computer that is connected waits for its session. The kind is what the dot and the row read.
+  const { sessionStatus } = await load("messages/ui-messages.js");
+  for (const [change, kind, text] of [
+    [{ status: "Remote host disconnected", phase: null, send: false, pending: [], events: [] },
+      "offline", "Remote host disconnected"],
+    [{ status: "Waiting for remote session" }, "ready", "Waiting for remote session"],
+    [{ status: "Connected" }, "ready", "Connected"],
+  ]) {
+    assert.deepEqual(Array.from(sessionStatus({ connection: "connected", ...change }, "Kite")), [kind, text],
+      JSON.stringify(change));
+  }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

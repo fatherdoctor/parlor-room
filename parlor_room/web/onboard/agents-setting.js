@@ -117,9 +117,11 @@ export function AgentsSetting({ RemoveAccess }) {
     if (Object.keys(parts).length) targets.current.set(id, parts);
     else targets.current.delete(id);
   };
-  // The two arrows keep their signs, and the word of each one stands in the name of the button and in its tool tip.
+  // The two arrows keep their signs, and the word of each one stands in the name of the button and in its tool tip. A chat
+  // of another computer is not in the order that the page can save, so the arrows look at the local rows alone (the server
+  // refuses a move that names one).
   const move = (entry, step, label) => {
-    const before = adjacentMove(entries, entry.id, step);
+    const before = adjacentMove(entries.filter(row => !row.host), entry.id, step);
     return html`<button type="button" class="secondary agent-move" aria-label=${label} title=${label} aria-disabled=${String(before === undefined)}
       onClick=${() => before !== undefined && moveChat(entry.id, before)}>${step < 0 ? "↑" : "↓"}</button>`;
   };
@@ -131,6 +133,9 @@ export function AgentsSetting({ RemoveAccess }) {
       ${rows.map(entry => {
         const person = byEntry.get(entry.id);
         const agent = agents.find(item => item.id === person?.id && item.state === "allowed");
+        // A chat of another computer stays as it is: the page has no way to rename it, hide it, move it or give it a
+        // trophy, and every one of those asks the server for a chat that it does not hold.
+        const local = !entry.host;
         // The chat name in the rooms stands below the name in small gray letters, and only when it is another one.
         const chat = person?.profile?.name;
         return html`<div class="agents-setting-row" key=${entry.id}>
@@ -142,20 +147,20 @@ export function AgentsSetting({ RemoveAccess }) {
             </span>
           </div>
           <div class="agents-setting-actions">
-            <button type="button" class="secondary" aria-haspopup="dialog" ref=${target(entry.id, "row")} onClick=${event => {
+            ${local && html`<button type="button" class="secondary" aria-haspopup="dialog" ref=${target(entry.id, "row")} onClick=${event => {
               event.currentTarget.focus();
               openNames(entry.id);
-            }}>Rename</button>
-            <button type="button" class="secondary" aria-disabled=${String(busy !== null)}
-              onClick=${event => save(entry, true, event.currentTarget)}>Hide</button>
-            ${!entry.host && html`<button type="button" class="secondary" aria-haspopup="dialog"
+            }}>Rename</button>`}
+            ${local && html`<button type="button" class="secondary" aria-disabled=${String(busy !== null)}
+              onClick=${event => save(entry, true, event.currentTarget)}>Hide</button>`}
+            ${local && html`<button type="button" class="secondary" aria-haspopup="dialog"
               onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>`}
             ${agent && html`<${RemoveAccess} agent=${agent} onDone=${() =>
               (document.querySelector("#settings-dialog .desktop-window-close button") ??
                 document.querySelector("#settings-dialog .settings-close button"))?.focus()} />`}
           </div>
           <div class="agents-setting-moves">
-            ${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}
+            ${local && html`${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}`}
           </div>
         </div>`;
       })}

@@ -99,7 +99,9 @@ function MoveButtons({ id }) {
   const entries = useStore(state => state.sessions) ?? [];
   const notice = useStore(state => state["ui.orderNotice"]);
   const button = (step, label) => {
-    const before = adjacentMove(entries, id, step);
+    // A chat of another computer is no part of the order that the page can save (settings_api.py refuses it), so the
+    // arrows look at the local rows alone.
+    const before = adjacentMove(entries.filter(row => !row.host), id, step);
     return html`<button type="button" class="secondary" aria-disabled=${String(before === undefined)}
       onClick=${() => before !== undefined && moveChat(id, before)}>${label}</button>`;
   };
@@ -184,11 +186,12 @@ export function openNames(id) {
   slice.update(() => id);
 }
 
-// The entry of the three-dot menu. The menu draws it each time it opens, so it holds no hook.
+// The entry of the three-dot menu. The menu draws it each time it opens, so it holds no hook. A chat of another computer
+// has no name and icon of its own here: the server does not hold it, so it would answer `unknown_chat`.
 export function NameEntry() {
   const { sessions = [], activeId } = getState();
   const entry = sessions.find(({ id }) => id === activeId);
-  if (!entry || !canName() || (isRoom(entry) && !isDirect(entry))) return null;
+  if (!entry || !canName() || entry.host || (isRoom(entry) && !isDirect(entry))) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();
