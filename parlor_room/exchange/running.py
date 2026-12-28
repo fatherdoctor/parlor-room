@@ -13,6 +13,8 @@ from . import api, api_members, api_settings, envelope, inbox, keys, outbox, rec
 
 # `sync_local` refuses the whole list with one of these before it writes a row: the last stated list stays.
 ROSTER_REFUSALS = ("handle_taken", "no_free_place", "exchange_state")
+# The name under which the inbox keeps the note that another site used an invitation (`inbox._Session.remember`).
+SECOND_ORIGIN = "exchange_second_origin:"
 
 _sites = {}
 
@@ -148,6 +150,12 @@ class Running:
             locks.enter_context(self.keys.locked())
             yield tx, self.keys.record()
 
+    def _second_origin(self, tx, pair):
+        """Whether another site used this invitation before the Confirm: the note the inbox kept in the room, and
+        the one this process saw on the key file. The Confirm route refuses the same pairing (`prepare`)."""
+        note = tx.execute("SELECT value FROM room_meta WHERE key=?", (SECOND_ORIGIN + pair,)).fetchone()
+        return note is not None or api_members.second_origin(self)
+
     def start(self):
         try:
             self.keys.file.path.lstat()
@@ -166,6 +174,10 @@ class Running:
         # Only the intent whose room part committed may publish.
         with self._writer() as (tx, row):
             if row["revision"] != intent["revision"] or self.keys.intent_record() != intent:
+                raise ValueError("exchange_state")
+            # Read the second origin once more here, under the room writer and the pairing lock: two sites used
+            # one invitation, so nothing is published and the approval stays as it is.
+            if self._second_origin(tx, row["pair"]):
                 raise ValueError("exchange_state")
             self.keys.recover(api_members.room_part(tx, self))
             row = self.keys.record()
@@ -221,8 +233,9 @@ class Running:
         # Without the access digests a sign-in value in a message could not be seen, so the messages wait.
         if access is not None:
             digests = (item["digest"] for kind in ("devices", "invitations") for item in access[kind])
-            # No secret files here: the runner checks its own files before a reply enters the room.
-            outbox.export(tx, row, outbox.SecretCheck(digests=digests))
+            # The secret files of the room stand beside them. A runner of the room checks its own files too,
+            # before its reply enters the room.
+            outbox.export(tx, row, outbox.SecretCheck(files=self.exchange.secret_files, digests=digests))
         _receipts(tx, row)
         # The clean-up has its own time: it rewrites the branch, so it runs once a day also without a daily receipt.
         name = "exchange_clean_up:" + pair
