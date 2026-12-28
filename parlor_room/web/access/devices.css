@@ -212,13 +212,24 @@ label.lost-entry { cursor: pointer; }
   .dv { grid-template-columns: auto minmax(0, 1fr); }
   .dv-report { grid-template-columns: minmax(0, 1fr); }
   .dv > .act { grid-column: 1 / -1; margin-block-start: .55rem; }
-  .dv > .act .bt { flex: 1; min-block-size: 2.75rem; min-inline-size: 2.75rem; }
-  .dv .ask .bt { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+  .dv > .act .bt { flex: 1; }
   .dv .ask .act:has(> :nth-child(3)) { flex-direction: column; align-items: stretch; }
-  .dv .bt.link { min-block-size: 2.75rem; min-inline-size: 2.75rem; padding-inline: .35rem; }
+  .dv .bt.link { padding-inline: .35rem; }
   .dv-top > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
 }
 @media (any-pointer: coarse) {
-  .dv .bt { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
   .dv-top > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+}
+/* For a finger a button looks 36 px high and takes 44: the edge that nobody sees, as in shell/app.css. */
+@media (width < 44.0625rem), (any-pointer: coarse) {
+  .dv .bt, .dv-top > .device-add > button:first-child {
+    min-block-size: var(--tap);
+    min-inline-size: var(--tap);
+    border: var(--tap-edge) solid transparent;
+    border-radius: calc(.55rem + var(--tap-edge));
+    background-clip: padding-box;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent);
+  }
+  .dv .bt:is(.go, .fullred, .link), .dv-top > .device-add > button:first-child { box-shadow: none; }
+  .dv .bt:focus-visible, .dv-top > .device-add > button:first-child:focus-visible { outline-offset: calc(2px - var(--tap-edge)); }
 }

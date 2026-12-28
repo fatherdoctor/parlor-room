@@ -130,7 +130,8 @@ test("repeated sign out presses send only one request while it is pending", asyn
     await here.getByRole('button', { name: 'Sign out', exact: true }).click();
     const confirm = here.locator('.ask').getByRole('button', { name: 'Sign out', exact: true });
     await confirm.click();
-    await confirm.click();
+    // The button says aria-disabled now; `force` sends the second press all the same.
+    await confirm.click({ force: true });
     release();
     await here.getByText('Could not sign out. This device may still be signed in. Try again.').first().waitFor();
     assert.equal(await confirm.evaluate(node => node === document.activeElement), true);

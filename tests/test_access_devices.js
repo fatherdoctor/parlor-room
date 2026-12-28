@@ -478,7 +478,7 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
           const a = fg[3] ?? 1;
           return [0, 1, 2].map(i => fg[i] * a + bg[i] * (1 - a));
         };
-        const lum = rgb => rgb.map(v => {
+        const lum = rgb => rgb.slice(0, 3).map(v => {
           const c = v / 255;
           return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
         }).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
@@ -525,7 +525,7 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
             const a = fg[3] ?? 1;
             return [0, 1, 2].map(i => fg[i] * a + bg[i] * (1 - a));
           };
-          const lum = rgb => rgb.map(v => {
+          const lum = rgb => rgb.slice(0, 3).map(v => {
             const c = v / 255;
             return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
           }).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
