@@ -354,6 +354,15 @@ class BorderTests(unittest.TestCase):
             room.tx.now += 60
             self.assertEqual(room.send(sender=room.second), "taken")
 
+    def test_a_full_budget_is_free_one_hour_after_the_clock_was_set_back(self):
+        with self.arrival() as room:
+            room.set(member_per_hour=1)
+            self.assertEqual(room.send(), "taken")
+            room.tx.now -= DAY
+            self.assertEqual(room.send(), "rate")
+            room.tx.now += HOUR
+            self.assertEqual(room.send(), "taken")
+
     def images(self):
         with self.arrival() as room:
             self.assertEqual(room.send(image={"withheld": True}), "taken")

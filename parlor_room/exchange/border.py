@@ -83,17 +83,18 @@ def _backlog(tx, payload, limits, hourly, gap):
 
 def _live(tx, payload, limits, hourly):
     action = "/".join(str(payload[key]) for key in ("pair", "origin", "epoch", "n"))
-    # The inbox commits refusals. Return any earlier charges if a later bucket is full.
-    tx.execute("SAVEPOINT inbound_rates")
+    # The inbox commits refusals. Return any earlier charges if a later bucket is full. A savepoint would also
+    # undo the times that rate corrects after the clock was set back.
+    charged = []
     for bucket, limit, seconds in (
             ("exchange/member/" + payload["sender"], hourly, policy.HOUR),
             ("exchange/hour", limits["partner_per_hour"], policy.HOUR),
             ("exchange/minute", limits["partner_per_minute"], 60)):
         if not rate.charge(tx, bucket, action, limit, seconds):
-            tx.execute("ROLLBACK TO inbound_rates")
-            tx.execute("RELEASE inbound_rates")
+            for earlier in charged:
+                rate.release(tx, earlier, action)
             return "rate"
-    tx.execute("RELEASE inbound_rates")
+        charged.append(bucket)
     return None
 
 
