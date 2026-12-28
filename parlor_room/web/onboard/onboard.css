@@ -149,11 +149,13 @@
     grid-column: 1 / -1;
     margin-inline-start: calc(var(--agent-face) + var(--agent-face-gap));
   }
+  /* A step smaller, so that the four labels fit one line in a wide font too. */
+  .agents-setting-actions > button { font-size: .875rem; }
 }
 
 @media (width < 44.0625rem), (any-pointer: coarse) {
   .agents-setting-row :is(.agents-setting-actions, .agents-setting-moves) > button { min-block-size: 44px; }
-  .agents-setting-row .agents-setting-moves > button { min-inline-size: 44px; }
+  .agents-setting-row :is(.agents-setting-actions, .agents-setting-moves) > button { min-inline-size: 44px; }
 }
 
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
