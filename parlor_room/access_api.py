@@ -13,7 +13,8 @@ seconds, of which the page shows the day, the last day of use, and whether it is
 the same. `name` is one of seven fixed names of the device that signed in ("Windows PC", "iPhone"), `kind` is
 `computer`, `phone` or `tablet`, and both are null for an unknown browser and for a sign-in from before they existed.
 `passkey` is the public ID of the passkey that made the sign-in, as the list of passkeys names it, or null for a
-sign-in with a link or a sign-in from before device names. A passkey of `/api/me` has the same `kind`, of the browser that made it; its name is its label.
+sign-in with a link, which has no passkey. A sign-in that a passkey made names it too, also when it is from before
+the device names. A passkey of `/api/me` has the same `kind`, of the browser that made it; its name is its label.
 
 Every answer is made from `access.accounts()`, which holds no digest, and names its keys one by one. Every change goes
 through `access.change`: the person who asks is looked up again in the record that the change is made on, under the lock,
@@ -112,8 +113,7 @@ def caller(record, device, key):
 def shown(device, here, **more):
     this = device["id"] == here
     return {"id": device["id"], "issued": device.get("issued"), "last_used_day": device.get("last_used_day"),
-            "name": device.get("name"), "kind": device.get("kind"),
-            "passkey": device.get("passkey") if device.get("has_browser_metadata") else None,
+            "name": device.get("name"), "kind": device.get("kind"), "passkey": device.get("passkey"),
             "this": this, "this_device": this, **more}
 
 

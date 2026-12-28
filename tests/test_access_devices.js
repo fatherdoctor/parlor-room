@@ -173,6 +173,7 @@ test("how passkeys and sign-ins combine into one box per device", async () => {
         { color: null, kind: "phone", buttons: ["Rename", "Remove"], text: /My phone.*Signed out\. Its passkey still works\./ },
         { color: null, kind: "computer", buttons: ["Rename", "Remove"], text: /Laptop.*Signed out\. Its passkey still works\./ },
       ],
+      { at: 1, words: /Remove My phone\?.*Windows PC \(You are here\)/ },
     ],
     [
       "old entries without name or kind keep fallback names and plain tiles",
@@ -184,9 +185,80 @@ test("how passkeys and sign-ins combine into one box per device", async () => {
         { color: null, kind: "unknown", buttons: ["Rename"], text: /Passkey.*Signed out\. Its passkey still works\./ },
       ],
     ],
+    [
+      "a sign-in that the answer names no passkey for stands in the passkey the tab marks as this",
+      [device("d-here", { name: "Windows PC", kind: "computer", this_device: true })],
+      [passkey("p1", "Office PC", { kind: "computer", this: true })],
+      [
+        { color: "blue", kind: "computer", buttons: ["Rename", "Sign out"], text: /Office PC.*You are here.*Signed in now/ },
+      ],
+    ],
+    [
+      "a sign-in of an older version stands in the box of its passkey, and says Signed in",
+      [device("d-old", { passkey: "p-old", last_used_day: "2020-12-27" })],
+      [passkey("p-old", "Office PC", { last_used_day: "2020-12-11" })],
+      [
+        { color: "slate", kind: "unknown", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in, used / },
+      ],
+    ],
+    [
+      "a sign-in of a known kind with an older passkey stands in one box, which takes that kind",
+      [device("d-new", { name: "Windows PC", kind: "computer", passkey: "p-old" })],
+      [passkey("p-old", "Office PC")],
+      [
+        { color: "blue", kind: "computer", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in/ },
+      ],
+    ],
+    [
+      "a sign-in of no known kind stands in the box of a passkey of a known kind",
+      [device("d-old", { passkey: "p-new" })],
+      [passkey("p-new", "Office PC", { kind: "computer" })],
+      [
+        { color: "blue", kind: "computer", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in/ },
+      ],
+    ],
+    [
+      "an older passkey with sign-ins of two known kinds is one box of no known kind",
+      [device("d-one", { name: "Mac", kind: "computer", passkey: "p-old" }),
+       device("d-two", { name: "iPhone", kind: "phone", passkey: "p-old" })],
+      [passkey("p-old", "Office PC")],
+      [
+        { color: "slate", kind: "unknown", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in 2 times/ },
+      ],
+    ],
+    [
+      "two sign-ins of one known kind under a passkey of another kind are one box, named after the device in use",
+      [device("d-mac", { name: "Mac", kind: "computer", passkey: "p1" }),
+       device("d-here", { name: "Windows PC", kind: "computer", passkey: "p1", this_device: true })],
+      [passkey("p1", "Office PC", { kind: "phone" }), passkey("p2", "Laptop", { kind: "computer" })],
+      // The box in use comes first, and the two passkeys that hold no sign-in of their own follow it.
+      [
+        { color: "blue", kind: "computer", buttons: ["Sign out"], text: /Windows PC.*You are here.*Signed in now.*Signed in 2 times.*Signs in with the passkey of Office PC/ },
+        { color: null, kind: "phone", buttons: ["Rename", "Remove"], text: /Office PC.*Signed out\. Its passkey still works\./ },
+        { color: null, kind: "computer", buttons: ["Rename", "Remove"], text: /Laptop.*Signed out\. Its passkey still works\./ },
+      ],
+      { at: 1, words: /Remove Office PC\?.*This also signs out Windows PC \(You are here\)\./, absent: /Laptop/ },
+    ],
+    [
+      "Remove on a passkey names every other box that it signs out, and not the sign-ins in its own box",
+      [device("d-pc", { name: "Windows PC", kind: "computer", passkey: "p1" }),
+       device("d-phone", { name: "iPhone", kind: "phone", passkey: "p1" }),
+       device("d-tab", { name: "iPad", kind: "tablet", passkey: "p1" }),
+       device("d-old", { passkey: "p1" })],
+      [passkey("p1", "Office PC", { kind: "computer" }), passkey("p2", "Laptop")],
+      [
+        { color: "blue", kind: "computer", buttons: ["Rename", "Sign out", "Remove"], text: /Office PC.*Signed in 2 times/ },
+        { color: "violet", kind: "phone", buttons: ["Sign out"], text: /iPhone.*Signed in.*Signs in with the passkey of Office PC/ },
+        { color: "teal", kind: "tablet", buttons: ["Sign out"], text: /iPad.*Signed in.*Signs in with the passkey of Office PC/ },
+        { color: null, kind: "unknown", buttons: ["Rename", "Remove"], text: /Laptop.*Signed out\. Its passkey still works\./ },
+      ],
+      // Removing the passkey ends every sign-in that holds it: both boxes of another kind are named, the sign-ins
+      // inside the box of the passkey are covered by its own words, and no other passkey is named.
+      { at: 0, words: /Remove Office PC\?.*This also signs out iPhone and iPad\./, absent: /Laptop/ },
+    ],
   ];
 
-  for (const [name, devices, passkeys, expected] of cases) {
+  for (const [name, devices, passkeys, expected, named] of cases) {
     const page = await start("viewer", { devices, more: { mode: "passkey", passkeys } });
     const list = page.rows();
     assert.equal(list.length, expected.length, name);
@@ -199,9 +271,10 @@ test("how passkeys and sign-ins combine into one box per device", async () => {
       assert.match(row.textContent, want.text, `${name} [${index}] text`);
       assert.doesNotMatch(row.textContent, /this device/i, `${name} [${index}] no stray this device`);
     }
-    if (name.startsWith("cross-kind")) {
-      await page.press(list[1], "Remove");
-      assert.match(list[1].textContent, /Remove My phone\?.*Windows PC \(You are here\)/);
+    if (named) {
+      await page.press(list[named.at], "Remove");
+      assert.match(list[named.at].textContent, named.words, name);
+      if (named.absent) assert.doesNotMatch(list[named.at].textContent, named.absent, name);
     }
     await page.end();
   }
