@@ -7,6 +7,7 @@ image routes are in a file of their own.
 
 import json
 import re
+from contextlib import ExitStack
 from copy import copy
 from dataclasses import replace
 from functools import wraps
@@ -102,21 +103,28 @@ def called_members(tx):
     return list(dict.fromkeys(member for row in rows for member in json.loads(row["mentions"])))
 
 
-def exchange_key(gates, tx):
+def exchange_key(gates, tx, locks):
     """The snapshot key `exchange` of a room that has an `exchange` block (exchange design, section 3.12), read in
     the transaction of the snapshot. `exchange/receipts.py` owns it; gates that hold `exchange_snapshot` give their
     own. A local room has no such key, and nothing of the exchange family is read for it. A state that cannot be
     read refuses the snapshot: nothing is assumed about the other site."""
     from .. import exchange
     from ..exchange import records
+    from . import store
     word = "exchange_unavailable"
     read = getattr(gates, "exchange_snapshot", None)
-    if read is None:
+    if read is not None:
+        value = read(tx) if callable(read) else None
+    else:
         try:
-            read = getattr(exchange.module("receipts"), "snapshot", None)
-        except exchange.NotBuilt as error:
+            api = exchange.module("api")
+            site = api.running(tx.room.id)
+            if site is None:
+                raise Refusal(records.ERRORS[word], word)
+            locks.enter_context(site.keys.locked())
+            value = api.snapshot(tx, site.keys.record(), site.reports)
+        except (exchange.NotBuilt, *store.DATABASE_ERRORS, RecursionError) as error:
             raise Refusal(records.ERRORS[word], word) from error
-    value = read(tx) if callable(read) else None
     if not isinstance(value, dict):
         raise Refusal(records.ERRORS[word], word)
     return value
@@ -125,7 +133,7 @@ def exchange_key(gates, tx):
 def snapshot(gates, room_id, role="owner", access=None):
     """One stream snapshot in bytes."""
     from . import fanout
-    with gates.store.transaction(room_id) as tx:
+    with ExitStack() as locks, gates.store.transaction(room_id) as tx:
         writer = routes.permitted(role, "operator")
         # No name is needed where a message that names nobody asks somebody (`fanout.Audience.unnamed`).
         room = {**describe_room(tx.room), "needs_mention": not fanout.Audience.unnamed(tx)}
@@ -141,7 +149,7 @@ def snapshot(gates, room_id, role="owner", access=None):
         # Only a room with an exchange has the key. It is absent in a local room, never empty.
         shared = getattr(tx.room, "exchange", None) is not None
         if shared:
-            data[EXCHANGE_KEY] = exchange_key(gates, tx)
+            data[EXCHANGE_KEY] = exchange_key(gates, tx, locks)
     data["people"] = people(access, data["messages"])
     # The formal name of each member streams here too, so a change of it shows on every open device without a reload.
     # Outside the room transaction, beside `people`, to keep the lock order. Imported here: the top package reaches

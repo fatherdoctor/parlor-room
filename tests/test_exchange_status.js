@@ -1,6 +1,6 @@
 // The link status, the receipts, the limits, the habit stop and the cut of the exchange room in the page
 // (docs/designs/v05-exchange-room.md, section 7, task 26). The shared names come from parlor_room/exchange/records.py
-// and parlor_room/exchange/api.py; the data is the contract fixture that tests/exchange_fakes.py reads. Every site,
+// and parlor_room/exchange/retention.py; the data is the contract fixture that tests/exchange_fakes.py reads. Every site,
 // name and text is invented, every request stays inside the test, and no test connects to a remote host.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -18,13 +18,13 @@ const root = path.join(__dirname, "..");
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The shared names of the page module, taken from the files that own them, in one python run as web_source.js does:
-// the tuples of records.py, the removal words of api.py, and the fixture that tests/exchange_fakes.py reads.
+// the tuples of records.py, the removal words of retention.py, and the fixture that tests/exchange_fakes.py reads.
 const shared = JSON.parse(execFileSync("python3", ["-I", "-c", [
   "import json, sys",
   "sys.path.insert(0, sys.argv[1])",
   "sys.path.insert(0, sys.argv[2])",
   "from parlor_room.exchange import records",
-  "from parlor_room.exchange.api import REMOVED_WORDS",
+  "from parlor_room.exchange.retention import REMOVED",
   "import exchange_fakes",
   "print(json.dumps({",
   "    'link_words': list(records.LINK_WORDS),",
@@ -37,7 +37,7 @@ const shared = JSON.parse(execFileSync("python3", ["-I", "-c", [
   "    'hold_actions': list(records.HOLD_ACTIONS),",
   "    'unskippable': list(records.UNSKIPPABLE),",
   "    'fetch_pack_bytes': records.FETCH_PACK_BYTES,",
-  "    'removed_words': REMOVED_WORDS,",
+  "    'removed_words': REMOVED,",
   "    'fixture': exchange_fakes.FIXTURE,",
   "}))",
 ].join("\n"), root, path.join(root, "tests")], { encoding: "utf8" }));
@@ -337,7 +337,7 @@ test("a new pairing after a cut ends the local Cut off word (3.11)", async () =>
 
 test("the wording is the room's removal words and never 'erased'", async () => {
   const status = await load("exchange/status.js");
-  // The module holds the removal words of api.py, and its lines use them.
+  // The module holds the removal words of retention.py, and its lines use them.
   assert.equal(status.REMOVED_WORDS, shared.removed_words);
   assert.equal(status.purgeLine(1, PARTNER_LABEL), "Removed from the room here: 1 message. Nothing was sent to South.");
   assert.equal(status.purgeLine(3, PARTNER_LABEL), "Removed from the room here: 3 messages. Nothing was sent to South.");

@@ -2,25 +2,29 @@
 (docs/designs/v05-exchange-room.md, sections 3.2, 3.12 and C4.2; task 33 of its section 7).
 
 The routes are asked through a real server on this computer, with real accounts of each role. Where a route needs
-a running exchange, it is the fake of `tests/exchange_fakes.py`. The crossing IDs are read from the envelopes of the
+a running exchange, it uses a temporary pairing file. The crossing IDs are read from the envelopes of the
 real outbox. Every site, account and text is invented, and every private value is made at run time.
 """
 
 import hmac
 import json
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from parlor_room import routes
-from parlor_room.exchange import api, outbox, records, roster
+from parlor_room.exchange import api, api_members, keys, outbox, records, roster, running
+from parlor_room.room import store
 from parlor_room.server import api_table
 
 import exchange_fakes as fakes
 from exchange_fakes import ROOM
 from passkey_site import PasskeySite
 from test_exchange_outbox import MARK, OutboxCase
+from test_exchange_running import configure
 
 
 ROLES = ("viewer", "operator", "owner")
@@ -32,9 +36,13 @@ LOCAL = records.PAIR_FILE_PRIVATE[1]
 
 
 class SiteCase(PasskeySite):
-    def run_as(self, site):
-        """The route table finds this site as the running exchange of the fixture room, and none for another."""
-        self.enterContext(patch.object(api, "running", lambda room_id: site if room_id == ROOM else None))
+    def accepted(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
+        settings = configure(folder)
+        self.addCleanup(store.configure, ())
+        site = self.enterContext(running.registered(settings.rooms[0], settings))
+        site.keys.accept(keys.Keys(folder / "other", ROOM, "south", "Kite").invite())
+        return site
 
     def ask(self, method, path, cookie, **fields):
         """One request: the status and the answer. A read names its room in the query, a write in the body."""
@@ -66,8 +74,7 @@ class RoleTests(SiteCase):
                         self.assertEqual((status, answer["error"]), (403, "not_allowed"))
 
     def test_the_status_keeps_the_revision_and_the_open_confirmation_for_the_owner(self):
-        site = fakes.invited_sites()[1]             # South accepted: its Confirm is open, with digits to compare
-        self.run_as(site)
+        site = self.accepted()
         digits = api.pending_confirm(site.keys.record())["digits"]
         self.assertTrue(digits)
         for who in ROLES:
@@ -83,9 +90,11 @@ class RoleTests(SiteCase):
 class TouchTests(SiteCase):
     def test_in_passkey_mode_the_cut_waits_for_nothing_and_what_gives_waits_for_a_touch(self):
         device, cookie = self.turn_on()
-        site = fakes.two_sites()[0]
-        site.keys.rekey()                           # a Confirm is open
-        self.run_as(site)
+        site = self.accepted()
+        with site._writer() as (tx, row):
+            site.keys.confirm(row["pair"], row["revision"], through=0, apply=api_members.room_part(tx, site))
+        site.keys.rekey()
+        before = site.keys.record()
         shown = site.revision
         confirm = {"room": ROOM, "pair": site.pair, "revision": shown}
         # (the route, its body, what answers without a touch). A switch that is turned off reaches its handler,
@@ -99,7 +108,8 @@ class TouchTests(SiteCase):
                 status, answer = self.ask("POST", path, cookie, **body)
                 self.assertEqual((status, answer["error"]), expected)
         # Nothing was confirmed, and nothing else moved.
-        self.assertEqual((site.state, site.revision, site.next["confirmed"]), ("confirmed", shown, False))
+        self.assertEqual(site.keys.record(), before)
+        self.assertEqual((site.state, site.revision, site.keys.intent_record()), ("confirmed", shown, None))
 
         self.assertEqual(self.ask("POST", CUT, cookie, room=ROOM, revision=shown), (200, {"state": "cut"}))
         self.assertEqual(site.state, "cut")
