@@ -1,15 +1,21 @@
 """The outbox: numbers what leaves this site, once, and keeps what looks like a secret here
 (docs/designs/v05-exchange-room.md, sections 3.2 to 3.5, 3.10 and 5.1).
 
-Every call takes the open transaction `tx` of `store.transaction(room_id)`, and most take `pairing`: the content of
-the key file (`records.PAIR_FILE_FIELDS`) as the caller read it under the pairing lock. This file opens no key file.
+Each call takes the open transaction `tx` of `store.transaction(room_id)`, and most take `pairing`: the content of
+the key file (`records.PAIR_FILE_FIELDS`) as the caller read it under the pairing lock. The three calls of the
+carrier socket name the room instead: each opens its own transaction, reads the pairing of now from the key file of
+the room under the lock that a change of the pairing takes, and raises `records.StalePair` for another pair, or for
+a cut where the call says so.
 
     confirm(tx, pairing, through)       the first Confirm of a new pairing: the chat up to here never leaves
     start_epoch(tx, pairing, hello)     the Confirm of a key change: ends the old epoch, numbers the one `hello`
     export(tx, pairing, check)          numbers the waiting local messages; also the pass after a start
     number(tx, pairing, kind, fields)   numbers one envelope of a control type
     remove(tx, pairing, place)          puts `gone` in the place of an own message
-    envelopes, need, mark_published     what the carrier socket reads and says
+    page(room, after, limit, pair=)     one bounded page of the numbered envelopes, for the carrier socket
+    cursor(room, pair=)                 the four keys of `need`, for the carrier socket
+    mark_published(room, through, rewrite, pair=)   what the remote accepted, for the carrier socket
+    envelopes, need                     the stored envelopes and the four keys of `need`, as `tx` reads them
     outbound(tx, pair)                  the state of each own message, for the snapshot
 
 The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
@@ -19,15 +25,18 @@ In `exchange_cursor` every value is a whole number but `oldest`, which is the JS
 lists `formats` and `features` of `exchange_partner` are read as JSON text.
 """
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 import re
+from contextlib import contextmanager
 
 from ..masking import mask_text
+from ..room import store
 from ..room.pipeline import Refusal
-from . import records
+from . import keys, records
 
 
 SCHEMA = (
@@ -385,17 +394,77 @@ def need(tx, pairing):
             "rewrite": None if rewrite == cursor.get("rewritten", 0) else rewrite, "resume": cursor.get("resume", 0)}
 
 
-def mark_published(tx, pairing, through, rewrite=None):
-    """The remote accepted everything up to `through`. Safe to say twice. Only the newest rewrite number clears the
-    rewrite: an older one was built before the last change. False, and no change, after a cut."""
-    _check_room(tx, pairing)
-    if pairing["state"] == "cut":
-        return False
-    pair = pairing["pair"]
-    tx.execute("UPDATE exchange_outbox SET state = 'published', published_at = ?"
-               " WHERE pair = ? AND state = 'queued' AND (epoch, n) <= (?, ?)", (int(tx.now), pair, *through))
-    if rewrite is not None and rewrite == _cursor(tx, pair).get("rewrite"):
-        _write(tx, pair, rewritten=rewrite)
+@contextmanager
+def _of_now(room, pair, *, cut):
+    """The open transaction of the room and the pairing of now, for the calls of the carrier socket.
+
+    The room writer is taken first, then the lock that a change of the pairing takes, and the lock is held across
+    the block, so every row read or written is of the pairing that was checked. Another pair raises
+    `records.StalePair`, and so does a cut when `cut`."""
+    with store.transaction(room) as tx:
+        exchange = tx.room.exchange
+        if exchange is None:
+            raise ValueError("This room has no exchange")
+        key_file = keys.Keys(exchange.pair_file, room, exchange.site_slug, exchange.operator_name)
+        with key_file.locked():
+            pairing = key_file.record()
+            if pair != pairing["pair"] or (cut and pairing["state"] == "cut"):
+                raise records.StalePair
+            yield tx, pairing
+
+
+def _wire(answer):
+    """The bytes of one answer line on the socket; the size of a page is that of its line on the wire."""
+    return json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def page(room, after, limit, *, pair):
+    """One page of the numbered envelopes of this pair after one place, oldest first: the shape of the answer of
+    the verb `out`, each `line` the padded base64 text of its bytes. `through` is the newest numbered envelope, or
+    None when nothing is numbered, and `more` says that numbered envelopes are left. The count and the size stop
+    the page, and one envelope is always there when one exists. Another pair, or a cut, raises `records.StalePair`."""
+    with _of_now(room, pair, cut=True) as (tx, _pairing):
+        rows = tx.execute("SELECT epoch, n, line, mac FROM exchange_outbox WHERE pair = ? AND (epoch, n) > (?, ?)"
+                          " ORDER BY epoch, n LIMIT ?", (pair, *after, limit + 1)).fetchall()
+        newest = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ?"
+                            " ORDER BY epoch DESC, n DESC LIMIT 1", (pair,)).fetchone()
+        through = dict(zip(records.POSITION_FIELDS, newest)) if newest is not None else None
+        files, size = [], len(_wire({"files": [], "more": False, "through": through}))
+        for row in rows:
+            entry = {"epoch": row["epoch"], "n": row["n"],
+                     "line": base64.b64encode(row["line"]).decode("ascii"), "mac": row["mac"]}
+            size += len(_wire(entry)) - 1 + bool(files)
+            # Always one envelope when one exists, then the count and the size stop the page.
+            if files and (len(files) >= limit or size > records.OUT_PAGE_BYTES):
+                break
+            files.append(entry)
+        return {"files": files, "more": len(files) < len(rows), "through": through}
+
+
+def cursor(room, *, pair):
+    """The four keys of the answer `need` that the outbox knows, for the carrier socket: `out_after`, `oldest`,
+    `rewrite` and `resume`. It still answers after a cut, because `need` has to say that the pairing is cut.
+    Another pair raises `records.StalePair`."""
+    with _of_now(room, pair, cut=False) as (tx, pairing):
+        return need(tx, pairing)
+
+
+def mark_published(room, through, rewrite, *, pair):
+    """The remote accepted everything up to `through`, as the carrier socket says after a push. Safe to say twice;
+    only the newest rewrite number clears the rewrite: an older one was built before the last change. A place after
+    the newest numbered envelope raises `ValueError`, and a call that raises changes nothing. Another pair, or a
+    cut, raises `records.StalePair`."""
+    with _of_now(room, pair, cut=True) as (tx, pairing):
+        newest = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ?"
+                            " ORDER BY epoch DESC, n DESC LIMIT 1", (pair,)).fetchone()
+        # With nothing numbered yet, the start of the epoch of the pairing is the one place there is.
+        last = records.Position(*newest) if newest is not None else records.Position(pairing["epoch"], 0)
+        if records.Position(*through) > last:
+            raise ValueError("This place is after the newest numbered envelope")
+        tx.execute("UPDATE exchange_outbox SET state = 'published', published_at = ?"
+                   " WHERE pair = ? AND state = 'queued' AND (epoch, n) <= (?, ?)", (int(tx.now), pair, *through))
+        if rewrite is not None and rewrite == _cursor(tx, pair).get("rewrite"):
+            _write(tx, pair, rewritten=rewrite)
     return True
 
 

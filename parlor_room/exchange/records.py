@@ -184,6 +184,10 @@ CARRIER_RESULTS = ("ok", "timeout", "refused", "too_large", "no_remote", "force_
 SOCKET_ERRORS = ("bad_request", "too_large", "busy", "unavailable")
 
 
+class StalePair(Exception):
+    """The pairing of a call is not the one of now, or it is cut. The exchange modules raise it."""
+
+
 # --- Verdicts (3.6, 3.13) ---
 
 VERDICTS = ("held", "taken", "duplicate", "gap", "old", "cut", "unpaired", "too_large", "origin", "epoch_closed",

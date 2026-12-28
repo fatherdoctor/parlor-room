@@ -1,11 +1,14 @@
 """The outbox of the exchange room and its check for secrets (docs/designs/v05-exchange-room.md, section 7, task 8).
 
-The room is a real one in a temporary folder, and the partner is the fake South, which holds the same pairing: what
-North numbers, South takes. Sites, members and text are invented, and every private value is made at run time.
+The room is a real one in a temporary folder, with a real key file, and the partner is the fake South, which holds
+the same pairing: what North numbers, South takes. Sites, members and text are invented, and every private value is
+made at run time.
 """
 
+import base64
 import hashlib
 import json
+import os
 import secrets
 import tempfile
 import unittest
@@ -13,13 +16,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.exchange import outbox, records
+from parlor_room.exchange import carrier_socket, keys, outbox, records
 from parlor_room.room import images, store
 from parlor_room.room.pipeline import Message, Refusal
-from parlor_room.site_config import Profile, RoomConfig, RoomMember
+from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
 
 import exchange_fakes as fakes
-from exchange_fakes import NOW, ROOM
+from exchange_fakes import FIXTURE, NOW, ROOM
 
 
 # What may stand in no envelope: it is part of the names that belong to this site only.
@@ -39,13 +42,27 @@ class OutboxCase(unittest.TestCase):
         clock.start()
         self.addCleanup(clock.stop)
         self.addCleanup(store.configure, ())
+        # The store would make the whole exchange family for a room with the block, and the family is not all
+        # built yet: the hook is held, and the test makes the tables it needs from the record of each table.
+        hook = patch.object(store.Exchange, "ensure_schema", lambda tx: None)
+        hook.start()
+        self.addCleanup(hook.stop)
         self.member_value, self.device_value = secrets.token_hex(32), secrets.token_urlsafe(32)
         member = RoomMember(AGENT, "review", hashlib.sha256(self.member_value.encode()).hexdigest(),
                             label=MARK + " label", profile=Profile(name="Juniper " + MARK))
-        self.room = RoomConfig(ROOM, "North and South", str(self.folder / MARK / "exchange.sqlite3"),
-                               str(self.folder / "member.sock"), (member,), kind="shared")
-        self.check = outbox.SecretCheck(digests=[hashlib.sha256(self.device_value.encode()).hexdigest()])
         self.north, self.south = fakes.two_sites()
+        self.room = RoomConfig(ROOM, "North and South", str(self.folder / MARK / "exchange.sqlite3"),
+                               str(self.folder / "member.sock"), (member,), kind="shared",
+                               exchange=RoomExchange(self.north.site_slug,
+                                                     FIXTURE["socket"]["need"]["answer"]["repository"],
+                                                     str(self.folder / "pair"), str(self.folder / "carrier.sock"),
+                                                     os.getuid(), self.north.label))
+        self.check = outbox.SecretCheck(digests=[hashlib.sha256(self.device_value.encode()).hexdigest()])
+        # The real key file of the room, and the fake sites hold the pair of it: one pairing runs the whole test.
+        self.keys = keys.Keys(self.room.exchange.pair_file, ROOM, self.north.site_slug, self.north.label,
+                              clock=lambda: self.now)
+        self.keys.invite()
+        self.north.pair = self.south.pair = self.keys.record()["pair"]
         self.start()
         with self.tx() as tx:
             for name in ("exchange_partner", "exchange_seen", "exchange_members"):
@@ -127,8 +144,14 @@ class OutboxCase(unittest.TestCase):
             return outbox.need(tx, self.north.keys.record())
 
     def published(self, through, rewrite=None):
+        return outbox.mark_published(ROOM, through, rewrite, pair=self.north.pair)
+
+    def stored(self):
+        """Every row of the outbox and of the cursor, as a call that raises must leave them."""
         with self.tx() as tx:
-            return outbox.mark_published(tx, self.north.keys.record(), through, rewrite)
+            rows = [dict(row) for row in tx.execute("SELECT * FROM exchange_outbox ORDER BY epoch, n")]
+            marks = [dict(row) for row in tx.execute("SELECT * FROM exchange_cursor ORDER BY key")]
+        return (rows, marks)
 
     def assert_south_takes(self, rows):
         for row in rows:
@@ -196,9 +219,11 @@ class ConfirmTests(OutboxCase):
         self.assertEqual(self.payloads()[-1]["body"], "After the Confirm here.")
         self.assert_south_takes(self.rows())
         self.north.keys.cut()
+        self.keys.cut()                                          # the real key file says so too
         self.post("After the cut.")
         self.assertEqual((self.number("hello", **self.hello(), confirmed=True), self.export()), (None, []))
-        self.assertFalse(self.published((1, 3)))
+        with self.assertRaises(records.StalePair):
+            self.published((1, 3))
         self.assertEqual(len(self.rows()), 3)
 
     def test_the_first_confirm_moves_the_cursor_once(self):
@@ -409,6 +434,123 @@ class CarrierTests(OutboxCase):
         with self.tx() as tx:
             outbox.raise_by_one(tx, self.north.pair, "resume", "rewrite")
         self.assertEqual((self.need()["resume"], self.need()["rewrite"]), (1, 1))
+
+
+class SocketCallsTests(OutboxCase):
+    """The three calls of the carrier socket, on the real store and the real key file of the room."""
+
+    def test_the_page_and_its_end_speak_of_the_numbered_envelopes_alone(self):
+        self.north.state = "accepted"
+        self.post("Before the pairing.")
+        self.assertEqual(self.number("hello", **self.hello(), confirmed=False), (1, 1))
+        self.assertEqual(self.export(), [])                      # only the hello may leave
+
+        def pages():
+            """The numbers, `more` and the end of a page: whole, of one envelope, and after the first one."""
+            answers = [outbox.page(ROOM, records.Position(1, 0), limit, pair=self.north.pair) for limit in (50, 1)]
+            answers.append(outbox.page(ROOM, records.Position(1, 1), 50, pair=self.north.pair))
+            return [([row["n"] for row in answer["files"]], answer["more"], answer["through"]) for answer in answers]
+
+        self.assertEqual(pages(), [([1], False, {"epoch": 1, "n": 1}), ([1], False, {"epoch": 1, "n": 1}),
+                                   ([], False, {"epoch": 1, "n": 1})])
+        self.confirm()
+        self.partner()
+        for member_id in CROSSING:
+            self.member(member_id)
+        self.post("After the Confirm here.")
+        self.assertEqual(self.export(), [(1, 2)])
+        self.assertEqual(pages(), [([1, 2], False, {"epoch": 1, "n": 2}), ([1], True, {"epoch": 1, "n": 2}),
+                                   ([2], False, {"epoch": 1, "n": 2})])
+        # The shape of one page: the fields of a file, and the bytes of its line.
+        file, row = outbox.page(ROOM, records.Position(1, 1), 50, pair=self.north.pair)["files"][0], self.rows()[1]
+        self.assertEqual(set(file), set(records.OUT_FILE_FIELDS))
+        self.assertEqual((file["epoch"], file["n"], base64.b64decode(file["line"]), file["mac"]),
+                         (row["epoch"], row["n"], row["line"], row["mac"]))
+
+    def test_a_page_stops_at_its_size_when_the_count_is_far_off(self):
+        self.pair_up()
+        for _ in range(24):
+            self.post("x" * 8000)
+        self.assertEqual(len(self.export()), 24)
+        # Only 24 are numbered and the count limit is 50, so only the size can stop this page.
+        answer = outbox.page(ROOM, records.Position(1, 0), records.OUT_LIMIT, pair=self.north.pair)
+        self.assertLessEqual(len(outbox._wire(answer)), records.OUT_PAGE_BYTES)
+        self.assertTrue(answer["more"])
+        self.assertLess(len(answer["files"]), 24)
+
+    def test_the_cursor_gives_the_four_keys_of_need(self):
+        self.pair_up()
+        self.post()
+        self.export()
+        self.published((1, 1))
+        answer = outbox.cursor(ROOM, pair=self.north.pair)
+        self.assertEqual(set(answer), {"out_after", "oldest", "rewrite", "resume"})
+        self.assertEqual(answer, self.need())
+        self.assertEqual((answer["out_after"], answer["oldest"], answer["rewrite"], answer["resume"]),
+                         ({"epoch": 1, "n": 1}, {"epoch": 1, "n": 1}, None, 0))
+
+    def test_a_stale_pair_raises_and_the_cut_still_answers_the_cursor(self):
+        self.pair_up()
+        self.post()
+        self.export()
+        calls = {"page": lambda: outbox.page(ROOM, records.Position(1, 0), 50, pair=self.north.pair),
+                 "cursor": lambda: outbox.cursor(ROOM, pair=self.north.pair),
+                 "mark_published": lambda: outbox.mark_published(ROOM, records.Position(1, 1), None,
+                                                                 pair=self.north.pair)}
+        # (what came to the pairing, and what each call gives: `records.StalePair`, or a key of its answer)
+        table = (("the pairing of now", {"page": "files", "cursor": "out_after", "mark_published": True}),
+                 ("a cut", {"page": records.StalePair, "cursor": "out_after", "mark_published": records.StalePair}),
+                 ("a cut and a new pairing after it", {"page": records.StalePair, "cursor": records.StalePair,
+                                                       "mark_published": records.StalePair}))
+        for what, expected in table:
+            with self.subTest(what):
+                if what != "the pairing of now":
+                    self.keys.cut()
+                if what.startswith("a cut and"):
+                    self.keys.invite()                           # a new pairing, with a pair of its own
+                for name, call in calls.items():
+                    with self.subTest(call=name):
+                        if expected[name] is records.StalePair:
+                            with self.assertRaises(records.StalePair):
+                                call()
+                        elif expected[name] is True:
+                            self.assertIs(call(), True)
+                        else:
+                            self.assertIn(expected[name], call())
+
+    def test_published_never_passes_the_newest_numbered_envelope(self):
+        # (how many are numbered, the place, whether it is taken)
+        cases = [(0, (1, 0), True), (0, (1, 1), False), (0, (2, 0), False),
+                 (2, (1, 0), True), (2, (1, 3), False), (2, (2, 0), False), (2, (1, 2), True)]
+        self.pair_up()
+        numbered = 0
+        for count, place, taken in cases:
+            with self.subTest(count=count, place=place):
+                if count and not numbered:
+                    for _ in range(count):
+                        self.post()
+                    numbered = count
+                    self.assertEqual(self.export(), [(1, 1), (1, 2)])
+                before = self.stored()
+                try:
+                    answer = outbox.mark_published(ROOM, records.Position(*place), None, pair=self.north.pair)
+                except ValueError:
+                    self.assertFalse(taken)
+                    self.assertEqual(self.stored(), before)     # a call that raises changes nothing
+                else:
+                    self.assertTrue(taken)
+                    self.assertIs(answer, True)
+
+    def test_a_room_without_an_exchange_is_refused(self):
+        # The guard of `_of_now`: an exchange call on a room with no `exchange` block is refused, not an AttributeError.
+        plain = RoomConfig("plain", "Plain", str(self.folder / "plain.sqlite3"),
+                           str(self.folder / "plain.sock"), (), kind="local")
+        store.configure((plain,))
+        with self.assertRaises(ValueError):
+            outbox.page("plain", records.Position(1, 0), 50, pair=self.north.pair)
+
+    def test_stale_pair_is_the_one_the_socket_imports(self):
+        self.assertIs(carrier_socket.StalePair, records.StalePair)
 
 
 if __name__ == "__main__":
