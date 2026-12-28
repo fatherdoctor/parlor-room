@@ -43,6 +43,39 @@ PANE_FORMAT = ":".join(f"#{{{name}}}" for name in FIELDS)
 PROGRAM_FORMAT = "#{pane_current_command}"
 # The name goes back into a tmux condition, so it holds no character with a meaning there.
 PROGRAM_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
+SIZE_FORMAT = "#{pane_width}:#{pane_height}"
+# The one numbered row whose digit `press_number` may type, and the words that no such row may hold.
+NUMBER_ROW = re.compile(r"[> ] ([1-9])\. \S.*")
+NEVER_PRESSED = ("always", "persist")
+# The signs of an extended regular expression, and the two that end a part of a tmux format.
+PATTERN_SIGNS = re.compile(r"[\\.\[()*+?{|^$]")
+FORMAT_SIGNS = re.compile(r"[,}]")
+# A tmux client sends a whole command in one message of at most 16 KiB.
+MAX_CONDITION = 12 * 1024
+
+
+def rows_condition(rows, places):
+    """The tmux condition that each of these rows stands at its place on the visible screen, or None when it cannot be
+    written without doubt. `places` count from 0.
+
+    `#{C/r:PATTERN}` gives the number of the first row that fits, from 1. So a row that also stands higher on the screen
+    cannot be named. A row with `#` is refused: tmux reads that sign in a format, and `#(...)` there runs a command."""
+    parts = []
+    for place in places:
+        row = rows[place]
+        if not row.strip() or not row.isprintable() or "#" in row or rows.index(row) != place:
+            return None
+        pattern = FORMAT_SIGNS.sub(r"#\g<0>", PATTERN_SIGNS.sub(r"\\\g<0>", row))
+        parts.append(f"#{{==:#{{C/r:^{pattern}$}},{place + 1}}}")
+    if not parts:
+        return None
+    # In pairs, because tmux limits how deep a format goes.
+    while len(parts) > 1:
+        parts = ["#{&&:" + ",".join(parts[at:at + 2]) + "}" if at + 1 < len(parts) else parts[at]
+                 for at in range(0, len(parts), 2)]
+    return parts[0] if len(parts[0].encode()) <= MAX_CONDITION else None
+
+
 class DeliveryUnconfirmed(RuntimeError):
     """The terminal may have received input before receipt could be verified."""
 
@@ -659,13 +692,75 @@ class Gate:
         except (OSError, subprocess.SubprocessError):
             return True
 
-    def guarded_key(self, state, x, y, key, deadline, *, enable=False):
+    def guarded_key(self, state, x, y, key, deadline, *, enable=False, rows=None):
         condition = self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+        if rows is not None:
+            prompt = rows_condition(rows, (y,))
+            if prompt is None:
+                return b"stale"
+            condition = f"#{{&&:{condition},{prompt}}}"
         restore = f"select-pane -e -t {self.pane} ; " if enable else ""
         word = {"C-u": "cleared", "Enter": "sent", "C-s": "swapped"}[key]
         return self.call("if-shell", "-F", "-t", self.pane, condition,
                          f"{restore}send-keys -t {self.pane} {key} ; display-message -p {word}",
                          f"{restore}display-message -p stale", timeout=self.remaining(deadline)).strip()
+
+    # The number of one row of a menu
+
+    def pane_size(self):
+        """`(columns, rows)` of the pane, or None."""
+        found = re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,4})",
+                             self.call("display-message", "-p", "-t", self.pane, SIZE_FORMAT).decode().strip())
+        return (int(found[1]), int(found[2])) if found else None
+
+    def menu_condition(self, state, size, places):
+        """The condition that the pane, its size, the cursor of the last look, the program, the tag and the rows
+        `places` of that look are as they were, or None."""
+        if self.look is None or not self.look[4]:
+            return None
+        _, rows, x, y, _ = self.look
+        shown = rows_condition(rows, places)
+        if shown is None:
+            return None
+        pane = self.pane_condition(f"{CURSOR_FORMAT}:{SIZE_FORMAT}", f"{state[0]}:{x}:{y}:{size[0]}:{size[1]}", state[2])
+        return f"#{{&&:{pane},{shown}}}"
+
+    def menu_stands(self, state, size, places):
+        """True when tmux itself finds these rows at their places. It presses nothing. A tmux that does not know the
+        search says no."""
+        condition = self.menu_condition(state, size, places)
+        return condition is not None and self.call(
+            "if-shell", "-F", "-t", self.pane, condition, "display-message -p stands",
+            "display-message -p stale").strip() == b"stands"
+
+    def press_number(self, state, size, places, place, number, deadline):
+        """Type the one digit `number` as text: `pressed`, `stale` (no key left) or `unclear` (it may have left).
+
+        `place` is the row of the last look that starts with this number. The function reads that row itself: a row with
+        another number, with "always" or with "Persist", and every text that is not one digit from 1 to 9, gets no key.
+        `places` are the other rows of the menu. One tmux command compares all of them and types the digit. No other
+        place types a number, and nothing here does it twice."""
+        if self.look is None or not isinstance(number, str) or not re.fullmatch("[1-9]", number):
+            return "stale"
+        rows = self.look[1]
+        row = rows[place] if 0 <= place < len(rows) else ""
+        found = NUMBER_ROW.fullmatch(row)
+        if found is None or found[1] != number or any(word in row.casefold() for word in NEVER_PRESSED):
+            return "stale"
+        condition = self.menu_condition(state, size, (*places, place))
+        if condition is None:
+            return "stale"
+        try:
+            timeout = self.remaining(deadline)
+        except TimeoutError:
+            return "stale"
+        try:
+            result = self.call("if-shell", "-F", "-t", self.pane, condition,
+                               f"send-keys -l -t {self.pane} {number} ; display-message -p pressed",
+                               "display-message -p stale", timeout=timeout).strip()
+        except (OSError, subprocess.SubprocessError):
+            return "unclear"
+        return {b"pressed": "pressed", b"stale": "stale"}.get(result, "unclear")
 
     @staticmethod
     def remaining(deadline):

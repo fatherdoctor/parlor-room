@@ -235,6 +235,15 @@ Sends and approvals default to off. Claude and Gemini accept browser input only 
 
 The audit records hold no text of a request. This is no wall against the agent's own account: code that runs as that account can already type in the agent's terminal.
 
+**Answers to permission menus of Antigravity CLI.** The gate has the steps for it, and no command turns them on yet. `agy` has no hook, so the gate reads the menu from the screen and types the number of one row. The two accounts, the fresh ID and the one answer for each request are those of Claude Code. In addition:
+
+- No process can connect as the producer: it is a part of the helper and has no socket.
+- Only a version of `agy` with captured menus counts, and only a screen that fits one of them row by row. A menu that is cut, that hides a token, or that tmux cannot compare without doubt stays in the terminal.
+- The gate types one digit, for "allow once" or for "No". It refuses a row with "always" or "Persist".
+- Right before the digit it looks again and needs the same question. One tmux command then compares the pane, its size, the cursor, the program, the tag and the rows of the menu, and types the digit.
+- No second number goes out, whatever happens. When the digit reaches the message box instead, one Ctrl+U takes it away, and only when it stands there alone. Otherwise nothing is touched, and the gate refuses messages from the page until the box is empty or as it was before.
+- One case is left, and the owner of the project accepted it on 2026-12-27: when a person answers a question in the terminal in the same hundredth of a second in which the page's number goes out, the number can answer the next question, in the worst case with "Allow once" for a command that nobody saw.
+
 **Stop for Claude.** The page can stop the turn of a Claude session that it shows. The gate presses Escape once, and Escape names no turn, so this is what the gate proves before the key:
 
 - the request came through `POST /api/control` (Host, Origin and cookie) for a session whose send switch is on, and from the server's account at the gate's socket. The page holds a token for one pair of turn and owner generation; the turn's ID stays on the server. A caller chooses neither the key nor the turn. No verb of the member socket, no room route, no wake and no message causes a stop;

@@ -14,6 +14,9 @@ key clears a text in the box.
 A send with pictures takes the guarded steps of Claude (`PictureSend`) with the
 sign of Antigravity CLI. It is off until a person has tried it with a real
 `agy`: `GeminiGate.pictures_tried`.
+
+A permission menu of `agy` can be answered from the page by the number of one
+row (`MenuAnswers`). It is off while nobody attaches that object.
 """
 
 import argparse
@@ -25,20 +28,23 @@ import re
 import socketserver
 import stat
 import subprocess
+import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import files, pictures, terminal_owner
 from .audit import audit
 from .claude_terminal import ClaudeGate, PictureSend
+from .gemini_menu import SCREENS, Menu, fingerprint, load_menus, read_menu
 from .local_socket import clear_socket, peer_uid, unix_server
 from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
-from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
+from .permission_relay import APPLIED, GONE, UNCERTAIN, VERBS as PERMISSION_VERBS, InnerProducer, permission_reply
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import is_rule_line, plain_rows, queued_messages
+from .terminal_readiness import is_rule_line, picture_box, plain_rows, queued_messages
 from .transcript import (
     HistoryScan, MAX_ASKED, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt,
     complete_lines_backwards, gemini_media_names, gemini_message_id, gemini_user_text, line_feeds, new_place, recorded_time,
@@ -360,6 +366,331 @@ class GeminiPictureSend(PictureSend):
             time.sleep(0.1)
 
 
+# The version of the program behind the registered session.
+
+VERSION_SECONDS = 10
+VERSION = re.compile(r"\d+(?:\.\d+)+(?:-[\w.]+)?")
+# The marks of a session around the helper, as `probes/screen_check.py` leaves them out.
+SESSION_MARKS = ("TMUX", "TMUX_PANE", "GIT_DIR", "GIT_WORK_TREE", "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION",
+                 "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")
+
+
+def process_version(pid, ticks, uid):
+    """What the program file of this `agy` process says to `--version`, or None. A file that changed after the process
+    started says nothing about the process."""
+    command = terminal_owner.process_command(pid, uid)
+    if command is None or not command[1] or not terminal_owner.command_matches(*command, STOP_PROGRAMS):
+        return None
+    argv = command[1]
+    try:
+        run = [os.readlink(f"/proc/{pid}/exe")]
+        if Path(argv[0]).name.casefold() in terminal_owner.RUNTIME_WRAPPERS | terminal_owner.SHELLS:
+            script = next((word for word in argv[1:] if not word.startswith("-")), "")
+            if not os.path.isabs(script):
+                return None
+            run.append(script)
+        seen = [os.stat(path) for path in run]
+        boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                    if line.startswith("btime "))
+        started = boot + ticks / os.sysconf("SC_CLK_TCK")
+        if any(max(info.st_mtime, info.st_ctime) > started for info in seen):
+            return None
+        environment = {name: value for name, value in os.environ.items() if name not in SESSION_MARKS}
+        done = subprocess.run([*run, "--version"], env={**environment, "DISABLE_AUTOUPDATER": "1"}, cwd="/",
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=VERSION_SECONDS, check=True)
+        same = all((now.st_dev, now.st_ino, now.st_ctime_ns) == (info.st_dev, info.st_ino, info.st_ctime_ns)
+                   for now, info in zip(map(os.stat, run), seen))
+    except (OSError, ValueError, StopIteration, subprocess.SubprocessError):
+        return None
+    identity = terminal_owner.process_identity(pid, uid)
+    found = VERSION.search(done.stdout.decode("utf-8", "replace"))
+    return found[0] if found and same and identity is not None and identity[1] == ticks else None
+
+
+# The answer to a permission menu.
+
+# The context of the request: its tool, and the name of its one part.
+MENU_PARTS = {"command": ("agy Command", "Command"), "create_file": ("agy Create file", "File"),
+              "edit_file": ("agy Pending edit", "File"), "file_access": ("agy File access", "File")}
+MENU_CHOICES = [{"id": "allow", "label": "Allow once"},
+                {"id": "deny", "label": "Deny", "scope": "Gemini stops what it was doing."}]
+
+
+@dataclass(frozen=True)
+class ShownMenu:
+    name: str  # the fingerprint
+    menu: Menu
+    size: tuple
+
+
+class MenuAnswers:
+    """The permission menu of `agy` as a producer of the relay, and the one number that answers it: the tables of
+    docs/designs/gemini-permission-menu.md, section 5. Whoever makes the gate attaches one as `GeminiGate.menu_answers`;
+    without it the gate reads no menu and types no number.
+
+    An episode runs from one look at the message box to the next one. In doubt there is no request, and the question
+    stays in the terminal."""
+
+    lock_seconds = 0.3  # the wait for a send that is on its way
+    press_seconds = 1
+    after_seconds = 0.6
+    pause = 0.015
+
+    def __init__(self, gate, relay, screens=SCREENS):
+        self.gate, self.relay, self.screens = gate, relay, screens
+        self.producer = InnerProducer(self.answer)
+        self.lock = threading.RLock()  # Never taken while the lock of the relay is held.
+        self.asked = self.version = self.menus = None
+        self.generation = None
+        self.episode = 0
+        self.forget()
+
+    def forget(self):
+        self.box = None  # the text of the message box when the episode started; None: no look has shown a box yet
+        self.open = None  # the open request
+        self.sent = None  # `(request, digit)` of the number that went out in this episode
+        self.blocked = False  # no request until the episode ends
+        self.tried = set()  # the requests of this episode that got an answer
+        self.records = {}  # fingerprint -> the record of the conversation when it was first seen
+
+    def begin(self, box):
+        self.forget()
+        self.box = box
+        self.episode += 1
+
+    # What the last look shows.
+
+    def listed(self):
+        """The menus of the version of this process, or None. The program is asked once for each process, beside the
+        answers of the gate, because it can take a moment."""
+        process = self.gate.owner_pid, self.gate.owner_ticks
+        if self.asked != process:
+            self.asked, self.version, self.menus = process, None, None
+            threading.Thread(target=self.ask_version, args=(process,), daemon=True).start()
+        return self.menus
+
+    def ask_version(self, process):
+        version = process_version(*process, self.gate.uid)
+        menus = load_menus(version, self.screens)
+        if self.asked == process:
+            self.version = version
+            self.menus = menus
+
+    def shown(self):
+        """The menu that the last look shows, or None."""
+        gate, listed = self.gate, self.listed()
+        if listed is None or gate.look is None or not gate.look[4]:
+            return None
+        size = gate.pane_size()
+        if size is None:
+            return None
+        try:
+            menu = read_menu(gate.look[1], size[0], listed)
+        except (KeyError, TypeError, IndexError, AttributeError):
+            return None  # A list with a part missing.
+        if menu is None:
+            return None
+        pane = (gate.pane, gate.pane_fields(), gate.owner_pid, gate.owner_ticks, gate.generation)
+        return ShownMenu(fingerprint(menu, pane=pane, version=self.version, columns=size[0], height=size[1]), menu, size)
+
+    def same_record(self, name):
+        """False when the record of the conversation has another size or file than at the first look at this menu."""
+        try:
+            info = os.lstat(self.gate.transcript)
+            record = info.st_dev, info.st_ino, info.st_size
+        except FileNotFoundError:
+            record = NEW
+        return self.records.setdefault(name, record) == record
+
+    def state(self):
+        """The state for a guarded key while `agy` is the program in front, or None."""
+        gate = self.gate
+        name = gate.program()
+        return (gate.pane_fields(), gate.generation, name) if name and gate.stop_program(name) else None
+
+    # The look of `status`.
+
+    def look(self):
+        if not self.lock.acquire(blocking=False):
+            return  # An answer is on its way, and it looks itself.
+        try:
+            self.read()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.close(answered=False)
+        finally:
+            self.lock.release()
+
+    def close(self, *, answered):
+        request, self.open = self.open, None
+        if request is not None:
+            self.relay.withdraw(self.producer, request, answered=answered)
+
+    def read(self):
+        gate = self.gate
+        if gate.generation != self.generation:
+            self.generation = gate.generation
+            self.forget()
+        box = gate.message_box()
+        if box is not None:
+            self.box_is_back(box)
+            return
+        if self.box is None or self.blocked:
+            return
+        shown = self.shown()
+        if shown is None:
+            self.close(answered=False)
+            return
+        request = f"{self.episode}:{shown.name}"
+        if self.open not in (None, request):
+            self.close(answered=True)
+        if not self.same_record(shown.name):
+            # Nobody can say whether this is the second of two equal questions.
+            self.close(answered=False)
+            self.blocked = True
+            return
+        if self.relay.holds(self.producer, request):
+            return
+        self.open = None
+        if (request not in self.tried and gate.trial.word is None and self.pressable(shown)
+                and self.relay.attach(self.producer)
+                and self.relay.offer(self.producer, request, self.content(shown.menu))):
+            self.open = request
+
+    def pressable(self, shown):
+        """True when tmux can compare this menu, and nothing in it is hidden from the page. The rows stand in the
+        arguments of a tmux command, which other accounts can read, so a text with a token in it stays here."""
+        menu = shown.menu
+        if menu.text not in "\n".join(menu.rows):
+            return False
+        state = self.state()
+        return state is not None and self.gate.menu_stands(
+            state, shown.size, (*menu.places, menu.numbered[menu.allow], menu.numbered[menu.deny]))
+
+    @staticmethod
+    def content(menu):
+        tool, part = MENU_PARTS[menu.kind]
+        return {"context": {"Tool": tool, part: menu.text}, "choices": MENU_CHOICES}
+
+    def box_is_back(self, box):
+        """The episode is over, and the next one starts."""
+        gate, taken = self.gate, False
+        if self.sent is None:
+            self.close(answered=True)
+        else:
+            request, number = self.sent
+            if box == number != self.box:
+                try:
+                    held = gate.lock()
+                except BlockingIOError:
+                    return  # No key left. The next look does it.
+                with held:
+                    taken = self.take_digit(number)
+            self.relay.withdraw(self.producer, request, answered=taken)
+        self.begin("" if taken else box)
+        if box in ("", gate.digit_left):
+            gate.digit_left = None
+
+    def take_digit(self, number):
+        """One guarded Ctrl+U for the digit of the gate that stands alone in the box, with the cursor behind it."""
+        try:
+            look = self.gate.look
+            if look is None or self.gate.message_box(look) != number:
+                return False
+            state = self.state()
+            _, rows, x, y, _ = look
+            return state is not None and self.relay.is_wanted() and self.gate.guarded_key(
+                state, x, y, "C-u", time.monotonic() + self.after_seconds, rows=rows) == b"cleared"
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    # The answer of the page.
+
+    def hold(self):
+        """The lock that a send takes, or None."""
+        until = time.monotonic() + self.lock_seconds
+        while True:
+            try:
+                return self.gate.lock()
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    return None
+                time.sleep(self.pause)
+
+    def answer(self, request, choice):
+        """At most one number for the open request, and the word for the relay."""
+        with self.lock:
+            if self.open != request or self.blocked:
+                return GONE  # A look was faster, and what is open now is another question.
+            self.open = None
+            self.tried.add(request)
+            held = self.hold()
+            if held is None:
+                return GONE
+            with held:
+                try:
+                    return self.press(request, choice)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return UNCERTAIN if self.sent is not None else GONE
+
+    def press(self, request, choice):
+        gate = self.gate
+        gate.inspect()
+        box = gate.message_box()
+        if box is not None:
+            self.box_is_back(box)
+            return GONE
+        shown = self.shown()
+        if shown is None or request != f"{self.episode}:{shown.name}" or gate.trial.word is not None:
+            return GONE
+        if not self.same_record(shown.name):
+            self.blocked = True
+            return GONE
+        state = self.state()
+        if state is None or not self.relay.is_wanted():
+            return GONE
+        menu = shown.menu
+        number = {"allow": menu.allow, "deny": menu.deny}[choice]
+        left = gate.digit_left
+        # Noted before the key: a failure from here on counts as a number that went out.
+        self.sent, self.blocked = (request, number), True
+        gate.digit_left = self.box if left is None else left
+        pressed = gate.press_number(state, shown.size, menu.places, menu.numbered[number], number,
+                                    time.monotonic() + self.press_seconds)
+        if pressed == "stale":
+            self.sent, self.blocked, gate.digit_left = None, False, left
+            return GONE
+        return self.after(request, shown.name, number, confirmed=pressed == "pressed")
+
+    def after(self, request, name, number, *, confirmed):
+        """The first word that the looks after the number prove. `digit_left` stays until a later look clears it."""
+        gate = self.gate
+        until = time.monotonic() + self.after_seconds
+        while True:
+            gate.inspect()
+            box = gate.message_box()
+            if box is not None:
+                break
+            shown = self.shown()
+            if (shown is not None and shown.name != name) or time.monotonic() >= until:
+                return UNCERTAIN  # The next look at a box says what became of the digit.
+            time.sleep(self.pause)
+        if box in ("", gate.digit_left):
+            gate.digit_left = None
+        if box == self.box:
+            self.begin(box)
+            # The terminal can close a menu even when the tmux command never ran.
+            if not confirmed:
+                self.relay.withdraw(self.producer, request, answered=False)
+                return UNCERTAIN
+            return APPLIED
+        if box == number and self.take_digit(number):
+            self.begin("")
+            return GONE
+        self.begin(box)
+        self.relay.withdraw(self.producer, request, answered=False)
+        return UNCERTAIN
+
+
 class GeminiGate(RegisteredGate):
     default_modal_markers = ("upgrade to antigravity cli", "allow?", "allow once?", "do you want to proceed?")
     # True only after a person has tried the open rows of docs/linking-agents.md, "Send pictures to an agent", with a
@@ -372,6 +703,11 @@ class GeminiGate(RegisteredGate):
     picture_seconds = 8
     # The `PermissionRelay` that the helper attached, or None.
     permissions = None
+    # The `MenuAnswers` beside it, or None: then every permission menu stays in the terminal.
+    menu_answers = None
+    # The text of the message box before a number went out, while the digit can still stand in the box.
+    digit_left = None
+    draft_refused = False  # the last send met such a box
 
     def __init__(self, config):
         if config.get("provider") != "gemini":
@@ -547,12 +883,35 @@ class GeminiGate(RegisteredGate):
     def verify_submission(self):
         """The state of `Gate.verify_submission`, and None while the look says `dialog`. No person has tried a
         paste into the menus of `agy`, so the gate takes no text and no key on such a screen. The look is the one
-        that this send makes, under the input lock: a screen of an earlier request proves nothing."""
+        that this send makes, under the input lock: a screen of an earlier request proves nothing.
+
+        After a number of `MenuAnswers` the digit can stand in the box, and a message would be glued to it. Until a
+        look shows the box empty, or as it was before the number, a send is refused as `draft`."""
         state = super().verify_submission()
         if state is None:
             return None
         reason, _ = self.inspect()
-        return None if reason == "dialog" else state
+        if reason == "dialog":
+            return None
+        if self.digit_left is not None:
+            if self.message_box() not in ("", self.digit_left):
+                self.draft_refused = True
+                return None
+            self.digit_left = None
+        return state
+
+    def pane_fields(self):
+        """The first four pane fields of every look that `inspect` accepts."""
+        return f"{self.pane_pid}:0:0:0"
+
+    def message_box(self, look=None):
+        """The text of the message box in the last steady look, or None when it shows no box that can be read."""
+        look = self.look if look is None else look
+        if look is None or not look[4]:
+            return None
+        _, rows, cursor_x, cursor_y, _ = look
+        _, empty_rows, prompt_cursor_x = self.screen_hints()
+        return picture_box(rows, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x)
 
     def send_pictures(self, request, uid, records):
         if uid != self.caller_uid or not self.pictures_tried:
@@ -632,10 +991,10 @@ class GeminiGate(RegisteredGate):
         """The known questions are those of Claude Code. Every question of this provider refuses."""
         return False
 
-    def stop_program(self):
+    def stop_program(self, name=None):
         """True when the program in front is one that passed the trial. An interpreter or the shell of a script says
         nothing by its name, so the registered process decides."""
-        name = self.program().casefold()
+        name = (self.program() if name is None else name).casefold()
         if name in terminal_owner.RUNTIME_WRAPPERS or name in terminal_owner.SHELLS:
             command = terminal_owner.process_command(self.owner_pid, self.uid)
             return command is not None and terminal_owner.command_matches(*command, STOP_PROGRAMS)
@@ -686,6 +1045,8 @@ class GeminiGate(RegisteredGate):
         turn = result["turn"]
         result["controls"]["stop"] = bool(self.stop_enabled and turn is not None and turn not in self.pressed_turns
                                           and self.trial.word is None and self.stop_word() is None)
+        if self.menu_answers is not None:
+            self.menu_answers.look()
         if self.permissions is not None and self.permissions.offered(result["reason"]):
             result["permissions"] = True
         # The last row of a dialog or of a screen that nobody knows is not the footer.
@@ -740,9 +1101,11 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     reply = {"receipts": gate.picture_receipts(request)}
                 elif kind == "send":
                     action = "gate_send"
+                    gate.draft_refused = False
                     accepted = gate.send(request, uid)
                     # The session can still end with it in the queue; then the page takes its word back.
-                    reply = {"accepted": accepted, **({"queued": True} if accepted and gate.queued is True else {})}
+                    reply = {"accepted": accepted, **({"queued": True} if accepted and gate.queued is True else {}),
+                             **({"reason": "draft"} if not accepted and gate.draft_refused is True else {})}
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
