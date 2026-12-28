@@ -334,6 +334,17 @@ class ConfirmTests(MembersCase):
         self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
         self.assertEqual(site.keys.record(), record)
 
+    def test_confirm_with_an_unreadable_setting_confirms_nothing(self):
+        site, _ = self.ready(PAIR)
+        _, body = self.open(site)
+        record = site.keys.record()
+        self.setting("many")
+        answer = call(api_members.confirm, body)
+        self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
+        self.assertEqual(site.keys.record(), record)
+        self.setting(1)
+        self.assertEqual(call(api_members.confirm, body).code, 200)
+
     def test_confirm_reports_an_unreadable_intent_as_unavailable(self):
         site, _ = self.ready(PAIR)
         _, body = self.open(site)
@@ -467,6 +478,9 @@ class HandleTests(MembersCase):
         answer = self.decide(north, free, "confirm")
         self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
         self.assertFalse(self.asked(north, free["id"]))
+        # A removal needs no number.
+        self.assertEqual(self.decide(north, AGENT, "remove").data["member"]["state"], "refused")
+        self.assertFalse(self.asked(north, AGENT["id"]))
         self.setting(2)
         self.assertEqual(self.decide(north, free, "confirm").data["member"]["state"], "confirmed")
         self.assertTrue(self.asked(north, free["id"]))

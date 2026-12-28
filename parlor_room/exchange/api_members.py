@@ -238,6 +238,8 @@ def publish(site, body):
         before = site.keys.record()
         # The locks were free since `prepare`, so a second site can have arrived.
         refuse_second_origin(tx, before)
+        # Read before publishing: a refusal here must leave the pairing unconfirmed.
+        numbers = api_settings.read(tx)[0]
         site.keys.recover(apply)
         record = site.keys.record()
         if record["state"] == "cut":
@@ -246,7 +248,7 @@ def publish(site, body):
                 or record["revision"] <= body["revision"]):
             raise refused("exchange_state")
         if before["revision"] == body["revision"]:
-            number_roster(tx, record, roster.Roster(tx, record["pair"]), api_settings.read(tx)[0])
+            number_roster(tx, record, roster.Roster(tx, record["pair"]), numbers)
 
 
 @answering
@@ -334,10 +336,19 @@ def handle(request):
         raise refused("exchange_state")
     with member_tx(site, body) as (tx, record):
         # Admission and the limits we state to the partner must agree in this transaction.
-        numbers = api_settings.read(tx)[0]
-        book = roster.Roster(tx, record["pair"], max_outside_members=numbers[PLACES])
+        try:
+            numbers = api_settings.read(tx)[0]
+        except Refusal:
+            # Nobody is admitted without the numbers, but the owner can still refuse or remove.
+            if decision == "confirm":
+                raise
+            numbers = None
+        places = (numbers or {}).get(PLACES, records.BORDER[PLACES].default)
+        book = roster.Roster(tx, record["pair"], max_outside_members=places)
         book.decide(crossing_id, body.get("rev"), decision)
-        number_roster(tx, record, book, numbers)
+        # A statement needs the numbers; without them it waits for a later pass.
+        if numbers is not None:
+            number_roster(tx, record, book, numbers)
         return done(body, member=row_of(book, site, OUTSIDE, "crossing_id", crossing_id))
 
 
