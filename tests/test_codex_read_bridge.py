@@ -56,6 +56,13 @@ class SnapshotSizeTests(unittest.TestCase):
         self.assertEqual(marker["text"], "Older turns trimmed (size limit)")
         self.assertEqual(newest, self.events[-1])
 
+    def test_the_bridge_module_still_gives_each_name_that_moved_to_its_parts(self):
+        from parlor_room import codex_read_bridge_parts as parts
+        for name in ("CUT_MARK", "SIZE_NOTICE", "check_endpoint", "checked_events", "cut_text", "input_enabled",
+                     "recent_rows", "server_at", "snapshot_bytes", "stamped_before", "stamped_since", "wire_json"):
+            with self.subTest(name):
+                self.assertIs(getattr(bridge, name), getattr(parts, name))
+
 
 @unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
 class CodexBridgeTests(unittest.TestCase):
