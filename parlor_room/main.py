@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import onboard, passkeys_command, sessions
+from . import exchange, onboard, passkeys_command, sessions
 from .access import RECOVERY
 from .audit import audit
 from .config_store import ConfigError, last_good_path, read_served_config, validated
@@ -64,13 +64,37 @@ def remote_listeners(settings):
     return remote.module("listener").running(settings)
 
 
+def add_exchange_arguments(commands):
+    """The parser of `exchange` (docs/designs/v05-exchange-room.md, sections 3.3 and 3.14). `exchange/cli.py` runs each
+    action: `run(args, settings)` returns the exit status. `carrier` can run as another account, which cannot read the
+    configuration of the site, so its `settings` is None and `args.file` names its own file."""
+    parser = commands.add_parser("exchange", help="pair the exchange room with another site, or run its carrier")
+    actions = parser.add_subparsers(dest="exchange_action", required=True)
+    for action, help_text in (("invite", "start a pairing and print its invitation once"),
+                              ("accept", "read an invitation from the terminal, never from an argument"),
+                              ("rekey", "start a key change of a confirmed pairing and print its invitation once"),
+                              ("cut", "cut off the other site; needs no running server"),
+                              ("setup-check", "try what the carrier can read and write in the shared repository")):
+        sub = actions.add_parser(action, help=help_text)
+        sub.add_argument("config", type=Path)
+        sub.add_argument("room")
+        if action == "rekey":
+            sub.add_argument("--distrust", action="store_true", help="take nothing more of the time before the change")
+    carrier = actions.add_parser("carrier", help="run the carrier of the exchange room")
+    carrier.add_argument("file", type=Path)
+
+
+# An argument of these can be a private value in the wrong place, so an error never repeats the arguments.
+QUIET_COMMANDS = ("connector", "exchange")
+
+
 def main(argv=None):
     # The docstring of this module is the first text of --help.
     raw = list(sys.argv[1:] if argv is None else argv)
     class SafeParser(argparse.ArgumentParser):
         def error(self, message):
-            if raw and raw[0] == "connector":
-                self.exit(2, "parlor-room: Invalid connector arguments\n")
+            if raw and raw[0] in QUIET_COMMANDS:
+                self.exit(2, f"parlor-room: Invalid {raw[0]} arguments\n")
             super().error(message)
 
     parser = SafeParser(prog="parlor-room", description=__doc__)
@@ -138,6 +162,7 @@ def main(argv=None):
         sub.add_argument("folder", type=Path)
         if action == "leave":
             sub.add_argument("chat")
+    add_exchange_arguments(commands)
     new_commands = add_new_commands(commands)
     # Argument errors must never repeat a private enrollment operand.
     if raw and raw[0] == "connector":
@@ -152,6 +177,16 @@ def main(argv=None):
         if status:
             parser.exit(status)
         return
+    if args.command == "exchange":
+        try:
+            exchange_cli = exchange.module("cli")
+        except exchange.NotBuilt:
+            parser.exit(1, "parlor-room: The exchange commands are not built in this version\n")
+        if args.exchange_action == "carrier":
+            status = exchange_cli.run(args, None)
+            if status:
+                parser.exit(status)
+            return
     if args.command in new_commands:
         status = new_commands[args.command](args)
         if status:
@@ -210,6 +245,11 @@ def main(argv=None):
     if args.command == "host":
         from .remote import cli
         status = cli.run(args, settings)
+        if status:
+            parser.exit(status)
+        return
+    if args.command == "exchange":
+        status = exchange_cli.run(args, settings)
         if status:
             parser.exit(status)
         return
@@ -290,6 +330,10 @@ def main(argv=None):
             # remote family opens no other listener. This same ExitStack closes them on the way out.
             try:
                 listeners.enter_context(remote_listeners(settings))
+                if (remote_service := getattr(settings, "remote_service", None)) is not None:
+                    # `host remove` runs in another process: its removal clears the memory of this one too.
+                    from .remote.hub import watching
+                    listeners.enter_context(watching(remote_service))
             except (OSError, ValueError) as exc:
                 parser.exit(1, f"parlor-room: The remote does not start: {exc}\n")
         # A site without a room can make its first one on the page. A Windows host runs no room at all.

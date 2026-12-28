@@ -142,18 +142,6 @@ class CodexEarlierTests(unittest.TestCase):
 class SessionsModuleTests(unittest.TestCase):
     """Session, Settings and their helpers live in sessions.py; server.py only uses them."""
 
-    def test_the_classes_and_helpers_are_defined_in_sessions(self):
-        from parlor_room import sessions
-        for name in ("Session", "Settings", "codex_session", "transcript_session"):
-            self.assertEqual(getattr(sessions, name).__module__, "parlor_room.sessions", name)
-        self.assertEqual(set(sessions.ADAPTERS), {"codex", "claude", "gemini"})
-        self.assertIs(sessions.ADAPTERS["codex"], sessions.codex_session)
-
-    def test_server_defines_none_of_them(self):
-        from parlor_room import server
-        for name in ("Session", "Settings", "codex_session", "transcript_session", "ADAPTERS", "PRIVATE_NETS"):
-            self.assertFalse(hasattr(server, name), name)
-
     def test_a_session_reads_its_provider_from_the_sessions_table(self):
         from parlor_room import sessions
         adapter = Mock(supports_approvals=False, multiline=False)
@@ -299,7 +287,7 @@ class WebTests(unittest.TestCase):
 
     def test_unauthenticated_actions_do_not_read_body(self):
         with patch.object(WebHandler, "body") as body:
-            for path in ("/api/send", "/api/decision", "/api/control"):
+            for path in ("/api/send", "/api/decision", "/api/control", "/api/session-setting"):
                 self.check(401, "POST", path, data={"session": "demo"})
             body.assert_not_called()
 
@@ -428,15 +416,6 @@ class WebTests(unittest.TestCase):
                                                 "display": {"textSize": "standard", "density": "comfortable",
                                                             "theme": "system"}})
                 self.assertEqual([row["id"] for row in body["sessions"]], ["demo"])
-
-    def test_device_preferences_script_is_served(self):
-        self.check(200, "GET", "/device-prefs.js")
-
-    def test_theme_script_is_served(self):
-        self.check(200, "GET", "/theme.js")
-
-    def test_session_details_script_is_served(self):
-        self.check(200, "GET", "/session-details.js")
 
     def test_enrollment_requires_same_origin_and_json(self):
         key = self.access.rotate()

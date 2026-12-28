@@ -45,7 +45,6 @@ class FakeLock:
 
     def __enter__(self):
         self._lock.acquire()
-        return self
 
     def __exit__(self, *_):
         self._lock.release()

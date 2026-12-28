@@ -163,6 +163,19 @@ class ReadOnlyTests(unittest.TestCase):
         with patch.object(windows_pipe, "connect", return_value=contextlib.nullcontext(channel)):
             self.assertEqual(PipeCodexAdapter(PIPE_SESSION["read_pipe"]).exchange(b"snapshot\n", 1024)["events"], [])
 
+    def test_the_room_takes_no_pictures_or_files_over_a_pipe(self):
+        with patch.object(windows_codex, "check_name", lambda name: name):
+            room = PipeCodexAdapter(PIPE_SESSION["read_pipe"])
+        # A session reads both before the first snapshot.
+        self.assertEqual((room.picture_evidence, room.generated), ({}, {}))
+        raw = json.dumps({"events": [], "status": "Connected", "generation": GENERATION, "send": True,
+                          "pictures": True, "files": True}).encode() + b"\n"
+        with patch.object(room, "round_trip", return_value=raw):
+            state = room.snapshot()
+        self.assertNotIn("pictures", state)
+        self.assertNotIn("files", state)
+        self.assertEqual((room.pictures, room.files), (False, False))
+
     def test_the_configuration_cannot_ask_for_more_than_reading(self):
         config = {"app_socket": UNUSED, "thread": THREAD, "read_pipe": r"\\.\pipe\sample"}
         self.assertEqual(windows_codex.check_config(dict(config)), config)

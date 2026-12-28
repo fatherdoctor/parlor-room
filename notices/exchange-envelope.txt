@@ -1,0 +1,57 @@
+Adapted code for module exchange/envelope: parlor_room/exchange/envelope.py
+
+upstream name: relayledger
+upstream: https://github.com/ABRJrocks/relayledger
+commit: 5897e24de2707c3a0414e206e425e8d3e75f2277
+file: src/relayledger/signing.py
+permalink: https://github.com/ABRJrocks/relayledger/blob/5897e24de2707c3a0414e206e425e8d3e75f2277/src/relayledger/signing.py
+license: MIT
+status: adapted, changed as listed below
+
+How it was read: the page of the file and the LICENSE page of the same commit were opened on 2026-12-27 through
+a page reader that gives the text of a page. The three functions validate_secret, sign and verify were read as
+that reader showed them. No whole file was copied, so no file hash is given. Nothing of it ran.
+
+Taken from it, in the part of envelope.py between the two marks "The check value" and "End of the adapted
+part" (_send_checked, check_value, verified): the value that signs is checked for its type and its length before
+any use and refused with an error that does not show it; the HMAC-SHA256 runs over a fixed prefix and the exact
+bytes of the body, with no canonical form; the reader refuses a body that is no bytes or is too long and a
+check value that does not match one strict pattern of 64 lowercase hex digits before it computes anything; the
+comparison is hmac.compare_digest; the answer of the check is true or false.
+
+Changes made for Parlor Room:
+- The prefix is the fixed label of records.MAC_LABEL, not a time and a period. Upstream signs "<seconds>.<body>".
+- There is no clock and no tolerance window. A replay is stopped by the stream number inside the checked bytes
+  and by the inbox, not by a time.
+- There is no header of the form "t=<seconds>,v1=<digest>". The check value is 64 hex digits beside line 1, or
+  in front of it in one line of a chunk file.
+- The value that signs is the send value of one origin and has exactly 32 bytes. Upstream takes 32 to 4096.
+- The size limit is records.MAX_LINE.
+
+Not from this source, written new for Parlor Room from the design (docs/designs/v05-exchange-room.md, sections
+3.2, 3.6 and 3.10): the build of line 1, the parse and the shape of an envelope, the forbidden names, the words
+of the verdicts and the chunk line format. The field checks follow tests/exchange_fakes.py of this repository.
+
+Learned from, no code taken: the Python documentation of hmac (PSF), for hmac.new and hmac.compare_digest.
+
+MIT License
+
+Copyright (c) 2026 Abdul Rafay
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

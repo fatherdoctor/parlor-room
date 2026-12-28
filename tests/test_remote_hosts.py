@@ -503,6 +503,60 @@ class TombstoneTests(Base):
             self.store.remove_chat("chat-2", revision=2)
         self.store.remove_chat("chat-2")
 
+    def test_removal_at_the_file_bound_keeps_all_previously_removed_ids(self):
+        for kind, remove, fits in (
+            ("a host", lambda store: store.remove_host(HOST, revision=1), True),
+            ("a chat", lambda store: store.remove_chat("chat-1", host=HOST, revision=1), True),
+            ("a host without a record", lambda store: store.remove_host(HOST2, revision=1), False),
+        ):
+            with self.subTest(kind):
+                self.state.unlink(missing_ok=True)
+                store = self.make((GRANT, interfaces.Grant(HOST2, "Lab", ("claude",), 4)))
+                self.enroll(store, store.issue_code(HOST, "claude", chat="chat-1"))
+                record = json.loads(self.raw())
+                chats = record["tombstones"]["chats"]
+                record["tombstones"]["hosts"] = [HOST3]
+                compact = lambda: json.dumps(record, separators=(",", ":"), sort_keys=True).encode()
+                count = (module.MAX_STATE_BYTES - len(compact())) // 12
+                chats.extend(f"old-{number:05d}" for number in range(count))
+                before = compact()
+                self.write_raw(before)
+                self.assertGreater(len(before), module.MAX_STATE_BYTES - 12)
+
+                if fits:
+                    remove(store)
+                else:
+                    with self.assertRaises(Conflict):
+                        remove(store)
+                    self.assertEqual(self.raw(), before)
+                shown = store.describe()
+                self.assertEqual(set(shown["removed_chats"]), set(chats) | ({"chat-1"} if fits else set()))
+                self.assertEqual(set(shown["removed_hosts"]), {HOST3, HOST} if kind == "a host" else {HOST3})
+                self.assertEqual(store.authenticate(HOST, KEY1) is None, kind == "a host")
+                self.assertEqual(store.binding("chat-1") is None, fits)
+
+    def test_previously_removed_ids_stay_reserved_as_new_removals_arrive(self):
+        self.enrolled()
+        self.store.remove_host(HOST)
+        made = [f"h{number:012x}" for number in range(100, 170)]
+        for host in made:
+            self.store.save_grant(interfaces.Grant(host, "Lab", ("claude",), 4))
+            if host == made[0]:
+                used = self.store.issue_code(host, "claude", chat="chat-old")
+                self.enroll(self.store, used, KEY2, host=host)
+            self.store.remove_host(host)
+        reopened = self.make(()).check()
+        shown = reopened.describe()
+        self.assertEqual(shown["removed_hosts"], sorted([HOST, *made]))
+        self.assertIn("chat-old", shown["removed_chats"])
+        for host in (HOST, made[0], made[-1]):
+            with self.subTest(host=host), self.assertRaises(Conflict):
+                reopened.save_grant(interfaces.Grant(host, "Lab", ("claude",), 4))
+        self.assertIsNone(reopened.authenticate(made[0], KEY2))
+        self.assertEqual(reopened.bindings(), ())
+        with self.assertRaises(Conflict):
+            self.enroll(reopened, used, KEY2, host=made[0])
+
 
 class DriftTests(Base):
     """Grant drift: a changed grant moves the host to a new revision and drops the bindings outside it; a

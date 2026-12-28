@@ -73,6 +73,12 @@ test("a person asks everyone in the page of the real server, and both agents ans
     await send(page, "@everyone who is here?");
     for (const words of ["Read and done.", "Planned."]) await page.locator(".feed .message", { hasText: words }).waitFor();
     assert.equal(await page.locator(".feed .message").count(), 3);
+    // The name in a message is bold on every screen, "@everyone" included (look-clubhouse/look.css).
+    const weight = () => page.locator(".feed .mention").first().evaluate(node => getComputedStyle(node).fontWeight);
+    for (const [width, wanted] of [[390, "700"], [1180, "700"]]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.equal(await weight(), wanted, `the mention at ${width} px`);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();

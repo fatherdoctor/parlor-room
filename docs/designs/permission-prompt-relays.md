@@ -1,7 +1,8 @@
 # Permission prompt relays: the provider matrix
 
-Matrix version 2, 2026-12-25 (updated from version 1, 2026-12-24). Public issue 346, card 1 of the 0.4 permission
-prompts. No code comes with this page.
+Matrix version 3, 2026-12-26 (version 2: 2026-12-25; version 1: 2026-12-24). Public issue 346, card 1 of the 0.4
+permission prompts. Version 3 adds [what was built](#what-was-built) and
+[new measurements](#measured-on-2026-12-26-with-claude-code-21358); the other sections stay as of version 2.
 
 The question: can a signed-in operator or owner answer a live terminal permission request from the page, with the
 terminal and the page on the same request? Marks:
@@ -44,6 +45,42 @@ Five holds are final from the pages alone, and a trial cannot lift them: the Cha
 the `agy` policy hook and the Gemini CLI hooks. The Claude hook is no longer an open question: its small "Allow
 once" / "Deny" path is **go** (decided 2026-12-25 12:17), and its full choice list stays on **hold**. `agy acp`
 (T11), `agy` (T10), and `gemini` (T0, T12) were not run and remain on **hold**; section 8 says what each would need.
+
+**Changed in version 3:** "all tool permissions" above and "Other tools: go" in the table are wider than what was
+built: the page takes five tools, and no connector tool.
+
+## What was built
+
+The small path: the page answers "Allow once" or "Deny" for `Bash`, `Write`, `Edit`, `WebFetch` and `WebSearch`. All
+else stays in the terminal, helper agents and Gemini included. It is off until the owner of an agent turns it on
+([Linking agents](../linking-agents.md#answer-claude-codes-permission-questions-from-the-page)); the checks are in
+[Security model](../security-model.md#input-gates).
+
+| Piece | File in `parlor_room/` |
+|---|---|
+| The command `permissions`, the hook, and the look into the transcript | `onboard/claude_permissions.py` |
+| The private socket of the helper, one request ID and one answer | `permission_relay.py`, `onboard/attend.py` |
+| The field `approvals` of the link | `registry.py` |
+| The card's data, the answer, and the lines of answered requests | `transcript.py`, `approvals_api.py` |
+| The card and the lines | `web/approvals/` |
+
+## Measured on 2026-12-26 with Claude Code 2.1.358
+
+- The hook input has `session_id`, `transcript_path`, `cwd`, `tool_name`, `tool_input`, `permission_suggestions` and
+  `hook_event_name`, and for a helper agent also `agent_id`. It has no ID of the call.
+- "Yes" at the terminal: the hook hears nothing and runs on. The transcript at once gets a `call-started` row with
+  `toolUseId`, `name` and `input`, and later the result, a `user` record with `permissionDecision`
+  (`source: user_temporary`). WebSearch writes no `call-started` row.
+- "No", Escape and the end of Claude Code: the hook gets a signal.
+- Allow by the hook: `call-started` at once, about 0.3 s later an attachment `hook_permission_decision` with `allow`,
+  then a result whose `permissionDecision.source` is `hook`. Deny: the same attachment with `deny`, no `call-started`,
+  and a result with `is_error`.
+- **Unlike version 2:** when one message holds several calls, the `assistant` record with a `tool_use` block can come
+  only after the menu was answered. So the hook finds its call by tool and input, and `call-started` is the first sign
+  that the terminal answered.
+- Two equal calls are asked one after the other. The second hook starts after the first call has its `call-started`
+  row.
+- The `input` of a `tool_use` row can lack a field with a default value (`replace_all` of Edit) that the hook input has.
 
 ## 2. What a path must guarantee
 
@@ -138,7 +175,7 @@ the turn. A terminal "Yes" left the tool result alone.
 | # | Result | Evidence |
 |---|---|---|
 | G1 | **partly** | Terminal "No", Escape (T5), and ending Claude (T8) signal/end the hook process at once. Terminal "Yes" (T3) runs the tool while the hook gets NO signal and keeps waiting; the transcript shows the tool result. Killing the hook alone (T8) keeps the menu open and terminal "Yes" works |
-| G2 | **no ID in hook input; sequential in practice** | No `tool_use_id` in the hook input [doc]. In T7, two equal calls in one message prompt one after the other, each with its own hook process; both calls stand in the transcript with their IDs before they are answered, and a second answer for the first reaches nothing |
+| G2 | **no ID in hook input; sequential in practice** | No `tool_use_id` in the hook input [doc]. In T7, two equal calls in one message prompt one after the other, each with its own hook process; both calls stand in the transcript with their IDs before they are answered (**not always, see version 3**), and a second answer for the first reaches nothing |
 | G3 | **holds** | `tool_input` is whole [doc]. In T9, a 1,766-character one-line command was cut with `…` in the menu while `tool_input` had all of it, and a 42-line command showed `↑ 11 more lines` on screen while `tool_input` had all. Not run: 5,000-character command, 44 columns, 300-line file, 600-character path |
 | G4 | **fails for commands** | In T2, `touch` had `addDirectories` + `setMode acceptEdits` suggestions while the menu showed no accept-edits row and showed an auto-mode row with no suggestion. Write, edit, fetch and search fitted in one trial each at 120 columns. MCP tool and 44 columns not run |
 | G5 | **once-allow and deny hold; saved command grant fails** | `allow` once and `deny` (with or without `interrupt: true`) hold (T4, T5). In T6, for `python3 -c 'print(9)'` the menu saved `Bash(python3 *)` in `.claude/settings.local.json`, while the first suggestion saved `Bash(python3 -c 'print\(9\)')`; `touch`'s "always allow access to FOLDER" wrote nothing there and asked again |
@@ -460,7 +497,7 @@ the same checksum before and after.
 | T5 | Terminal "No" and Escape: the hook gets a signal at once, nothing runs, the turn ends ("[Request interrupted by user for tool use]"). Page deny: nothing runs, Claude gets the message and goes on. Page deny with `interrupt: true`: same record as "No", the turn ends |
 | T5b comment field open | The page's allow and the page's deny are both applied. The typed text is LOST ("half a", "half b"), without a word |
 | T6 saved grant | NOT EQUAL. For `python3 -c 'print(9)'` the menu saves `Bash(python3 *)`; the first suggestion saves `Bash(python3 -c 'print\(9\)')`. Same file (`.claude/settings.local.json`), another rule. The menu's "always allow access to FOLDER" wrote nothing to that file, and the next `touch` asked again |
-| T7 equal requests | Two equal calls in one message are asked ONE AFTER THE OTHER, each with its own hook process. A second answer for the first one reaches nothing. Both calls stand in the transcript, with their IDs, before they are answered |
+| T7 equal requests | Two equal calls in one message are asked ONE AFTER THE OTHER, each with its own hook process. A second answer for the first one reaches nothing. Both calls stand in the transcript, with their IDs, before they are answered (**not always, see version 3**) |
 | T8 hook killed alone | The menu stays and the terminal's "Yes" works |
 | T8 Claude ended | The hook gets a signal and no hook process stays. `claude --continue` does not ask again: the call is shown as interrupted |
 | T9 | A one-line command of 1,766 characters: the menu cuts it with "…"; `tool_input` has all of it. A command of 42 lines: the screen says "↑ 11 more lines"; `tool_input` has all |
@@ -478,7 +515,8 @@ of Gemini (T0 for `agy` and `gemini`, and T10 to T12). Missing Gemini runs are n
 
 - G1: the end of the hook process shows "No", Escape and the end of Claude, but NOT a terminal "Yes". The
   transcript shows that one (the tool result of the call).
-- G2: no ID in the hook input. But requests come one at a time, and the open call is in the transcript with its ID.
+- G2: no ID in the hook input. But requests come one at a time, and the open call is in the transcript with its ID
+  (**not always, see version 3**).
 - G3: holds; the page can show more than the terminal.
 - G4: FAILS for commands. The choices cannot be told from the input. Write, edit, fetch and search fitted in this
   one trial each.
@@ -491,6 +529,10 @@ of Gemini (T0 for `agy` and `gemini`, and T10 to T12). Missing Gemini runs are n
   known limit. Verdict for this small path: **GO**. The full list of choices stays **hold**.
 
 ## 8. What a go would need
+
+**Changed in version 3:** the Claude hook path for "Allow once" and "Deny" is built, and the `TranscriptAdapter` takes
+approvals for Claude Code. What this section says about `release/v0.3` and about "not built" is no longer true for that
+path ([What was built](#what-was-built)).
 
 **How the feature would be enabled [code].** As today for Codex: `"approvals": true` in the session's
 configuration, and an adapter with `supports_approvals`. `Session.approvals_enabled` needs both
@@ -532,9 +574,15 @@ menu open on screen and responsive to the terminal's "Yes".
 | `agy acp` | A terminal ACP client that Parlor ships, with the pictures, the queue, the wakes and the readiness checks built again on it; opt-in, beside the linked `agy` | A feature of its own, larger than this batch. The owner decides whether to plan it. T11 measures it first |
 | `gemini` | Qualify the separate build with T0 and T12. A relay would need a live request with stable identity, the complete ordered choices, and acknowledged answers | Provider support for a relay |
 
-Nothing here needs a CLI fork, and nothing here may be reached by terminal keys: the checks of `at_question` and
-`on_question` can discard a doubtful look, but they cannot tell two equal prompts apart or take back a key that the
-CLI already holds.
+Nothing here needs a CLI fork. Nothing here may be reached by terminal keys, with one exception: the checks of
+`at_question` and `on_question` can discard a doubtful look, but they cannot tell two equal prompts apart or take
+back a key that the CLI already holds.
+
+**Changed on 2026-12-27 (owner's decision for 0.5):** for `agy` alone, the page may answer the permission menu by
+the number of one row, "Allow once" or "Deny", inside the limits of
+[Answer Gemini's permission menu from the page](gemini-permission-menu.md). That design says how it bounds the two
+weaknesses named above: a fingerprint of the question, one number for each question, and a look before and after
+it. The holds of `agy` in sections 1 and 5 are about a native relay and stand; Claude Code keeps its hook.
 
 ## 9. Sources
 

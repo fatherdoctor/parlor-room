@@ -94,27 +94,33 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("the person's own message is filled: on a phone as wide as the others with the face at the right, on a wide page narrow at the right without face and name", async () => {
+test("the person's own message is filled and as wide as the others, with the face at the left and the sharp corner at the right, on a phone and on a wide page", async () => {
   for (const width of [390, 1280]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." }),
-        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) })]));
-      await waitForSeq(page, 3);
+        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) }),
+        message(4, { role: "user", sender_id: "operator", text: "Short." })]));
+      await waitForSeq(page, 4);
       await lookLoaded(page);
-      const [own, other, face, name] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
-        '[data-seq="1"] .name'].map(part => boxOf(page, `.feed ${part}`)));
-      if (width === 390) {
-        assert.ok(Math.abs(own.width - other.width) <= 1, `${own.width} and ${other.width}`);
-        assert.ok(face.left > name.right && face.top < name.bottom, "the face is at the right, in the line of the name");
-        assert.ok(face.right < own.right && face.top > own.top, "inside the bubble");
-      } else {
-        const long = await boxOf(page, '.feed [data-seq="3"] .body');
-        for (const box of [own, long]) {
-          assert.ok(Math.abs(box.right - other.right) <= 1 && box.width <= other.width * .75 + 1, `${box.width} of ${other.width}`);
-        }
-        assert.ok(own.width < long.width, "a short text has a small ground");
-        assert.deepEqual([face.width, name.width], [0, 0], "no face and no name");
+      const [own, other, face, name, theirs] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
+        '[data-seq="1"] .name', '[data-seq="2"] .face'].map(part => boxOf(page, `.feed ${part}`)));
+      const long = await boxOf(page, '.feed [data-seq="3"] .body');
+      for (const box of [own, long]) {
+        assert.ok(Math.abs(box.left - other.left) <= 1 && Math.abs(box.right - other.right) <= 1, `${box.width} and ${other.width}`);
       }
+      assert.ok(name.width > 0 && name.left - own.left < 60, "the name is at the left");
+      assert.ok(Math.abs(face.left - theirs.left) <= 1, `the face is where the other faces are: ${face.left} and ${theirs.left}`);
+      assert.ok(face.right < name.left && face.top < name.bottom && face.top > own.top, "the name follows the face, inside the bubble");
+      const corners = await Promise.all([1, 2, 4].map(seq => page.locator(`.feed [data-seq="${seq}"] .body`)
+        .evaluate(node => getComputedStyle(node).borderRadius)));
+      assert.deepEqual(corners, ["14px 4px 14px 14px", "4px 14px 14px", "14px 4px 14px 14px"]);
+      const rows = await Promise.all([2, 3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"]`)));
+      const groupGap = rows[1].top - rows[0].bottom;
+      const insideGap = rows[2].top - rows[1].bottom;
+      assert.ok(insideGap > 0 && Math.abs(insideGap * 4 - groupGap) <= 1, `${insideGap} and ${groupGap}`);
+      const copies = await Promise.all([3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"] .copy`)));
+      assert.ok(Math.abs(copies[0].left - copies[1].left) <= 1, "the grouped text shares one left edge");
+      assert.equal(await page.locator('.feed [data-seq="4"] .face').isVisible(), false);
       const [fill, plain] = await page.locator(".feed .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
       assert.notEqual(fill, plain);
     }, { viewport: { width, height: 740 } });
@@ -448,7 +454,7 @@ test("a post stands in the feed at once, is filled when the room has it, and nev
     send: route => new Promise(resolve => { answer = async () => { await route.fulfill({ json: { ok: true } }); resolve(); }; }) });
 });
 
-test("two posts in a row keep their order, and each has its own mark", async () => {
+test("two grouped posts keep their order and show the last mark and any failure", async () => {
   const answers = [];
   await withRoom(async ({ page, emit, sends }) => {
     await emit(snapshotOf(span(1, 3)));
@@ -458,6 +464,9 @@ test("two posts in a row keep their order, and each has its own mark", async () 
       await field.press("Enter");
     }
     await ownMark(page, "Two", "Sent");
+    const signs = page.locator('.feed .message[data-role="operator"] .sign');
+    const visibleSigns = () => signs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width > 0));
+    assert.deepEqual(await visibleSigns(), [false, true]);
     assert.deepEqual(await ownRows(page), [["One", "Sent", null], ["Two", "Sent", null]]);
     await sendsReach(sends, 1);
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -467,7 +476,15 @@ test("two posts in a row keep their order, and each has its own mark", async () 
     await sendsReach(sends, 2);
     await answers[1].fulfill({ json: { ok: true } });
     await ownMark(page, "Two", "Received");
+    assert.deepEqual(await visibleSigns(), [true, true]);
     assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Tap to try again"], ["Two", "Received", null]]);
+    await again(page).click();
+    await sendsReach(sends, 3);
+    await ownMark(page, "One", "Sent");
+    assert.deepEqual(await visibleSigns(), [false, true]);
+    await answers[2].fulfill({ status: 409, json: { error: "other" } });
+    await ownMark(page, "One", "Not sent");
+    assert.deepEqual(await visibleSigns(), [true, true]);
   }, { send: route => { answers.push(route); } });
 });
 
@@ -479,27 +496,50 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
       await waitForSeq(page, 3);
       await lookLoaded(page);
       const field = page.locator(".room .composer textarea");
-      for (const text of ["Yes", "No", "Later"]) {
+      // Two groups: the first two name nobody, and the last two name one member.
+      for (const text of ["First", "Yes", "@claude-a No", "@claude-a Later"]) {
         await field.fill(text);
         await field.press(touch ? "Control+Enter" : "Enter"); // Enter makes a line under a finger.
       }
-      await sendsReach(sends, 1);
-      await answers[0].fulfill({ json: { ok: true } });
-      await sendsReach(sends, 2);
-      await answers[1].fulfill({ status: 409, json: { error: "other" } });
-      await sendsReach(sends, 3);
-      for (const [text, word] of [["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
+      await ownMark(page, "Later", "Sent");
+      const ownPosts = page.locator('.feed .message[data-role="operator"]');
+      const pendingGaps = await ownPosts.evaluateAll(nodes => [0, 1, 2].map(index =>
+        nodes[index + 1].getBoundingClientRect().top - nodes[index].getBoundingClientRect().bottom));
+      const close = (inside, between) => inside > 0 && Math.abs(inside * 4 - between) <= 1;
+      for (const index of [0, 2]) {
+        assert.ok(close(pendingGaps[index], pendingGaps[1]),
+          `pending posts stand close within each group: ${pendingGaps}`);
+      }
+      for (const [index, reply] of [{ json: { ok: true } }, { json: { ok: true } }, { status: 409, json: { error: "other" } }].entries()) {
+        await sendsReach(sends, index + 1);
+        await answers[index].fulfill(reply);
+      }
+      await sendsReach(sends, 4);
+      for (const [text, word] of [["First", "Received"], ["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
       const rows = await page.locator('.feed .message[data-role="operator"]').evaluateAll(nodes => nodes.map(node => Object.fromEntries(
         [["sign", ".sign"], ["bubble", ".body"], ["face", ".face"], ["time", "time"], ["text", ".copy > p"], ["line", ".again"]]
-          .map(([name, part]) => [name, node.querySelector(part)?.getBoundingClientRect().toJSON() ?? null]))));
-      assert.equal(rows.length, 3);
+          .map(([name, part]) => {
+            const element = node.querySelector(part);
+            return [name, element && getComputedStyle(element).clipPath === "none"
+              ? element.getBoundingClientRect().toJSON() : null];
+          }))));
+      assert.equal(rows.length, 4);
+      const gap = index => rows[index + 1].bubble.top - rows[index].bubble.bottom;
+      assert.ok(close(gap(0), gap(1)), `own posts of a group stand close: ${gap(0)} and ${gap(1)}`);
       for (const [index, { sign, bubble, face, time, text, line }] of rows.entries()) {
         const name = `${index}: ${JSON.stringify({ sign, bubble })}`;
+        assert.ok(time?.width > 0, `each post shows its time, ${name}`);
+        if (index === 0) {
+          assert.equal(sign.width, 0, `the next message of the group shows the mark, ${name}`);
+          continue;
+        }
         assert.deepEqual([sign.width, sign.height], [18, 18], name);
         assert.ok(Math.abs(sign.top + 9 - bubble.bottom) <= 1, `half over the edge, ${name}`);
         assert.ok(Math.abs(bubble.right - sign.right - 12) <= 1, `at the right, ${name}`);
         // The ring around the mark has 2 px.
-        for (const above of [face, time, text]) assert.ok(above.bottom <= sign.top - 1, `${name}: ${JSON.stringify(above)}`);
+        for (const above of [face, time, text].filter(Boolean)) {
+          assert.ok(above.bottom <= sign.top - 1, `${name}: ${JSON.stringify(above)}`);
+        }
         const next = rows[index + 1]?.bubble;
         if (next) assert.ok(next.top >= sign.bottom + 2 && next.top >= (line?.bottom ?? 0), `the next bubble is free, ${name}`);
       }

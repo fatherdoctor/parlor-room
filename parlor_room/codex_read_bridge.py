@@ -39,7 +39,7 @@ from pathlib import Path
 
 from . import files, pictures
 from .audit import audit
-from .codex_adapter import CodexAdapter, CodexRejected
+from .codex_adapter import TOO_LARGE_ID, CodexAdapter, CodexRejected
 from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
 from .masking import mask_text
 from .messages import MAX_JSON, validate_message
@@ -98,8 +98,18 @@ def stamped_since(event, cutoff):
     return isinstance(stamp, (float, int)) and stamp >= cutoff
 
 
+def stamped_before(event, cutoff):
+    """True when the row has a usable time and it is before `cutoff`. A row with no usable time is not before it:
+    Codex sends such rows when it does not know the turn's start, and the adapter pages from them by their ID."""
+    stamp = event.get("timestamp")
+    return isinstance(stamp, (float, int)) and stamp < cutoff
+
+
 def recent_rows(events, sizes, budget, now):
-    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`."""
+    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`.
+
+    A row without a usable time is no recent one, so the selection can leave a hole between two kept turns.
+    `snapshot_bytes` takes the contiguous tail then."""
     recent = [i for i, event in enumerate(events) if stamped_since(event, now - 7200)]
     if sum(sizes[i] for i in recent) <= budget:
         return [], recent
@@ -137,9 +147,9 @@ def cut_text(event, room):
 def snapshot_bytes(data, limit, page=False):
     """The line of a snapshot or a history page, in at most `limit` bytes when the envelope itself fits.
 
-    A snapshot over the limit keeps its recent whole turns if the newest item is one of them. Otherwise, and
-    always for a page, the newest items that fit stay without a gap: a page cursor can reach only items that
-    are older than the oldest kept one.
+    A snapshot over the limit keeps its recent whole turns when the newest item is one of them and no row
+    between two of them is left out. Otherwise, and always for a page, the newest items that fit stay without
+    a gap: a page cursor can reach only items that are older than the oldest kept one.
     """
     events = data["events"]
     envelope_size = len(wire_json(dict(data, events=[]))) + 1
@@ -157,7 +167,10 @@ def snapshot_bytes(data, limit, page=False):
     newest = len(events) - 1
     notice, rows = ([], []) if page else recent_rows(events, sizes, budget, now)
     kept = [events[i] for i in rows]
-    if newest not in rows:
+    # The recent selection can leave a hole: a row without a time drops out between two kept turns. A cursor
+    # reaches only items older than the oldest kept one, so a hole is no place the page can fill. Then take the
+    # contiguous tail, which keeps the rows in between when they fit.
+    if newest not in rows or rows != list(range(rows[0], newest + 1)):
         notice = [SIZE_NOTICE]
         budget -= len(wire_json(SIZE_NOTICE)) + 1
         room, start = budget, len(events)
@@ -172,10 +185,14 @@ def snapshot_bytes(data, limit, page=False):
             elif budget < 0:
                 notice = []
     trimmed = dict(data, events=notice + kept)
-    # With no older item dropped, the adapter's own cursor is still the right one.
+    # With no older item dropped, the adapter's own cursor is still the right one. The line of an item whose ID is not
+    # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one. A row
+    # with no time of its own is still a position to page from. The adapter walks from the newest row and stops at
+    # the first one older than a week, so with such a row among the kept ones it does not reach the cursor.
     if rows and rows[0] > 0:
-        first = events[rows[0]]
-        if isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
+        first = next((events[i] for i in rows if not str(events[i].get("id")).startswith(TOO_LARGE_ID)), None)
+        reachable = page or not any(stamped_before(events[i], now - 7 * 86400) for i in rows)
+        if first is not None and isinstance(first.get("id"), str) and reachable:
             trimmed["earlier"] = first["id"]
     return wire_json(trimmed) + b"\n"
 
@@ -201,6 +218,8 @@ def server_at(path):
 
 
 class HealthCodexAdapter(CodexAdapter):
+    supports_settings = False
+
     def __init__(self, socket_path, thread_id, *args, allow_wake=False, **kwargs):
         super().__init__(socket_path, thread_id, *args, **kwargs)
         # Its own flag: `allow_send` and `allow_controls` neither set it nor follow it.
@@ -431,11 +450,13 @@ def wake_request(request):
             and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
-def mask_tools(events):
-    """The events with the text of each tool step masked: a bridge from before does not mask. The rest stays as it is."""
-    return [dict(event, text=mask_text(event["text"]))
-            if isinstance(event, dict) and event.get("kind") == "tool" and "text" in event else event
-            for event in events]
+def checked_events(events):
+    """The entries that are objects with a text `id`, `kind`, `role` and `text`; every other entry is left out. The text
+    of each tool step is masked, because a bridge from before does not mask."""
+    return [dict(event, text=mask_text(event["text"])) if event["kind"] == "tool" else event
+            for event in events
+            if isinstance(event, dict)
+            and all(isinstance(event.get(key), str) for key in ("id", "kind", "role", "text"))]
 
 
 # The longest answer to `put_file`, which holds a path.
@@ -446,6 +467,9 @@ class CodexBridgeAdapter:
     multiline = True
     queued_input = True
     supports_approvals = False
+    # Whether this link can carry pictures and files to the owner's account.
+    carries_files = True
+    supports_settings = False
 
     def __init__(self, path, owner_uid):
         check_endpoint(path, owner_uid)
@@ -485,13 +509,13 @@ class CodexBridgeAdapter:
                 or not isinstance(data.get("status"), str)
                 or (data.get("generation") is not None and not isinstance(data["generation"], str))):
             raise ValueError("The Codex snapshot is invalid")
-        result = Snapshot(events=mask_tools(data["events"]), pending=[], status=data["status"],
+        result = Snapshot(events=checked_events(data["events"]), pending=[], status=data["status"],
                           send=data.get("send") is True, generation=data.get("generation"), delivery=None)
-        self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
+        self.pictures = data.get("pictures") is True and result["send"] and self.carries_files
         if self.pictures:
             result["pictures"] = True
         # A bridge from before sends no `files`.
-        self.files = data.get("files") is True and result["send"] and hasattr(self, "owner_uid")
+        self.files = data.get("files") is True and result["send"] and self.carries_files
         if self.files:
             result["files"] = files.capability("codex")
         self.read_pictures(data)
@@ -511,7 +535,7 @@ class CodexBridgeAdapter:
         page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
         if not isinstance(page.get("events"), list):
             raise ValueError("History unavailable")
-        page["events"] = mask_tools(page["events"])
+        page["events"] = checked_events(page["events"])
         self.read_pictures(page)
         return page
 
@@ -845,10 +869,16 @@ def open_bridge(config, send_switch=None, wake_switch=None):
 
 
 def main():
+    # Here and not at the top: `terminal_owner` needs `fcntl`, and the Windows read link imports this module.
+    from .terminal_owner import read_registration
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
-    config = json.loads(args.config.read_text(encoding="utf-8"))
+    try:
+        config = read_registration(args.config)
+    except (OSError, ValueError) as error:
+        parser.error(f"The bridge file is refused: {error}")
     try:
         server = open_bridge(config)
     except ValueError as error:

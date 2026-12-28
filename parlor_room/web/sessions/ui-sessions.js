@@ -2,17 +2,23 @@
 // chat-list.js holds the components of the list; this file draws them. This is the top feature module: it imports the
 // others, and none of them imports it. They read what it knows from the store, and reach its functions through the
 // table in core/legacy-dom.js.
+import { clearRoomDrafts, forgetDraft, restoreDraft } from "../composer/box.js";
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { request } from "../core/api.js";
 import {
   activityStatus, answerUpcalls, upcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
   setNotice, textElement,
 } from "../core/legacy-dom.js";
-import { createSlice } from "../core/store.js";
+import { createSlice, getState } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
+import { closeView } from "../core/view.js";
+import { clearDrafts, readDraft, saveDraft, savedRoomDrafts } from "../lib/device-prefs.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
+import { restoreOutbox } from "../messages/ui-outbox.js";
 import { atEnd } from "../room-feed/feed.js";
+import { postsOf, restorePosts } from "../room-feed/outbox.js";
+import { roomUi } from "../room-feed/state.js";
 import { applySiteColor } from "../settings/colors.js";
 import { applySitePerson } from "../settings/person.js";
 import { applySiteDisplay } from "../settings/ui-settings.js";
@@ -26,6 +32,8 @@ let sessions = [];
 let active = null;
 let site = null;
 const states = new Map();
+// The texts of the chats that left the list, by ID: an owner can hide a chat and show it again. They go with the sign-in.
+const leftDrafts = new Map();
 let refreshingSessions = false;
 let namedAt = -Infinity; // A list that was asked for before the last new name is old.
 let quickLinks = [];
@@ -67,9 +75,43 @@ function markChoice(choosing) {
 }
 
 const { signInAgain } = upcalls("signInAgain");
-answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions });
+answerUpcalls({ accessRequired, chatNamed, moveChat, refreshSessionSummaries, renderSessions, trophiesChanged });
 
-export function accessRequired(text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.", recoveredDrafts = displayedRecovery) {
+// Every text of this page that did not go out: of each chat the recovered drafts, the messages that are held or wait, and
+// the draft; of each room the posts and the text in its box.
+function unsentTexts() {
+  // The sign-in shows already, and the chats are gone. What it offers stays.
+  if (signedOutShown) return displayedRecovery;
+  const texts = [];
+  for (const state of [...states.values(), ...leftDrafts.values()]) {
+    // A chat that left the list, or was not opened since a reload, has its messages in the storage of the tab only.
+    restoreOutbox(state);
+    const copies = [...(state.heldMessages?.copies ?? []), ...(state.outbox ?? [])];
+    texts.push(...state.recoveredDrafts, ...copies.filter(copy => copy.delivery !== "delivered").map(copy => copy.text), state.draft);
+  }
+  const listed = sessions.filter(session => session.kind === "room").map(session => session.id);
+  if (typeof restoreDraft === "function") for (const id of listed) restoreDraft(id);
+  const { drafts } = getState();
+  for (const id of new Set([...listed, ...Object.keys(drafts), ...Object.keys(roomUi().posts)])) {
+    restorePosts(id);
+    texts.push(...postsOf(id).filter(post => post.state !== "stored").map(post => post.text), drafts[id]);
+  }
+  return texts.filter(text => text?.trim());
+}
+
+// The server refused this browser: the sign-in screen offers every unsent text. They are read before anything is dropped.
+export function accessRequired(text) {
+  closeView();
+  showSignIn(unsentTexts(), text);
+}
+
+// A sign-out, or another person: nothing is offered, because the next person at this computer would read it.
+export function endSession() {
+  showSignIn([]);
+}
+
+function showSignIn(recoveredDrafts, text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.") {
+  if (typeof leftDrafts === "object") leftDrafts.clear();
   closeStream();
   active = null;
   sessions = [];
@@ -78,7 +120,10 @@ export function accessRequired(text = "This browser is not signed in yet. Each b
   if (typeof orderVersion === "number") orderVersion += 1;
   refreshAfterMove = false;
   quickLinks = [];
+  for (const state of states.values()) state.draft = "";
   states.clear();
+  if (typeof clearRoomDrafts === "function") clearRoomDrafts();
+  else if (typeof clearDrafts === "function") clearDrafts();
   if (typeof orderNotice === "object") orderNotice.update(() => ({ text: "", failed: false }));
   if (typeof publishSessions === "function") publishSessions();
   clearLinks();
@@ -144,7 +189,7 @@ export function renderSessions() {
 export function selectSession(id) {
   drawer.close();
   if (active?.id === id) return;
-  if (active) {
+  if (active && active.kind !== "room") {
     const previous = states.get(active.id);
     previous.draft = message.value;
   }
@@ -155,7 +200,7 @@ export function selectSession(id) {
   if (!active) return;
   rememberSession(id, choosing);
   const state = states.get(id);
-  message.value = state.draft;
+  message.value = active.kind === "room" ? "" : state.draft;
   approvals.replaceChildren();
   element("session-title").textContent = active.label;
   renderEvents(state, true);
@@ -164,7 +209,7 @@ export function selectSession(id) {
 
 // No chat is open: the person chooses one. The draft of the chat that was open stays with it.
 function showChoice() {
-  if (active) states.get(active.id).draft = message.value;
+  if (active && active.kind !== "room") states.get(active.id).draft = message.value;
   closeStream();
   active = null;
   // The address of a chat that is gone becomes the plain one, so that Back from the next chat finds the choice.
@@ -219,13 +264,33 @@ function startSessionId() {
   return sessions.length === 1 ? sessions[0].id : null;
 }
 
+// This browser's storage follows each write of `draft`, whichever module makes it, so the typed text outlives
+// closing the app.
 function newSessionState(id) {
+  let draft = "";
+  try {
+    draft = readDraft(id);
+  } catch {
+    // Storage can be turned off or full. The text then lives as long as the page.
+  }
   return {
     id,
-    events: [], pending: [], serialized: "[]", draft: "", connection: "connecting",
+    events: [], pending: [], serialized: "[]", connection: "connecting",
     status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
     outbox: [], matchedEventIds: new Set(),
+    get draft() { return draft; },
+    set draft(text) {
+      if (text === draft) return;
+      draft = text;
+      // A late answer can still write to a state that a sign-out dropped. That text must not come back into the storage.
+      if (states.get(id) !== this) return;
+      try {
+        saveDraft(id, text);
+      } catch {
+        // As above.
+      }
+    },
   };
 }
 
@@ -236,7 +301,7 @@ function validSessions(rows) {
 
 // Every part of the page says the name that the person gave. `standard` keeps the label of the configuration.
 function named(row, standard, given) {
-  return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard });
+  return Object.assign(row, { standard, given: given ?? null, label: given?.name ?? standard, trophies: row.trophies ?? null });
 }
 
 // The server has a new name or icon for a row of the list (names.js), which shows them at once. Only keys present in
@@ -259,6 +324,14 @@ function chatNamed(id, patch, { given, agent }) {
   sessions = [...sessions];
   publishSessions();
   renderSessions();
+}
+
+// A trophy was given or taken away (trophies/window.js), or it is not sure. The list is read again and not taken from the
+// answer of the change, because the answers of two changes can come in the other order.
+function trophiesChanged() {
+  namedAt = performance.now();
+  refreshAfterMove = true;
+  refreshMovedList();
 }
 
 function showOrder() {
@@ -304,8 +377,7 @@ async function saveMoves() {
       if (error?.status === 401) {
         await afterDrag();
         if (moves[0] !== move) return;
-        const state = active && states.get(active.id);
-        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
+        return accessRequired();
       }
       order = null;
     }
@@ -322,6 +394,14 @@ async function saveMoves() {
   refreshMovedList();
 }
 
+// A room that left the list can be hidden, or away with a changed configuration. Its saved text goes only when its
+// routes answer 410: the room was deleted.
+function forgetDeletedDraft(id) {
+  request(`/api/room/summary?${new URLSearchParams({ room: id })}`).catch(({ status }) => {
+    if (status === 410) forgetDraft(id);
+  });
+}
+
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
 // (draft, events) of every session that stays. The first chat of an empty list opens by itself, and no other one does: when
 // the open one goes the person chooses, also when only one is left.
@@ -330,16 +410,33 @@ function mergeSessionList(rows) {
   sessions = validSessions(rows).map(row => {
     const session = known.get(row.id);
     if (session) return Object.assign(session, row);
-    states.set(row.id, newSessionState(row.id));
+    const state = newSessionState(row.id);
+    states.set(row.id, state);
+    Object.assign(state, leftDrafts.get(row.id)); // In the map first: only then does `draft` reach this browser's storage.
+    leftDrafts.delete(row.id);
     return row;
   });
   const listed = new Set(sessions.map(session => session.id));
   const lost = !known.size || (active && !listed.has(active.id));
+  const activeGone = active && !listed.has(active.id) ? active.id : null;
   if (active && !listed.has(active.id)) {
+    if (active.kind !== "room") states.get(active.id).draft = message.value;
     closeStream();
     active = null;
   }
-  for (const id of [...states.keys()]) if (!listed.has(id)) states.delete(id);
+  for (const [id, state] of [...states]) {
+    if (listed.has(id)) continue;
+    if (known.get(id)?.kind === "room") {
+      // The open room is forgotten by rooms/index.js once it checks whether the room was deleted.
+      if (id !== activeGone && typeof forgetDeletedDraft === "function") forgetDeletedDraft(id);
+      states.delete(id);
+      continue;
+    }
+    const { draft, draftGeneration, recoveredDrafts } = state;
+    leftDrafts.set(id, { id, draft, draftGeneration, recoveredDrafts });
+    state.draft = ""; // This browser holds no text of a chat that left; the page keeps it until the chat is back.
+    states.delete(id);
+  }
   if (typeof publishSessions === "function") publishSessions();
   if (!sessions.length) showNoSessions();
   else if (!known.size && sessions.length === 1) selectSession(sessions[0].id);
@@ -377,10 +474,7 @@ export async function refreshSessionSummaries() {
   } catch (error) {
     await afterDrag();
     if (error.status === 401) {
-      if (sessions === current || sessions.length) {
-        const state = active && states.get(active.id);
-        return accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
-      }
+      if (sessions === current || sessions.length) return accessRequired();
       return;
     }
     if (sessions !== current) return;
@@ -412,6 +506,9 @@ export function loadSessions(response) {
   signedOutShown = false;
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState(session.id));
+  if (typeof forgetDeletedDraft === "function") {
+    for (const id of savedRoomDrafts()) if (!sessions.some(session => session.id === id)) forgetDeletedDraft(id);
+  }
   if (typeof publishSessions === "function") publishSessions();
   if (sessions.length) {
     onHistoryChange();

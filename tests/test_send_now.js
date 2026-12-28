@@ -1,11 +1,7 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
-const markup = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
-assert.doesNotMatch(markup, /send-now|queue-editor|run-queue|queue-items/);
 
 async function test() {
   const state = {

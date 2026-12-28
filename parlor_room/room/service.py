@@ -1,6 +1,6 @@
-"""What runs a room in the server: its member socket and its wakes, from the start of `serve` to its end.
+"""What runs a room in the server: its member socket, its exchange and its wakes, from the start of `serve` to its end.
 
-`server.py` enters `running(settings)` before it answers the first request. A room that cannot be opened then stops
+`main.py` enters `running(settings)` before it answers the first request. A room that cannot be opened then stops
 the start, with a reason: a page that shows a room which no agent can reach would look healthy and be dead.
 """
 
@@ -10,6 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .. import exchange
 from ..audit import audit
 from ..local_socket import clear_socket
 from ..site_config import SOCKET_NAME, WAKE_LEDGER_NAME
@@ -146,11 +147,12 @@ def running(settings):
                      *(Door(room.member_socket, room) for room in rooms if room.form == "direct")]:
             doors.append(door)
             door.open()
-        # After every socket: the first pass of a room can wake a member, and that member reads at once.
-        # A room whose agents are woken from outside gets the thread too: it records what it hands over.
-        for room in rooms:
-            wake.Controller.start(room.id)
-        yield
+        with exchange.start(settings):
+            # After every socket: the first pass of a room can wake a member, and that member reads at once.
+            # A room whose agents are woken from outside gets the thread too: it records what it hands over.
+            for room in rooms:
+                wake.Controller.start(room.id)
+            yield
     finally:
         wake.Controller.stop()
         for door in doors:

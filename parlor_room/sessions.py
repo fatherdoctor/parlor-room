@@ -39,6 +39,15 @@ def remote_views(settings, blocked=()):
     with _remote_views_lock:
         return views(service, set(blocked))
 
+
+def listed_remote(settings, local, rooms):
+    """The remote views that the chat list shows beside these sessions and rooms: an ID that is in use here is none."""
+    if getattr(settings, "remote_service", None) is None:
+        return {}
+    return remote_views(settings, set(getattr(settings, "all_sessions", local)) | set(local)
+                        | {room.id for room in rooms} | {room.id for room in getattr(settings, "rooms", ())})
+
+
 PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
 
 
@@ -270,7 +279,8 @@ class Session:
         moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
         the box keeps its text; send is off. What the read says of the messages of the page still counts."""
         last = json.loads(self.shown)
-        for key in ("controls", "pictures", "files", "phase", "turn_started_at", "taken_back", "sent_as", "delivery_id"):
+        for key in ("controls", "pictures", "files", "setting_offers", "phase", "turn_started_at", "taken_back", "sent_as",
+                    "delivery_id"):
             last.pop(key, None)
         last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
                     **{key: result[key] for key in ("taken_back", "sent_as") if key in result})
@@ -288,7 +298,9 @@ class Session:
             return self.stay(result, away)
         self.decorate(result)
         if not self.approvals_enabled:
+            # A read of a session that shows no approvals carries no question and no line of one that was answered.
             result["pending"] = []
+            result.pop("answered", None)
         if result.get("delivery"):
             result["delivery_id"] = self.sent_id
         if away:
@@ -296,9 +308,8 @@ class Session:
             result.update(status=away, send=False)
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
-            result.pop("controls", None)
-            result.pop("pictures", None)
-            result.pop("files", None)
+            for key in ("controls", "pictures", "files", "setting_offers"):
+                result.pop(key, None)
         elif "controls" in result:
             controls = result["controls"]
             result["controls"] = {key: controls[key] for key in ("active", "stop") if key in controls}
@@ -364,9 +375,8 @@ class Session:
             result = json.loads(cached)
             result.update(status="Provider is slow.", send=False)
             # As in read(): a snapshot that cannot send offers no stop.
-            result.pop("controls", None)
-            result.pop("pictures", None)
-            result.pop("files", None)
+            for key in ("controls", "pictures", "files", "setting_offers"):
+                result.pop(key, None)
         else:
             result = {**self.unavailable(), "last_activity": None}
         return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
@@ -564,8 +574,11 @@ class Session:
                             rows = [self.keep_generated(call, data)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
-                    except (OSError, RuntimeError, ValueError, pictures.Refusal):
+                    except pictures.Refusal:
                         self.failed_pictures.add((call, receipt))
+                    except (OSError, RuntimeError, ValueError):
+                        # The next snapshot retries when the gate fails to return a usable reply.
+                        pass
                 if rows:
                     event.update(kind="picture", text=rows[0]["caption"])
                     event.pop("summary", None)

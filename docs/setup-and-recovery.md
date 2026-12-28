@@ -26,12 +26,20 @@ From the checkout, run `git pull` if you are on a branch. If you checked out a r
 “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
 substituting the release tag you want. Stop the old server and start the new version with your existing site configuration.
 
+### Upgrading from v0.3
+
+The update keeps each browser signed in: the new version converts the access file of 0.3 when it reads it, so each
+sign-in that has not expired goes on working. Restart the server; nothing else is needed to sign in.
+For passkeys, a site from 0.3 also needs a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the
+steps and the lines to add. Going back to 0.3.1 still needs a new link, because 0.3.1 cannot read the file of the
+new version.
+
 ### Upgrading from v0.1 or v0.2
 
-Tell everyone before upgrading that all old links and browser sign-ins will stop working.
+All old links and browser sign-ins stop working.
 After restarting, run `./parlor-room key CONFIG ORIGIN` once in your terminal.
-Open the link to sign in as the first owner. Everyone else needs a new link. With passkeys, see
-[Sign-in with passkeys](sign-in.md), "Coming from 0.3".
+Open the link to sign in as the owner. Each other browser needs a link of its own from `enroll-device`. With passkeys, see
+[Sign-in with passkeys](sign-in.md#coming-from-03), "Coming from 0.3".
 Agent registrations, settings and room history stay. Earlier posts still show “Operator”.
 
 ## Start the room by hand

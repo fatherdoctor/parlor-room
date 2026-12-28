@@ -142,9 +142,18 @@ class FileRouteTests(unittest.TestCase):
             self.addCleanup(server.server_close)
             # Not 0: the clock starts with the computer, and a new one is not up for an hour.
             server.looking, server.swept = True, time.monotonic() - pictures.SWEEP_SECONDS
-            before = set(threading.enumerate())
-            server.service_actions()
-            for thread in set(threading.enumerate()) - before:
+            caller, started = threading.current_thread(), []
+
+            class RecordedThread(threading.Thread):
+                # Record only threads started here: another thread may still be starting.
+                def start(self):
+                    super().start()
+                    if threading.current_thread() is caller:
+                        started.append(self)
+
+            with patch.object(threading, "Thread", RecordedThread):
+                server.service_actions()
+            for thread in started:
                 thread.join(5)
 
         with patch.object(files.Files, "start") as start, patch.object(files.Files, "sweep") as sweep:

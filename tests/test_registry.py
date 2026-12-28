@@ -573,6 +573,39 @@ class HostileRegistrationTests(unittest.TestCase):
         own(self.room.root / "gate.sock")
         self.refused(self.room.row(send=True, input_socket=str(self.room.root / "gate.sock")))
 
+    def test_approvals_need_sends_and_a_claude_session(self):
+        gate = socket.socket(socket.AF_UNIX)
+        self.addCleanup(gate.close)
+        gate.bind(str(self.room.root / "gate.sock"))
+        own(self.room.root / "gate.sock")
+        grant = Grant({**self.room.grant, "send": True})
+        sends = {"send": True, "input_socket": str(self.room.root / "gate.sock")}
+        # What the link says, and what the session row says: True, no key, or None for a refusal.
+        cases = [("on", {**sends, "approvals": True}, True),
+                 ("off", {**sends, "approvals": False}, "absent"),
+                 ("absent", sends, "absent"),
+                 ("off with no sends", {"approvals": False}, "absent"),
+                 ("no sends", {"approvals": True}, None),
+                 ("sends off", {"send": False, "approvals": True}, None),
+                 ("another provider", {**sends, "provider": "gemini", "approvals": True}, None),
+                 *((f"the word {value!r}", {**sends, "approvals": value}, None) for value in (1, 0, "yes", None, []))]
+        for name, changes, expected in cases:
+            with self.subTest(name):
+                if expected is None:
+                    with self.assertRaises(ValueError):
+                        verify(grant, self.room.row(**changes))
+                else:
+                    self.assertEqual(verify(grant, self.room.row(**changes)).get("approvals", "absent"), expected)
+        # A change of it is a new session.
+        self.room.grant["send"] = True
+        settings = self.room.settings()
+        self.room.write("helper.json", self.room.row(**sends))
+        first = current(settings)["helper"]
+        self.room.write("helper.json", self.room.row(**sends, approvals=True))
+        second = current(settings)["helper"]
+        self.assertIsNot(second, first)
+        self.assertIs(current(settings)["helper"], second)
+
     def test_codex_takes_only_an_owner_read_socket(self):
         self.room.grant["providers"] = ["codex"]
         for row in ({"id": "c", "provider": "codex", "socket": "/x", "thread": "t"},

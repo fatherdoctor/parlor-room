@@ -11,6 +11,7 @@ const env = {
   states: new Map(),
   active: null,
   source: { close: () => { closed += 1; } },
+  message: { value: "kept draft" },
   selectSession: id => { selected.push(id); env.active = env.sessions.find(session => session.id === id); },
   showNoSessions: () => { status = "first setup"; },
   showChoice: () => { status = "choice"; },
@@ -18,7 +19,7 @@ const env = {
 vm.createContext(env);
 vm.runInContext("var sessions = globalThis.sessions, states = globalThis.states, active = globalThis.active, "
   + "source = globalThis.source;\n" + declarations(["newSessionState", "validSessions", "named", "mergeSessionList",
-  "closeStream"]) + "\nglobalThis.read = () => ({ sessions, active, source });"
+  "closeStream", "leftDrafts"]) + "\nglobalThis.read = () => ({ sessions, active, source });"
   + "\nglobalThis.setActive = id => { active = sessions.find(session => session.id === id); };", env);
 
 env.states.set("a", Object.assign(env.newSessionState(), { draft: "kept draft" }));
@@ -64,4 +65,8 @@ for (const [ids, opened, shown, why] of [
   env.mergeSessionList(rowsOf(ids));
   assert.deepEqual([selected, status], [opened, shown], why);
 }
+
+// A chat that comes back to the list has the text that was typed in it, and a new chat has none.
+env.mergeSessionList(rowsOf(["a", "e", "f", "g"]));
+assert.deepEqual(["a", "e", "f", "g"].map(id => env.states.get(id).draft), ["kept draft", "", "", ""]);
 console.log("session list merge: ok");

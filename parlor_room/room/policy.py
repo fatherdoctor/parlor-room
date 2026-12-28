@@ -13,12 +13,22 @@ its limits counts as unreadable, so a row that was changed by hand cannot lift a
 The room's own rows have the member ID `""`; the values of one member have its ID, and the member's own value
 wins over the room's, inside the same ceiling. The row `revision` of the room counts the applied changes. The
 rows whose key starts with `last_reply:` are not settings: each holds the time of a member's newest reply of one
-kind, which the gap is measured from.
+kind, or of the newest message that the room took from one outside member (the kind `inbound`), which a gap is
+measured from.
 
 **The two kinds of reply.** A reply to a trigger that an operator message opened (`mention`) is a reply to
 the operator. Every other reply is a handoff reply, also when its trigger cannot be read, which is the
-stricter reading. The gap and the two hourly numbers count handoff replies. A reply to the operator is limited
+stricter reading; so a reply to an `external` trigger, which an outside message opened (design, section 3.8),
+is a handoff reply. The gap and the two hourly numbers count handoff replies. A reply to the operator is limited
 only when the site sets a gap or a number for it.
+
+**The outside member.** A message that the partner sends arrives under the member ID `out.<crossing ID>`
+(design, section 3.9). `inbound_allowed` answers what the room allows for one of them: the pause and the window,
+the member's own row read first as everywhere here, and the member's own `inbound_gap`. The two numbers of one
+outside member are `inbound_per_hour` and `inbound_gap` under its member ID; the reply controls show none of
+them, and `None` takes the border's number for the first and no gap for the second. Nothing there is charged:
+`border` charges the hourly number with `rate.charge` when it stores the message, and `mark_inbound` records the
+time that the gap of the next message is measured from, which section 3.9 counts in the time it was sent.
 
 **The settings**, as `SECTION` takes them. `SECTION.describe(tx)`, `SECTION.preview(tx, change)` and
 `SECTION.apply(tx, change, revision)` are the settings interface of the architecture, section 4.2. A change is
@@ -43,6 +53,7 @@ one is `409 stale_revision`.
 | `order` | `null` (the order of the room), or a list of member IDs for `@everyone` | |
 | `without_name` | `wait` (default), or `wake_everybody`: a message of a person that names nobody asks every member | |
 | `auto_wakes_per_hour` | | `null`, or 1 to 336 |
+| `inbound_per_hour`, `inbound_gap` | | the two numbers of an outside member (section 3.9): `null`, or 1 to 60 messages in an hour, and `null`, or a gap of 1 second to a day; the design gives the gap no ceiling of its own |
 
 An `end` that is not later than its `start` is on the next day, so `00:00` to `00:00` is the whole day.
 
@@ -53,6 +64,8 @@ What this module reads and calls outside its own table:
 - `rate.charge` and `rate.retry_after`, for the hourly numbers. A charge is part of the post's transaction, so a
   refused reply costs nothing.
 - `members.roster`, for the members that a change may name and for the kind of a member.
+- `exchange.records`, for the two names of the numbers of one outside member. It holds names and numbers only
+  and loads nothing else, so a site with local rooms only reads no module of that family that is not built.
 - `reply_triggers` (the source and the opening time of a trigger; a table that does not exist yet counts as
   empty) and the file of `wake_ledger` (the automatic wakes of one member in the last hour). Section 4.7 has no
   call for either.
@@ -66,6 +79,7 @@ from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from zoneinfo import ZoneInfo
 
+from ..exchange import records
 from ..site_config import MAX_SESSION_ID, valid_time_zone
 from .pipeline import Decision, Refusal
 
@@ -111,6 +125,23 @@ MEMBER_KEYS = {
     # The same limits as a number of the owner's stamp file (`wake_stamp.Limits`).
     "auto_wakes_per_hour": ("whole", (1, 336), None),
 }
+
+# The two numbers of one outside member (design, section 3.9), under its member ID like the values above: its
+# own messages in an hour, then the time between two of them. `None` takes the border's number for the first
+# (the default of `records.BORDER["member_per_hour"]`, which `border` charges with) and no gap for the second,
+# and the reply controls show neither of them: `Settings.shown` names the keys of `MEMBER_KEYS` alone.
+INBOUND_PER_HOUR, INBOUND_GAP = records.INBOUND_POLICY
+# The number in an hour is held under the border's ceiling. The design gives the gap no ceiling of its own
+# ("any"), and nothing here is charged, so no window of `rate.py` bounds it: a day is the bound this module
+# holds, so that one row never holds a member for longer, and the floor is one second, because `None` is the
+# word for no gap.
+INBOUND_KEYS = {INBOUND_PER_HOUR: ("whole", (1, records.BORDER["member_per_hour"].ceiling), None),
+                INBOUND_GAP: ("whole", (1, 24 * HOUR), None)}
+# Every key that a member may hold: the reply controls, and the two numbers of an outside member.
+MEMBER_ANY = {**MEMBER_KEYS, **INBOUND_KEYS}
+# The kind of the `last_reply:` row that holds the time of the newest message that this room took from one
+# outside member: the gap above is measured from it.
+INBOUND_REPLY = "inbound"
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS room_policy (
@@ -316,13 +347,18 @@ class Rules:
         self.revision = 0
         self.room = {key: spec[2] for key, spec in ROOM_KEYS.items()}
         self.members = {}  # member ID -> its own values
+        self.inbound = {}  # member ID -> its own numbers as an outside member
         self.replied = {}  # (member ID, kind of reply) -> the time of the newest one
         for row in tx.execute("SELECT member_id, key, value FROM room_policy").fetchall():
             member_id, key, value = row["member_id"], row["key"], json.loads(row["value"])
             if key.startswith(LAST_REPLY):
                 self.replied[(member_id, key.removeprefix(LAST_REPLY))] = Check.time(value)
             elif member_id != ROOM:
-                self.members.setdefault(member_id, {})[key] = Check.value(MEMBER_KEYS[key], value)
+                spec = MEMBER_KEYS.get(key) or INBOUND_KEYS.get(key)
+                if spec is None:
+                    raise KeyError(key)
+                held = self.inbound if key in INBOUND_KEYS else self.members
+                held.setdefault(member_id, {})[key] = Check.value(spec, value)
             elif key == "revision":
                 if type(value) is not int or value < 0:
                     raise ValueError("The revision is not a count")
@@ -342,6 +378,10 @@ class Rules:
 
     def own(self, member_id, key):
         return self.members.get(member_id, {}).get(key)
+
+    def own_inbound(self, member_id):
+        """The member's own numbers as an outside member, empty while none is stored."""
+        return self.inbound.get(member_id, {})
 
     def value(self, member_id, key):
         """The member's own value first, the room's second."""
@@ -372,9 +412,13 @@ class Rules:
                 (json.dumps(float(self.now)), member_id, LAST_REPLY + kind, self.now))
         return last
 
-    def mark_reply(self, member_id, kind):
+    def mark_reply(self, member_id, kind, at=None):
+        """The time of the newest reply of this kind, or of the newest message of an outside member. `at` is the
+        time it happened, which section 3.9 counts a backlog in; the room's clock is the time when the caller
+        gives none."""
         self.tx.execute("INSERT OR REPLACE INTO room_policy (member_id, key, value) VALUES (?, ?, ?)",
-                        (member_id, LAST_REPLY + kind, json.dumps(float(self.now))))
+                        (member_id, LAST_REPLY + kind,
+                         json.dumps(Check.time(self.now if at is None else at))))
 
     def describe(self):
         """The key `policy` of the stream snapshot (design, section 4.7, the fixture). The operator's own post
@@ -399,8 +443,8 @@ class Budget:
 
     @classmethod
     def kind(cls, source):
-        """`operator` for a trigger that an operator message opened. Everything else, an unknown source
-        included, is `handoff`, which is the kind that the limits count."""
+        """`operator` for a trigger that an operator message opened. Everything else, an unknown source and
+        `external` (design, section 3.8) included, is `handoff`, which is the kind that the limits count."""
         return "operator" if source == cls.OPERATOR_SOURCE else "handoff"
 
     @staticmethod
@@ -423,6 +467,15 @@ class Budget:
         if gap is None or last is None:
             return 0
         if any(type(at) in (int, float) and at < last for at in opened):
+            return 0
+        return max(0, last + gap - rules.now)
+
+    @staticmethod
+    def inbound_wait(rules, member_id):
+        """Seconds until the gap since the newest message that this room took from one outside member is over,
+        and 0 while the member has no gap of its own or no message was stored."""
+        gap, last = rules.own_inbound(member_id).get(INBOUND_GAP), rules.last_reply(member_id, INBOUND_REPLY)
+        if gap is None or last is None:
             return 0
         return max(0, last + gap - rules.now)
 
@@ -486,7 +539,7 @@ class Settings:
             for member_id, values in members.items():
                 if member_id not in roster or not isinstance(values, dict) or not values:
                     raise ValueError(f"{member_id!r} is no member of the room, or its change is empty")
-                own[member_id] = {key: cls.one(MEMBER_KEYS, key, value) for key, value in values.items()}
+                own[member_id] = {key: cls.one(MEMBER_ANY, key, value) for key, value in values.items()}
         except (KeyError, TypeError, ValueError) as error:
             raise cls.invalid(error) from error
         return checked, own
@@ -671,6 +724,38 @@ def allows_handoff(tx, ctx):
         return rules.room["handoffs"]
     except Exception:
         return 0
+
+
+def inbound_allowed(tx, member_id):
+    """Would a `message` of this outside member pass the limits of this room now; a `Decision`, with `earliest`
+    as the delay in seconds until it would pass. Nothing is charged.
+
+    The pause and the window are the room's, and the member's own row is read first, as everywhere in this module.
+    The gap is the member's own `inbound_gap` and none while it is `None`. The number of messages in an hour is
+    not read here: `border` charges it with `rate.charge` when it stores the message (design, section 3.9).
+    """
+    try:
+        rules = Rules(tx)
+        paused = rules.paused(member_id)
+        if paused is not None:
+            return Decision(False, paused)
+        wait = rules.window_wait(member_id)
+        if wait != 0:
+            return Decision(False, "window", None if wait is None else float(max(1, math.ceil(wait))))
+        wait = Budget.inbound_wait(rules, member_id)
+        if wait > 0:
+            return Decision(False, "rate", float(max(1, math.ceil(wait))))
+    except Exception:
+        return Decision(False, "policy_unavailable")
+    return Decision(True)
+
+
+def mark_inbound(tx, member_id, at=None):
+    """Record that this room took a message of this outside member, so the gap of its next message is measured
+    from this time. `at` is the time the message was sent, and section 3.9 counts a backlog in that time, so the
+    caller of `border` gives it and not the time of the arrival; the room's clock is the time when it gives
+    none. The caller runs it in the transaction that stores the message, and nothing is charged."""
+    Rules.read(tx).mark_reply(member_id, INBOUND_REPLY, at)
 
 
 def reply_allowed(tx, member_id, source):

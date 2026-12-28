@@ -207,10 +207,13 @@ class Files(pictures.Pictures):
         return self.record(row), self.stored(row)
 
     def seen(self, session, events):
-        """Attachment records for transcript events with a matching question and file reference."""
+        """Attachment records for transcript events with a matching question and file reference.
+
+        A file bound to a message shows on that event only. A text match serves a send that is still open, and one
+        open send answers one event only, so two events with the same words do not both show the file."""
         if not events or not self.exists():
             return {}
-        found, open_sends = {}, []
+        found, open_sends, claimed = {}, [], set()
         with self.transaction() as work:
             for event, (question, file_id, name) in events.items():
                 row = work.execute("SELECT p.*, s.state, s.strip_hash, s.text_hash FROM pictures p"
@@ -218,9 +221,16 @@ class Files(pictures.Pictures):
                                    " WHERE p.id = ? AND p.session = ?", (file_id, session)).fetchone()
                 if row is None or name != display_text(row["name"]):
                     continue
-                if event != row["message_id"] and pictures.digest(self.receipt_text(question)) not in (
-                        row["strip_hash"], row["text_hash"]):
+                if row["message_id"] is not None:
+                    # The file belongs to one message; no other event shows it, whatever the text says.
+                    if event != row["message_id"]:
+                        continue
+                elif (pictures.digest(self.receipt_text(question)) not in (row["strip_hash"], row["text_hash"])
+                        or row["submission"] in claimed):
+                    # The text confirms a send that is still open, and one open send answers the first event only.
                     continue
+                else:
+                    claimed.add(row["submission"])
                 found[event] = self.record(row)
                 if row["state"] in pictures.MOVES and pictures.is_name(event):
                     open_sends.append((row["submission"], event))

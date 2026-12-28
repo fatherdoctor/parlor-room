@@ -72,7 +72,8 @@
 /* The kind and the state of the room, the last line of the title. The target of the kind reaches over the lines around it
    and takes no space of its own. */
 .room-about { color: var(--muted); font-size: .75rem; line-height: 1.25; }
-.room .room-kind { position: relative; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
+/* Above the feed: the target of the word reaches below the head, where the bubbles of the messages are positioned. */
+.room .room-kind { position: relative; z-index: 1; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
 .room-kind::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .room-kind > .brief { display: none; }
 @media (max-width: 49.99rem) {
@@ -88,10 +89,11 @@
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
+  --feed-gap: .7rem;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: .7rem;
+  gap: var(--feed-gap);
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
@@ -100,6 +102,12 @@
   padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
+.room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
+/* The small gap has no room for the delivery sign, so the last message of a group shows it for those before it. A message
+   that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. */
+.room[data-form="group"] > .feed > .message:has(+ [data-follows]) > .receipt:is([data-word="Sent"], [data-word="Received"]) > .sign {
+  display: none;
+}
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }
 .new-line { position: sticky; inset-block-end: 0; align-self: center; }
@@ -129,6 +137,22 @@
 .room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
+/* A later message of a group has its time in a column of its own, so the text and the actions never run under it. */
+.room .body:has(> .group-time) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: .5rem;
+  align-items: baseline;
+}
+.room .body:has(> .group-time) > * { grid-column: 1 / -1; }
+.room .body > .group-time {
+  grid-area: 1 / 2;
+  font-size: .6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.room .body:has(> .group-time) > .copy { grid-area: 1 / 1; }
+.room .body:has(> .group-time) > .fold { justify-self: start; }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
 
@@ -168,14 +192,31 @@
   .face-row { margin-block: min(0px, (var(--bar-height) - 44px) / 2); }
   /* The text column of a one-on-one chat (messages/messages.css). */
   .room { --room-edge: max(var(--room-side), calc((100% - 46.25rem) / 2)); }
-  .room > .feed { gap: 1.375rem; }
-  .room .message[data-kind="message"] .by time { margin-inline-start: 0; }
   .room .message .body > :is(.image, .reference) { margin-block-start: .75rem; }
-  /* The person's own message, and one that follows another of its author, have only their time (index.js sets the marks). */
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
-  .room .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
+  /* A direct room is a one-on-one chat: text on the page, with wide gaps, and only the time at the person's own message. */
+  .room[data-form="direct"] > .feed { --feed-gap: 1.375rem; }
+  .room[data-form="direct"] .message[data-kind="message"] .by time { margin-inline-start: 0; }
+  .room[data-form="direct"] .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+
+  /* In a group room a message is a bubble as wide as the message box, as on a phone. This takes back the plain text and the
+     narrow own message of a one-on-one chat (messages/bubble.css). */
+  .room[data-form="group"] .message[data-kind="message"][data-role] > .body {
+    justify-self: stretch;
+    max-inline-size: none;
+    padding: .5rem .875rem .625rem;
+    border: 1px solid var(--line);
+    background: var(--raised);
+  }
+  /* A light tint of the main color marks the own message. The quiet text on it is stronger, so that it is readable with every
+     main color. */
+  .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    --muted: color-mix(in srgb, var(--text) 80%, var(--page));
+    border-color: color-mix(in srgb, var(--accent) 30%, var(--page));
+    background: color-mix(in srgb, var(--accent) 14%, var(--page));
+  }
 
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
   /* One row of facts under the box, as wide as the box: the agents and what wakes them at the left, the open hours at
@@ -342,3 +383,24 @@
 /* The headings have the indent of the rows: the border of the row, and its padding. */
 .list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
+
+.room .external-origin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .5rem;
+  margin-block-end: .35rem;
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}
+.room .external-chip {
+  border: 1px solid currentColor;
+  padding: .1rem .4rem;
+  font-weight: 600;
+}
+.room .external-verified { color: var(--muted); }
+.room .external-sender { min-inline-size: 0; max-inline-size: 100%; }
+.room .external-sender summary { cursor: pointer; }
+.room .external-details { margin-block: .25rem; color: var(--muted); }
+/* A look can fill the body of an operator's message, and the quiet color is not made for that ground. */
+.room .message[data-role="operator"] :is(.external-verified, .external-details) { color: inherit; }

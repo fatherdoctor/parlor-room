@@ -15,10 +15,12 @@ socket down. The head is bounded, the body is read to the exact single `Content-
 allows, nothing is kept alive, and there is no upgrade and no 100 Continue. A refusal is one JSON error
 object with an `error` word and a nullable `retry_after`, and the HTTP status that fits the word.
 
-Nothing here is logged: no TLS or HTTP output, no exception text, no repr of a request, and no code, key or
-other value of the request in an answer or an error. Authentication is the exact single
-`Authorization: Parlor-Remote HOST:KEY`; a failed guess stands in the rolling window of `enroll_limit.Limit`
-while a properly authenticated payload error never charges it.
+Nothing here is logged beyond the audit lines: no TLS or HTTP output, no exception text, no repr of a
+request, and no code, key or other value of the request in an answer or an error. The audit lines name an
+action and the host ID only - an accepted enrollment, a key change as it takes effect, a leave, and refused
+sign-ins at most one line a minute for one peer - and never a value of the request. Authentication is the
+exact single `Authorization: Parlor-Remote HOST:KEY`; a failed guess stands in the rolling window of
+`enroll_limit.Limit` while a properly authenticated payload error never charges it.
 
 The connector piece that comes next connects with `pins.connect` to one of `service.addresses` under the
 pins of the console, and every hello carries `next_pin`: the checked leaf pin of `service.next_pin` when
@@ -39,8 +41,9 @@ import time
 from http import HTTPStatus
 
 from .. import enroll_limit
+from ..audit import audit
 from ..version import version
-from . import hosts, pins, protocol
+from . import hosts, hub, pins, protocol
 from .hub import Hub
 
 
@@ -109,6 +112,36 @@ class Counter:
                 self._held[key] = held - 1
 
 
+# The refused sign-in log: at most one audit line a minute for one peer, and the peers stay bounded like the
+# enrollment window's - a burst of stranger peers cannot grow the map without end, and the one that waited
+# longest leaves when the map is full.
+REFUSAL_LINE_SECONDS = 60
+REFUSAL_PEERS = enroll_limit.SITE_PLACES
+
+
+class Refusals:
+    """At most one audit line per minute per refused sign-in peer. Request threads share it."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last = {}  # peer -> the monotonic moment of its last line
+
+    def line(self, peer):
+        """True when this peer owes an audit line now: a minute has passed since its last one. The peer is
+        the one form the enrollment window uses, so one peer in its mapped and native form owes one line."""
+        peer = enroll_limit._one_form(peer)
+        with self._lock:
+            now = self._clock()
+            self._last = {key: at for key, at in self._last.items() if at + REFUSAL_LINE_SECONDS > now}
+            if peer in self._last:
+                return False
+            if len(self._last) >= REFUSAL_PEERS:
+                del self._last[min(self._last, key=self._last.get)]
+            self._last[peer] = now
+            return True
+
+
 class Service:
     """The running listener: the checked store, the hub, the bound addresses and the bounded reservations.
     `main` leaves it on `settings.remote_service` while it runs, and the later pieces read it there."""
@@ -126,6 +159,7 @@ class Service:
         self.peers = Counter(protocol.MAX_CONNECTIONS_PER_PEER)
         self.authed = Counter(protocol.MAX_CONNECTIONS_PER_HOST)
         self.enroll = enroll_limit.Limit()
+        self.refusals = Refusals()
         self.addresses = ()
         self.sockets = ()
         self._active = {}
@@ -345,16 +379,34 @@ def _request(service, secure, peer):
         held = []
         try:
             raw = _body(stream, length)
-            # Authenticate and dispatch under one store transaction, without network I/O there.
-            with service.hosts.transaction():
-                if service._stopped.is_set():
-                    return
-                if target == protocol.ENROLL:
+            if target == protocol.ENROLL:
+                # An enrollment authenticates and redeems in one store transaction, without network I/O there.
+                with service.hosts.transaction():
+                    if service._stopped.is_set():
+                        return
                     answer = _enroll(service, peer, pairs, raw, held)
-                else:
+            else:
+                # Authenticate under the lock, then parse and prepare outside it, then take the lock again
+                # to check the host and the binding and write. No body is parsed under the store lock.
+                with service.hosts.transaction():
+                    if service._stopped.is_set():
+                        return
                     auth = _authorize(service, peer, pairs)
                     _reserve_host(service, auth, held)
-                    answer = _HANDLERS[target](service, auth, _checked(target, raw))
+                body = _checked(target, raw)
+                # The browser artifacts of one snapshot are prepared once here, outside any lock, and the
+                # write below keeps them as they are.
+                prepared = hub.prepare(body["snapshot"], projected=True) if target == protocol.STATE else None
+                with service.hosts.transaction():
+                    if service._stopped.is_set():
+                        return
+                    # The store may have changed since the first transaction, so the handler gets the host
+                    # as it is authenticated now, in the same transaction as its write.
+                    auth = _one_auth(service, peer, _values(pairs, "authorization"))
+                    if target == protocol.STATE:
+                        answer = _state(service, auth, body, prepared)
+                    else:
+                        answer = _HANDLERS[target](service, auth, body)
             _answer(secure, None, answer)
         except protocol.Refused as exc:
             _answer(secure, exc.error, retry_after=exc.retry_after)
@@ -452,7 +504,7 @@ def _authorize(service, peer, pairs):
     wait = service.enroll.reserve(peer)
     if wait:
         raise protocol.Refused("rate_limited", retry_after=wait)
-    auth = _one_auth(service, _values(pairs, "authorization"))
+    auth = _one_auth(service, peer, _values(pairs, "authorization"))
     service.enroll.give_back(peer)
     return auth
 
@@ -470,7 +522,7 @@ def _enroll(service, peer, pairs, raw, held):
         auth = None
         if values:
             try:
-                auth = _one_auth(service, values)
+                auth = _one_auth(service, peer, values)
             except protocol.Refused:
                 refund = False  # a bad guess stands
                 raise
@@ -484,15 +536,29 @@ def _enroll(service, peer, pairs, raw, held):
         except hosts.Conflict:
             refund = False
             raise protocol.Refused("remote_auth_refused") from None
+        audit("remote_enroll", "enrolled", host_id=binding.host)
         return {"host": binding.host, "revision": binding.revision, "chat": binding.id, "protocol": number}
     finally:
         if refund:
             service.enroll.give_back(peer)
 
 
-def _one_auth(service, values):
+def _one_auth(service, peer, values):
     """One header value as an `Auth`: `Parlor-Remote HOST:KEY`, nothing else, and the store's verdict. Every
-    bad shape, unknown host and wrong key is the one refusal word, and never a value of the request."""
+    bad shape, unknown host and wrong key is the one refusal word, and never a value of the request. A
+    refused sign-in owes at most one audit line a minute for its peer, with the host ID only when the header
+    named one of the family."""
+    try:
+        return _checked_auth(service, values)
+    except protocol.Refused as exc:
+        if exc.error == "remote_auth_refused":
+            _refused_sign_in(service, peer, values)
+        raise
+
+
+def _checked_auth(service, values):
+    """The header of one request checked and authenticated. A key change is recorded as it takes effect: the
+    first valid request under a staged key promotes it, and that one request is the one that names it."""
     if len(values) != 1:
         raise protocol.Refused("remote_auth_refused")
     scheme, _, rest = values[0].partition(" ")
@@ -501,10 +567,31 @@ def _one_auth(service, values):
     host, separated, key = rest.partition(":")
     if not separated or protocol.HOST_ID.fullmatch(host) is None or protocol.KEY64.fullmatch(key) is None:
         raise protocol.Refused("remote_auth_refused")
+    staged = _key_staged(service, host)
     auth = service.hosts.authenticate(host, key)
     if auth is None:
         raise protocol.Refused("remote_auth_refused")
+    if staged and not _key_staged(service, host):
+        audit("remote_key", "changed", host_id=host)
     return auth
+
+
+def _key_staged(service, host):
+    """Whether the store stages a key for this host right now, as the description shows it."""
+    row = next((item for item in service.hosts.describe()["hosts"] if item["id"] == host), None)
+    return row is not None and row["key_staged"]
+
+
+def _refused_sign_in(service, peer, values):
+    """One refused sign-in: the peer owes at most one line a minute, and the record carries the host ID
+    only when the header named one of the family - never the key or any other value of the request."""
+    host = None
+    if len(values) == 1:
+        name = values[0].partition(" ")[2].partition(":")[0]
+        if protocol.HOST_ID.fullmatch(name) is not None:
+            host = name
+    if service.refusals.line(peer):
+        audit("remote_auth", "refused", **({"host_id": host} if host is not None else {}))
 
 
 def _hello(service, auth, body):
@@ -531,14 +618,19 @@ def _hello(service, auth, body):
             "rekey": rekey}
 
 
-def _state(service, auth, body):
+def _state(service, auth, body, prepared):
     """One projected snapshot: the exact binding of this host revision, the current epoch, and the held `n`
-    back. The projection was already made by the protocol validator; the hub write stays inside the store
-    transaction so a revocation cannot land between the scope check and the write."""
+    back. The browser artifacts were prepared once outside the store lock; the binding check and the hub
+    write stay inside one store transaction, so a revocation cannot land between them. Before the count of
+    held chats is read, the snapshots whose binding is no longer current are dropped: a host removed at the
+    command line or a revision that moved leaves bindings the store no longer holds, and their snapshots
+    count for nothing."""
     binding = service.hosts.binding(body["chat"])
     if binding is None or binding.host != auth.host or binding.revision != auth.revision:
         raise protocol.Refused("chat_not_bound")
-    held = service.hub.put_state(binding, body["epoch"], body["n"], body["snapshot"], body["owner_alive"])
+    service.hub.drop_stale(service.hosts.bindings())
+    held = service.hub.put_state(binding, body["epoch"], body["n"], body["snapshot"], body["owner_alive"],
+                                 prepared=prepared)
     return {"ok": True, "n": held}
 
 
@@ -561,16 +653,19 @@ def _leave(service, auth, body):
             raise protocol.Refused("chat_not_bound")
         service.hosts.remove_chat(binding.id, host=auth.host, revision=auth.revision)
         service.hub.drop_chat(binding)
+        audit("remote_leave", "left", host_id=auth.host)
     except hosts.Conflict:
         raise protocol.Refused("console_busy")
     return {"ok": True}
 
 
-# The four authenticated routes and their handlers, bound now that every handler exists.
-_HANDLERS = {protocol.HELLO: _hello, protocol.STATE: _state, protocol.REKEY: _rekey, protocol.LEAVE: _leave}
+# The three authenticated routes and their handlers that need no preparation of their own, bound now that
+# every handler exists. The state route is served apart: its artifacts are prepared outside the store lock.
+_HANDLERS = {protocol.HELLO: _hello, protocol.REKEY: _rekey, protocol.LEAVE: _leave}
 
 
-# The answer: one JSON error object or one JSON answer, one connection per request, and no log anywhere.
+# The answer: one JSON error object or one JSON answer, one connection per request, and no log beyond the
+# audit lines of the family.
 
 def _answer(secure, word=None, payload=None, retry_after=None):
     """One response and then the close: `Connection: close` always, `Retry-After` only with a rate limit,

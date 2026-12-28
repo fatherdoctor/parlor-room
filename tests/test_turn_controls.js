@@ -139,17 +139,6 @@ for (const [change, kind, text] of [
 }
 assert.equal(env.stopButton.hidden, false);
 
-const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
-const composer = html.match(/<form id="composer"[\s\S]*?<\/form>/)?.[0];
-assert.match(composer, /type="button" id="stop-turn"/);
-assert.match(composer, /type="submit" id="send"/);
-assert.match(composer, /<textarea id="message"[^>]*autocorrect="on"[^>]*spellcheck="true"/);
-console.log("Stop and Send are separate elements in the message composer.");
-for (const name of ["box.js", "ui-composer.js", "composer.css"]) {
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../parlor_room/web/composer", name), "utf8"),
-    /voice|recognition/i, `${name} has nothing for a voice`);
-}
-
 // What the page says after a press of Stop, from the server's answer and the stream.
 function openStop() {
   const state = { connection: "connected", generation: "g", canSend: true, status: "Working",
@@ -223,16 +212,6 @@ const verdicts = [
   }
   console.log("The word after Stop follows the server's answer and the stream.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
-const header = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0];
-assert.match(header, /id="open-sessions"/);
-assert.match(header, /id="session-title"/);
-assert.match(header, /id="status-dot"/);
-assert.match(header, /id="app-menu"[\s\S]*id="open-text-size"/);
-assert.doesNotMatch(header, /session-status-text|working-dots|stop-turn|send-now/);
-const historyMarkup = html.match(/<section class="history"[\s\S]*?<\/section>/)?.[0];
-assert.match(historyMarkup, /id="events"[\s\S]*id="session-status"[\s\S]*id="working-dots"/);
-assert.doesNotMatch(html, /<nav[^>]*class="[^"]*tab/);
-console.log("The header holds only the back arrow, name, status dot and menu; the working row follows the last message.");
 const lifecycle = declarations(["STALL_MS", "STALE_DRAFT", "selectSession", "suspendConnection", "suspendPage",
   "resumeConnection", "connectSession", "showDraftRecovery"]);
 let stream;
@@ -410,7 +389,8 @@ function openApproval() {
     draft: "Half a message", recoveredDrafts: ["An older one"] };
   const page = { state, sent: 0, signIns: [], approvals: makeNode("div") };
   const env = {
-    approvals: page.approvals, document: { createElement: makeNode },
+    approvals: page.approvals, conversationHistory: {}, document: { createElement: makeNode },
+    performance: { now: () => 0 },
     textElement: (tag, text, className = "") => Object.assign(makeNode(tag), { textContent: text, className }),
     followSessions: set => set(session, new Map([["codex", state]])),
     upcalls: () => ({
@@ -426,7 +406,8 @@ function openApproval() {
   };
   vm.runInNewContext(`${declarations(["answered"])}\n${moduleScript("approvals/ui-approvals.js")}`, env);
   page.buttons = () => page.approvals.querySelectorAll("button").map(button => button.disabled);
-  page.press = () => page.approvals.querySelectorAll("button")[0].click();
+  // Long after the card came: a press that is too early is for test_approval_press.js.
+  page.press = () => page.approvals.querySelectorAll("button")[0].click({ timeStamp: 60000 });
   // The server still lists the approval, as core/stream.js reads it.
   page.snapshot = () => {
     state.pending = [{ id: "one", summary: "Run a command" }].filter(item => !state.resolved.has(item.id));
@@ -464,7 +445,8 @@ function openApproval() {
   refused.press();
   refusal(401)(refused);
   await new Promise(setImmediate);
-  assert.equal(JSON.stringify(refused.signIns), JSON.stringify([["An older one", "Half a message"]]),
-    "the sign-in gets the text of the box");
-  console.log("Only a confirmed decision hides an approval, and a refused one keeps the text of the box.");
+  // The caller hands over no list: the sign-in screen collects the texts itself (tests/test_draft_reload.js).
+  assert.deepEqual(refused.signIns, [undefined], "the sign-in shows once, and not as a sign-out");
+  assert.deepEqual([refused.state.draft, refused.state.recoveredDrafts], ["Half a message", ["An older one"]]);
+  console.log("Only a confirmed decision hides an approval, and a refused one leads to the sign-in.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

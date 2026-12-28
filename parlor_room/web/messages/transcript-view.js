@@ -7,6 +7,8 @@ export function isToolStep(item) {
 
 // Everything between two bubbles: tool steps, messages of other sessions and notices.
 export function isStep(item) {
+  // The line about an answered permission request (approvals/answered.js) is no work of the agent.
+  if (item.kind === "answered") return false;
   return item.kind === "peer" || isToolStep(item) || (item.role !== "user" && item.role !== "assistant");
 }
 

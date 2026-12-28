@@ -412,7 +412,11 @@ class RequestTests(RunnerCase):
         return path
 
     def ask(self, request):
-        """What the handler answers to one line, and the turns that it began."""
+        """What the handler answers to one line, and the turns that it began.
+
+        The handler runs on its own thread, because a line of up to MAX_JSON is too long for the socketpair
+        buffer alone: the send needs a reader.
+        """
         data = request if isinstance(request, bytes) else json.dumps(request).encode() + b"\n"
         begun = []
         self.runner.spawn = lambda work, *args: begun.append(args)
@@ -429,6 +433,7 @@ class RequestTests(RunnerCase):
             except OSError:
                 pass
             worker.join(5)
+            self.assertFalse(worker.is_alive(), "the handler thread outlived the wait")
             try:
                 with client.makefile("rb") as stream:
                     line = stream.readline()
@@ -459,6 +464,18 @@ class RequestTests(RunnerCase):
             self.assertEqual(self.ask({"type": "stop", "id": WAKE, "wake": OTHER}), (None, []))
         self.assertEqual(self.audits, [("runner_request", "peer_refused")] * 2)
         self.assert_nothing_happened()
+
+    def test_another_account_gets_no_answer_200_times(self):
+        """The same proof 200 runs in a row, the two request forms alternating. Each run answers nothing and
+        leaves nothing behind, and each run has its own handler thread, so a run whose answer or audit entry
+        landed late, or whose thread outlived the wait, fails here."""
+        forms = [{"type": "wake", "id": WAKE, "cause": "auto"}, {"type": "stop", "id": WAKE, "wake": OTHER}]
+        with patch.object(runner, "peer_uid", return_value=os.geteuid() + 1):
+            for count in range(200):
+                self.assertEqual(self.ask(forms[count % 2]), (None, []))
+                self.assertEqual(len(self.audits), count + 1)
+                self.assert_nothing_happened()
+        self.assertEqual(self.audits, [("runner_request", "peer_refused")] * 200)
 
     def test_off_without_a_valid_enable_file(self):
         switch = self.root / "runner.enabled"
@@ -531,8 +548,10 @@ class RequestTests(RunnerCase):
         asked, slow = threading.Event(), threading.Event()
         self.addCleanup(slow.set)
         done = queue.Queue()
-        release = self.runner.release
-        self.runner.release = lambda turn: (release(turn), done.put(turn))
+        run = self.runner.run
+        # After `run`, not after `release`: the replies are posted behind the release, and their audit entries
+        # would land in the list of the next test.
+        self.runner.run = lambda turn: (run(turn), done.put(turn))
 
         def late(request):
             asked.set()

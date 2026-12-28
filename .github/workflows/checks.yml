@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
-  # A run may finish; of the merges that come in the meantime only the newest waits. With a cancel, a long run never ended.
+  group: checks-${{ github.event.pull_request.number || github.sha }}
+  # Each pushed commit of a branch gets its own run, to the end: a waiting run in a shared group is cancelled by the next merge.
   # A pull request needs only its newest commit.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -86,11 +86,24 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/browser/node_modules
         run: |
+          # Four files at a time. A file that is red runs once more alone, and that run decides.
+          export LOGS="$RUNNER_TEMP/page-logs"
+          mkdir "$LOGS"
+          grep -l playwright tests/test_*.js | xargs -P 4 -I{} bash -c '
+            name=$(basename "$1")
+            if timeout 400 node "$1" >"$LOGS/$name.log" 2>&1; then
+              echo "ok $1"
+            else
+              echo "red $1"
+              echo "$1" >"$LOGS/$name.red"
+            fi
+          ' _ {}
           bad=0
-          for file in tests/test_*.js; do
-            grep -q playwright "$file" || continue
+          for red in "$LOGS"/*.red; do
+            [ -e "$red" ] || continue
+            file=$(cat "$red")
             if timeout 400 node "$file" >"$RUNNER_TEMP/page.log" 2>&1; then
-              echo "ok $file"
+              echo "::warning::$file was red beside other files and green alone"
             else
               echo "::error::$file"
               tail -n 60 "$RUNNER_TEMP/page.log"

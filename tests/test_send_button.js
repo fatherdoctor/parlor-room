@@ -1,5 +1,6 @@
 // Disabled send button carries its exact reason on the button, a click never does nothing,
-// and the terminal permission-prompt banner shows only when a permission prompt is open.
+// the terminal permission-prompt banner shows only when a permission prompt is open, and a refused text goes back
+// into an empty box only, keeping the generation it was sent with.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -76,7 +77,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "heldItems", "terminalQuestion", "cardsCover",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "takeUnreadBack", "keepStaleDraft",
-      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
+      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "bringTextBack", "backToBox",
     ]) + moduleScript("messages/ui-outbox.js"),
     env,
   );
@@ -209,7 +210,7 @@ async function test() {
   await noView.env.sendMessage();
   assert.equal(noView.requests.length, 0);
   assert.equal(noView.state.draftGeneration, "old-gen");
-  assert.equal(noView.notice.textContent, staleReason);
+  assert.equal(noView.notice.textContent, "Cannot send right now.");
 
   // 4c. Every reason that stops a typed draft is visible text, not only a title a phone never shows.
   const visibleCases = [
@@ -244,6 +245,86 @@ async function test() {
     assert.equal(h.sendButton.getAttribute("aria-disabled"), blocked ? "true" : null, name);
     assert.equal(h.env.activityStatus.hidden, !visible, `${name}: the reason as text`);
   }
+
+  // 4e. A refused text with a line break or a tab goes back into the box only into an empty one: a waiting file or
+  // pictures, or a new draft, keeps the box, and the message stays a row with the server's sentence.
+  const refusedText = "One\nline";
+  const sentence = "This provider accepts one line.";
+  const waitingPicture = { clientId: "c1", id: null, at: 0, file: {}, width: 0, height: 0 };
+  const waitingFile = { clientId: "f1", id: null, at: 0, file: {}, name: "notes.txt", kind: "txt", size: 4 };
+  for (const [name, box, typed, back] of [
+    ["an empty box", {}, "", true],
+    ["pictures that wait", { draftPictures: [waitingPicture], draftGeneration: "gen-1" }, "", false],
+    ["a file that waits", { draftFile: waitingFile, draftGeneration: "gen-1" }, "", false],
+    ["a new draft in the box", { draft: "Other words", draftGeneration: "gen-1" }, "Other words", false],
+  ]) {
+    const h = makeHarness({}, {}, refusedText);
+    const sends = [];
+    h.env.request = (url, body) => new Promise((resolve, reject) => sends.push({ url, body, resolve, reject }));
+    h.env.sendMessage();
+    assert.equal(sends.length, 1, `${name}: the message went out once`);
+    // The box takes what it holds while the request runs, as the person adds pictures or types.
+    Object.assign(h.state, box);
+    if (typed) h.message.value = typed;
+    sends[0].reject(Object.assign(new Error(sentence), { status: 422 }));
+    await new Promise(resolve => setImmediate(resolve));
+    if (back) {
+      assert.equal(h.state.outbox.length, 0, `${name}: the row is gone`);
+      assert.equal(h.message.value, refusedText, `${name}: the text is back in the box`);
+      assert.equal(h.state.draft, refusedText, `${name}: and in the draft`);
+      assert.equal(h.notice.textContent, sentence, `${name}: the sentence stands`);
+    } else {
+      assert.equal(JSON.stringify(h.state.outbox.map(({ text, line }) => [text, line])),
+        JSON.stringify([[refusedText, `Not sent. ${sentence} Tap to try again`]]), `${name}: the message stays a row`);
+      assert.equal(h.message.value, typed, `${name}: the box keeps what it holds`);
+    }
+  }
+
+  // The same rule where the conversation is not shown: the text would go to the draft of its own conversation, and a
+  // box that holds pictures keeps them. The row stays, and the draft keeps its emptiness.
+  const away = makeHarness({}, {}, refusedText);
+  const awaySends = [];
+  away.env.request = (url, body) => new Promise((resolve, reject) => awaySends.push({ url, body, resolve, reject }));
+  away.env.sendMessage();
+  assert.equal(awaySends.length, 1, "the message went out once");
+  // Pictures come to the box of the sending conversation, and the person moves to another one while the request runs.
+  away.state.draftPictures = [waitingPicture];
+  away.env.active = { id: "codex", label: "Codex", send: true };
+  awaySends[0].reject(Object.assign(new Error(sentence), { status: 422 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(away.state.outbox.length, 1, "the message stays a row");
+  assert.equal(away.state.outbox[0].line, `Not sent. ${sentence} Tap to try again`);
+  assert.equal(away.state.draft, "", "the text does not go back to the draft");
+
+  // 4f. A restored text keeps the generation it was sent with: the session changed since, so the draft waits for the
+  // person's look, and one press of Send keeps it for the conversation shown now.
+  const restored = makeHarness({}, {}, "One\nline");
+  const restoredSends = [];
+  restored.env.request = (url, body) => new Promise((resolve, reject) => restoredSends.push({ url, body, resolve, reject }));
+  restored.env.sendMessage();
+  assert.equal(restoredSends.length, 1, "the message went out once");
+  restored.state.generation = "gen-2";
+  restored.state.lastGeneration = "gen-2";
+  restoredSends[0].reject(Object.assign(new Error("This provider accepts one line."), { status: 422 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restored.message.value, "One\nline", "the text is back in the box");
+  assert.equal(restored.state.draftGeneration, "gen-1", "the text keeps its own generation");
+  assert.equal(restored.env.sendBlockReason(restored.active, restored.state, restored.message.value), staleReason,
+    "the session that changed asks for the person's look");
+  await restored.env.sendMessage();
+  assert.equal(restoredSends.length, 1, "the second press only keeps the draft");
+  assert.equal(restored.state.draftGeneration, "gen-2", "the press keeps the draft for the conversation shown now");
+  assert.equal(restored.notice.textContent, "Draft kept for the conversation shown now. Press Send again to send it.");
+
+  // The line under a message whose pictures are lost names the box, for pictures hold it as well as text. The box
+  // that waits with pictures keeps them, and the text stays a row.
+  const lost = makeHarness({}, {}, "");
+  const uncertain = { text: "Hello", delivery: "unsure", pictures: [{ clientId: "c1", id: null, at: 0, file: null }] };
+  lost.state.outbox = [uncertain];
+  lost.state.draftPictures = [waitingPicture];
+  lost.env.sendAgain(lost.state, uncertain);
+  assert.equal(lost.notice.textContent, "Send or clear the box first. Then this one comes back to it.");
+  assert.equal(lost.state.outbox.length, 1, "the text stays a row while the box is full");
 
   // 5. Permission-prompt banner shows ONLY when a permission prompt is actually open.
   for (const status of [

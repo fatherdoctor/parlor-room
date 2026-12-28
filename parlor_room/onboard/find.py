@@ -26,6 +26,8 @@ PROGRAMS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "ge
 SERVICES = frozenset({"app-server", "mcp-server"})
 COMMAND = "parlor-room"
 MAX_READ = 2 * 1024 * 1024
+# The end of a conversation file that the search for a word reads: the word that the person typed last stands there.
+WORD_TAIL = 64 * 1024
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 APP_SOCKET = Path("app-server-control", "app-server-control.sock")
 MAX_THREADS = 64
@@ -390,3 +392,36 @@ def grows(candidates, seconds):
     time.sleep(seconds)
     longer = [path for path, size in before.items() if file_size(path) > size]
     return longer[0] if len(longer) == 1 else None
+
+
+def tail(path):
+    """The end of a regular file as text, or "" when it cannot be read. A pipe that lies in its place does not hold
+    the caller, as `read` does."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return ""
+            source.seek(0, os.SEEK_END)
+            size = source.tell()
+            source.seek(max(0, size - WORD_TAIL))
+            return source.read(WORD_TAIL).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
+
+
+def said(candidates, word):
+    """The one file of `candidates` that holds `word`, or None when no single file holds it. Growth alone is no
+    evidence of the chosen agent: another agent at work makes its own file longer."""
+    if not word:
+        return None
+    found, seen = None, set()
+    for path in candidates:
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        if word in tail(path):
+            if found is not None:
+                return None  # More than one holds it, so none of them is the conversation of the chosen agent.
+            found = path
+    return found

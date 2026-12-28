@@ -1,6 +1,7 @@
-# Parlor Room architecture: v0.2
+# Parlor Room architecture
 
-This page is the design of version 0.2 (the shared room). It says which modules the product has, how they meet, and
+This page began as the design of version 0.2 (the shared room), and its source tables and build order (sections 4.6,
+5.7 and 8) are the plan of that time. It says which modules the product has, how they meet, and
 which files each module owns. The [roadmap](../ROADMAP.md) says what each version delivers; this page says where the
 work goes. A change that needs a module, an interface or a file owner that is not here changes this page first, in
 its own pull request (see [CONTRIBUTING.md](../CONTRIBUTING.md#work-from-the-plan)).
@@ -65,14 +66,15 @@ table and the new folders.
 | Module | Files (under `parlor_room/`) | What it owns |
 |---|---|---|
 | **http** | `server.py`, `routes.py` (new), `assets.py` (new) | the HTTP server, headers, the Host, Origin and cookie checks, the static files, the dispatch to a route, the audit line of each write; frozen after A1, with one later change for binary bodies (section 10.3, point 5) |
-| **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control` |
-| **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `antigravity_adapter.py` (new), `windows_claude_gate.py` (new), `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
-| **approvals** | `approvals_api.py` (new), `claude_permission.py` (new), `gemini_prompts.py` (new), `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
+| **sessions** | `sessions.py` (new: `Session` and `Settings`, moved from `server.py`), `sessions_api.py` (new), `snapshot.py` | the one-to-one session model, `/api/sessions`, `/api/events`, `/api/history`, `/api/send`, `/api/control`, `/api/session-setting` (an idle Codex session's model) |
+| **adapters** | `claude_terminal.py`, `codex_adapter.py`, `codex_read_bridge.py`, `gemini_terminal.py`, `antigravity_adapter.py` (not built), `windows_claude_gate.py` (not built), `windows_claude_observer.py`, `windows_codex.py`, `terminal_gate.py`, `terminal_owner.py`, `terminal_readiness.py`, `transcript.py` | one provider's input and transcript |
+| **approvals** | `approvals_api.py` (new), `permission_relay.py`, `messages.py` | `/api/decision`, the route of a permission request to its session, text checks |
 | **access** | `access.py`, `access_api.py`, `access_history.py`, `devices_api.py`, `audit.py`, `local_socket.py`, `windows_pipe.py` (new) | accounts, devices, the cookie, the action log, local peer identity verification |
 | **passkeys** | `passkey.py`, `passkey_api.py`, `passkey_verify.py`, `passkeys_command.py`, `challenges.py`, `touch.py`, `enroll_limit.py` | [sign-in with passkeys](sign-in.md) and the touch for one act |
-| **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new) | site and session settings, preview, revision check, rollback |
+| **settings** | `site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py` (new), `trophies_api.py` | site and session settings, preview, revision check, rollback |
 | **search** | `search/` (new), `transcript_file.py` | `/api/search`: it reads what the page shows, stores nothing |
 | **room** | `room/` (new package, section 4) | the shared room |
+| **exchange** | `exchange/` (new package, v0.5, section 11) | the exchange room: one room shared by two sites |
 
 **Sessions: the optional fields of an event for file changes and turns (`snapshot.py`, `Event`).** A field that does
 not apply is absent.
@@ -108,10 +110,15 @@ ROUTES = {
   POST), and `device` (the enrolled device). `Response` gives `code`, `data`, and `audit` (a dict of allowed audit
   fields, a tuple of such dicts for one record each, or none). A stream route returns `Stream(generator)`.
 - `server.py` runs its checks first, as in v0.1: Host, Origin on a write, body size, cookie. Only then does it call
-  the handler. A handler cannot skip a check, because it never sees a request that failed one. `/api/enroll` stays
-  the one route without a cookie, and it stays in `server.py`.
+  the handler. A handler cannot skip a check, because it never sees a request that failed one. Four routes need no
+  cookie: `/api/enroll`, which stays in `server.py`, and `/api/passkey/options`, `/api/passkey/register` and
+  `/api/passkey/sign-in`.
 - `routes.py` builds the table from a fixed tuple of modules: `sessions_api`, `approvals_api`, `settings_api`,
-  `room.api`, `room.settings_api`, `search.api`. A path that two modules name stops the start with an error.
+  `usage_api`, `room.api`, `room.settings_api`, `room.api_images`, `room.rooms_api`, `onboard.allow_api`,
+  `pictures_api`, `access_api`, `mail_api`, `passkey_api`, `search.api`, `devices_api`, `files_api`, `trophies_api`,
+  and (v0.5, section 11) `exchange.api`, `exchange.api_members`, `exchange.api_settings`.
+  A path that two modules name stops the start with an error. Every route has a minimum role (viewer, operator or
+  owner) or is one of the four without a cookie.
 - The module tuple changes only with a change to this page.
 - **Binary bodies (2026-12-21).** `Route(handler, action, body="json", max_bytes=None, types=())`. With
   `body="bytes"`, `server.py` checks `Content-Length` and `Content-Type` against the route's own `max_bytes` and
@@ -119,7 +126,7 @@ ROUTES = {
   `request.raw` and `request.content_type`. A handler may answer `Blob(code, data, content_type, headers)`;
   `server.py` sends it with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none';
   sandbox` and `Cross-Origin-Resource-Policy: same-origin`. The checks of the paragraph above run first for
-  every kind of body. Only the room's image routes use this.
+  every kind of body. The room's image upload and the uploads of a picture and a file in a chat use this.
 
 ### 3.3 Interface: static files (`assets.py`)
 
@@ -132,7 +139,8 @@ ROUTES = {
 ### 3.4 Interface: the action log (`audit.py`)
 
 `audit(action, result, **fields)`. `audit.py` holds the allow-list of field names: `session_id`, `room_id`,
-`member_id`, `correlation_id`, `code`, `duration_ms`, `count`. A field outside the list raises in tests and is
+`member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`,
+`old_role`, `new_role`, `passkey`, `host_id`. A field outside the list raises in tests and is
 dropped in service. No field carries message text, a cookie, a key or a link. The access module owns the list and
 the format. Every other module only calls `audit`.
 
@@ -140,6 +148,11 @@ the format. Every other module only calls `audit`.
 
 Windows hosts lack POSIX `AF_UNIX` `SO_PEERCRED`, `fcntl.flock`, `O_NOFOLLOW`, `os.geteuid()`, `/proc`, and `tmux`.
 Adding Windows support keeps the Linux code paths unchanged and stays strictly on the Python standard library.
+
+**Not all of this section is built.** `antigravity_adapter.py` and `windows_claude_gate.py` are not in the code, so
+there is no send to Antigravity through that adapter and no send to Claude Code on a Windows host.
+`windows_claude_observer.py` and `windows_codex.py` are in the code. What follows about the two missing gates is their
+design.
 
 **Module boundaries and file ownership:**
 
@@ -232,7 +245,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 
 | Module file | Owns | Tables it creates | Step |
 |---|---|---|---|
-| `pipeline.py` | the order of the gates for an operator post, a member post, a member decline and a wake (section 4.3) | none | A1; frozen after the second skeleton step (design task 36) |
+| `pipeline.py` | the order of the gates for an operator post, a member post, a member decline, an acknowledgement, an external post (v0.5, section 11) and a wake (section 4.3) | none | A1; frozen after the second skeleton step (design task 36) |
 | `store.py` | one database file for each room, the transaction, messages, duplicate posts, pages, pruning | `messages`, `schema_versions` | R1 |
 | `image_check.py` (2026-12-21) | the type of an image from its bytes, its pixels from its header, the clean copy (pure functions) | none | R1 |
 | `images.py` (2026-12-21) | the image files of a room, one image for each message, the total limit, which member took an image | `images`, `image_reads` | R1 |
@@ -247,7 +260,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 | `wake_stamp.py`, `wake_watch.py`, `wake_paste.py` (2026-12-21, second round) | parts of the owner's side, each its own file: the stamp file with the wake limits by cause (also used by the Codex bridge and the runner), the watch that sends the `idle` note, and the idle check with the 5-step paste | none (files of the owner) | R2 |
 | `endpoint.py` (2026-12-21, second round) | one request to an owner's endpoint (`wake` or `stop`): connect, peer check, 4 second wait | none | R3 |
 | `api_images.py` (2026-12-21, second round) | the image routes, its own entry of `routes.MODULES` | none | R1 |
-| `cli.py` | the member command (`read`, `ack`, `post`, `image`, `decline`, `key`), the fixed feed headers and marks, the calls the runner uses | none | R2 |
+| `cli.py` | the member command (`read`, `ack`, `post`, `working`, `note`, `image`, `decline`, `key`, `token`), the fixed feed headers and marks, the calls the runner uses | none | R2 |
 | `runner.py` (2026-12-21) | the owner-side endpoint of a per-turn runner member: one stateless CLI call for each wake, its journal, its time limit, `stop` | none (files of the owner) | R2 |
 | `runner_cli.py` (2026-12-21) | the prompt, the argument list and the result reader for each provider's CLI | none | R2 |
 | `runner_proc.py` (2026-12-21, second round) | the one process of a runner call: its launcher, the time limit, the end of the process tree | none | R2 |
@@ -255,7 +268,7 @@ The owner of the project decided this rule. A change of it needs the owner's dec
 | `wake.py` | the wake controller (the room's `waker`): the wake limit of each member by its kind, the room wake cap, one repeat after 30 minutes, then warn and stop, the fixed banner | `wake_state` | R3 |
 | `wake_ledger.py` | the wake ledger, a file that other wake sources on the same host can share | none (a file) | R3 |
 | `policy.py` | the preset, the active window, the reply caps, the handoff number, the values and the pause of one member, the policy revision | `room_policy` | R5 |
-| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove` and `/add` for one member (section 10.6), `/order` for the answers in order, and `/without-name` for messages without a name. Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
+| `settings_api.py` | `POST /api/room/mute`, `/nudge`, `/remove`, `/add` and `/profile` for one member (section 10.6), `/person` for how the person is shown, `/order` for the answers in order, `/limits` for the pause, the active hours and the handoffs, and `/without-name` for messages without a name. Not built yet: `GET` and `POST /api/room/settings`: sections, preview, apply with a revision check | none | R5 |
 | `mutes.py` | mutes: scope, time, the suppressed count, the settings section for mutes | `mutes` | R7 |
 | `service.py` | the start and the end of every room in the server: its member socket and its wakes. `server.py` enters it before the first request; a room that cannot open stops the start | none | R9 |
 
@@ -290,7 +303,7 @@ own database file, so no call below needs a room argument beside `tx` (2026-12-2
 | `mentions.parse(body, roster) -> [member_id]` | the members a message names; quotes, edits, code and a member's own mention name nobody | none |
 | `fanout.stage(tx, stored, sender) -> [Delivery]` | one row per other member; asks `mutes.hides`; for an operator mention asks `triggers.open`; `@everyone` of the operator (`mentions.whole_room`) mentions every member. A `Delivery` is `(member_id, state, offline, mentioned)` (2026-12-21) | none |
 | `fanout.feed(tx, member_id, after_seq, limit)`, `fanout.ack(tx, member_id, through_seq)` | the member's read and acknowledgment | none |
-| `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention` or `handoff` (2026-12-21) | none |
+| `triggers.open(tx, member_id, trigger_seq, source_sender_id, source="mention") -> trigger_id` | one open trigger per member per mention; `source` is `mention` or `handoff` (2026-12-21), and `external` from v0.5 (section 11) | none |
 | `triggers.handoff(tx, consumed_trigger_id, stored, deliveries) -> [trigger_id]` (2026-12-21) | records the reply on the consumed trigger and opens the handoff triggers the reply may open, inside the cap of five for its root | none |
 | `policy.allows_handoff(tx, ctx) -> int` (2026-12-21) | the number of handoffs allowed for each operator message in this room: 0 to 5 | none |
 | `mentions.whole_room(body) -> bool` (2026-12-21) | the text asks every member (`@everyone` or `@all` outside code, quotes and escapes) | none |
@@ -344,6 +357,19 @@ the reason. Commit, then `wake.consider(room_id, seq)`.
 **Member acknowledgement** (socket verb `working`, second round), one transaction: `store.find_duplicate`,
 `members.active`, `policy.gate_pause`, `policy.gate_window`, `triggers.working`, `store.append`, `fanout.stage`.
 No budget gate, no handoff and no wake follow.
+
+**External post** (`pipeline.external_post`, v0.5, section 11), the fifth order: one transaction that the
+exchange inbox (`exchange/inbox.py`, `take`) runs after the receiving site's border allowed one envelope
+(design sections 3.6 and 3.8):
+1. `store.append` with the sender `out.<crossing ID>`, the sender's role, `standing` null, the envelope's
+   `kind`, `body` and `ref`.
+2. `fanout.stage`, with a sender whose `site` is `outside`: it asks `mutes.hides` as usual and opens no
+   mention trigger (a mention trigger opens only for an operator of the local site).
+3. For an outside **operator's** message only, when the local owner allowed asks for a local member and every
+   external-ask number has room (design section 3.8): `triggers.open` with the source `external` (section 4.2).
+4. Commit. Then `wake.consider(room_id, seq)` outside the transaction, as after every post.
+No `rate.charge("human_post")`, no `images.attach`, no `triggers.consume` and no `triggers.handoff` on this
+path.
 
 **Wake** (`wake.consider`), its own transaction per target: `policy.allows_wake`, `policy.reply_allowed`,
 `mutes.hides`, `wake_ledger.charge` with the cause of the attempt and the member's kind, and for an automatic
@@ -419,7 +445,7 @@ Three facts shape the server side:
 | **http** (`server.py`, `routes.py`, `assets.py`) | Parlor Room · `server.py`: the Host, Origin, cookie, body-size and header checks, `/api/enroll`, and the stream writer `events` | none | none: no source pins an HTTP server file | `routes.py` and `assets.py`: the route table and the scanned file table are Parlor Room's own interfaces (sections 3.2 and 3.3). Each replaces a list in `server.py` and is about 60 lines over the standard library. |
 | **sessions** (`sessions.py`, `sessions_api.py`, `snapshot.py`) | Parlor Room · `Session` and `Settings` (moved from `server.py` with no change), `snapshot.py`, and the handler bodies of `/api/sessions`, `/api/events`, `/api/history`, `/api/send` and `/api/control` (moved) | none | OpenClaw · `chat-outbox-retry.ts` (Reconnect retry) and The Lounge · `MessageList.vue` (Older messages), when a change moves the cursor of `/api/events` or `/api/history` | nothing else. A send goes to the adapter at once (section 3.6). |
 | **adapters** (`antigravity_adapter.py`, `windows_claude_gate.py`, plus the eight existing files of section 3.1) | every existing file on Linux; `transcript.py` (`claude_*` and Antigravity JSONL parsers) and [`NOTICE`](../NOTICE) | `transcript.py` (extends JSONL parsing cleanly) | none in v0.2. AgentWebUI · `acp.py` (Explicit ACP start) and nanobot · `test_v1_stdio.py` (ACP session isolation) are for the ACP start, which is not in v0.2 (section 9) | the input and transcript changes of v0.1 Windows/v0.2: [docs/sources](sources/index.md) states that terminal gates and transcript readers stay host-local, and no listed project covers Windows console input gates or Antigravity transcripts. |
-| **approvals** (`approvals_api.py`, `claude_permission.py`, `gemini_prompts.py`, `messages.py`) | Parlor Room · `messages.py`, and the `/api/decision` handler with its checks (moved from `server.py`) | none | OpenClaw · `exec-approval.ts` (Resolve once): one stored decision per request ID, and a late or repeated decision gets the stored result | `claude_permission.py` and `gemini_prompts.py`: each reads its provider's own permission prompt. No source reads a prompt from a terminal session. |
+| **approvals** (`approvals_api.py`, `permission_relay.py`, `messages.py`) | Parlor Room · `messages.py`, and the `/api/decision` handler with its checks (moved from `server.py`) | none | OpenClaw · `exec-approval.ts` (Resolve once): one stored decision per request ID, and a late or repeated decision gets the stored result | `permission_relay.py`: the relay of a permission prompt. |
 | **access** (`access.py`, `audit.py`, `local_socket.py`, `windows_pipe.py`) | Parlor Room · `access.py` and `local_socket.py` on POSIX | none | Zulip · `users.py` (Role changes): a record holds the actor, the subject, the time and the outcome, and no message text. OpenClaw · `approval-history-row.tsx` (Outcome labels): the result word is separate from the cause. Both are for the action history | `audit.py` allow-list (section 3.4) and `windows_pipe.py` (`ctypes` Win32 Named Pipe ACL + `GetNamedPipeClientProcessId` token SID verification; no project in `docs/sources` handles stdlib Windows kernel peer authentication). |
 | **settings** (`site_config.py`, `config_store.py`, `first_setup.py`, `registry.py`, `settings_api.py`) | Parlor Room · `config_store.py` (`validated`, `save_config`, `write_atomic`, `restore_last_good`), `site_config.py`, `first_setup.py`, `registry.py` | none | Hugging Face Chat UI · `settingsValidation.ts` (Settings validation): one validation for preview and apply. OpenClaw · `view-diff.ts` (Settings preview): limits on the comparison, and no apply after an incomplete preview. Zulip · `users.py` (Role changes) | `settings_api.py`: routes over the functions of `config_store.py`. The revision check is Parlor Room's own answer (`409 stale_revision`). |
 | `room/pipeline.py` | none | none | none | all of it: the gate order is the room's own publication rule. No source has these gates. |
@@ -474,8 +500,13 @@ web/
   core/               store.js  api.js  stream.js  slots.js  legacy-dom.js
   lib/                markdown.js  device-prefs.js  theme.js
   shell/  sessions/  messages/  composer/  approvals/  menu/  settings/
-  room-feed/  room-controls/  room-mute/  search/
+  room-feed/  rooms/  access/  hosts/  mail/  usage/  onboard/  search/  trophies/
 ```
+
+The folders `room-controls/` and `room-mute/` of the plan do not exist. The room's controls are in the menu **More**
+(**Rename**, **Agents**, **Answers in order**, **Room limits**, **Unnamed messages**, **Delete room**; `rooms/`) and in
+the menu at an agent's face (**Nudge**, **Mute**, **Remove from room**; `room-feed/`). There is no Participants screen,
+Mute dialog, mute banner or Active mutes list.
 
 Each module folder holds `index.js` (its entry: it registers its slots), its components, and one stylesheet named
 after the folder.
@@ -491,8 +522,13 @@ after the folder.
 | **menu** | `menu/` | the menu part of `ui-sessions.js`, `session-details.js` | the three-dot menu and its sections |
 | **settings** | `settings/` | `ui-settings.js`, `settings.js`, `first-setup.js`, `settings.css` | Settings, This device, first setup |
 | **room-feed** | `room-feed/` | new | the room view: feed, sender labels, the menu of a face, mention picker, the room row in the chat list |
-| **room-controls** | `room-controls/` | new | Reply controls, Participants, the room sections of the menu |
-| **room-mute** | `room-mute/` | new | the Mute dialog, the banner, Active mutes |
+| **rooms** | `rooms/` | new | New room, and the entries of a room in the menu More |
+| **access** | `access/` | new | sign-in, people and devices |
+| **hosts** | `hosts/` | new | the list of other hosts in Settings |
+| **mail** | `mail/` | new | the mail view |
+| **usage** | `usage/` | new | the usage ring |
+| **onboard** | `onboard/` | new | the first agent, and the agents in Settings |
+| **trophies** | `trophies/` | new | the trophies beside a name, their card, and the window that lists, gives and takes them |
 | **search** | `search/` | new | the search field of the rail and the drawer, its requests and its results |
 
 ### 5.3 Interface: the store (`core/store.js`)
@@ -529,10 +565,11 @@ useSlot(slot)                             // the components of a slot, by order
 |---|---|---|
 | `view:session`, `view:room` | shell (the main area, by the active entry's kind) | messages with composer and approvals; room-feed |
 | `list-row:session`, `list-row:room` | sessions | sessions; room-feed (member count, status dot) |
-| `menu:session`, `menu:room`, `menu:all` | menu | menu (status rows); room-controls (members, receipts, limits); room-mute (Mute) |
-| `settings` | settings | settings; room-controls (Reply controls, Participants); room-mute (Active mutes) |
-| `banner` | shell | room-mute |
+| `menu:session`, `menu:room`, `menu:all` | menu | sessions, trophies, hosts, room-feed, settings, mail |
+| `settings` | settings | settings, access, hosts, sessions, room-feed, onboard, the look |
+| `banner` | shell | nothing yet |
 | `composer-extra:room` | composer | room-feed (the mention picker) |
+| `title:room` | rooms | trophies (beside the name of a direct room) |
 
 Two components are imported directly, because the room must look and act like a chat:
 - `messages/bubble.js`: `Bubble`, the bubble of a message. The room feed and `MessageRow({ item })` of `messages/row.js`, which
@@ -613,13 +650,11 @@ keeps the test green.
 
 | Must-not | Module | Test |
 |---|---|---|
-| On a phone (360 px wide), the composer text area keeps most of the width in every state: idle, agent busy and sending. Extra actions (Send now, Stop) go in one row below the text or in a menu. They are never beside the text. | composer (C4 builds `ComposerBox`); room-feed for `kind: "room"` | `tests/test_composer_phone_width.js` (new in C4) |
+| On a phone (360 px wide), the composer text area keeps most of the width in every state: idle, agent busy and sending. The controls (Send, or Stop in its place) go in one row below the text. They are never beside the text. | composer (C4 builds `ComposerBox`); room-feed for `kind: "room"` | `tests/test_composer_phone_width.js` (new in C4) |
 
 The test loads `ComposerBox` in a 360 px wide page under each state and each `kind`. It fails when the text area is
-narrower than 75 % of the composer's inner width. It also fails when the box of Send now or Stop overlaps the text
-area's rows. "Most of the width" is 75 % here; C4 may raise the number and never lowers it. The v0.1 `composer.css`
-puts the actions in a grid column beside the text, so C4 changes that layout. This is the one change of look that a
-conversion makes.
+narrower than 75 % of the composer's inner width. It also fails when the box of Send or Stop overlaps the text
+area's rows. "Most of the width" is 75 % here; the number may rise and never falls.
 
 A new outcome to avoid adds a row here in the same pull request, with its owner module.
 
@@ -630,7 +665,7 @@ A new outcome to avoid adds a row here in the same pull request, with its owner 
 - A server module `x.py` has `tests/test_x.py` (a room module: `tests/test_room_x.py`). A browser module `x/` has
   `tests/test_x_*.js`.
 - `tests/test_parlor_room.py` takes no new test. A1 moves only the imports it must. A change that needs a fixture from
-  it copies the fixture into `tests/helpers.py` (new in A1) and imports it from there.
+  it copies the fixture into its own test file.
 - A room module's tests use the real `store` with a database in a temporary folder, a simulated clock, and fakes of
   the other modules built from `tests/room_fakes.py` (new in A1, one fake per interface of section 4.2). So R3, R5
   and R7 can be built and tested in parallel.
@@ -742,7 +777,9 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
 
 1. **The roster lives in the configuration.** It is a `room` block of the configuration file, next to `sessions`
    and `registrations`: `id`, `label`, `database`, `member_socket`, and `members` (each with `session`, `handle`, an
-   optional `wake_socket` and `token_sha256`). At most one room and at most 8 agent members in v0.2. The block is
+   optional `wake_socket` and `token_sha256`). The configuration holds at most one group room. The page makes more
+   rooms (**New room**) and owns them from then on: at most 8 open rooms, 8 agents in a room and 8 rooms for one
+   agent. The block is
    saved through `config_store.save_config`. The **settings** module parses it; `room/members.py` still owns no
    table. A configuration without `room` runs as v0.1 does. (Design section 2.2.)
 2. **The room's own body check.** A room message is data and is never pasted into a terminal, so the room does not
@@ -787,7 +824,8 @@ Section 10.3 holds the changes of 2026-12-21. Where one changes a point below, i
     task 6). A session with no owner UID cannot be a member. (Design section 4.3.)
 11. **The member file.** `cli.py` reads one owner-only member file (mode `0600`, a regular file of the caller, no
     link) holding `id`, `socket`, `console_uid` and `token_file`. It looks for it in this order: the `--member FILE`
-    option, then the `PARLOR_ROOM_MEMBER` environment variable, then `~/.config/parlor-room/member.json`. It checks
+    option, then the `PARLOR_ROOM_MEMBER` environment variable, then the file that `parlor-room join` made for the
+    agent that runs the command, then `~/.config/parlor-room/member.json`. It checks
     `token_file` with the same rules, checks with `peer_uid` that the socket belongs to `console_uid` before it sends
     the token, and reads the body of `post` from standard input. (Design section 4.2.)
 12. **The wake endpoint's request, answer and idle check.** The request is exactly
@@ -864,7 +902,7 @@ named; the sections above already carry each point where it stands, marked with 
 1. **Several rooms, one site.** A `rooms` list beside the `room` short form; each room has `kind` (`local` or
    `shared`), `form` (`group` or `direct`) and `waker` (`room`). One database file and one member socket for
    each room, `store.transaction(room_id)`, and `room` on every route and verb. v0.2 opens one local group room
-   and refuses a shared room and an outside member; one room for two sites stays in v0.5. (Design section 2.3.)
+   and refuses a shared room and an outside member; one room for two sites is not built. (Design section 2.3.)
 2. **Whose word counts.** An operator message is stored with the `standing` of its room. In a local room it
    stands as text typed in the member's terminal; in a shared room it is a request. An agent's message, a quote
    and an image are never an approval. The member command marks each feed item from stored fields, never from
@@ -929,8 +967,8 @@ each point "(12-21b)". Where a point of section 10.3 and this section differ, th
 8. **Files added to split work:** `endpoint.py`, `wake_stamp.py`, `wake_watch.py`, `wake_paste.py`,
    `runner_proc.py` and `api_images.py` (section 4.1). The build plan of the design ends with a
    table of six steps; its longest chain after the first skeleton step is six tasks.
-9. **Section 10.1, point 1,** says "at most one room". It means one group room in v0.2
-   (`MAX_GROUP_ROOMS`); the model holds a list (section 10.3, point 1).
+9. **One group room in the configuration** (`MAX_GROUP_ROOMS`). This limit does not hold for the rooms that the
+   page makes (section 10.1, point 1).
 10. **What wakes an agent, and references.** `waker` of a room block is `room` or `outside`. With `outside` the
     room sends no wake for a trigger that an agent's reply opened (wake state `outside`): a mailbox of the
     site, outside Parlor Room, wakes that agent. The operator's own ask is woken by the room with both values.
@@ -964,7 +1002,7 @@ one or the design differ, this section holds.
 
 ### 10.6 The menu at an agent's face
 
-`room/settings_api.py` has four routes: `POST /api/room/mute`, `/nudge`, `/remove` and `/add`. Each takes
+The menu uses four routes of `room/settings_api.py`: `POST /api/room/mute`, `/nudge`, `/remove` and `/add`. Each takes
 `{"room": ID, "member": ID}` with the checks of `/api/room/send`, and leaves one audit record with the room and the
 member. The same call twice gives the same answer and changes nothing. A member that the configuration does not hold is
 `404 unknown_member`.
@@ -982,3 +1020,83 @@ member. The same call twice gives the same answer and changes nothing. A member 
    messages stay. A member that comes back starts at the newest message.
 4. **`offers`** in the snapshot names the routes that work for the room. A one-to-one chat has only `nudge` and `mute`,
    and the other two answer `409 not_offered` there.
+
+---
+
+## 11. The exchange room design: what it adds to this page
+
+The exchange room design is [docs/designs/v05-exchange-room.md](designs/v05-exchange-room.md) (called "the
+exchange design" below). Two teams at two sites share one room beside the record they both push to. The
+[roadmap](../ROADMAP.md#v05-exchange-room) calls this room the exchange room. This section puts the parts of
+the exchange design that this page owns. Beside the package, the carrier socket and the server/carrier split
+below, the exchange adds to the room the fifth pipeline order, `pipeline.external_post` (section 4.3), and
+the third trigger source, `external` (section 4.2). The design's section 3.14 names every other file the
+exchange changes, each in the task that owns it.
+
+### 11.1 The package (`parlor_room/exchange/`, design section 3.14)
+
+A new package `parlor_room/exchange/`, one row of the map in section 3.1. It follows the approved-module
+pattern of `parlor_room/remote/__init__.py` (`MODULES` + `NotBuilt`): a configuration with an `exchange`
+block refuses to start while any exchange module is missing or not built, while local rooms start unaffected
+(the fail-closed start check of section 4.4, kept inside the exchange package).
+
+| File (under `parlor_room/exchange/`) | Owns |
+|---|---|
+| `__init__.py` | `MODULES`, `NotBuilt`, `start_check`, `start(settings)` |
+| `records.py` | every shared record, constant, limit and word of the design's section 3; no logic |
+| `envelope.py` | build, check value, chunk line format, parse and shape of one envelope (pure functions) |
+| `keys.py` | the key file, the invitation, the keys, the check digits, epochs |
+| `outbox.py` | numbering local messages (`hop == 0`) into envelopes, the pre-outbox secret check; `exchange_outbox`, `exchange_cursor` |
+| `inbox.py` | `take` and `tip`, the order of the design's section 3.6; `exchange_seen`, `exchange_streams` |
+| `border.py` | `allow`, the numbers of the design's section 3.9; `exchange_counts`, `exchange_settings` |
+| `roster.py` | statements, `@site/handle`, `rev` confirmation, asks; `exchange_members` |
+| `receipts.py` | receipts out and in, the state of an own message, the snapshot key `exchange` |
+| `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, the 14-day confirmed checkpoints; `exchange_deleted` |
+| `carrier_socket.py` | the server side of the carrier socket (section 11.2) |
+| `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), the habit check, the folder carrier for tests |
+| `carrier_git.py` | every call of the `git` program (section 11.3): the only file of the package that starts a process |
+| `api.py`, `api_members.py`, `api_settings.py` | the routes of the design's section 3.12: the three new route modules of section 3.2 |
+| `cli.py` | the five terminal commands and `parlor-room exchange carrier FILE` |
+
+In the page, the design names one new folder `web/exchange/`, one line of `web/modules.js`, one stylesheet
+link in `web/index.html`, and `web/room-feed/message.js` with a new `web/room-feed/external.js`.
+
+### 11.2 The carrier socket (`api: 1`, design section 3.5)
+
+The server opens one local Unix stream socket at `exchange.carrier_socket`, owned by the console account, and
+the carrier of section 11.3 is its one caller. The server reads the caller's UID from the kernel
+(`local_socket.peer_uid`) and refuses every UID but `carrier_uid`, before it parses a byte, as the member
+socket does: a caller with another UID gets a closed connection, no answer, and one audit record
+(`exchange_carrier`, `peer_refused`).
+
+- **Framing and size.** One JSON line ending in `\n` for each request and each answer. The socket line limit
+  is 256 KiB (262,144 bytes), separate from `MAX_JSON`; on the socket only, `line` is standard padded base64
+  of the raw envelope bytes. A line over the limit answers `{"error": "too_large"}` before JSON parse.
+- **Concurrency.** One connection at a time, with a 0.5 second read timeout; a second concurrent connection
+  receives `{"error": "busy"}` and closes. Half a line at EOF or on timeout changes nothing and closes cleanly.
+- **Version and errors.** `need` includes `"api": 1`. A carrier that sees an unsupported `api` stops and
+  reports a version mismatch. Each request after `need` also carries `api: 1` and the `pair` returned by
+  `need`; an unsupported request version is `bad_request`, a stale pair is `unavailable` and changes nothing.
+  Every socket-level error uses one shape: `{"error": word}`, where `word` is one of `bad_request`,
+  `too_large`, `busy`, `unavailable`.
+- **The verbs** are `need`, `out`, `published`, `tip`, `in` and `status` (design section 3.5). `need` holds no
+  key and no message text. `tip` hands in the newest envelope of the partner's branch; the server records
+  `newest_verified` from a MAC-verified envelope only, so a carrier cannot forge a number and drop a backlog.
+
+### 11.3 The server and the carrier: the one narrow addition
+
+The exchange adds one narrow fact to the split between the server process and the rest of the site (design
+sections 2.1 and 4.2): **the separate carrier process, and only it, calls the `git` program for the room's
+configured repository** (`exchange.repository` of the room block, design section 3.1).
+
+- **The server** holds the room and the pairing key. It opens no network connection of its own, starts no
+  process for the exchange, and never sees, asks for or saves any git key or token. No file of the package
+  but `carrier_git.py` imports a process starter (the design's promise C1.2).
+- **The carrier** is a small separate process running under `carrier_uid` (`exchange.carrier_uid` of the room
+  block). It talks to the server over the carrier socket of section 11.2 and to the shared repository through
+  the `git` program with a fixed argument list, and it stores no new credential: by default it runs `git` with
+  the sign-in the person already uses on that machine. `carrier_git.py` owns every call of the `git` program
+  (the setup try, `--force-with-lease`, the pre-push secret check) and is the only file of the package that
+  starts a process.
+- **Both connections go out.** Each carrier connects to the host of the repository. Nothing connects to a
+  site, and no site opens a port.

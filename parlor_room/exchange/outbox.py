@@ -1,0 +1,509 @@
+"""The outbox: numbers what leaves this site, once, and keeps what looks like a secret here
+(docs/designs/v05-exchange-room.md, sections 3.2 to 3.5, 3.10 and 5.1).
+
+Each call takes the open transaction `tx` of `store.transaction(room_id)`, and most take `pairing`: the content of
+the key file (`records.PAIR_FILE_FIELDS`) as the caller read it under the pairing lock. The three calls of the
+carrier socket name the room instead: each opens its own transaction, reads the pairing of now from the key file of
+the room under the lock that a change of the pairing takes, and raises `records.StalePair` for another pair, or for
+a cut where the call says so.
+
+    confirm(tx, pairing, through)       the first Confirm of a new pairing: the chat up to here never leaves
+    start_epoch(tx, pairing, hello)     the Confirm of a key change: ends the old epoch, numbers the one `hello`
+    export(tx, pairing, check)          numbers the waiting local messages; also the pass after a start
+    number(tx, pairing, kind, fields)   numbers one envelope of a control type
+    remove(tx, pairing, place)          puts `gone` in the place of an own message
+    page(room, after, limit, pair=)     one bounded page of the numbered envelopes, for the carrier socket
+    cursor(room, pair=)                 the four keys of `need`, for the carrier socket
+    mark_published(room, through, rewrite, pair=)   what the remote accepted, for the carrier socket
+    envelopes, need                     the stored envelopes and the four keys of `need`, as `tx` reads them
+    outbound(tx, pair)                  the state of each own message, for the snapshot
+    account_crossing_id(pairing, account_id)    the crossing ID of one account of this site (section 3.2)
+
+Who sent a message crosses as a crossing ID only. An agent has the one of its roster row. A person has the keyed
+one of the account, made here and never stored with the account: the account ID, its label and its role stay.
+Who is confirmed is asked of `roster.Roster.members()`, because the partner's confirmation of this site's members
+stands beside the table and not in it.
+
+The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
+one transaction, so a stop at any point leaves all of them or none.
+
+In `exchange_cursor` every value is a whole number but `oldest`, which is the JSON text of `{"epoch", "n"}`. The
+lists `formats` and `features` of `exchange_partner` are read as JSON text.
+"""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+from contextlib import contextmanager
+
+from ..masking import mask_text
+from ..room import store
+from ..room.pipeline import Refusal
+from . import keys, records, roster
+
+
+_OPERATOR = records.MEMBER_ROLES[1]
+account_crossing_id = roster.account_crossing_id
+
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS exchange_outbox (
+        pair TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        n INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        seq INTEGER,
+        line BLOB NOT NULL,
+        mac TEXT NOT NULL,
+        state TEXT NOT NULL,
+        why TEXT,
+        made_at INTEGER NOT NULL,
+        published_at INTEGER,
+        PRIMARY KEY (pair, epoch, n))""",
+    # A message has one number in a pairing, whatever the code above it does.
+    "CREATE UNIQUE INDEX IF NOT EXISTS exchange_outbox_once ON exchange_outbox (pair, seq) WHERE seq IS NOT NULL",
+    """CREATE TABLE IF NOT EXISTS exchange_cursor (
+        pair TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value NOT NULL,
+        PRIMARY KEY (pair, key))""",
+    """CREATE TABLE IF NOT EXISTS exchange_unsent (
+        pair TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        why TEXT NOT NULL,
+        PRIMARY KEY (pair, seq))""",
+    "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('exchange_outbox', 1)",
+)
+
+# A message kind or an optional field of a message -> the word that the partner's `features` must hold for it.
+# Everything of the first contract is read by every release, so nothing is listed yet.
+FEATURES = {}
+
+PRIVATE_BLOCK = re.compile(r"BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY")
+# The lengths of the values that this program makes: `token_urlsafe(32)` for a device or a link, `token_hex(32)` for
+# a member. Only their digests are stored, so each stretch of such a length is compared by its digest.
+MADE_LENGTHS = (43, 64)
+MADE_RUN = re.compile(r"[A-Za-z0-9_-]{%d,}" % min(MADE_LENGTHS))
+
+
+def ensure_schema(tx):
+    """Create this module's tables."""
+    for statement in SCHEMA:
+        tx.execute(statement)
+
+
+# --- What must stay here ---
+
+class SecretCheck:
+    """What a text is compared with before it gets a number. A net, not a wall.
+
+    `files` are the paths of the configured `secret_files`, and `digests` the SHA-256 digests of the access values of
+    this site (`digest` in the access file). The pairing and the members of the room are added by `export`.
+    """
+
+    def __init__(self, files=(), digests=()):
+        self.files = tuple(files)
+        self.digests = frozenset(digests)
+
+    def load(self, tx, pairing):
+        """The function that says whether a text holds a secret. A file that cannot be read refuses: nothing is
+        settled, and the messages wait until the check can run."""
+        # The rules for a secret file are those of the runner, so they are used from there and not written twice.
+        from ..room.runner import MAX_SECRETS, _secret_parts
+        parts = []
+        try:
+            for path in self.files:
+                # The file of another program: it may be a link. O_NONBLOCK: a pipe there must not hang.
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+                    data = source.read(MAX_SECRETS + 1)
+                if len(data) > MAX_SECRETS:
+                    raise ValueError("The secret file is too large")
+                parts += _secret_parts(data.decode("utf-8", "replace"))
+        except (OSError, ValueError, RecursionError) as error:
+            raise Refusal(503, "exchange_unavailable") from error
+        held = [pairing, pairing.get("next") or {}, *pairing["closed"]]
+        private = [entry[name].lower() for entry in held for name in records.PAIR_FILE_PRIVATE if entry.get(name)]
+        private.append(records.INVITATION_PREFIX)
+        digests = self.digests | {member.token_sha256 for member in getattr(tx.room, "members", None) or ()}
+
+        def holds(text):
+            lowered = text.lower()
+            return (any(part in text for part in parts) or any(value in lowered for value in private)
+                    or PRIVATE_BLOCK.search(text) is not None or mask_text(text) != text
+                    or any(hashlib.sha256(piece.encode("utf-8")).hexdigest() in digests for piece in _pieces(text)))
+        return holds
+
+
+def _pieces(text):
+    """Each word of a text, and each stretch that is as long as a value this program makes."""
+    yield from text.split()
+    for run in MADE_RUN.findall(text):
+        for length in MADE_LENGTHS:
+            for start in range(len(run) - length + 1):
+                yield run[start:start + length]
+
+
+# --- The cursor ---
+
+def _cursor(tx, pair):
+    return {row["key"]: row["value"]
+            for row in tx.execute("SELECT key, value FROM exchange_cursor WHERE pair = ?", (pair,))}
+
+
+def _write(tx, pair, **values):
+    for key, value in values.items():
+        tx.execute("INSERT OR REPLACE INTO exchange_cursor (pair, key, value) VALUES (?, ?, ?)", (pair, key, value))
+
+
+def _begin(tx, pairing):
+    """The cursor of this pairing, made at its first use. A new pair starts at its first epoch with number 1."""
+    first = {"epoch": pairing["epoch"], "next_n": 1, "oldest": json.dumps({"epoch": pairing["epoch"], "n": 1}),
+             "rewrite": 0, "rewritten": 0, "resume": 0}
+    for key, value in first.items():
+        tx.execute("INSERT OR IGNORE INTO exchange_cursor (pair, key, value) VALUES (?, ?, ?)",
+                   (pairing["pair"], key, value))
+    return _cursor(tx, pairing["pair"])
+
+
+def raise_by_one(tx, pair, *keys):
+    """Raise numbers of the cursor by one: `rewrite` for a change of envelopes that the branch may hold already,
+    and `resume` with `rewrite` when an owner clears a habit stop."""
+    for key in keys:
+        if key not in ("rewrite", "resume"):
+            raise ValueError("Only rewrite and resume are raised")
+        if tx.execute("UPDATE exchange_cursor SET value = value + 1 WHERE pair = ? AND key = ?",
+                      (pair, key)).rowcount != 1:
+            raise ValueError("This pairing has no cursor")
+
+
+# --- One envelope ---
+
+def _seal(pairing, epoch, line):
+    """The check value of one line under the send value of this site."""
+    known = {entry["epoch"]: entry["secret"] for entry in (*pairing["closed"], pairing, pairing.get("next") or pairing)}
+    if epoch not in known:
+        raise ValueError("The key file holds nothing for this epoch")
+    send = hmac.digest(bytes.fromhex(known[epoch]),
+                       records.SEND_LABEL + pairing["pair"].encode("ascii") + pairing["site"].encode("ascii")
+                       + epoch.to_bytes(records.EPOCH_BYTES, "big"), "sha256")
+    return hmac.new(send, records.MAC_LABEL + line, "sha256").hexdigest()
+
+
+def _envelope(pairing, place, kind, fields, sent):
+    """Line 1 and its check value. A field that the type does not have is a ValueError, and so is a missing one."""
+    required, optional = records.TYPE_FIELDS[kind]
+    if not set(required) <= set(fields) <= {*required, *optional}:
+        raise ValueError(f"These are not the fields of the type {kind}")
+    header = (records.CONTRACT_VERSION, pairing["pair"], pairing["site"], place.epoch, place.n, kind, int(sent))
+    payload = {**dict(zip(records.ENVELOPE_FIELDS, header, strict=True)), **fields}
+    line = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(line) > records.MAX_LINE:
+        raise ValueError("The envelope is too large")
+    return line, _seal(pairing, place.epoch, line)
+
+
+def _append(tx, pairing, kind, fields, *, seq=None, sent=None):
+    """Give one envelope the next number and store it; return its `Position`."""
+    pair, cursor = pairing["pair"], _cursor(tx, pairing["pair"])
+    place = records.Position(cursor["epoch"], cursor["next_n"])
+    if kind == "hello":
+        last = tx.execute("SELECT COALESCE(MAX(n), 0) FROM exchange_outbox WHERE pair = ? AND epoch = ?",
+                          (pair, place.epoch - 1)).fetchone()[0]
+        fields = {**fields, "prev_last": last}
+    line, mac = _envelope(pairing, place, kind, fields, tx.now if sent is None else sent)
+    tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, made_at)"
+               " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+               (pair, place.epoch, place.n, kind, seq, line, mac, int(tx.now)))
+    _write(tx, pair, next_n=place.n + 1)
+    return place
+
+
+def _partner(tx, pair):
+    return tx.execute("SELECT confirmed, formats, features FROM exchange_partner WHERE pair = ?", (pair,)).fetchone()
+
+
+def _check_room(tx, pairing):
+    if pairing["room"] != tx.room.id:
+        raise ValueError("This pairing belongs to another room")
+
+
+def _may_send(tx, pairing, kind):
+    """Whether an envelope of this type may take a number now."""
+    _check_room(tx, pairing)
+    if pairing["state"] not in ("invited", "accepted", "confirmed"):
+        return False
+    epoch = _begin(tx, pairing)["epoch"]
+    if epoch > pairing["epoch"]:
+        return False                # the Confirm of a key change ended the old epoch; the new one is not open yet
+    if epoch < pairing["epoch"]:
+        raise ValueError("The key file is an epoch further than the outbox")
+    if kind == "hello":
+        return True
+    partner = _partner(tx, pairing["pair"])
+    return pairing["state"] == "confirmed" and partner is not None and bool(partner["confirmed"])
+
+
+# --- The two kinds of Confirm ---
+
+def confirm(tx, pairing, through=None):
+    """The first Confirm of a new pairing: no message up to `through` is ever sent (None: up to the newest). Return
+    the stored number. After a restart the same call, with the number of the confirm intent, changes nothing. A key
+    change does not come here: see `start_epoch`."""
+    _check_room(tx, pairing)
+    if pairing["state"] == "cut":
+        raise ValueError("exchange_state")
+    stored = _begin(tx, pairing).get("exported_through")
+    if stored is not None:
+        return stored
+    if pairing["state"] == "confirmed":
+        # A lost cursor is never read as a new pairing: that would pass over messages without a word.
+        raise ValueError("exchange_state")
+    if through is None:
+        through = tx.execute("SELECT COALESCE(MAX(seq), 0) FROM messages").fetchone()[0]
+    _write(tx, pairing["pair"], exported_through=through)
+    return through
+
+
+def start_epoch(tx, pairing, hello):
+    """The Confirm of a key change: end the numbers of the old epoch and give the one `hello` the first number of
+    the pending one; return its `Position`. `hello` has the fields of the type without `confirmed` and `prev_last`.
+    From here on nothing is numbered until the key file has switched. `exported_through` does not move, so the chat
+    that waits gets its numbers in the new epoch. A repeat after a restart changes nothing."""
+    _check_room(tx, pairing)
+    pending = pairing.get("next")
+    if pairing["state"] != "confirmed" or pending is None or pending["epoch"] != pairing["epoch"] + 1:
+        raise ValueError("exchange_state")
+    place = records.Position(pending["epoch"], 1)
+    epoch = _begin(tx, pairing)["epoch"]
+    if epoch == place.epoch:
+        return place
+    if epoch != pairing["epoch"]:
+        raise ValueError("The key file and the outbox are in different epochs")
+    _write(tx, pairing["pair"], epoch=place.epoch, next_n=place.n)
+    return _append(tx, pairing, "hello", {**hello, "confirmed": True})
+
+
+# --- What gets a number ---
+
+def number(tx, pairing, kind, fields):
+    """Number one envelope of a control type; return its `Position`, or None when nothing may be sent now: after a
+    cut, during a key change, and before both sites confirmed for every type but `hello`. The outbox sets
+    `prev_last` of a `hello`."""
+    if kind not in records.CONTROL_TYPES or kind == "gone":
+        raise ValueError("A message is numbered by export, and gone by remove")
+    return _append(tx, pairing, kind, fields) if _may_send(tx, pairing, kind) else None
+
+
+def export(tx, pairing, check):
+    """Number the local messages above `exported_through`, in the order of `seq`; return their positions. `check` is
+    a `SecretCheck`. A message that stays here gets a row of `exchange_unsent` and no number. While nothing may be
+    sent, the messages wait."""
+    if not _may_send(tx, pairing, "message"):
+        return []
+    pair = pairing["pair"]
+    through = _cursor(tx, pair).get("exported_through")
+    if through is None:
+        return []
+    rows = tx.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (through,)).fetchall()
+    if not rows:
+        return []
+    holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
+    formats, features = json.loads(partner["formats"]), json.loads(partner["features"])
+    stated = _stated(tx, pair)
+    places = []
+    for row in rows:
+        sender = _crossing_id(tx, pairing, stated, row)
+        if sender is None:
+            continue
+        fields = _message(tx, pair, pairing["site"], row, sender)
+        needed = {FEATURES[name] for name in (row["kind"], *fields) if name in FEATURES}
+        # The reference and the key of the outcome cross as well, so they are looked at with the body.
+        if any(holds_secret(text) for text in (row["body"], row["ref_id"], row["outcome_key"]) if text):
+            why = "secret"
+        elif records.CONTRACT_VERSION not in formats or not needed <= set(features):
+            why = "unsupported"
+        else:
+            places.append(_append(tx, pairing, "message", fields, seq=row["seq"], sent=row["created_at"]))
+            continue
+        tx.execute("INSERT INTO exchange_unsent (pair, seq, why) VALUES (?, ?, ?)", (pair, row["seq"], why))
+    _write(tx, pair, exported_through=rows[-1]["seq"])
+    return places
+
+
+def _stated(tx, pair):
+    """The members of this site that the partner confirmed at their current revision, as the roster says it:
+    separate maps from local member ID to crossing ID for agents and operators."""
+    agents, operators = {}, {}
+    for member in roster.Roster(tx, pair).members():
+        if (member["site"] != roster.LOCAL or member["state"] != roster.CONFIRMED
+                or member["confirmed_rev"] != member["rev"]):
+            continue
+        if member["role"] == _OPERATOR:
+            operators[member["member_id"]] = member["crossing_id"]
+        else:
+            agents[member["member_id"]] = member["crossing_id"]
+    return agents, operators
+
+
+def _crossing_id(tx, pairing, stated, row):
+    """The crossing ID of the sender when this row is a chat line of this site by a member that the partner
+    confirmed at its current revision, else None. `stated` is what `_stated` gave in this transaction.
+
+    The message of a person crosses under the keyed ID of the account alone, and only while the roster states an
+    operator entry with that very ID. So no ID crosses that this site did not state, and no row of the roster can
+    lend a person the ID of an agent or of another account."""
+    if row["kind"] not in records.MESSAGE_KINDS or row["sender_id"].startswith(records.OUTSIDE_PREFIX):
+        return None
+    # A row of any pairing counts: what came from outside once never crosses another border.
+    if tx.execute("SELECT 1 FROM exchange_seen WHERE seq = ?", (row["seq"],)).fetchone():
+        return None
+    agents, operators = stated
+    if row["sender_role"] == _OPERATOR:
+        made = account_crossing_id(pairing, row["sender_id"])
+        return made if operators.get(row["sender_id"]) == made else None
+    return agents.get(row["sender_id"])
+
+
+def _message(tx, pair, site, row, sender):
+    """The fields of a `message` envelope. Each one is named here; no row is ever passed on as a whole."""
+    # What the sender could have read: the newest message of the partner that was stored before this one.
+    seen = tx.execute("SELECT epoch, n FROM exchange_seen WHERE pair = ? AND seq < ? ORDER BY epoch DESC, n DESC"
+                      " LIMIT 1", (pair, row["seq"])).fetchone()
+    fields = {"sender": sender, "msg_id": row["msg_id"], "kind": row["kind"], "body": row["body"],
+              "seen": {"epoch": seen["epoch"], "n": seen["n"]} if seen else {"epoch": 1, "n": 0}}
+    if row["kind"] == "working" and row["for_seq"] is not None:
+        answered = tx.execute(
+            "SELECT origin, epoch, n FROM exchange_seen WHERE pair = :pair AND seq = :seq"
+            " UNION ALL SELECT :site, epoch, n FROM exchange_outbox WHERE pair = :pair AND seq = :seq",
+            {"pair": pair, "seq": row["for_seq"], "site": site}).fetchone()
+        if answered:
+            fields["for"] = dict(zip(records.FOR_FIELDS, answered, strict=True))
+    if row["ref_kind"] is not None:
+        fields["ref"] = {"kind": row["ref_kind"], "id": row["ref_id"]}
+    if tx.execute("SELECT 1 FROM images WHERE seq = ?", (row["seq"],)).fetchone():
+        fields["image"] = {"withheld": True}
+    if row["outcome"] is not None:
+        fields["outcome"] = {"state": row["outcome"], "key": row["outcome_key"] or ""}
+    return fields
+
+
+# --- Removal, and what the carrier socket needs ---
+
+def remove(tx, pairing, place):
+    """Put a `gone` envelope in the place of an own message and ask for a rewrite; return False when no message is
+    there (any more). The number stays, so no gap appears. It takes no new number, so it also works after a cut."""
+    _check_room(tx, pairing)
+    pair, place = pairing["pair"], records.Position(*place)
+    if tx.execute("SELECT 1 FROM exchange_outbox WHERE pair = ? AND epoch = ? AND n = ? AND type = 'message'",
+                  (pair, *place)).fetchone() is None:
+        return False
+    line, mac = _envelope(pairing, place, "gone", {}, tx.now)
+    tx.execute("UPDATE exchange_outbox SET type = 'gone', line = ?, mac = ? WHERE pair = ? AND epoch = ? AND n = ?",
+               (line, mac, pair, *place))
+    raise_by_one(tx, pair, "rewrite")
+    return True
+
+
+def envelopes(tx, pair, after, limit=records.OUT_LIMIT):
+    """The stored envelopes after one place, oldest first: dicts of `records.OUT_FILE_FIELDS`, with `line` as bytes."""
+    rows = tx.execute("SELECT epoch, n, line, mac FROM exchange_outbox WHERE pair = ? AND (epoch, n) > (?, ?)"
+                      " ORDER BY epoch, n LIMIT ?", (pair, *after, limit))
+    return [dict(row) for row in rows]
+
+
+def need(tx, pairing):
+    """The four keys of the answer `need` that the outbox knows: `out_after`, `oldest`, `rewrite` and `resume`."""
+    pair, cursor = pairing["pair"], _cursor(tx, pairing["pair"])
+    row = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ? AND published_at IS NOT NULL"
+                     " ORDER BY epoch DESC, n DESC LIMIT 1", (pair,)).fetchone()
+    oldest = json.loads(cursor["oldest"]) if cursor else {"epoch": pairing["epoch"], "n": 1}
+    rewrite = cursor.get("rewrite", 0)
+    return {"out_after": dict(row) if row else {"epoch": oldest["epoch"], "n": 0}, "oldest": oldest,
+            "rewrite": None if rewrite == cursor.get("rewritten", 0) else rewrite, "resume": cursor.get("resume", 0)}
+
+
+@contextmanager
+def _of_now(room, pair, *, cut):
+    """The open transaction of the room and the pairing of now, for the calls of the carrier socket.
+
+    The room writer is taken first, then the lock that a change of the pairing takes, and the lock is held across
+    the block, so every row read or written is of the pairing that was checked. Another pair raises
+    `records.StalePair`, and so does a cut when `cut`."""
+    with store.transaction(room) as tx:
+        exchange = tx.room.exchange
+        if exchange is None:
+            raise ValueError("This room has no exchange")
+        key_file = keys.Keys(exchange.pair_file, room, exchange.site_slug, exchange.operator_name)
+        with key_file.locked():
+            pairing = key_file.record()
+            if pair != pairing["pair"] or (cut and pairing["state"] == "cut"):
+                raise records.StalePair
+            yield tx, pairing
+
+
+def _wire(answer):
+    """The bytes of one answer line on the socket; the size of a page is that of its line on the wire."""
+    return json.dumps(answer, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def page(room, after, limit, *, pair):
+    """One page of the numbered envelopes of this pair after one place, oldest first: the shape of the answer of
+    the verb `out`, each `line` the padded base64 text of its bytes. `through` is the newest numbered envelope, or
+    None when nothing is numbered, and `more` says that numbered envelopes are left. The count and the size stop
+    the page, and one envelope is always there when one exists. Another pair, or a cut, raises `records.StalePair`."""
+    with _of_now(room, pair, cut=True) as (tx, _pairing):
+        rows = tx.execute("SELECT epoch, n, line, mac FROM exchange_outbox WHERE pair = ? AND (epoch, n) > (?, ?)"
+                          " ORDER BY epoch, n LIMIT ?", (pair, *after, limit + 1)).fetchall()
+        newest = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ?"
+                            " ORDER BY epoch DESC, n DESC LIMIT 1", (pair,)).fetchone()
+        through = dict(zip(records.POSITION_FIELDS, newest)) if newest is not None else None
+        files, size = [], len(_wire({"files": [], "more": False, "through": through}))
+        for row in rows:
+            entry = {"epoch": row["epoch"], "n": row["n"],
+                     "line": base64.b64encode(row["line"]).decode("ascii"), "mac": row["mac"]}
+            size += len(_wire(entry)) - 1 + bool(files)
+            # Always one envelope when one exists, then the count and the size stop the page.
+            if files and (len(files) >= limit or size > records.OUT_PAGE_BYTES):
+                break
+            files.append(entry)
+        return {"files": files, "more": len(files) < len(rows), "through": through}
+
+
+def cursor(room, *, pair):
+    """The four keys of the answer `need` that the outbox knows, for the carrier socket: `out_after`, `oldest`,
+    `rewrite` and `resume`. It still answers after a cut, because `need` has to say that the pairing is cut.
+    Another pair raises `records.StalePair`."""
+    with _of_now(room, pair, cut=False) as (tx, pairing):
+        return need(tx, pairing)
+
+
+def mark_published(room, through, rewrite, *, pair):
+    """The remote accepted everything up to `through`, as the carrier socket says after a push. Safe to say twice;
+    only the newest rewrite number clears the rewrite: an older one was built before the last change. A place after
+    the newest numbered envelope raises `ValueError`, and a call that raises changes nothing. Another pair, or a
+    cut, raises `records.StalePair`."""
+    with _of_now(room, pair, cut=True) as (tx, pairing):
+        newest = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ?"
+                            " ORDER BY epoch DESC, n DESC LIMIT 1", (pair,)).fetchone()
+        # With nothing numbered yet, the start of the epoch of the pairing is the one place there is.
+        last = records.Position(*newest) if newest is not None else records.Position(pairing["epoch"], 0)
+        if records.Position(*through) > last:
+            raise ValueError("This place is after the newest numbered envelope")
+        tx.execute("UPDATE exchange_outbox SET state = 'published', published_at = ?"
+                   " WHERE pair = ? AND state = 'queued' AND (epoch, n) <= (?, ?)", (int(tx.now), pair, *through))
+        if rewrite is not None and rewrite == _cursor(tx, pair).get("rewrite"):
+            _write(tx, pair, rewritten=rewrite)
+    return True
+
+
+def outbound(tx, pair):
+    """The key `outbound` of the snapshot: `seq` as text -> the state of an own message, with `why` when there is
+    one. A message that stayed here is `not_sent`. A removed one is not listed."""
+    found = {}
+    for row in tx.execute("SELECT seq, state, why FROM exchange_outbox WHERE pair = ? AND type = 'message'"
+                          " UNION ALL SELECT seq, ?, why FROM exchange_unsent WHERE pair = ? ORDER BY 1",
+                          (pair, records.NOT_SENT, pair)):
+        found[str(row["seq"])] = {"state": row["state"], **({"why": row["why"]} if row["why"] else {})}
+    return found

@@ -32,10 +32,13 @@
 // v0.1 modules still read and write it there (core/legacy-dom.js).
 import { useSlot } from "../core/slots.js";
 import { createSlice, useStore } from "../core/store.js";
+import { clearDrafts, readDraft, saveDraft } from "../lib/device-prefs.js";
 import { PictureCanvas, fileFacts, isTextKind } from "../lib/pictures.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const draftsSlice = createSlice("drafts", {});
+// Room IDs whose saved draft was already read in this window, so switching back keeps what this window shows.
+const restored = new Set();
 
 const FINGER = "(pointer: coarse)";
 
@@ -53,13 +56,46 @@ function useFinger() {
   return finger;
 }
 
+// Reads a room's saved draft into the store once per window, so two windows keep what each one shows.
+export function restoreDraft(viewId) {
+  if (!viewId || restored.has(viewId)) return;
+  restored.add(viewId);
+  const saved = readDraft(viewId, true);
+  if (!saved) return;
+  draftsSlice.update(drafts => Object.hasOwn(drafts, viewId) ? drafts : { ...drafts, [viewId]: saved });
+}
+
 // The one way to change a room's text from outside the box: `change` is the new text, or a function of the current one.
 export function writeDraft(viewId, change) {
+  if (typeof change === "function") restoreDraft(viewId);
+  else if (viewId) restored.add(viewId);
   draftsSlice.update(drafts => {
     const current = drafts[viewId] ?? "";
     const next = typeof change === "function" ? change(current) : change;
-    return next === current ? drafts : { ...drafts, [viewId]: next };
+    if (next === current) return drafts;
+    saveDraft(viewId, next, true);
+    if (next) return { ...drafts, [viewId]: next };
+    const { [viewId]: _, ...rest } = drafts;
+    return rest;
   });
+}
+
+// Removes one room's draft from the store and from this browser (used when the room is deleted).
+export function forgetDraft(viewId) {
+  restored.delete(viewId);
+  saveDraft(viewId, "", true);
+  draftsSlice.update(drafts => {
+    if (!Object.hasOwn(drafts, viewId)) return drafts;
+    const { [viewId]: _, ...rest } = drafts;
+    return rest;
+  });
+}
+
+// Removes every room draft from the store and every saved chat or room draft from this browser (used at sign-out).
+export function clearRoomDrafts() {
+  restored.clear();
+  clearDrafts();
+  draftsSlice.update(drafts => Object.keys(drafts).length ? {} : drafts);
 }
 
 // The v0.1 modules and styles find the session's box by these ids. A room's box can be in the page at the same time,
@@ -192,6 +228,9 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const ids = room ? { field: `message-${encodeURIComponent(viewId)}` } : SESSION_IDS;
   const field = useRef(null);
   const draft = useStore(({ drafts }) => drafts[viewId] ?? "");
+  useLayoutEffect(() => {
+    if (room) restoreDraft(viewId);
+  }, [room, viewId]);
   const extras = useSlot("composer-extra:room");
   const text = room ? draft : controls.text ?? "";
   const pictures = room ? null : controls.pictures;

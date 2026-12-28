@@ -10,7 +10,12 @@ room it is the one of the room. The label of the configuration does not change, 
 `room_name` is the site-wide chat name of the agent: it writes every open room the agent is in before it writes
 anything, and a name the person or another member takes refuses it (`409 name_taken`). An agent that is active in no
 room keeps it in its choice. A group room is no agent and takes only a `face`, its picture in the list: a name
-(`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room.
+(`/api/rooms/rename` changes it), a color and a `room_name` are refused. Its picture goes with the room. A chat of
+another computer keeps all four in its choice and changes no room; its `agent` in the answer is null.
+
+An agent that the person at the page allowed, and that has no chat name yet, has `"ask_name": true` in its `given`: its
+own chat then asks for one. `{"chat": ID, "skip_name": true}`, with no other key, is "Skip". A name or "Skip" ends the
+question for good on every device; the catalog of the rooms keeps that. `ask_name` is never in the stored choice.
 
 `hidden` takes `{"chat": ID, "hidden": true}` or false. An owner can hide an agent row or restore it, even while
 it is absent. Hiding changes the list only; it does not change access to the agent or its conversation.
@@ -37,6 +42,7 @@ from .room.pipeline import Refusal
 from .room.settings_api import icons, same_name, set_agent_profile, stored_profile, wrong_present
 from .room.store import DATABASE_ERRORS
 from .routes import PERMISSIONS, Response, Route
+from .sessions import listed_remote
 from .site_config import MAX_LINK_LABEL, MAX_LINK_URL, MAX_SESSION_ID, parse_links
 
 
@@ -177,9 +183,20 @@ def kept_chats(settings):
     return kept
 
 
+def asked_names(settings):
+    """The IDs of the allowed agents whose own chat asks for a chat name."""
+    owner, held = usable(settings), getattr(settings, "powers", None)
+    if owner is None or held is None:
+        return []
+    return [agent for agent, tap in held.look().taps.items() if tap.state == "allowed" and owner.asks_name(agent)]
+
+
 def described(settings):
     """What `GET /api/sessions` says of the choices: `(color or None, {chat ID: given}, {room ID: members})`."""
-    return (read_color(settings.access), kept_chats(settings),
+    chats = kept_chats(settings)
+    for agent in asked_names(settings):
+        chats[agent] = {**chats.get(agent, {}), "ask_name": True}
+    return (read_color(settings.access), chats,
             {room.id: found for room in open_rooms(settings) if (found := icons(room)) is not None})
 
 
@@ -246,8 +263,11 @@ def ordered_rows(rows, order):
 
 
 def listed_chats(settings):
-    return ([{"id": item.id, "kind": "session"} for item in settings.sessions.values()]
-            + [{"id": room.id, "kind": "room", "form": room.form} for room in open_rooms(settings)])
+    """The rows of the chat list in the order of `GET /api/sessions` before a choice, the remote chats among them."""
+    local, rooms = settings.sessions, tuple(open_rooms(settings))
+    return ([{"id": chat, "kind": "session"} for chat in local]
+            + [{"id": chat, "kind": "session", "remote": True} for chat in listed_remote(settings, local, rooms)]
+            + [{"id": room.id, "kind": "room", "form": room.form} for room in rooms])
 
 
 def retained_order(order, away, listed):
@@ -284,14 +304,15 @@ def set_order(request):
     settings, body = request.settings, request.body
     chat, before = body.get("chat"), body.get("before")
     rows = listed_chats(settings)
-    groups = {row["id"]: chat_group(row) for row in rows}
+    groups = {row["id"]: chat_group(row) for row in rows if not row.get("remote")}
+    listed = {row["id"] for row in rows}
     for value in (chat,) if before is None else (chat, before):
         if not isinstance(value, str) or value not in groups:
             raise Refusal(404, "unknown_chat")
     if "before" not in body or (before is not None and (before == chat or groups[before] != groups[chat])):
         raise Refusal(422, "invalid_order")
 
-    order, away = retained_order(*read_order(settings.access), groups.keys())
+    order, away = retained_order(*read_order(settings.access), listed)
     known = set(order)
     order.extend(row["id"] for row in sorted(rows, key=chat_group) if row["id"] not in known)
     original = order.index(chat)
@@ -306,7 +327,7 @@ def set_order(request):
     write_order(settings.access, order, away)
     # Match the list's group order while keeping the saved positions of absent chats.
     visible = iter(ordered_rows(rows, order))
-    return {"order": [next(visible)["id"] if item in groups else item for item in order]}
+    return {"order": [next(visible)["id"] if item in listed else item for item in order]}
 
 
 def set_color(request):
@@ -334,6 +355,9 @@ def set_hidden(request):
     if not isinstance(hidden, bool):
         raise Refusal(422, "invalid_hidden")
     stored = read_hidden(request.settings.access)
+    if isinstance(chat, str) and chat in listed_remote(
+            request.settings, request.settings.sessions, tuple(open_rooms(request.settings))):
+        raise Refusal(404, "unknown_chat")
     if not (isinstance(chat, str) and not hidden and chat in stored):
         if agent_of(request.settings, chat) is None:
             raise Refusal(422, "invalid_hidden")
@@ -383,10 +407,23 @@ def set_formal_name(settings, chat, name):
     write_chats(settings.access, chats)
 
 
+def skip_name(settings, chat, agent, body):
+    """"Skip" at the question for a chat name: the stored choice stays as it is."""
+    if agent is None or set(body) != {"chat", "skip_name"} or body["skip_name"] is not True:
+        raise Refusal(422, "invalid_skip_name")
+    owner = usable(settings)
+    if owner is None:
+        raise Refusal(503, "room_unavailable")
+    owner.skip_name(agent)
+    return {"chat": chat, "agent": agent, "given": read_chats(settings.access).get(chat, {})}
+
+
 def set_chat(request):
     settings, body = request.settings, request.body
     chat = body.get("chat")
     agent = agent_of(settings, chat)
+    if "skip_name" in body:
+        return skip_name(settings, chat, agent, body)
     if wrong := wrong_present(body):
         raise Refusal(422, f"invalid_{wrong}")
     if "room_name" in body:
@@ -435,6 +472,9 @@ def set_chat(request):
         "name": formal,
         **({} if active_rooms else {"room_name": room_name, "look": look, "face": face}),
     })
+    if chat in asked_names(settings):
+        # Only the icon or the name of the list changed, so the question still stands.
+        given = {**given, "ask_name": True}
     return {"chat": chat, "agent": agent, "given": given}
 
 

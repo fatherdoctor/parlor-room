@@ -90,3 +90,28 @@ class ConnectorTests(unittest.TestCase):
             with self.assertRaisesRegex(connector.RemoteError, "unexpected_pin"):
                 hello(None, first)
             self.assertEqual(store.read()["pins"], [fourth, third])
+
+    def test_a_staged_certificate_is_dropped_when_none_is_staged_next(self):
+        first, second, third = (secrets.token_hex(32) for _ in range(3))
+        with tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:
+            store.initialize("https://127.0.0.1:1", [first])
+            state = store.read()
+            state.update(host="h000000000001", revision=1, key=secrets.token_hex(32))
+            store.write(state)
+
+            def hello(served, staged):
+                def post(_state, route, body, *, key):
+                    return dict(protocol=1, revision=1, chats=[], rekey=False, served_pin=served, next_pin=staged)
+                connector.Connector(store, None, request=post).step()
+                return store.read()["pins"]
+
+            self.assertEqual(hello(first, second), [first, second])  # the second one is staged
+            # The next certificate is null and the served one is the first: the second one is dropped.
+            self.assertEqual(hello(first, None), [first])
+            # A new one stages again over the single current certificate.
+            self.assertEqual(hello(first, third), [first, third])
+            # With the served certificate unknown, nothing is dropped.
+            self.assertEqual(hello(None, None), [first, third])
+            # And the served second one still retires the first over a null next, as before.
+            self.assertEqual(hello(third, None), [third])
+            self.assertEqual(store.read()["pins"], [third])

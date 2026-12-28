@@ -275,6 +275,89 @@ class PasskeysTest(unittest.TestCase):
                     self.assertTrue(all(self.access.allows(value) for value in sessions))
                     self.assertTrue(self.access.allows(other))
 
+    def test_a_sign_in_is_named_after_the_device_that_the_browser_reports(self):
+        webkit = "AppleWebKit/537.36 (KHTML, like Gecko)"
+        safari = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5"
+        long_text = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " + "Zebra9 " * 100
+        cases = (
+            (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {webkit} Chrome/126.0.0.0 Safari/537.36",
+             "Windows PC", "computer"),
+            (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) {webkit} Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0",
+             "Windows PC", "computer"),
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:126.0) Gecko/20100101 Firefox/126.0",
+             "Windows PC", "computer"),
+            (f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {safari} Safari/605.1.15", "Mac", "computer"),
+            (f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {webkit} Chrome/126.0.0.0 Safari/537.36",
+             "Mac", "computer"),
+            (f"Mozilla/5.0 (X11; Linux x86_64) {webkit} Chrome/126.0.0.0 Safari/537.36", "Linux computer", "computer"),
+            ("Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
+             "Linux computer", "computer"),
+            (f"Mozilla/5.0 (Linux; Android 10; K) {webkit} Chrome/126.0.0.0 Mobile Safari/537.36",
+             "Android phone", "phone"),
+            ("Mozilla/5.0 (Android 14; Mobile; rv:126.0) Gecko/126.0 Firefox/126.0", "Android phone", "phone"),
+            (f"Mozilla/5.0 (Linux; Android 10; K) {webkit} Chrome/126.0.0.0 Safari/537.36",
+             "Android tablet", "tablet"),
+            (f"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) {safari} Mobile/15E148 Safari/604.1",
+             "iPhone", "phone"),
+            (f"Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) {safari} Mobile/15E148 Safari/604.1", "iPad", "tablet"),
+            # A model in the brackets is not kept.
+            (f"Mozilla/5.0 (Linux; Android 14; Zebra9 Build/UP1A) {webkit} Chrome/126.0.0.0 Mobile Safari/537.36",
+             "Android phone", "phone"),
+            # No known browser, and texts that try to be more than a name.
+            ("Zebra9/1.0", None, None),
+            ("Mozilla/5.0 (Windows NT 10.0) Zebra9/1.0", None, None),
+            ('Mozilla/5.0 (iPhone; Zebra9"="owner) Safari/604.1', None, None),
+            ("", None, None),
+            (None, None, None),
+            (7, None, None),
+            (long_text, None, None),
+            ("Mozilla/5.0 (Windows NT 10.0; iPhone; Zebra9) Safari", None, None),
+            ("Mozilla/5.0 (Zebra9) Windows NT 10.0; Macintosh; iPad", None, None),
+            ("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0; Zebra9) Chrome/126.0.0.0", None, None),
+            ("Mozilla/5.0 (Windows NT 10.0; Zebra9\u00e9) Chrome", None, None),
+            ("Mozilla/5.0 (Windows NT 10.0; Zebra9\r\nmode: passkey) Chrome", None, None),
+            ('Mozilla/5.0 (iPhoneZebra9", "role": "owner) Safari', None, None),
+        )
+        cookie = self.cookie
+        for says, name, kind in cases:
+            with self.subTest(says=says if isinstance(says, str) and len(says) < 200 else type(says)):
+                with self.access.browser(says):
+                    cookie = self.access.redeem(self.access.issue(), cookie)
+                device, = self.access.accounts()["devices"]
+                self.assertEqual((device["name"], device["kind"], device["passkey"]), (name, kind, None))
+                kept = self.path.read_text(encoding="utf-8")
+                for word in ("Zebra9", "Chrome", "Firefox", "Mozilla", "x86_64"):
+                    self.assertNotIn(word, kept)
+        # Outside of a sign-in of a browser nothing is named.
+        cookie = self.access.redeem(self.access.issue(), cookie)
+        self.assertEqual(self.access.accounts()["devices"][0]["name"], None)
+
+    def test_a_passkey_is_named_after_the_device_that_made_it_until_it_is_renamed(self):
+        iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
+        mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15"
+        with self.access.browser(iphone):
+            first = self.turn_on()
+        with self.access.browser(mac):
+            second = self.access.store_sign_in(self.access.passkey("cred-0"), {"count": 1, "backed_up": True})
+        listing = self.access.accounts()
+        passkey, = listing["passkeys"]
+        self.assertEqual((passkey["label"], passkey["kind"]), ("iPhone", "phone"))
+        self.assertEqual({row["id"]: (row["name"], row["kind"], row["passkey"]) for row in listing["devices"]},
+                         {self.access.principal(first).device_id: ("iPhone", "phone", passkey["id"]),
+                          self.access.principal(second).device_id: ("Mac", "computer", passkey["id"])})
+
+        self.access.change(lambda data: data["passkeys"][0].update(label="Kitchen"))
+        with self.access.browser(mac):  # A later sign-in from another device leaves the passkey as it is.
+            self.assertTrue(self.access.store_sign_in(self.access.passkey("cred-0"), {"count": 2, "backed_up": True}))
+        passkey, = self.access.accounts()["passkeys"]
+        self.assertEqual((passkey["label"], passkey["kind"]), ("Kitchen", "phone"))
+        # A label that the caller gives, and a browser that is not known.
+        with self.access.browser("Zebra9/1.0"):
+            self.register(self.access.issue(), "cred-1")
+        self.assertEqual([(row["label"], row["kind"]) for row in self.access.accounts()["passkeys"]],
+                         [("Kitchen", "phone"), ("Passkey", None)])
+        self.assertNotIn("Zebra9", self.path.read_text(encoding="utf-8"))
+
     def test_a_link_ends_when_its_by_is_gone(self):
         cookie = self.turn_on()
         self.add_moss()

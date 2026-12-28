@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import link_health, passkeys_command, sessions
+from parlor_room import link_health, passkey_verify, passkeys_command, sessions
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
@@ -29,7 +29,7 @@ from parlor_room.onboard.words import say
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.site_config import DEFAULT_OPENSSL, NO_OPENSSL, openssl_is_fit
-from passkey_keys import openssl_in_a_sandbox, openssl_of_another_owner
+from passkey_keys import openssl_of_another, openssl_of_root
 from test_access_passkeys import judged
 
 try:
@@ -87,15 +87,19 @@ class OtherProgram(BaseHTTPRequestHandler):
         pass
 
 
-class SandboxTests(unittest.TestCase):
-    @unittest.skipUnless(openssl_is_fit(DEFAULT_OPENSSL) and os.path.isdir("/dev/fd"), "requires openssl and /dev/fd")
-    def test_the_real_openssl_with_another_owner_passes_only_with_the_helper(self):
-        """Without this refusal the tests that run in `openssl_in_a_sandbox` would prove nothing about the owner."""
-        for name, shown, passes in (("another owner", openssl_of_another_owner, False),
-                                    ("with the helper", openssl_in_a_sandbox, True)):
-            with self.subTest(name), shown(), contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its record.
-                self.assertEqual(os.stat(DEFAULT_OPENSSL).st_uid, 65534)
-                self.assertIs(passkeys_command.openssl_proves(DEFAULT_OPENSSL), passes)
+class ParlorProgram(BaseHTTPRequestHandler):
+    """A listener that answers in the words of our page, as the site itself does."""
+
+    def do_GET(self):
+        body = b"<html>Parlor Room</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
 
 
 class DoctorTests(unittest.TestCase):
@@ -103,8 +107,18 @@ class DoctorTests(unittest.TestCase):
         # Neither the site nor the linked agents of the account that runs the tests count here.
         home = self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-home-"))
         self.enterContext(patch.dict(os.environ, {"HOME": home, "XDG_CONFIG_HOME": "", "PARLOR_ROOM_HOME": ""}))
-        # `doctor` lets the real `openssl` prove a signature in this process.
-        self.enterContext(openssl_in_a_sandbox())
+        # `doctor` tries the real `openssl`, also where the files of root show another owner.
+        self.enterContext(openssl_of_another())
+        self.enterContext(openssl_of_root())
+
+    @unittest.skipUnless(openssl_is_fit(DEFAULT_OPENSSL) and os.path.isdir("/dev/fd"),
+                         "system OpenSSL and inherited descriptors required")
+    def test_openssl_of_another_owner_passes_only_with_the_helper(self):
+        """The invented sandbox is one: with the product's own look at the owner, the same program is refused."""
+        with contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its audit record.
+            self.assertTrue(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
+            with patch.object(passkey_verify, "Path", Path):
+                self.assertFalse(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
 
     def site(self, server="ours"):
         """A site with one signed-in browser, and what holds its port: "ours", "other" or None."""
@@ -175,6 +189,71 @@ class DoctorTests(unittest.TestCase):
                               "open_folder": {"folder": self.access}}[key]
                 self.assertEqual((status, faults(lines)),
                                  (1, [say(key, **{"site": site, **values})]))
+
+    def test_the_answers_at_the_sites_port(self):
+        """What `ask_port` says of the port: free, ours only with a verified Parlor answer, another program's, or a
+        listener that cannot be verified."""
+        def settings(clients):
+            return SimpleNamespace(port=self.port, clients=(ipaddress.ip_network(clients),),
+                                   certificate=None, hosts={"parlor.localhost"})
+
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            self.port = free.getsockname()[1]
+        cases = (  # the name, the clients, what listens at the port, the answer
+            ("free", "127.0.0.1/32", None, doctor.FREE),
+            ("a Parlor answer", "127.0.0.1/32", ParlorProgram, doctor.OURS),
+            ("another program", "127.0.0.1/32", OtherProgram, doctor.OTHER),
+            ("a listener that never answers", "127.0.0.1/32", "silent", doctor.OTHER),
+            ("unverified", "10.0.0.0/8", OtherProgram, doctor.UNVERIFIED),
+        )
+        for name, clients, listener, expected in cases:
+            with self.subTest(name), contextlib.ExitStack() as held:
+                if listener is not None and listener != "silent":
+                    running = HTTPServer(("127.0.0.1", self.port), listener)
+                    threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+                    held.callback(running.server_close)
+                    held.callback(running.shutdown)
+                elif listener == "silent":
+                    place = held.enter_context(socket.socket())
+                    place.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    place.bind(("127.0.0.1", self.port))
+                    place.listen(1)
+                self.assertEqual(doctor.ask_port(settings(clients), "127.0.0.1"), expected)
+
+    def test_an_unverified_listener_is_a_taken_port_and_no_running_room(self):
+        """A listener the site cannot verify counts as another program's port: `doctor` says so, and reports no
+        running room."""
+        self.site("other")
+        config = json.loads(self.config.read_text())
+        del config["sign_in"]  # A site with a localhost name keeps only loopback clients.
+        config["clients"] = ["10.0.0.0/8"]
+        self.config.write_text(json.dumps(config))
+        status, lines = self.doctor(self.config)
+        self.assertEqual((status, faults(lines)), (1, [doctor.UNCHECKED_PORT.format(port=self.port)]))
+        self.assertNotIn("ok: server", lines)
+        self.assertNotIn("Parlor Room does not run", "\n".join(lines))
+
+    def test_an_unverified_bind_outranks_the_other_binds(self):
+        """Over two binds, a listener that cannot be verified counts as another program's port, whatever the other
+        bind answers: one port fault with a check instruction, and no server line."""
+        settings = SimpleNamespace(binds=(ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("127.0.0.2")),
+                                   port=4321, clients=(), certificate=None, hosts={"parlor.localhost"})
+        unchecked = doctor.UNCHECKED_PORT.format(port=4321)
+        cases = (  # the name, the answers at the two binds, the line
+            ("verified beside it", (doctor.OURS, doctor.UNVERIFIED), unchecked),
+            ("free beside it", (doctor.FREE, doctor.UNVERIFIED), unchecked),
+            ("another program beside it", (doctor.OTHER, doctor.UNVERIFIED), unchecked),
+        )
+        for name, answers, sentence in cases:
+            with self.subTest(name):
+                # On this computer every loopback connection answers from 127.0.0.1, so the two binds cannot each
+                # reach their own answer of `ask_port` over real sockets: the answers stand in for them.
+                told = {"127.0.0.1": answers[0], "127.0.0.2": answers[1]}
+                with patch.object(doctor, "ask_port", side_effect=lambda _settings, address: told[str(address)]):
+                    lines = doctor.port_lines(settings, Path("/none"), "", implicit=True)
+                self.assertEqual([(line.check, line.sentence, line.fault) for line in lines],
+                                 [("port", sentence, True)])
 
     def test_commands_name_the_legacy_configuration(self):
         self.site(None)
@@ -483,7 +562,11 @@ class DoctorTests(unittest.TestCase):
             return subprocess.run(["tmux", "-S", path, "-f", "/dev/null", *args], capture_output=True, text=True,
                                   timeout=5, check=True).stdout
 
-        tmux("new-session", "-d", "-s", "rivet", "printf 'The word is plover 42.\\n-----\\n> plover\\n-----\\n'; sleep 60")
+        # tmux parses the words of its command line, so a `;` or a quote there does not stay one word for the shell:
+        # the script stays in a file of its own.
+        script = root / "pane.sh"
+        script.write_text("printf 'The word is plover 42.\\n-----\\n> plover\\n-----\\n'\nsleep 60\n")
+        tmux("new-session", "-d", "-s", "rivet", "/bin/sh", str(script))
         self.addCleanup(tmux, "kill-server")
         pane = tmux("list-panes", "-a", "-F", "#{pane_id}").strip()
         deadline = time.monotonic() + 5

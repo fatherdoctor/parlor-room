@@ -124,7 +124,7 @@ export function connectSession() {
     try {
       // A touch in another tab ends this cookie a moment before the browser has the new one: ask once more.
       if (await refused() && (await new Promise(resolve => setTimeout(resolve, 1000)), await refused())) {
-        accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
+        accessRequired();
       }
     } finally {
       checkingAccess = false;
@@ -199,7 +199,9 @@ export function connectSession() {
       state.feedback = { text: STALE_DRAFT, error: true };
     }
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
-    const serialized = JSON.stringify(nextEvents);
+    // The answered requests are drawn with the events, so a change of them alone draws the list again.
+    state.answered = snapshot.answered;
+    const serialized = JSON.stringify(snapshot.answered ? [nextEvents, snapshot.answered] : nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = state.found = state.finding = undefined;

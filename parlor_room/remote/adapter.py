@@ -1,11 +1,27 @@
-"""Browser-only views of current remote bindings."""
+"""Browser-only views of current remote bindings.
+
+A view reads the host row under the store lock and answers from the artifacts the hub prepared once, when
+the snapshot was accepted: the row, the summary and the bytes. A read cleans no text and prepares nothing.
+"""
 
 import json
 
 from ..audit import audit
-from . import protocol
 from .hosts import HostsError
-from ..sessions import new_replies, replies, seconds
+from ..sessions import new_replies
+
+
+# The two forms of a snapshot that was never accepted: the same empty row with the one status word, made once
+# here so a read answers with bytes it already has instead of preparing a snapshot of its own. The row holds
+# the same keys as an accepted one.
+def _empty(status):
+    return json.dumps({"status": status, "phase": None, "send": False, "pending": [],
+                       "events": [], "last_activity": None, "last_reply": None},
+                      ensure_ascii=True, separators=(",", ":")).encode()
+
+
+WAITING = _empty("Waiting for remote session")
+DISCONNECTED = _empty("Remote host disconnected")
 
 
 class View:
@@ -15,6 +31,9 @@ class View:
         self.id = binding.id
 
     def _read(self):
+        """The host row, the contact state and the prepared artifacts of one read. The store lock covers only
+        the checks and the two small hub reads; the snapshot text was prepared once, when the snapshot was
+        accepted, and a read never prepares it again."""
         hosts, hub, binding = self.service.hosts, self.service.hub, self.binding
         try:
             with hosts.transaction():
@@ -25,39 +44,39 @@ class View:
                 if grant is None or binding.provider not in grant.providers:
                     raise ValueError("Remote binding unavailable")
                 contact = hub.contact(binding.host, binding.revision)
-                snapshot = hub.newest(binding) if contact.state == "connected" else None
+                prepared = hub.prepared(binding) if contact.state == "connected" else None
                 host = {"id": binding.host, "label": grant.label, "state": contact.state,
                         "last_contact": contact.last_contact,
                         "release": contact.release, "clock_differs": contact.clock_differs}
-                if snapshot is None:
-                    snapshot = {"events": [], "status": "Waiting for remote session" if contact.state == "connected"
-                                else "Remote host disconnected"}
-                result = protocol.project_snapshot(snapshot)
-                result["events"] = [event for event in result["events"] if event["kind"] != "picture"]
-                activity = max((seconds(event.get("timestamp")) for event in result["events"]), default=0)
-                result["last_activity"] = activity or None
-                messages = replies(result["events"])
-                result["last_reply"] = ({"id": messages[-1]["id"],
-                                         "at": seconds(messages[-1].get("timestamp"))} if messages else None)
-                return host, result
         except (HostsError, OSError) as error:
             raise ValueError("Remote binding unavailable") from error
+        return host, prepared, contact.state
 
     def description(self):
-        host, _ = self._read()
+        host, _, _ = self._read()
         return {"id": self.id, "label": self.binding.label, "provider": self.binding.provider,
                 "send": False, "approvals": False, "multiline": False, "host": host}
 
     def snapshot(self):
-        _, result = self._read()
-        return json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode()
+        _, prepared, state = self._read()
+        if prepared is not None:
+            return prepared["bytes"]
+        return WAITING if state == "connected" else DISCONNECTED
 
     def summary(self, seen=None):
-        _, result = self._read()
-        row = {"status": result["status"], "working": result["phase"] == "busy", "pending": 0,
-               "lastActivity": result["last_activity"], "lastReply": result["last_reply"]}
+        _, prepared, state = self._read()
+        if prepared is None:
+            row = {"status": "Waiting for remote session" if state == "connected"
+                   else "Remote host disconnected",
+                   "working": False, "pending": 0, "lastActivity": None, "lastReply": None}
+            events = []
+        else:
+            row = dict(prepared["summary"])  # the held row is never changed by a read
+            if row.get("lastReply") is not None:
+                row["lastReply"] = dict(row["lastReply"])  # the row a caller gets shares no object with the hub
+            events = prepared["result"]["events"]  # read-only here: `new_replies` reads it and returns none
         if seen is not None:
-            row["newReplies"] = new_replies(result["events"], *seen)
+            row["newReplies"] = new_replies(events, *seen)
         return row
 
 

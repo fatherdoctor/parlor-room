@@ -19,7 +19,8 @@ from . import files
 from . import pictures as media
 from .local_socket import peer_uid
 from .masking import mask_text
-from .snapshot import SHORTENED, Snapshot, file_changes, line_count, session_context, shown_answer, transcript_detail
+from .snapshot import (SHORTENED, DecisionRefused, Snapshot, file_changes, line_count, session_context, shown_answer,
+                       transcript_detail)
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 
@@ -44,10 +45,26 @@ PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there."
 MAX_ASKED = 8
 # The longest answer of the send gate, its line end included. Only the answer to `permission_list` may be longer.
 MAX_GATE_REPLY = 1024
-MAX_PERMISSION_LIST = 16 * 1024
+MAX_PERMISSION_LIST = 72 * 1024
 # The answer to `put_file` holds a path, which can be longer than a receipt.
 MAX_FILE_REPLY = 16 * 1024
 TURN_DURATION = object()
+# The permission requests that the page can show, by tool: the sentence of the card and the name of its main part.
+PERMISSION_TOOLS = {
+    "Bash": ("Claude Code asks to run a command.", "Command"),
+    "Write": ("Claude Code asks to write a file.", "File"),
+    "Edit": ("Claude Code asks to change a file.", "File"),
+    "WebFetch": ("Claude Code asks to read a web page.", "Address"),
+    "WebSearch": ("Claude Code asks to search the web.", "Search for"),
+}
+PERMISSION_CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}]
+PERMISSION_WORDS = {"allow": "allowed", "deny": "denied"}
+# The lines about answered requests, which every snapshot carries: how many, how much text, how long the list is still
+# asked about one whose answer is unsure, and how long the line of one is.
+MAX_ANSWERED_LINES = 20
+MAX_ANSWERED_TEXT = 64_000
+UNSURE_SECONDS = 60
+MAX_SHORT = 120
 MAX_EVENTS = 80
 MAX_TEXT = 6000
 RECEIPT_MARGIN = 5
@@ -461,9 +478,16 @@ def claude_queued_text(row, *, raw=False):
     return (prompt if raw else decoded) if claude_operator_text(decoded) else None
 
 
+def claude_enqueued(row):
+    """True for the row that Claude Code writes at Enter while a turn runs: the text waits in its queue until the
+    turn ends. It proves a send, but the turn can still lose it."""
+    return (isinstance(row, dict) and row.get("type") == "queue-operation"
+            and row.get("operation") == "enqueue")
+
+
 def claude_waiting_text(row, *, raw=False):
     """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
-    if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
+    if not claude_enqueued(row):
         return None
     content = row.get("content")
     decoded = claude_typed(content)
@@ -746,6 +770,7 @@ class SentMessage:
     message_id: str
     message: str
     sent_at: float
+    # What the gate saw at the send: an enqueue (the text waits in the queue of the provider), not a prompt.
     queued: bool = False
     # Out of the queue and no prompt.
     taken_back: bool = False
@@ -765,7 +790,10 @@ class SentMessage:
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
         return self.taken_back and any(sent.message == self.message for sent in younger)
 
-    def see(self, row, provider, entry):
+    def see(self, row, provider, entry, others):
+        """One row of the transcript, and the ID that the page has for it. `others` are all the messages that this
+        page follows, this one among them: one entry proves one send, so an entry that one of them holds is no proof
+        for this one, also when Claude Code writes the same entry twice."""
         if self.entry is not None or self.over:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
@@ -781,7 +809,8 @@ class SentMessage:
             elif self.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
                 self.taken_back = True
         elif matches_receipt(row, provider, self.message, self.sent_at):
-            self.entry, self.taken_back = entry, False
+            if entry not in {other.entry for other in others}:
+                self.entry, self.taken_back = entry, False
 
 
 def process_start(pid):
@@ -896,6 +925,33 @@ def _process_start_owned(pid, uid):
     return process_start(pid)
 
 
+def permission_card(entry):
+    """`(pending entry, short line)` for one entry of `permission_list`, or None. An entry is taken as a whole or not at
+    all: a card with a part or a choice less would be another question."""
+    if not isinstance(entry, dict) or set(entry) - {"cut"} != {"id", "context", "choices"}:
+        return None
+    identifier, context, cut = entry["id"], entry["context"], entry.get("cut", False)
+    if (not isinstance(identifier, str) or not re.fullmatch("[0-9a-f]{32}", identifier)
+            or "cut" in entry and cut is not True or not isinstance(context, dict) or next(iter(context), None) != "Tool"
+            or not all(isinstance(value, str) for value in context.values())
+            or context["Tool"] not in PERMISSION_TOOLS):
+        return None
+    summary, main = PERMISSION_TOOLS[context["Tool"]]
+    # What is not all there can only be denied.
+    choices = PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
+    whole = context.get(main, "").strip()
+    if entry["choices"] != choices or not whole:
+        return None
+    short = whole.splitlines()[0].rstrip()
+    if short != whole or len(short) > MAX_SHORT:
+        short = short[:MAX_SHORT - 1] + "\u2026"
+    card = {"id": identifier, "summary": summary, "choices": [dict(choice) for choice in choices],
+            "parts": [{"name": name, "text": value} for name, value in context.items() if name != "Tool"]}
+    if cut:
+        card["cut"] = True
+    return card, short
+
+
 class GateUnreachable(OSError, RuntimeError):
     """The input gate is gone, refuses, or belongs to another user, so no byte of the request left.
 
@@ -950,6 +1006,12 @@ class TranscriptAdapter:
         # Stop: `(turn, owner generation, token)` of the last offer, and whether the last snapshot showed it.
         self.stop_offer = None
         self.stop_shown = False
+        self.supports_approvals = provider == "claude" and bool(input_socket)
+        # The permission requests, each `(pending entry, short line)` by ID: `asked` were shown and have no end yet,
+        # `offered` are in the last snapshot, and only those take a decision.
+        self.asked = {}
+        self.offered = {}
+        self.answered = {}  # ID -> (the line of `Snapshot.answered`, the choice that went out), oldest first
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
@@ -1024,6 +1086,7 @@ class TranscriptAdapter:
             # The same file goes on: what was read of it stays, and a late look still finds its text there.
             return
         self.path = path
+        self.asked, self.offered, self.answered = {}, {}, {}
         self.existed = False
         self.before = ReadBefore()
         # A late look would read the new file for a text that went to the old conversation.
@@ -1076,12 +1139,13 @@ class TranscriptAdapter:
                 continue
             if isinstance(row, dict):
                 step = self.format.step(row, start)
-                # One entry shows one message: of two with the same text, the older one that is not taken back.
+                # One entry shows one message: of two with the same text, the older one that is not taken back;
+                # `see` keeps the other from taking the same entry a second time.
                 for index, sent in enumerate(self.followed):
                     if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
-                    sent.see(row, self.provider, event_id(info, step))
+                    sent.see(row, self.provider, event_id(info, step), self.followed)
                     if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
                         break
 
@@ -1095,6 +1159,7 @@ class TranscriptAdapter:
         self.pictures = self.files = False
         self.picture_evidence = {}
         self.picture_messages = {}
+        self.offered = {}
         self.adopt()
         self.expire_warning()
         prefetched_gate = None
@@ -1171,6 +1236,7 @@ class TranscriptAdapter:
         stop = None
         self.stop_shown = False
         status = "View only. Send from the terminal."
+        gate = None
         if self.input_socket:
             try:
                 gate = prefetched_gate if prefetched_gate is not None else self.exchange({"type": "status"}, timeout=0.7)
@@ -1217,20 +1283,25 @@ class TranscriptAdapter:
                     if gate.get("reason") == "unknown" and self.provider == "gemini":
                         status += " " + str(gate.get("detail") or "The reviewed Gemini screen could not be verified.")
             except TimeoutError:
+                gate = None
                 status = "Terminal status is slow."
                 self.check_receipt_deadline(None)
             except (OSError, RuntimeError, ValueError) as exc:
                 if isinstance(exc, GateUnreachable):
                     # Before update_owner, which would end the receipt without the late watch.
                     self.end_unreachable_receipt()
+                gate = None
                 self.update_owner(None)
                 status = "Terminal unavailable."
                 self.check_receipt_deadline(None)
         if not self.owner_current():
             return self.moved()
-        result = {"events": events, "pending": [], "status": status,
+        pending = self.permission_requests(gate)
+        result = {"events": events, "pending": pending, "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                   "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+        if self.answered:
+            result["answered"] = [dict(line) for line, _ in self.answered.values()]
         if self.pictures:
             result["pictures"] = True
         if self.files:
@@ -1242,6 +1313,50 @@ class TranscriptAdapter:
             # can be stopped is not over, also while a question is open in it and the look gives no phase.
             result["controls"] = {"active": True, "queued": [], "more": False, "stop": stop, "run": None}
         return result
+
+    def permission_requests(self, gate):
+        """The pending cards of this snapshot. `gate` is the status of the send gate, or None when it gave none. With no
+        list there are no cards, and what is known of the shown requests stays for the next look."""
+        # Only Claude Code: the gate of another agent has a relay too, and the page does not know its questions.
+        if gate is None or not self.supports_approvals or not self.registered_input:
+            return []
+        now = time.time()
+        # A request that was shown can have ended after the owner or the producer went, so the list is asked then too.
+        if (gate.get("permissions") is not True and not self.asked
+                and not any(line["word"] == "unsure" and now - line["at"] < UNSURE_SECONDS
+                            for line, _ in self.answered.values())):
+            return []
+        try:
+            reply = self.exchange({"type": "permission_list"}, timeout=0.7)
+        except (OSError, RuntimeError, ValueError, RecursionError):
+            return []
+        entries, closed = reply.get("permissions"), reply.get("closed")
+        if (reply.get("accepted") is not True or reply.get("owner_generation") != self.owner_generation
+                or not isinstance(entries, list) or not isinstance(closed, dict)):
+            return []
+        for card, short in filter(None, map(permission_card, entries)):
+            self.offered[card["id"]] = self.asked[card["id"]] = card, short
+        for identifier in [identifier for identifier in self.asked if identifier not in self.offered]:
+            card, short = self.asked.pop(identifier)
+            if closed.get(identifier) == "expired":
+                self.keep_answer(card, short, "expired")
+        for identifier, (line, choice) in list(self.answered.items()):
+            if line["word"] == "unsure" and closed.get(identifier) == "applied":
+                line["word"] = PERMISSION_WORDS[choice]
+            elif line["word"] == "unsure" and closed.get(identifier) == "gone":
+                del self.answered[identifier]  # The terminal was first.
+        return [card for card, _ in self.offered.values()]
+
+    def keep_answer(self, card, short, word, choice=None, at=None):
+        line = {"id": card["id"], "word": word, "summary": card["summary"], "short": short, "parts": card["parts"],
+                "at": int(time.time() if at is None else at)}
+        if card.get("cut"):
+            line["cut"] = True
+        self.answered[card["id"]] = line, choice
+        while (len(self.answered) > MAX_ANSWERED_LINES
+               or sum(len(part["text"]) for kept, _ in self.answered.values()
+                      for part in kept["parts"]) > MAX_ANSWERED_TEXT):
+            del self.answered[next(iter(self.answered))]
 
     def parsed(self, line, offset, info=None):
         """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
@@ -1528,7 +1643,36 @@ class TranscriptAdapter:
         return self.delivery
 
     def decide(self, approval_id, decision):
-        raise ValueError("Answer in the terminal")
+        """Answer a request that the last snapshot showed: one `permission_answer`, never a second one. It returns when
+        the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
+        self.adopt()
+        if approval_id not in self.offered:
+            raise DecisionRefused("closed")
+        card, short = self.offered[approval_id]
+        if decision not in [choice["id"] for choice in card["choices"]]:
+            raise ValueError("This choice was not offered")
+        del self.offered[approval_id]
+        # The confirmation can come after the next reply of the agent, and the line belongs before that one.
+        at = time.time()
+        try:
+            reply = self.exchange({"type": "permission_answer", "permission": approval_id, "choice": decision,
+                                   "owner_generation": self.owner_generation}, timeout=3.5)
+        except GateUnreachable as exc:
+            raise RuntimeError("Terminal unavailable") from exc  # Nothing left.
+        except (OSError, RuntimeError, ValueError, RecursionError):
+            reply = {}
+        word = reply.get("result")
+        if word == "applied" and reply.get("accepted") is True:
+            del self.asked[approval_id]
+            self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, at)
+        elif word in ("gone", "unavailable", "stale"):
+            raise DecisionRefused("closed")
+        elif word == "off":
+            raise DecisionRefused("disabled")
+        else:
+            del self.asked[approval_id]
+            self.keep_answer(card, short, "unsure", decision, at)
+            raise DecisionRefused("unsure")
 
     def control(self, action, token, generation, message=None):
         """Stop the turn that the last snapshot offered: one request to the gate, never a second one.
@@ -1603,7 +1747,7 @@ class TranscriptAdapter:
                     break
                 receipt.extend(chunk)
             if limit == MAX_PERMISSION_LIST and len(receipt) >= limit and not receipt.endswith(b"\n"):
-                raise RuntimeError("The list of permission requests is larger than 16 KiB")
+                raise RuntimeError("The list of permission requests is larger than 72 KiB")
             result = json.loads(receipt) if receipt.endswith(b"\n") else None
         if not isinstance(result, dict) or result.get("id") != request_id:
             raise RuntimeError("The operator input gate did not return a matching receipt")

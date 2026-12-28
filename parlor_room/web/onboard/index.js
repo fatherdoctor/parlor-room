@@ -69,7 +69,7 @@ function ChatLines() {
 
 let takeBackId = 0;
 
-function TakeBack({ agent, onDone }) {
+function RemoveAccess({ agent, onDone }) {
   const [wordsId] = useState(() => `take-back-words-${++takeBackId}`);
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
@@ -94,18 +94,18 @@ function TakeBack({ agent, onDone }) {
     // The page opens another chat when this one is out of the list.
     await refreshUntil(entries => !entries.some(({ id }) => id === agent.id));
   }
-  if (!asking) return html`<button type="button" class="secondary" ref=${first} key="ask" onClick=${() => turn(true)}>Take back</button>`;
-  // "Take back" stands second here, so the second press of a double click does not reach it.
-  return html`
+  if (!asking) return html`<button type="button" class="secondary" ref=${first} key="ask" onClick=${() => turn(true)}>Remove access</button>`;
+  // "Remove access" stands second here, so the second press of a double click does not reach it.
+  return html`<div class="remove-access-question" key="answer">
     <p id=${wordsId}>${agent.label} leaves the page. Its session goes on.</p>
-    <div class="join-actions" key="answer">
+    <div class="join-actions">
       <button type="button" class="secondary" ref=${first} aria-describedby=${wordsId} onClick=${() => turn(false)}>Cancel</button>
       <button type="button" class="secondary" aria-describedby=${wordsId} onClick=${event => {
         if (event.detail <= 1) void takeBack();
-      }}>Take back</button>
+      }}>Remove access</button>
     </div>
     <p class="join-refusal" role="alert">${note}</p>
-  `;
+  </div>`;
 }
 
 function Details({ dialog }) {
@@ -121,7 +121,7 @@ function Details({ dialog }) {
   return html`<div key=${`${agent.id} ${turn}`}>
     <${PowerSwitch} agent=${agent} power="write" />
     <${PowerSwitch} agent=${agent} power="wake" />
-    <${TakeBack} agent=${agent} onDone=${() => dialog.close()} />
+    <${RemoveAccess} agent=${agent} onDone=${() => dialog.close()} />
   </div>`;
 }
 
@@ -211,7 +211,7 @@ function start() {
 export function init() {
   connectPowers(PowerSwitch);
   provide("settings", { id: "agents", order: 22, needs: "administer",
-    component: () => html`<${AgentsSetting} TakeBack=${TakeBack} />` });
+    component: () => html`<${AgentsSetting} RemoveAccess=${RemoveAccess} />` });
   // Before the first list nobody is signed in.
   const stop = subscribe(({ site }) => {
     if (!site) return;

@@ -20,6 +20,11 @@ What this module reads and writes outside its own table:
 **Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
 All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
 the count. So the count outlasts a restart, no agent can reset it, and only a new operator message starts a new one.
+
+**An ask from the other site** (exchange design, section 3.8) is one trigger with the source `external`. Only a
+stored message of an outside operator in a room with an exchange opens one, and only when `pipeline.external_post`
+asks for it. It is never a mention: the wake controller and the budget read every source but `mention` as
+automatic. Its reply hands nothing on, so one ask from outside wakes one member and no second one.
 """
 
 # The class `Handoff` is adapted from agentchattr, router.py (the hop cap that only a person's message resets).
@@ -31,7 +36,8 @@ import re
 import secrets
 from importlib import import_module
 
-from .pipeline import Message, PostContext, Principal, Refusal
+from ..exchange import records as exchange_records
+from .pipeline import Message, PostContext, Principal, Refusal, outside_id
 
 
 # The life of a trigger: 60 minutes from the mention that opened or refreshed it.
@@ -44,7 +50,9 @@ HANDOFFS_MAX = 5
 # A trigger that opened later than this after its operator message hands nothing on.
 CHAIN_LIFE = 60 * 60
 
-SOURCES = ("mention", "handoff")
+# The third source is the ask of the other site's operator in an exchange room.
+EXTERNAL = exchange_records.TRIGGER_SOURCE
+SOURCES = ("mention", "handoff", EXTERNAL)
 # What a member may say in a `decline`, and why the room cancels.
 DECLINE_REASONS = ("declined", "failed", "timeout", "stopped")
 # The reasons of a call that broke off, with the end of the notice for each. Any other reason writes no notice.
@@ -202,10 +210,11 @@ class Rows:
 
     @staticmethod
     def asked_by_agents(tx, trigger_ids):
-        """Those of the triggers that only an agent asked with, as a set. A row that is gone is not in it."""
+        """Those of the triggers that the person of this site did not ask with, as a set: only an agent asked, or the
+        other site's operator. A row that is gone is not in it."""
         marks = ", ".join("?" * len(trigger_ids))
         return {row["trigger_id"] for row in tx.execute(
-            f"SELECT trigger_id FROM reply_triggers WHERE source = 'handoff' AND asked_seq IS NULL AND trigger_id IN ({marks})",
+            f"SELECT trigger_id FROM reply_triggers WHERE source <> 'mention' AND asked_seq IS NULL AND trigger_id IN ({marks})",
             tuple(trigger_ids))}
 
     @staticmethod
@@ -260,18 +269,30 @@ class Rows:
         A mention starts at a stored operator message. A handoff starts at a stored reply of an
         agent and takes its root from the trigger that the reply used. `open` holds the room's number for that
         root. The other rules of a handoff (design, section 6.7) are those of `handoff`.
+
+        The stored row decides between the two sites, never the caller's word. A message of the other site opens
+        no mention and no handoff, whatever its role says, so it never wakes at the floor of this site's operator.
+        An ask of the source `external` starts at a stored message of an outside operator, in a room that has an
+        exchange, and at nothing else. A member of the other site gets no trigger at all.
         """
         message = Room.message(tx, trigger_seq)
         if message is None or message["kind"] != "message" or message["sender_id"] != source_sender_id:
             return None
-        if source_sender_id == member_id:
+        if source_sender_id == member_id or outside_id(tx.room, member_id):
+            return None
+        if source == EXTERNAL:
+            asked = (outside_id(tx.room, message["sender_id"]) and message["sender_role"] == "operator"
+                     and message["standing"] is None)
+            return (trigger_seq, 0) if asked else None
+        if outside_id(tx.room, message["sender_id"]):
             return None
         if source != "handoff":
             return (trigger_seq, 0) if message["sender_role"] == "operator" else None
         if message["sender_role"] != "agent":
             return None
         used = Rows.own(tx, message["trigger_id"], source_sender_id)
-        if used is None or used["state"] != "consumed":
+        # The reply to an ask of the other site hands nothing on.
+        if used is None or used["state"] != "consumed" or used["source"] == EXTERNAL:
             return None
         return used["root_seq"], used["round"] + 1
 
@@ -311,6 +332,9 @@ class Rows:
             return "root_seq = ?", value
         if key == "all" and value is True:
             return "1 = ?", 1
+        # For the cut of an exchange: every open ask of the other site, and no ask of this site.
+        if key == "source" and isinstance(value, str) and value in SOURCES:
+            return "source = ?", value
         raise ValueError(f"triggers.cancel does not know {where!r}")
 
 
@@ -417,12 +441,14 @@ def healthy(tx):
 
 
 def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
-    """One open trigger per member per mention; return its ID, or None when nothing opens. `source` is "mention"
-    or "handoff".
+    """One open trigger per member per mention; return its ID, or None when nothing opens. `source` is "mention",
+    "handoff" or "external".
 
-    The message `trigger_seq` must be stored and written by `source_sender_id`: by the operator for a mention, by
-    an agent for a handoff. The member must be active, and neither it nor the room paused. In the
-    preset "Scheduled" a mention or a handoff of a member that has an open trigger attaches to that trigger.
+    The message `trigger_seq` must be stored and written by `source_sender_id`: by the operator of this site for a
+    mention, by an agent of this site for a handoff, by the operator of the other site for an external ask. The
+    member must be active, and neither it nor the room paused. In the
+    preset "Scheduled" a local request can attach to an open local trigger. An external ask joins only an open
+    external ask: it never gives a trigger of this site a longer life.
     """
     if source not in SOURCES:
         raise ValueError(f"triggers.open does not know the source {source!r}")
@@ -442,9 +468,13 @@ def open(tx, member_id, trigger_seq, source_sender_id, source="mention"):
     if source == "handoff" and Rows.handed(tx, root_seq) >= Room.handoffs(tx, Room.message(tx, trigger_seq)):
         return None
     if Room.attaches(tx):
-        held = tx.execute("SELECT trigger_id, expires_at FROM reply_triggers WHERE member_id = ? AND state = 'open'"
-                          " ORDER BY rowid LIMIT 1", (member_id,)).fetchone()
+        # A cut cancels external triggers by source, so local requests need their own trigger.
+        held = tx.execute("SELECT trigger_id, expires_at, source FROM reply_triggers WHERE member_id = ?"
+                          " AND state = 'open' AND (? OR source <> ?) ORDER BY rowid LIMIT 1",
+                          (member_id, source == EXTERNAL, EXTERNAL)).fetchone()
         if held is not None:
+            if source == EXTERNAL and held["source"] != EXTERNAL:
+                return None
             Rows.attach(tx, held, trigger_seq, by_operator=source == "mention")
             return held["trigger_id"]
     trigger_id = secrets.token_hex(16)
@@ -469,6 +499,9 @@ def handoff(tx, consumed_trigger_id, stored, deliveries):
     if used is None:
         return []
     tx.execute("UPDATE reply_triggers SET reply_seq = ? WHERE trigger_id = ?", (stored.seq, used["trigger_id"]))
+    # An ask of the other site ends with its one reply: a name in that reply is text.
+    if used["source"] == EXTERNAL:
+        return []
     allowed = Room.handoffs(tx, message)
     if allowed == 0 or not Handoff.in_time(tx, used):
         return []
@@ -546,7 +579,8 @@ def decline(tx, trigger_id, member_id, reason, outcome=None, outcome_key=None):
 
 def cancel(tx, where, reason):
     """Cancel open triggers; return them as a list of `(trigger_id, member_id)`. `where` is a dict with exactly
-    one key: `{"trigger": id}`, `{"member": member_id}`, `{"root": seq}` or `{"all": True}`. The wake rows of what
+    one key: `{"trigger": id}`, `{"member": member_id}`, `{"root": seq}`, `{"source": word}` or `{"all": True}`.
+    The wake rows of what
     it cancels become `cancelled` in the same transaction. Another `where` or reason raises `ValueError`."""
     condition, value = Rows.where(where)
     if reason not in CANCEL_REASONS:
@@ -565,11 +599,12 @@ def cancel(tx, where, reason):
 def pending(tx):
     """The open triggers that the wake controller may look at, as dicts with `trigger_id`, `member_id`,
     `trigger_seq`, `source` and `root_seq`. An acknowledged trigger is not among them until the operator mentions
-    the member again. The controller takes the cause of a wake from `source`, so a handoff trigger that an operator
-    mention joined is a "mention" here."""
+    the member again. The controller takes the cause of a wake from `source`, so a handoff trigger, or an external
+    one, that a mention of this site's operator joined is a "mention" here. An external trigger that no such mention
+    joined is "external", which is never the operator's cause."""
     Rows.settle(tx)
     return [dict(row) for row in tx.execute(
-        "SELECT trigger_id, member_id, trigger_seq, CASE WHEN source = 'handoff' AND asked_seq IS NOT NULL"
+        "SELECT trigger_id, member_id, trigger_seq, CASE WHEN source <> 'mention' AND asked_seq IS NOT NULL"
         " THEN 'mention' ELSE source END AS source, root_seq FROM reply_triggers"
         " WHERE state = 'open' AND wake_due = 1 ORDER BY rowid")]
 

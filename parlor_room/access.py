@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import access_history
 from .access_history import ROLES, _identifier, _label, _number, _touch
-from .challenges import LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
+from .challenges import CHALLENGE_SECONDS, LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
 COOKIE = "parlor_room_operator"
@@ -33,9 +33,29 @@ LINK_FIELDS = {"account", "revision", "digest", "expires", "purpose", "by", "fai
 DEVICE_FIELDS = {"account", "revision", "digest", "expires", "id", "issued", "last_used_day", "passkey"}
 V2_FIELDS = {"invitations": LINK_FIELDS - {"purpose", "by", "failed"},
              "devices": DEVICE_FIELDS - {"passkey"}}
+V03_FIELDS = {"sessions", "enroll", "expires"}  # The file of 0.3: the sessions, and with or without the open link.
 PASSKEY_FIELDS = {"id", "account", "revision", "label", "algorithm", "key", "count", "backup_eligible", "backed_up",
                   "made", "last_used_day", "by"}
 KEY_FIELDS = {-7: {"x", "y"}, -257: {"n", "e"}}  # ES256 and RS256, as `passkey.registration` gives them.
+# The devices that a passkey or a sign-in can be named after: the readable name and the kind. A row of a passkey or of
+# a device may hold `seen`, one key of this table, and nothing else of what a browser said. A row without it, as every
+# row of 0.4.0 and of the first beta of 0.5, has no name. A new session can also record that the device is unknown.
+SEEN = {"windows": ("Windows PC", "computer"), "mac": ("Mac", "computer"), "linux": ("Linux computer", "computer"),
+        "android-phone": ("Android phone", "phone"), "android-tablet": ("Android tablet", "tablet"),
+        "iphone": ("iPhone", "phone"), "ipad": ("iPad", "tablet")}
+UNKNOWN_DEVICE = "unknown"
+MAX_BROWSER_TEXT = 512
+_PLATFORM = re.compile(r"Mozilla/5\.0 \(([A-Za-z0-9 ._;:/,+-]{1,200})\)")
+_PRODUCTS = re.compile(r"(?: (?:[A-Za-z][A-Za-z0-9_-]*/[A-Za-z0-9.]+|Mobile|\([A-Za-z0-9 .,;_-]+\)))+")
+_BROWSER = re.compile(
+    r" (?:Chrome|CriOS|Firefox|FxiOS|Safari|Edg|EdgA|EdgiOS|OPR|SamsungBrowser)/[0-9]+(?:\.[0-9]+)*(?= |$)"
+)
+_MOBILE = re.compile(r" Mobile(?:/[A-Za-z0-9.]+)?(?= |$)")
+# A site that was opened from the home screen of an iPhone or iPad names no browser: this is all that follows the
+# brackets. It counts for these two only.
+_HOME_SCREEN = re.compile(r" AppleWebKit/[0-9]+(?:\.[0-9]+)* \(KHTML, like Gecko\) Mobile/[A-Za-z0-9]+")
+HOME_SCREEN_DEVICES = ("iphone", "ipad")
+MAX_MADE = 64  # The browser words that wait for the proof of a new passkey, at most.
 PRIVATE_ERROR = "The access folder must belong to this account and not be writable by others"
 RECOVERY = "Run parlor-room key to replace the old or damaged access file"
 
@@ -45,6 +65,55 @@ def _unique_fields(pairs):
     if len(result) != len(pairs):
         raise ValueError("Duplicate field")
     return result
+
+
+def seen_from(text):
+    """The key of `SEEN` for the User-Agent text of a browser, or None. Only whole words of the platform part count,
+    the first brackets after `Mozilla/5.0`. A known browser product must follow; only an iPhone or iPad may also end
+    as a site from its home screen does, with no browser product. A text that is no
+    text, too long, not printable ASCII, of no known platform or of two of them gives None. The answer is a word of
+    this file, never a part of the text. It is a label for a list and decides nothing."""
+    if (not isinstance(text, str) or len(text) > MAX_BROWSER_TEXT or not text.isascii() or not text.isprintable()):
+        return None
+    found = _PLATFORM.match(text)
+    if not found:
+        return None
+    products = text[found.end():]
+    if not _PRODUCTS.fullmatch(products):
+        return None
+    browser = bool(_BROWSER.search(products))
+    if not browser and not _HOME_SCREEN.fullmatch(products):
+        return None
+    words = [word.strip() for word in found[1].split(";")]
+    mobile = "Mobile" in words or bool(_MOBILE.search(products))
+    android = any(word == "Android" or word.startswith("Android ") for word in words)
+    hits = {
+        "windows": any(word.startswith("Windows NT ") for word in words),
+        "mac": "Macintosh" in words,
+        "iphone": "iPhone" in words,
+        "ipad": "iPad" in words,
+        # A phone says `Mobile`, in the brackets or after them; a tablet does not.
+        "android-phone": android and mobile,
+        "android-tablet": android and not mobile,
+        # Android names Linux too, without X11. Other systems behind X11 have no name.
+        "linux": "X11" in words and any(word == "Linux" or word.startswith("Linux ") for word in words),
+    }
+    named = [key for key, hit in hits.items() if hit]
+    if len(named) != 1 or not browser and named[0] not in HOME_SCREEN_DEVICES:
+        return None
+    return named[0]
+
+
+def _named(row):
+    """The readable name and the kind of the device that a row was made on, or two times None."""
+    return SEEN.get(row.get("seen"), (None, None))
+
+
+def _fields(row, fields):
+    """Check the row fields and allow the unknown marker only on a session."""
+    return (isinstance(row, dict) and set(row) - {"seen"} == fields
+            and ("seen" not in row or isinstance(row["seen"], str)
+                 and (row["seen"] in SEEN or fields == DEVICE_FIELDS and row["seen"] == UNKNOWN_DEVICE)))
 
 
 def _is_day(value):
@@ -63,9 +132,54 @@ def _of_account(row, accounts):
             and 1 <= row["revision"] <= accounts[who]["revision"])
 
 
+def _session_of_03(row):
+    """One session of the file of 0.3: the digest of its cookie and the time the sign-in ends, and nothing else."""
+    return (isinstance(row, dict) and set(row) == {"session", "expires"}
+            and isinstance(row["session"], str) and re.fullmatch("[0-9a-f]{64}", row["session"])
+            and _number(row["expires"]))
+
+
+def _from_03(record):
+    """The access file of 0.3 in the form of version 3, or it unchanged when it is no such file: no field of it names
+    a version. The sessions are the browsers that are signed in; each one that has not expired becomes one device of
+    the one owner that `parlor-room key` makes for a file without accounts: its digest stays, so the cookie of that
+    browser goes on working, and its id comes from the digest, so it is the same at each read. `issued` is the old
+    `expires` less 30 days, and `expires` is that plus `SESSION_SECONDS`, which `_valid` compares exactly. A row that
+    is wrong or expired is left out; of more than four, the four that end last stay. The open link, `enroll` with its
+    `expires`, is dropped: it lived ten minutes. A file with no session left stays as it is: the page asks for a
+    link."""
+    if not isinstance(record, dict) or "sessions" not in record or not isinstance(record["sessions"], list):
+        return record
+    if set(record) - V03_FIELDS:
+        return record  # Any other field: the file is no record of 0.3.
+    if set(record) != {"sessions"}:
+        # The open link: its digest and its time. A half of it is no such file.
+        if (set(record) != V03_FIELDS or not isinstance(record["enroll"], str)
+                or not re.fullmatch("[0-9a-f]{64}", record["enroll"]) or not _number(record["expires"])):
+            return record
+    now = time.time()
+    live = sorted((row for row in record["sessions"] if _session_of_03(row) and row["expires"] > now),
+                  key=lambda row: row["expires"], reverse=True)[:MAX_DEVICES]
+    if not live:
+        return record
+    # Reading writes nothing, so the id must be the same at each read: a request compares two looks at its cookie. It
+    # comes from all the rows, not from the live ones, so it also stays when one of them expires.
+    owner = {"id": digest(json.dumps(record["sessions"]))[:12], "label": "Owner", "role": "owner",
+             "enabled": True, "revision": 1, "mail": []}
+    devices = []
+    for row in live:
+        issued = row["expires"] - SESSION_SECONDS
+        devices.append({"id": digest(row["session"])[:12], "account": owner["id"], "revision": 1,
+                        "digest": row["session"], "issued": issued, "expires": issued + SESSION_SECONDS,
+                        "last_used_day": _day(now), "passkey": None})
+    return {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL}, "accounts": [owner],
+            "invitations": [], "devices": devices, "passkeys": [], "acts": [], "reports": []}
+
+
 def _upgraded(record):
-    """A version-2 record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
-    terminal. So the update changes no sign-in, and the first write stores version 3."""
+    """An old record in the form of version 3: the mode `link`, no passkey, and each link a `session` link of the
+    terminal. A version-2 record gains these; a file of 0.3 goes to `_from_03`, which keeps each browser signed in.
+    So the update changes no sign-in, and the first write stores version 3. Any other record stays as it is."""
     # The history and the reports came to version 3 before its release (0.4), so the number stays: a record without
     # one of them has none.
     if (isinstance(record, dict) and RECORD_FIELDS - {"acts", "reports"} <= set(record) < RECORD_FIELDS
@@ -76,7 +190,7 @@ def _upgraded(record):
             or not all(isinstance(record[kind], list)
                        and all(isinstance(row, dict) and set(row) == fields for row in record[kind])
                        for kind, fields in V2_FIELDS.items())):
-        return record
+        return _from_03(record)
     return {**record, "schema": 3, "sign_in": {"mode": "link", "changed": time.time(), "by": TERMINAL}, "passkeys": [],
             "acts": [], "reports": [],
             "invitations": [{**row, "purpose": "session", "by": TERMINAL, "failed": 0} for row in record["invitations"]],
@@ -113,7 +227,7 @@ def _valid(record):
     if not isinstance(record["passkeys"], list):
         return False
     for row in record["passkeys"]:
-        if not isinstance(row, dict) or set(row) != PASSKEY_FIELDS:
+        if not _fields(row, PASSKEY_FIELDS):
             return False
         key, algorithm = row["key"], row["algorithm"]
         if (not _identifier(row["id"]) or len(row["id"]) > 1364 or row["id"] in passkeys
@@ -141,7 +255,8 @@ def _valid(record):
         if not isinstance(record[kind], list):
             return False
         for row in record[kind]:
-            if not isinstance(row, dict) or set(row) != fields:
+            # Only a device says where it was seen: a link is of no browser.
+            if not isinstance(row, dict) or (set(row) != fields if kind == "invitations" else not _fields(row, fields)):
                 return False
             who, value = row["account"], row["digest"]
             if (not _of_account(row, accounts)
@@ -242,6 +357,45 @@ class Access:
         self._local = threading.local()
         self._cache_lock = threading.Lock()
         self._cache = None
+        self._made_lock = threading.Lock()
+        self._made = {}  # (link digest, credential ID): the word of the browser that made it, and when to forget it.
+
+    @contextmanager
+    def browser(self, text):
+        """While the request of this thread signs in: the passkey and the session that it makes are named after the
+        device that the User-Agent reports. Keep only the fixed device classification. An unknown browser has no
+        device name, but its session still records that it was made by this version."""
+        self._local.seen = seen_from(text) or UNKNOWN_DEVICE
+        try:
+            yield
+        finally:
+            self._local.seen = None
+
+    def _seen(self):
+        """For a new session. An unknown browser is marked, which tells the session from one of an older version."""
+        key = getattr(self._local, "seen", None)
+        return {"seen": key} if key else {}
+
+    def registered(self, link, ident):
+        """Within `browser()`: this browser made the passkey `ident` with the link of this key. The proof is another
+        request, whose browser can say something else, so the word waits here, in memory only. The pending
+        registration was made before this call and lives as long, so it never outlives its word. At most `MAX_MADE`
+        words wait: the oldest go first, and a passkey whose word is gone is named after the browser of its proof."""
+        now = time.monotonic()
+        key = digest(link), ident
+        with self._made_lock:
+            self._made = {name: item for name, item in self._made.items() if item[1] > now and name != key}
+            self._made[key] = getattr(self._local, "seen", None), now + CHALLENGE_SECONDS  # The newest is the last.
+            for name in list(self._made)[:-MAX_MADE]:
+                del self._made[name]
+
+    def _made_on(self, link, ident):
+        """For a new passkey: the browser that `registered` it, else the one of this request. An unknown one is not
+        marked."""
+        with self._made_lock:
+            made = self._made.get((link, ident))
+        key = made[0] if made else getattr(self._local, "seen", None)
+        return {"seen": key} if key in SEEN else {}
 
     @staticmethod
     def _own(info, is_kind):
@@ -476,7 +630,7 @@ class Access:
         return self.issue(reset=True)
 
     def redeem(self, key, previous=None):
-        """Consume one `session` invitation, in link mode. A different account's cookie ends in the same write."""
+        """Consume one `session` invitation, in link mode, replacing the presented live device."""
         if self._refused() or not self.well_formed(key):
             return None
         with self.locked():
@@ -490,17 +644,17 @@ class Access:
                 return None
             devices = _active(record, "devices", now)
             who = link["account"]
-            if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
-                return None
             if self.well_formed(previous):
                 old = _find(devices, digest(previous))
-                if old and old["account"] != who:
+                if old:
                     devices.remove(old)
+            if sum(row["account"] == who for row in devices) >= MAX_DEVICES:
+                return None
             links.remove(link)
             value = secrets.token_urlsafe(32)
             devices.append({"id": secrets.token_hex(6), "account": who, "revision": link["revision"],
                             "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
-                            "last_used_day": _day(now), "passkey": None})
+                            "last_used_day": _day(now), "passkey": None, **self._seen()})
             self.write({**record, "devices": devices, "invitations": links})
             return value
 
@@ -511,8 +665,12 @@ class Access:
         row, person = _held(record, ident) if record else (None, None)
         return {**copy.deepcopy(row), "account_revision": person["revision"]} if row else None
 
-    def store_passkey(self, pending, passkey, label="Passkey", previous=None):
+    def store_passkey(self, pending, passkey, label=None, previous=None):
         """Store a proved registration and return the cookie of its new session, or None when the second look refuses.
+
+        Without a `label` the passkey is called after the device that made it, "Passkey" for an unknown one. That is
+        its first label only: a rename replaces it, and the kind of the device stays. The session is named after the
+        browser of this request.
 
         `pending` is the `challenges.Pending` of the proof and `passkey` the judged record of that credential, with
         the counter and the backup state of the proof. One write stores the passkey with the link's `by`, uses the
@@ -544,10 +702,12 @@ class Access:
                 record["devices"] = [row for row in record["devices"] if row["account"] != who]
             # An account has one link at most: this uses it up.
             record["invitations"] = [row for row in record["invitations"] if row["account"] != who]
+            seen = self._made_on(pending.link, passkey["id"])
             record["passkeys"].append({
-                "id": passkey["id"], "account": who, "revision": link["revision"], "label": label,
+                "id": passkey["id"], "account": who, "revision": link["revision"],
+                "label": label or _named(seen)[0] or "Passkey",
                 **{name: passkey[name] for name in ("algorithm", "key", "count", "backup_eligible", "backed_up")},
-                "made": now, "last_used_day": _day(now), "by": link["by"]})
+                "made": now, "last_used_day": _day(now), "by": link["by"], **seen})
             if link["by"] != TERMINAL:
                 act = access_history.link_act(link["by"], who, passkey["id"], now, asked)
                 try:
@@ -635,7 +795,7 @@ class Access:
         value = secrets.token_urlsafe(32)
         devices.append({"id": secrets.token_hex(6), "account": who, "revision": person["revision"],
                         "digest": digest(value), "issued": now, "expires": now + SESSION_SECONDS,
-                        "last_used_day": _day(now), "passkey": passkey})
+                        "last_used_day": _day(now), "passkey": passkey, **self._seen()})
         record["devices"] = devices
         record["invitations"] = _active(record, "invitations", now)  # A link ends with the session of its `by`.
         self.write(record)
@@ -667,15 +827,19 @@ class Access:
 
     def accounts(self):
         """The accounts, the live devices, the passkeys and the living reports of lost ones, for a page: no digest, no
-        key, no whole credential ID."""
+        key, no whole credential ID. A device has the `name` and the `kind` of where it signed in, and a passkey the
+        `kind` of where it was made. An unknown device has neither a name nor a kind. The name of a passkey is its label."""
         record = self._read_cached() if self._folder_private() else None
         return {"accounts": copy.deepcopy(record["accounts"]) if record else [],
-                "devices": [{**{k: v for k, v in row.items() if k != "digest"},
-                             "passkey": row["passkey"] and public_id(row["passkey"])}
+                "devices": [{**{k: v for k, v in row.items() if k not in ("digest", "seen")},
+                             "passkey": row["passkey"] and public_id(row["passkey"]),
+                             "has_browser_metadata": "seen" in row,
+                             "name": _named(row)[0], "kind": _named(row)[1]}
                             for row in self.valid_sessions(record)],
                 "passkeys": [{"id": public_id(row["id"]), "label": row["label"], "account": row["account"],
                               "made": _day(row["made"]), "last_used_day": row["last_used_day"],
-                              "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"]}
+                              "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"],
+                              "kind": _named(row)[1]}
                              for row in (record["passkeys"] if record else [])],
                 "reports": [{"passkey": public_id(row["passkey"]), "label": row["label"], "account": row["account"],
                              "at": row["at"]}

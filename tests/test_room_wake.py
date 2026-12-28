@@ -88,8 +88,10 @@ class WakeCase(unittest.TestCase):
             (members, "roster", lambda tx: tx.room.members),
             (members, "active", lambda tx, member_id: member_id in self.active),
             (members, "owner_uid", lambda tx, member_id: OWNER_UID),
+            # As the real parser: in a shared room the roster also holds the `Sites` record, which names nobody.
             (mentions, "parse", lambda body, roster: [
-                member.member_id for member in roster if "@" + member.handle in body]),
+                member.member_id for member in roster
+                if isinstance(member, RoomMember) and "@" + member.handle in body]),
             (mentions, "whole_room", lambda body: "@everyone" in body),
             (images, "describe", lambda tx, seqs: {}),
             (mutes, "healthy", lambda tx: True),
@@ -766,6 +768,78 @@ class ReminderTests(WakeCase):
         self.assertEqual(self.states()[handed], "sent")
         self.assertEqual(self.states()[mention], "sent")
         self.assertEqual(self.summary()["automation"], automation())
+
+
+class RunnerTests(WakeCase):
+    """A runner answers at most eight asks in one call, and it gets no repeat."""
+
+    def end_asks(self):
+        with store.transaction("desk") as tx:
+            triggers.cancel(tx, {"all": True}, "stopped")
+        self.asked.clear()
+        self.now += wake.OPEN_SECONDS
+
+    def test_one_wake_covers_eight_asks_and_the_ninth_gets_the_next_one(self):
+        for early in (9, 1):  # so many asks before the wake, and the others while it is open
+            with self.subTest(early=early):
+                asks = [self.ask(f"@planner-b question {number}", "runner-7") for number in range(early)]
+                self.tick()
+                asks += [self.ask(f"@planner-b question {number}", "runner-7") for number in range(early, 9)]
+                self.tick(5)
+                states = self.states()
+                self.assertEqual([states.get(ask) for ask in asks], ["sent"] * 8 + [None])
+                self.read("runner-7")
+                self.tick(5, nudged=("runner-7",))
+                self.assertEqual((len(self.asked), self.asked[-1]["sending"]), (2, asks[8:]))
+                self.end_asks()
+
+    def test_an_operators_ask_behind_eight_handoffs_is_no_automatic_wake(self):
+        self.handoffs = 5
+        for reason in ("room_cap", "stopped"):
+            with self.subTest(reason):
+                if reason == "room_cap":
+                    self.fill_cap()
+                else:
+                    self.ask("@planner-b please plan", "runner-7")
+                    self.tick()
+                    self.tick(REPEAT)
+                handed = [self.trigger_at("runner-7", self.reply(self.ask(), body="@planner-b what do you think?"))
+                          for _ in range(8)]
+                self.tick()
+                self.assertEqual({self.row(ask)["reason"] for ask in handed}, {reason})
+                self.asked.clear()
+                mention = self.ask("@planner-b are you there?", "runner-7")
+                self.tick()
+                self.assertEqual((self.causes(), sorted(self.asked[0]["sending"])), (["operator"], sorted(handed)))
+                self.read("runner-7")
+                self.tick(20, nudged=("runner-7",))
+                self.assertEqual((self.causes(), self.asked[-1]["sending"]), (["operator"] * 2, [mention]))
+                self.end_asks()
+
+    def test_a_busy_runner_with_an_operators_ask_behind_eight_handoffs_is_asked_at_the_usual_times(self):
+        self.handoffs = 5
+        for _ in range(8):
+            self.reply(self.ask(), body="@planner-b what do you think?")
+        self.answer = BUSY
+        self.tick()
+        self.ask("@planner-b are you there?", "runner-7")
+        for _ in range(4):
+            self.tick(1)
+        self.assertEqual((self.times(), self.causes()), ([0, 1], ["auto", "operator"]))
+
+    def test_an_idle_note_brings_one_more_wake_for_a_runners_ask_that_is_unread(self):
+        for member_id, handle, read, causes in (("runner-7", "planner-b", False, ["operator", "auto"]),
+                                                ("runner-7", "planner-b", True, ["operator"]),
+                                                ("claude-a", "claude-a", False, ["operator"])):
+            with self.subTest(member=member_id, read=read):
+                self.ask(f"@{handle} please plan", member_id)
+                self.tick()
+                if read:
+                    self.read(member_id)
+                self.tick(20, nudged=(member_id,))
+                self.tick(20)
+                self.assertEqual(self.causes(), causes)
+                self.end_asks()
 
 
 # The answers that the tests in `test_room_wake_restart.py` take from here.

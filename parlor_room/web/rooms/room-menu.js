@@ -3,6 +3,7 @@
 // and room-feed/index.js draws the open part in the head or in the view of the room. `act` says which one is open: "rename",
 // "agents", "order", "limits", "without-name", "delete" or null.
 import { can } from "../core/me.js";
+import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
 import { currentLook } from "../looks.js";
@@ -170,9 +171,11 @@ function NameForm({ roomId, label, onDone }) {
 
 export function RoomName({ roomId, label, act, setAct }) {
   const renaming = act === "rename";
+  const extras = useSlot("title:room");
   return html`
     <div class="room-name">
       <h1 id="room-title" title=${label}>${label}</h1>
+      ${extras.map(Part => html`<${Part} />`)}
       ${renaming && html`<${NameForm} roomId=${roomId} label=${label} onDone=${() => {
         setAct(null);
         focusMore();

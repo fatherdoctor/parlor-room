@@ -11,15 +11,22 @@ const MODES = Object.freeze({
   plan: "Plan",
   auto: "Auto",
   bypassPermissions: "Bypasses permissions",
+  ":read-only": "Read only",
+  ":workspace": "Workspace",
+  ":danger-full-access": "Full access",
 });
+// The value of permissions that the session offers to change but does not report.
+export const NOT_KNOWN = "Not known";
 const WAIT = "Wait until the agent finishes.";
 const ASKED = "Asked the session. Waiting for its answer.";
 const CHANGED = "The choices changed. Look again.";
 const TIMEOUT = "The session did not report a change. Look in the terminal.";
 const ANSWERS = new Map([
   ["busy", WAIT],
-  ["refused", "The session refused the change."],
+  ["gone", CHANGED],
+  ["refused", "The change was not made."],
 ]);
+const TAKEN = "The session took the change. Look at the value here or in the terminal.";
 const UNKNOWN = "No answer. Look at the value here or in the terminal.";
 
 const NOW = "Now: ";
@@ -55,18 +62,25 @@ function offeredText(value) {
 }
 
 export function reportedContext(session, state) {
-  return {
+  const context = {
     ...(record(session?.context) ? session.context : {}),
     ...(record(state?.context) ? state.context : {}),
   };
+  // Next to an offer only the snapshot counts: a session that no longer knows its permissions leaves them out.
+  if (offerOf(state, "permission_mode")) {
+    context.permission_mode = settingText(state.context?.permission_mode) ?? NOT_KNOWN;
+  }
+  return context;
 }
 
-export function permissionLabel(mode) {
-  return typeof mode === "string" && Object.hasOwn(MODES, mode) ? MODES[mode] : mode;
+// The names of Codex itself start with ":". Another one is a user's own, also when it is a word of another agent.
+export function permissionLabel(mode, provider) {
+  if (typeof mode !== "string" || !Object.hasOwn(MODES, mode)) return mode;
+  return provider === "codex" && !mode.startsWith(":") ? mode : MODES[mode];
 }
 
-// `send({ session, field, offer, choice, confirmed })` promises "sent", "busy" or "refused". Anything else
-// is no answer.
+// `send({ session, field, offer, choice, confirmed })` promises "sent", "busy", "gone" or "refused".
+// Anything else is no answer.
 export function connectSettings(send) {
   sender = typeof send === "function" ? send : null;
   followSettings(followedSession, followedState);
@@ -94,6 +108,10 @@ export function offerOf(state, field) {
       about: field === "permission_mode" ? offeredText(choice.description) : null,
       // Without the word a permission counts as full access.
       full_access: field === "permission_mode" ? choice.full_access !== false : choice.full_access === true,
+      // And as wider than the one of now.
+      wider: field === "permission_mode" && choice.wider !== false,
+      // The session's own words for what a change to it means.
+      warning: field === "permission_mode" ? offeredText(choice.warning) : null,
     });
   }
   return { id: offer.id, choices };
@@ -104,7 +122,19 @@ function withNotice(ui, field, text) {
 }
 
 function sameChoice(choice, other) {
-  return choice?.id === other.id && choice.label === other.label && choice.full_access === other.full_access;
+  return choice?.id === other.id && choice.label === other.label && choice.full_access === other.full_access
+    && choice.wider === other.wider && choice.warning === other.warning;
+}
+
+// The only permissions with an order that is known.
+const ORDERED = [":read-only", ":workspace", ":danger-full-access"];
+export const WIDER = "Wider than now.";
+
+// What a choice of permissions is next to the one of now, or nothing for a narrower one.
+export function widerWords(choice, reported) {
+  if (!choice.wider) return "";
+  if (reported.raw === NOT_KNOWN) return "Can be wider than now: the present permissions are not known.";
+  return ORDERED.includes(choice.id) && ORDERED.includes(reported.raw) ? WIDER : "Can be wider than now.";
 }
 
 // Called with each snapshot. A null session is a sign-out.
@@ -118,7 +148,7 @@ export function followSettings(session, state) {
   const context = reportedContext(session, state);
   const fields = Object.fromEntries(Object.keys(LABELS).map(field => {
     const raw = typeof context[field] === "string" ? context[field] : null;
-    const value = settingText(field === "permission_mode" ? permissionLabel(raw) : raw);
+    const value = settingText(field === "permission_mode" ? permissionLabel(raw, session.provider) : raw);
     return [field, { offer: offerOf(state, field), value, raw }];
   }));
   const working = Boolean(state?.controls?.active || state?.status === "Working" ||
@@ -142,7 +172,7 @@ export function followSettings(session, state) {
     }
     if (waiting) {
       const { field, raw, value } = fields[waiting.field];
-      if (value && (raw !== waiting.raw || value !== waiting.value)) {
+      if (value && raw !== NOT_KNOWN && (raw !== waiting.raw || value !== waiting.value)) {
         const close = next.open === waiting.field;
         next = withNotice({
           ...next, waiting: null, open: close ? null : next.open, question: close ? null : next.question,
@@ -236,7 +266,8 @@ async function ask(session, field, offer, choice, confirmed, reported) {
   } catch {
     answer = undefined;
   }
-  if (answer === "sent") setTimeout(() => finish(request, TIMEOUT), REPORT_MS);
+  if (answer === "sent" && request.raw === NOT_KNOWN) finish(request, TAKEN); // No report may ever come.
+  else if (answer === "sent") setTimeout(() => finish(request, TIMEOUT), REPORT_MS);
   else finish(request, ANSWERS.get(answer) ?? UNKNOWN);
 }
 
@@ -251,7 +282,7 @@ export function choose(session, field, offerId, choice, confirmed, event) {
   if (confirmed) {
     if (event.detail > 1 || ui.question?.offer !== offerId || !sameChoice(ui.question.choice, latest)) return;
   } else if (field === "permission_mode" || latest.full_access) {
-    // The page cannot tell which permission is wider than the one of now, so it asks for each.
+    // Also for a narrower permission. The server refuses each one without the answer.
     slice.update(now => withNotice({ ...now, question: { offer: offerId, choice: latest } }, field, ""));
     return;
   }
@@ -308,9 +339,9 @@ export function SettingValue({ session, field, value }) {
   }
 
   const choice = question?.choice;
-  const prompt = choice?.full_access
+  const prompt = choice?.warning ? `${choice.warning} Change to ${choice.label}?` : choice?.full_access
     ? `Full access: the agent can then do everything without asking you. Change to ${choice.label}?`
-    : choice && `Change the permissions to ${choice.label}?`;
+    : choice && `${widerWords(choice, reported)} Change the permissions to ${choice.label}?`.trim();
   return html`
     <div class="live-setting" tabindex="-1" ref=${wrapper} onKeyDown=${escape}>
       ${offer ? html`
@@ -332,7 +363,9 @@ export function SettingValue({ session, field, value }) {
             <button key=${item.id} type="button" aria-current=${item === currentChoice(reported) ? "true" : undefined}
                     aria-disabled=${String(disabled)}
                     aria-describedby=${disabled ? noteId : undefined}
-                    onClick=${event => choose(session, field, offer.id, item, false, event)}>${item.label}</button>`)}
+                    onClick=${event => choose(session, field, offer.id, item, false, event)}>
+              <span>${item.label}</span>${item.wider && html` <small>${widerWords(item, reported)}</small>`}
+            </button>`)}
         </div>`)}
       <p role="status" id=${noteId}>${note}</p>
     </div>`;

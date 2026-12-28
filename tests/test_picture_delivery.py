@@ -54,6 +54,11 @@ def prompt(paths, text, queued=False):
              "message": {"role": "user", "content": "\n".join(f"[Image: source: {path}]" for path in paths)}}]
 
 
+# The signs that a mode of the box draws for the pictures it pastes: two signs for one paste, a number that the
+# pictures of the session have not reached yet, and a number that the session has already shown.
+SIGNS = {"double": "[Image #1][Image #2]", "wrong": "[Image #3]", "same": "[Image #1]"}
+
+
 class Box(terminal.FakeTerminal):
     def __init__(self, gate, mode="", draft=""):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
@@ -62,15 +67,18 @@ class Box(terminal.FakeTerminal):
         self.title = ""  # The session name appears in the top divider.
         self.aside = "Kite" if mode == "aside" else ""
         self.off = False
-        self.paths = []
+        self.paths = []     # every picture that was pasted in this session
+        self.counted = 0    # the number that Claude Code shows for them
+        self.sent = []      # the pictures of the message that stands in the box now
         self.text = ""
         self.wait = None
         self.clear_at = None
+        self.once = None     # a thing a test does once, at the first look of a send
 
     def values(self):
         if self.wait and time.monotonic() >= self.wait:
             self.wait = None
-            self.draft += f"[Image #{len(self.paths)}]"
+            self.draft += f"[Image #{self.counted}]"
         if self.clear_at and time.monotonic() >= self.clear_at:
             self.clear_at = None
             head, _, tail = self.draft.rpartition("\n")
@@ -89,6 +97,9 @@ class Box(terminal.FakeTerminal):
         if command == "select-pane":
             self.off = False
             return b""
+        if self.once is not None and command == "capture-pane":
+            do, self.once = self.once, None
+            do()
         if command != "if-shell":
             return super().call(command, *args, **kwargs)
         action = args[4]
@@ -109,20 +120,25 @@ class Box(terminal.FakeTerminal):
             if data.endswith(".png"):
                 self.keys.append("path")
                 self.paths.append(data)
+                self.sent.append(data)
+                # `repeat` is a terminal that shows the number of the picture before it again.
+                if self.mode != "repeat":
+                    self.counted += 1
                 if self.mode == "delay":
                     self.wait = time.monotonic() + 0.3
                 elif self.mode == "gap":
-                    self.draft += (" " if len(self.paths) > 1 else "") + f"[Image #{len(self.paths)}]"
+                    self.draft += (" " if self.counted > 1 else "") + f"[Image #{self.counted}]"
                 elif self.mode != "never":
-                    self.draft += {"double": "[Image #1][Image #2]", "wrong": "[Image #3]"}.get(
-                        self.mode, f"[Image #{len(self.paths)}]")
+                    self.draft += SIGNS.get(self.mode, f"[Image #{self.counted}]")
             else:
                 self.keys.append("text")
                 self.text = data
                 if self.mode == "folded":
                     breaks = data.count("\n")
+                    # A folded text takes the next number of the counter that the pictures share.
+                    self.counted += 1
                     lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
-                    self.draft += f" [Pasted text #{len(self.paths) + 1}{lines}]"
+                    self.draft += f" [Pasted text #{self.counted}{lines}]"
                     self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
                 elif self.mode in ("white space", "rows", "cannot clear"):
                     self.draft += data.replace(" ", "  ")
@@ -151,6 +167,9 @@ class Box(terminal.FakeTerminal):
             self.keys.append("enter")
             self.entered.append(self.draft)
             self.draft, self.aside = self.aside, ""
+            sent, body = self.sent, self.text.strip() if self.mode == "gap" else self.text
+            # The message is gone from the box, and the pictures of the session stay counted.
+            self.sent, self.text = [], ""
             if self.mode == "lost":
                 raise TimeoutError
             if self.mode in ("ended after", "off after"):
@@ -160,16 +179,30 @@ class Box(terminal.FakeTerminal):
                     self.gate.owner_ticks += 1
             else:
                 with self.transcript.open("a") as out:
-                    body = self.text.strip() if self.mode == "gap" else self.text
-                    for row in prompt(self.paths, body):
+                    for row in prompt(sent, body):
                         print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
 
 
+class SleepClock:
+    """Stands in for the `time` module of the gate. Only a sleep of the gate moves it, so a slow machine uses up no wait."""
+    time = staticmethod(time.time)
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class RedrawingBox(Box):
-    def __init__(self, gate, draft, looks, timeout, dialog):
+    def __init__(self, gate, draft, looks, timeout, dialog, clock):
         super().__init__(gate, draft=draft)
+        self.clock = clock
         self.old_cursor_reads = looks * 2
         self.dialog_on_paste = dialog
         self.redraw_duration = 0.25 if timeout else 0
@@ -178,12 +211,12 @@ class RedrawingBox(Box):
     def call(self, command, *args, **kwargs):
         result = super().call(command, *args, **kwargs)
         if command == "if-shell" and "paste-buffer" in args[4]:
-            self.redraw_until = time.monotonic() + self.redraw_duration
+            self.redraw_until = self.clock.monotonic() + self.redraw_duration
         return result
 
     def values(self):
         values = super().values()
-        if self.paths and (self.old_cursor_reads or time.monotonic() < self.redraw_until):
+        if self.paths and (self.old_cursor_reads or self.clock.monotonic() < self.redraw_until):
             values["cursor_x"] = 2
         return values
 
@@ -255,7 +288,9 @@ class Delivery(DeliveryRig):
                 ("delay", "", 1, "", "path enter", "delivered", ""),
                 ("never", draft, 1, "", "save path save", "unsent", draft),
                 ("double", "", 1, "", "path", "unsent", sign + "[Image #2]"),
-                ("wrong", "", 1, "", "path", "unsent", "[Image #3]"),
+                # Claude Code numbers the pictures of its whole session, so a number that this message did not reach
+                # is still the sign of its picture, and the box holds nothing else.
+                ("wrong", "", 1, "", "path enter", "delivered", ""),
                 ("edit", draft, 1, "", "save path", "unsent", sign + "Kite"),
                 ("cancel", draft, 1, "", "save path clear save", "unsent", draft),
                 ("ended", "", 1, "", "path", "unsent", sign),
@@ -268,7 +303,8 @@ class Delivery(DeliveryRig):
                 answer = self.send(gate, records, text)
                 self.assertEqual((box.keys, answer["state"], box.draft, box.off), (keys.split(), state, end, False))
                 if "enter" in keys:
-                    self.assertEqual(box.entered, ["".join(f"[Image #{n + 1}]" for n in range(count)) + text])
+                    shown = SIGNS.get(mode) or "".join(f"[Image #{n + 1}]" for n in range(count))
+                    self.assertEqual(box.entered, [shown + text])
                 self.assertEqual([Path(path).stem for path in box.paths], [r["id"] for r, _ in records[:len(box.paths)]])
                 if mode == "edit":
                     self.assertTrue(answer["aside"])
@@ -309,6 +345,54 @@ class Delivery(DeliveryRig):
                 self.assertEqual(box.aside, "")
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_picture_after_another_picture_of_the_session(self):
+        """Claude Code counts the pictures of its whole session, so the sign of a picture takes the number that comes
+        after the number the box shows before it, in every message and every picture of one message. The gate takes that
+        number, and the box still holds what we typed and nothing else."""
+        for name, before, mode, count, counted, draft, text, keys, entered, state, reason, end in (
+                # `before` sends one picture with the text "Moss" first, so that the session counts it. A folded
+                # paste in the box shares the counter of the pictures, so its number stands before the next one.
+                ("a second message", True, "", 1, 0, "", "Kite", "path text enter path text enter",
+                 ["[Image #1]Moss", "[Image #2]Kite"], "delivered", "", ""),
+                ("a folded paste before", False, "", 1, 1, "[Pasted text #1]", "Kite", "save path text enter",
+                 ["[Image #2]Kite"], "delivered", "", "[Pasted text #1]"),
+                # One message names two pictures, and the session has already counted two: every picture of the
+                # message is pasted, in order, and each takes the number after the one before it.
+                ("two pictures of one message", False, "", 2, 2, "", "Kite", "path path text enter",
+                 ["[Image #3][Image #4]Kite"], "delivered", "", ""),
+                # The second paste shows the number that the first paste already showed, so the box holds one sign
+                # twice and is not what two pictures look like: the send does not go out, and the signs are cleared.
+                ("a sign that the terminal shows twice", False, "repeat", 2, 1, "", "Kite", "path path clear",
+                 [], "unsent", "", ""),
+                ("a number that the session showed", False, "same", 1, 1, "[Pasted text #1]", "Kite",
+                 "save path clear save", [], "unsent", "", "[Pasted text #1]"),
+                ("a sign that a later step leaves", True, "cancel", 1, 0, "", "Kite", "path text enter path text clear",
+                 ["[Image #1]Moss"], "unsent", "", "")):
+            with self.subTest(name):
+                gate, box = self.gate()
+                box.counted, box.draft = counted, draft
+                if before:
+                    self.assertEqual(self.send(gate, batch(), "Moss")["state"], "delivered")
+                box.mode = mode
+                answer = self.send(gate, batch(count), text)
+                self.assertEqual((answer["state"], answer.get("reason", ""), box.keys, box.entered, box.draft, box.off),
+                                 (state, reason, keys.split(), entered, end, False))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_picture_the_send_cannot_read_back_is_not_pasted(self):
+        """The send reads every picture it names back from the owner's place before it pastes it, so a file that is
+        gone, or that is no longer the picture the request took, stops the send and leaves nothing in the box."""
+        for what, change in (("gone", lambda path: path.unlink()),
+                             ("altered", lambda path: path.write_bytes(b"not the picture"))):
+            with self.subTest(what):
+                gate, box = self.gate()
+                records = batch()
+                name = f"{records[0][0]['id']}.png"
+                box.once = lambda: change(next(iter(self.root.rglob(name))))
+                self.assertEqual((self.send(gate, records, "Kite"), box.keys, box.draft),
+                                 ({"state": "unsent"}, [], ""))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_sign_that_appears_after_the_wait_is_removed(self):
         gate, box = self.gate(draft="Kite")
         with patch("parlor_room.claude_terminal.SIGN_WAIT", 0):
@@ -324,9 +408,11 @@ class Delivery(DeliveryRig):
                 (4, False, True, "unsent", "save path")):
             with self.subTest(looks=looks, timeout=timeout, dialog=dialog):
                 gate, _ = self.gate()
-                box = RedrawingBox(gate, "Kite", looks, timeout, dialog)
+                clock = SleepClock()
+                box = RedrawingBox(gate, "Kite", looks, timeout, dialog, clock)
                 gate.call = box.call
-                with patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15):
+                with (patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15),
+                      patch("parlor_room.claude_terminal.time", clock), patch("parlor_room.terminal_gate.time", clock)):
                     answer = self.send(gate, batch(), "")
                 self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))
                 if not dialog:

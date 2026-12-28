@@ -110,13 +110,6 @@ async function readLinks(run) {
   if (saver === run) takeLinks(answer.site, askedAt);
 }
 
-// The page ends the session as for any other refused cookie, and offers the draft of the open chat again.
-function askSignIn() {
-  const { activeId, chats } = getState();
-  const state = chats?.[activeId];
-  accessRequired(undefined, state && [...state.recoveredDrafts, state.draft].filter(Boolean));
-}
-
 // One save at a time, each with the whole list. A refused change goes, and the ones after it still count.
 async function saveLinks() {
   const run = saver = {};
@@ -138,7 +131,8 @@ async function saveLinks() {
       if (saver !== run) return;
       if (error?.status === 401) {
         failure = SIGNED_OUT;
-        askSignIn();
+        // The sign-in screen collects the unsent texts of all chats and rooms itself.
+        accessRequired();
       } else if (sent && error?.status === undefined) {
         // The save can have arrived all the same.
         failure = UNSURE;
@@ -174,7 +168,7 @@ async function refuseAll(run) {
     await readLinks(run);
   } catch (error) {
     // Without the list, the next change or the next sessions answer brings it.
-    if (saver === run && error?.status === 401) askSignIn();
+    if (saver === run && error?.status === 401) accessRequired();
   }
   for (const change of refused) {
     const words = saver !== run ? SIGNED_OUT : (!stale && change.blocked(confirmed)) || CHANGED;

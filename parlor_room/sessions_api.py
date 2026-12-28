@@ -2,9 +2,11 @@
 
 import json
 import re
+import time
+from dataclasses import replace
 
 from . import files, pictures
-from .sessions import remote_views
+from .sessions import listed_remote
 from .room.api import refusing
 from .room.pipeline import Refusal
 from .onboard.powers import under_tap
@@ -12,13 +14,14 @@ from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
 from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden, read_links
+from .trophies_api import shown as trophies_of
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
 # not reach a viewer: one that a session or an adapter adds later is shown only when it is added here too.
 # Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
 # `sent_as`, `hold`). Left out of a summary: `pending`.
-VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary", "host")
+VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary", "trophies", "host")
 VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies")
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
                    "phase", "context", "last_reply")
@@ -72,11 +75,19 @@ def seen_marks(values):
     return marks
 
 
+def hidden_ids(chats, hidden):
+    """The IDs of `chats` that the chat list hides: a chat that the person hid goes out of the list, and a group room
+    stays whatever the hidden file says. Each chat is `(ID, group)`. The search over the chats of the list runs the
+    same filter over its rooms and its sessions."""
+    return {identifier for identifier, group in chats if identifier in hidden and not group}
+
+
 def list_sessions(request):
     include_summary = request.query.get("summary") == ["1"]
     whole = sees_all(request)
     color, given, members = described(request.settings)
     seen = seen_marks(request.query.get("seen", []))
+    trophies = trophies_of(request.settings)
     rows = []
     local = request.settings.sessions
     rooms = tuple(open_rooms(request.settings))
@@ -85,8 +96,11 @@ def list_sessions(request):
         # `kind` tells the page which view an entry of the chat list opens.
         try:
             row = {**item.description(), "kind": "session"}
+            # What the person chose for the list. The label stays the one of the configuration.
             if item.id in given:
                 row["given"] = given[item.id]
+            if item.id in trophies:
+                row["trophies"] = trophies[item.id]
             if include_summary:
                 row["summary"] = item.summary(seen.get(item.id))
         except (OSError, ValueError, RuntimeError):
@@ -100,14 +114,16 @@ def list_sessions(request):
     # `members` has their colors and faces, so that the list draws each agent as its room does.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),
+                 **({"trophies": trophies[room.id]} if room.id in trophies else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
                 for room in rooms)
     rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
     hidden = read_hidden(request.settings.access)
     if hidden:
-        hidden_rows = {row["id"]: row for row in rows if row["id"] in hidden and not chat_group(row)}
-        rows = [row for row in rows if row["id"] not in hidden_rows]
+        gone = hidden_ids(((row["id"], chat_group(row)) for row in rows), hidden)
+        hidden_rows = {row["id"]: row for row in rows if row["id"] in gone}
+        rows = [row for row in rows if row["id"] not in gone]
         if permitted(getattr(getattr(request, "device", None), "role", None), "owner"):
             names = [{"id": chat, "label": hidden_rows[chat].get("given", {}).get("name", hidden_rows[chat]["label"])}
                      for chat in hidden if chat in hidden_rows]
@@ -130,11 +146,8 @@ def named_session(request):
 def browser_remote(settings, local=None, rooms=None):
     if getattr(settings, "remote_service", None) is None:
         return {}
-    local = settings.sessions if local is None else local
-    rooms = tuple(open_rooms(settings)) if rooms is None else rooms
-    blocked = (set(getattr(settings, "all_sessions", local)) | set(local) | {room.id for room in rooms}
-               | {room.id for room in getattr(settings, "rooms", ())})
-    return remote_views(settings, blocked)
+    return listed_remote(settings, settings.sessions if local is None else local,
+                         tuple(open_rooms(settings)) if rooms is None else rooms)
 
 
 def browser_sessions(settings):
@@ -235,6 +248,37 @@ def send(request):
     return writing(request, act)
 
 
+def change_setting(request):
+    body = request.body
+    keys = ("session", "field", "offer", "choice")
+    if (set(body) != {*keys, "confirmed"} or type(body["confirmed"]) is not bool
+            or any(not isinstance(body[key], str) or not body[key].strip() for key in keys)
+            or body["field"] not in ("model", "permission_mode") or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
+            or len(body["choice"]) > 120 or not body["choice"].isprintable()):
+        raise ValueError("Invalid setting change")
+    # From here, before the locks. The page waits 15 seconds, and the change itself can take five.
+    deadline = time.monotonic() + 9
+
+    def act(session):
+        adapter = session.adapter
+        if not session.send_enabled or not getattr(adapter, "supports_settings", False):
+            return {"result": "refused"}
+        session.check_send_health()
+        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline, body["confirmed"])
+        session.refreshed = 0
+        return {"result": word}
+
+    response = writing(request, act)
+    if response.code != 200:
+        return response
+    word = response.data["result"]
+    fields = {"code": word}
+    # Only a name that Codex listed: before that it is a text of the request.
+    if body["field"] == "permission_mode" and word in ("sent", "uncertain"):
+        fields["permissions"] = body["choice"]
+    return replace(response, audit=fields)
+
+
 def control(request):
     def act(session):
         action, token, generation = (request.body.get(key) for key in ("action", "token", "generation"))
@@ -252,4 +296,5 @@ ROUTES = {
     ("GET", "/api/history"): Route(handler=history),
     ("POST", "/api/send"): Route(handler=send, action="send"),
     ("POST", "/api/control"): Route(handler=control, action="turn_control"),
+    ("POST", "/api/session-setting"): Route(handler=change_setting, action="session_setting"),
 }

@@ -6,12 +6,20 @@ The clocks are simulated: the hub takes the monotonic and wall callables, and th
 freshness, the hello window and the drift limit are exact. No test holds a socket, a queue or a poll.
 """
 
+import secrets
+import tempfile
 import threading
+import time
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from parlor_room.remote import hub as hub_module
 from parlor_room.remote import protocol
+from parlor_room.remote.hosts import Hosts
 from parlor_room.remote.hub import CONNECTED, NEVER, STALE, Hub
-from parlor_room.remote.interfaces import Auth, Binding, Contact
+from parlor_room.remote.interfaces import Auth, Binding, Contact, Grant
 from parlor_room.remote.protocol import Refused
 
 
@@ -344,6 +352,90 @@ class DropTests(Base):
         self.hub.drop_chat(OTHER)
         self.assertIsNone(self.hub.newest(OTHER))
         self.assertEqual(self.hub.contact(HOST2, 1).state, CONNECTED)
+
+    def test_drop_stale_clears_only_the_bindings_the_store_no_longer_holds(self):
+        self.hello()
+        self.hub.hello(AUTH2, EPOCH_B, self.clock.wall_value, RELEASE)
+        self.hub.put_state(BINDING, EPOCH_A, 1, SNAPSHOT, True)
+        self.hub.put_state(OTHER, EPOCH_B, 1, SNAPSHOT, True)
+        self.hub.drop_stale((BINDING,))  # the store holds only this binding now
+        self.assertEqual(self.hub.newest(BINDING), SNAPSHOT)
+        self.assertIsNone(self.hub.newest(OTHER))
+        # The epoch and the contact of the other host stand; only its snapshot went.
+        self.assertEqual(self.hub.contact(HOST2, 1).state, CONNECTED)
+        self.clock.advance(2)
+        self.assertEqual(self.hub.put_state(OTHER, EPOCH_B, 2, SNAPSHOT, True), 2)  # and it may stand again
+        self.hub.drop_stale(())  # an empty table clears every held snapshot
+        self.assertIsNone(self.hub.newest(BINDING))
+        self.assertEqual(self.hub.contact(HOST, 1).state, CONNECTED)
+
+    def test_drop_stale_frees_the_count_before_a_new_binding(self):
+        for number in range(protocol.MAX_SITE_CHATS):
+            host = f"h{number:012x}"
+            self.hub.hello(Auth(host, 1, "a" * 64), EPOCH_A, self.clock.wall_value, RELEASE)
+            self.hub.put_state(Binding(f"chat-{number}", host, 1, "claude", "Lab", NOW), EPOCH_A, 1,
+                              SNAPSHOT, True)
+        # The hub is full: a new binding is refused while every held one counts.
+        late = Auth("h0000000000ff", 1, "a" * 64)
+        self.hub.hello(late, EPOCH_A, self.clock.wall_value, RELEASE)
+        with self.assertRaises(Refused) as raised:
+            self.hub.put_state(Binding("chat-32", "h0000000000ff", 1, "claude", "Lab", NOW), EPOCH_A, 1,
+                               SNAPSHOT, True)
+        self.assertEqual(raised.exception.error, "chat_limit")
+        # The store no longer holds the last three bindings: their snapshots are dropped before the count.
+        kept = tuple(Binding(f"chat-{n}", f"h{n:012x}", 1, "claude", "Lab", NOW) for n in range(protocol.MAX_SITE_CHATS - 3))
+        self.hub.drop_stale(kept)
+        self.clock.advance(2)
+        self.assertEqual(self.hub.put_state(Binding("chat-32", "h0000000000ff", 1, "claude", "Lab", NOW),
+                                            EPOCH_A, 1, SNAPSHOT, True), 1)  # the freed place takes it
+        self.assertIsNone(self.hub.newest(Binding(f"chat-{protocol.MAX_SITE_CHATS - 1}",
+                                                  f"h{protocol.MAX_SITE_CHATS - 1:012x}", 1, "claude", "Lab",
+                                                  NOW)))  # and the dropped one is gone
+
+
+class RemovedElsewhereTests(unittest.TestCase):
+    """A removal by another process, as `host remove` in a terminal makes it, clears the memory of the server
+    with no request of a connector or a browser. A host that keeps its grant keeps its state, a contest too."""
+
+    def test_a_removal_of_another_process_clears_the_views(self):
+        with tempfile.TemporaryDirectory(prefix="remote-hub-") as folder:
+            path = str(Path(folder) / "state.json")
+            grants = tuple(Grant(host, "Bench", ("claude",)) for host in (HOST, HOST2))
+            server, terminal = Hosts(path, grants), Hosts(path, grants)
+            hub, held = Hub(), {}
+            for host in (HOST, HOST2):
+                presented = secrets.token_hex(32)
+                held[host] = server.redeem({"code": server.issue_code(host, "claude"), "provider": "claude",
+                                            "label": "Lab", "key": presented})
+                hub.hello(server.authenticate(host, presented), EPOCH_A, NOW, RELEASE)
+                hub.put_state(held[host], EPOCH_A, 1, SNAPSHOT, True)
+
+            def settled(ready):
+                deadline = time.monotonic() + 5
+                while not ready() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready())
+
+            with patch.object(hub_module, "WATCH_SECONDS", 0.01), \
+                    hub_module.watching(SimpleNamespace(hosts=server, hub=hub)):
+                terminal.remove_host(HOST)
+                settled(lambda: hub.contact(HOST, 1).state == NEVER)
+                self.assertFalse(hub.has_snapshot(held[HOST]))
+                self.assertEqual(hub.contact(HOST2, 1).state, CONNECTED)
+                self.assertTrue(hub.has_snapshot(held[HOST2]))
+                terminal.remove_chat(held[HOST2].id)
+                settled(lambda: not hub.has_snapshot(held[HOST2]))
+                self.assertEqual(hub.contact(HOST2, 1).state, CONNECTED)
+
+    def test_a_contest_goes_only_with_the_grant(self):
+        hub = Hub()
+        with self.assertRaises(Refused):
+            for number in range(protocol.HELLOS_PER_HOST + 1):
+                hub.hello(AUTH, f"{number:032x}", NOW, RELEASE)
+        hub.drop_removed({HOST}, ())
+        self.assertEqual(hub.owner_contact(HOST, 1).state, "contested")
+        hub.drop_removed(set(), ())
+        self.assertEqual(hub.owner_contact(HOST, 1).state, NEVER)
 
 
 class ThreadTests(unittest.TestCase):

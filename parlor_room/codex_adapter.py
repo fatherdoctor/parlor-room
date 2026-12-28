@@ -9,6 +9,7 @@ An owner-side connection that forwards live events can supply approval prompts.
 import base64
 import hashlib
 import json
+import math
 import os
 import secrets
 import socket
@@ -29,7 +30,24 @@ from .messages import MAX_TEXT, approval_field, display_text, validate_message
 
 
 MAX_FRAME = 4 * 1024 * 1024
+# Only the cursor recovery for a single item can read this much. Allow room for a base64 picture and its envelope.
+MAX_ITEM_REPLY = 16 * 1024 * 1024
 MAX_EVENTS = 80
+# The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
+PAGE_LIMITS = (40, 10, 1)
+# One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
+# the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
+TOO_LARGE_TYPE = "tooLargeToShow"
+TOO_LARGE_ID = "picture-too-large"
+TOO_LARGE_TEXT = "A picture that is too large to show here"
+
+
+class FrameTooLarge(ConnectionError):
+    """The app-server sent one frame of more than `MAX_FRAME` bytes."""
+
+
+# One place of a history page that no frame can carry. It is not a row of the app-server.
+TOO_LARGE = object()
 WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 TOOLS = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
@@ -148,6 +166,40 @@ def keep_diff(event, other):
         event["diff_unavailable"] = True
 
 
+def large_row(row):
+    """The history row of an item that is too large to show: its place and its turn, without its content."""
+    item = row.get("item") if isinstance(row, dict) else None
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+        return TOO_LARGE
+    return {"turnId": row.get("turnId"), "item": {"id": item["id"], "type": TOO_LARGE_TYPE}}
+
+
+# Seconds without a new try after a list of choices did not come.
+LIST_RETRY = 600
+# What a user can change: the call that lists the choices, and the name in `thread/settings/update`.
+SETTINGS = {"model": ("model/list", "model"), "permission_mode": ("permissionProfile/list", "permissions")}
+# The built-in permissions of Codex, from the narrowest to the widest. Nothing is known about any other one.
+PROFILES = {
+    ":read-only": ("Read only", "The agent can read files."),
+    ":workspace": ("Workspace", "The agent can also change the files of its workspace."),
+    ":danger-full-access": ("Full access", "The agent can reach every file and the network."),
+}
+# What the page says before a change to full access, or to a profile that can be that. The permissions are what the
+# agent can reach; when it asks first is a setting of its own.
+FULL_WARNING = "The agent can then reach every file and the network. Its approval setting stays as it is."
+OWN_WARNING = "What this profile allows is not known here. It can be full access. Its approval setting stays as it is."
+
+
+def short_line(value):
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable() and len(value) <= 120
+
+
+def is_wider(profile, now):
+    """Whether `profile` can allow more than `now`, the ID of the present one or None. A doubt counts as wider."""
+    order = list(PROFILES)
+    return profile != now and not (profile in order and now in order and order.index(profile) < order.index(now))
+
+
 class CodexRejected(RuntimeError):
     """The server explicitly rejected a known request."""
 
@@ -230,9 +282,10 @@ class UnixWebSocket:
     def send(self, message):
         self._send_frame(1, json.dumps(message, separators=(",", ":")).encode())
 
-    def receive(self, deadline):
+    def receive(self, deadline, *, item_reply=None):
         parts = bytearray()
         fragmented = False
+        limit = MAX_ITEM_REPLY if item_reply is not None else MAX_FRAME
         while True:
             first, second = self._take(2, deadline)
             final = bool(first & 128)
@@ -242,7 +295,9 @@ class UnixWebSocket:
                 raise ConnectionError("Invalid frame from app-server")
             if length in (126, 127):
                 length = int.from_bytes(self._take(2 if length == 126 else 8, deadline), "big")
-            if length > MAX_FRAME - len(parts) or (opcode >= 8 and (not final or length > 125)):
+            if length > limit - len(parts):
+                raise FrameTooLarge("App-server frame exceeded its limit")
+            if opcode >= 8 and (not final or length > 125):
                 raise ConnectionError("App-server frame exceeded its limit")
             data = self._take(length, deadline)
             if opcode == 8:
@@ -259,6 +314,12 @@ class UnixWebSocket:
                 message = json.loads(parts)
                 if not isinstance(message, dict):
                     raise ConnectionError("Invalid app-server JSON-RPC message")
+                if len(parts) > MAX_FRAME:
+                    if type(message.get("id")) is not int or message["id"] != item_reply or "method" in message:
+                        return {}
+                    result = message.get("result")
+                    if isinstance(result, dict) and isinstance(result.get("data"), list):
+                        result["data"] = [large_row(row) for row in result["data"]]
                 return message
             fragmented = True
 
@@ -267,6 +328,7 @@ class CodexAdapter:
     multiline = True
     queued_input = True
     supports_approvals = True
+    supports_settings = True
 
     def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
                  allow_controls=False):
@@ -287,6 +349,12 @@ class CodexAdapter:
         self.allow_approvals = allow_approvals
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
+        self._listed = {}  # The choices by field.
+        self._listed_after = {}  # Kept across reconnects, so that a list that hangs does not hang again at once.
+        self._cwd = None
+        # The ID of the present permissions, only from a report on this connection. No read has it, and this adapter does
+        # not join the thread to get it, so it is None wherever the owner's endpoint does not forward the reports.
+        self._permissions = None
         self._lock = threading.Lock()
         self._ws = None
         self._next_request = 0
@@ -301,9 +369,12 @@ class CodexAdapter:
         self._diffs = OrderedDict()
         self._changes = OrderedDict()
         self._pending = {}
+        self._asks = 0  # The approval requests that arrived, also those that this adapter does not take.
         self._turn_id = None
         self._context = {}  # The model and the effort of the last `thread/read`, for `Snapshot.context`.
         self._resolved = deque(maxlen=128)
+        # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
+        self._reopen = False
 
     def _disconnect(self):
         if self._ws is not None:
@@ -318,6 +389,8 @@ class CodexAdapter:
         self._turn_id = None
         self._context = {}
         self._resolved.clear()
+        self._listed = {}
+        self._permissions = None
         self._targets.clear()
 
     def close(self):
@@ -329,15 +402,40 @@ class CodexAdapter:
 
     def _connect(self):
         if self._ws is None:
+            reopen = self._reopen
+            self._reopen = False
             self._ws = self._open()
-            self._generation = secrets.token_hex(16)
+            if not reopen or self._generation is None:
+                self._generation = secrets.token_hex(16)
             self._call("initialize", {
                 "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": client_version()},
                 "capabilities": {"experimentalApi": True},
             }, check_connection=False)
             self._ws.send({"method": "initialized"})
 
-    def _call(self, method, params, *, check_connection=True):
+    def _drop(self):
+        """Close the connection but keep the loaded thread: a frame over the limit ends the connection alone. The
+        next connect opens again and keeps the generation, so a read the page started still belongs to this
+        conversation, and the live events stay."""
+        if self._ws is not None:
+            self._ws.close()
+        self._ws = None
+        self._reopen = True
+        # A request of the app-server can be answered only on the connection that brought it.
+        self._pending.clear()
+        self._resolved.clear()
+        self._permissions = None  # The next connection can miss a change.
+
+    def _keep_view(self, generation, events):
+        """After a failed read of the history: when it closed the connection, the next connect still belongs to this
+        conversation, and `events` stay to be shown. A new generation would make the text in the message box an old
+        draft at each failed read."""
+        if self._ws is None and generation is not None:
+            self._generation = generation
+            self._events = OrderedDict(events)
+            self._reopen = True
+
+    def _call(self, method, params, *, check_connection=True, recover_item=False):
         try:
             if check_connection:
                 self._connect()
@@ -346,7 +444,10 @@ class CodexAdapter:
             self._ws.send({"id": request_id, "method": method, "params": params})
             deadline = time.monotonic() + 5
             while True:
-                message = self._ws.receive(deadline)
+                if recover_item:
+                    message = self._ws.receive(deadline, item_reply=request_id)
+                else:
+                    message = self._ws.receive(deadline)
                 if "method" in message:
                     self._event(message)
                 elif type(message.get("id")) is int and message["id"] == request_id:
@@ -355,8 +456,13 @@ class CodexAdapter:
                     if not isinstance(message.get("result"), dict):
                         raise ConnectionError("Invalid result from app-server")
                     return message["result"]
-        except (OSError, ValueError) as exc:
-            self._disconnect()
+        except (OSError, ValueError, RecursionError) as exc:
+            if isinstance(exc, FrameTooLarge):
+                # One frame over the limit poisons the connection alone: the thread stays loaded, so the next
+                # ask connects again with the same generation and the live events.
+                self._drop()
+            else:
+                self._disconnect()
             raise RuntimeError("Could not confirm the Codex response") from exc
         except CodexRejected:
             if method == "initialize":
@@ -414,6 +520,8 @@ class CodexAdapter:
                         self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
                 except (ValueError, OSError, pictures.Refusal):
                     pass
+        elif item_type == TOO_LARGE_TYPE:
+            kind, text = "notice", TOO_LARGE_TEXT
         elif item_type == "agentMessage":
             role, kind, text = "assistant", "message", raw.get("text")
         elif item_type in TOOLS:
@@ -508,17 +616,21 @@ class CodexAdapter:
             command = approval_field(params.get("command"), 2048)
             cwd = approval_field(params.get("cwd"), 512)
             if command and cwd:
-                return f"Command: {command}\nDirectory: {cwd}"
+                # A token in the command or in the directory must not reach the browser while the prompt waits.
+                return mask_text(f"Command: {command}\nDirectory: {cwd}")
             return None
         if params.get("grantRoot"):
             return None
-        return self._changes.get((params["turnId"], params["itemId"]))
+        # The detail holds the path and the diff of the change; a finished tool step shows those same two, so both
+        # are masked the same way.
+        return mask_text(self._changes.get((params["turnId"], params["itemId"])))
 
     def _event(self, message):
         method, params = message["method"], message.get("params")
         if not isinstance(method, str) or not isinstance(params, dict) or params.get("threadId") != self.thread_id:
             return
         if method in APPROVALS:
+            self._asks += 1
             item_id, turn_id, request_id = params.get("itemId"), params.get("turnId"), message.get("id")
             if (not self.allow_approvals or not isinstance(item_id, str) or not item_id
                     or not isinstance(turn_id, str) or turn_id != self._turn_id or type(request_id) not in (int, str)
@@ -533,7 +645,16 @@ class CodexAdapter:
             if type(request_id) in (int, str):
                 self._resolved.append(request_id)
                 self._pending = {key: row for key, row in self._pending.items() if row[0] != request_id}
+        elif method == "thread/settings/updated":
+            settings = params.get("threadSettings")
+            profile = settings.get("activePermissionProfile") if isinstance(settings, dict) else None
+            profile = profile.get("id") if isinstance(profile, dict) else None
+            profile = profile if short_line(profile) else None
+            if profile != self._permissions:
+                self._targets.pop("permission_mode", None)  # Even when a later report brings the old value back.
+            self._permissions = profile
         elif method == "thread/closed":
+            self._permissions = None
             self._pending.clear()
             self._live.clear()
             self._changes.clear()
@@ -583,6 +704,7 @@ class CodexAdapter:
             raise RuntimeError("App-server returned a different conversation")
         # No branch: `gitInfo` holds that of the moment when the thread was created. This answer has no permissions.
         self._context = session_context({"model": thread.get("model"), "effort": thread.get("reasoningEffort")})
+        self._cwd = thread.get("cwd")
         status = thread.get("status")
         return status.get("type") if isinstance(status, dict) else None
 
@@ -601,10 +723,29 @@ class CodexAdapter:
                 self._turn_times.pop(next(iter(self._turn_times)))
 
     def _pages(self, method, **options):
-        params = {"threadId": self.thread_id, "sortDirection": "desc", "limit": 40, **options}
+        params = {"threadId": self.thread_id, "sortDirection": "desc", **options}
         seen = set()
         while True:
-            result = self._call(method, params.copy())
+            for limit in PAGE_LIMITS:
+                try:
+                    result = self._call(method, dict(params, limit=limit))
+                    break
+                except RuntimeError as exc:
+                    if not isinstance(exc.__cause__, FrameTooLarge):
+                        raise
+            else:
+                if method != "thread/items/list":
+                    return
+                # Recover the real item ID and continuation cursor from the single-item reply.
+                try:
+                    result = self._call(method, dict(params, limit=1), recover_item=True)
+                except RuntimeError as exc:
+                    if not isinstance(exc.__cause__, FrameTooLarge):
+                        raise
+                    # Above the ceiling (`MAX_ITEM_REPLY`) the cursor to the older items cannot be read, so the
+                    # history ends here on purpose, with the short line as its oldest row.
+                    yield [TOO_LARGE]
+                    return
             rows = result.get("data")
             if not isinstance(rows, list):
                 raise RuntimeError("App-server returned an invalid history page")
@@ -623,6 +764,7 @@ class CodexAdapter:
         cutoff = now - 7200
         looking_for = before
         earlier = None
+        toos = set()
         times = dict(self._turn_times)
         checked = {turn_id for turn_id, timing in times.items() if not timing.pending}
         newer_replies = set()
@@ -649,6 +791,18 @@ class CodexAdapter:
                             checked.add(turn_id)
                 missing.difference_update(checked)
             for row in page:
+                if row is TOO_LARGE:
+                    # One item that no frame can carry: a short line at its place, and the rest of the page still
+                    # reads. While a `before` read has not reached its position, the line is not part of it.
+                    if looking_for is None and len(events) < MAX_EVENTS:
+                        # The page drops a row whose ID it already has, so each history page has IDs of its own.
+                        item_id = TOO_LARGE_ID if before is None else f"{TOO_LARGE_ID}-{before}"
+                        if toos:
+                            item_id += f"-{len(toos)}"
+                        toos.add(item_id)
+                        events[item_id] = {"id": item_id, "kind": "notice", "role": "system",
+                                           "text": TOO_LARGE_TEXT}
+                    continue
                 if not isinstance(row, dict):
                     continue
                 turn_id = row.get("turnId")
@@ -670,8 +824,13 @@ class CodexAdapter:
                     if stamp is None:
                         continue
                     if before is not None or stamp < cutoff:
-                        if stamp >= week:
-                            earlier = next(reversed(events))
+                        places = [item_id for item_id in events if item_id not in toos]
+                        if stamp >= week and places:
+                            # A line without a place is no position to read on from. The lines after the oldest
+                            # real row go to the next page, which starts just past that row.
+                            earlier = places[-1]
+                            while next(reversed(events)) != earlier:
+                                events.popitem()
                         break
                 if isinstance(turn_id, str):
                     if self._turn_times.get(turn_id, TurnTiming()).duration_seconds is None:
@@ -697,7 +856,12 @@ class CodexAdapter:
             if (not generation or generation != self._generation or self._status() not in {"active", "idle"}
                     or generation != self._generation):
                 raise ValueError("The conversation changed")
-            events, earlier, times, newer_replies = self._history(before)
+            known = {**self._events, **self._live}
+            try:
+                events, earlier, times, newer_replies = self._history(before)
+            except RuntimeError:
+                self._keep_view(generation, known)
+                raise
             if generation != self._generation:
                 raise ValueError("The conversation changed")
             return {"events": display_events(events, times, newer_replies), "earlier": earlier}
@@ -727,6 +891,130 @@ class CodexAdapter:
     def _controls(self, status, current_turn):
         """Stop is the only control. `active` is the state of the thread, which the chat list and the page show."""
         return {"active": status == "active", "stop": self._token("stop", current_turn)}
+
+    def _choices(self, field):
+        # One page: a server that answers slowly must not hold the session for page after page. Codex lists about ten
+        # models, and one that is not in the page is not offered.
+        # Over a short connection of its own: a list that does not come must not close the one of the conversation.
+        params = {"limit": 100}
+        if field == "permission_mode" and isinstance(self._cwd, str):
+            params["cwd"] = self._cwd  # A project can have permissions of its own.
+        apart = CodexAdapter(self.socket_path, self.thread_id, owner_uid=self.owner_uid)
+        apart._open = self._open
+        try:
+            rows = apart._call(SETTINGS[field][0], params).get("data")
+        finally:
+            apart.close()
+        choices = {}
+        for row in rows[:100] if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not short_line(name := row.get("id")):
+                continue
+            if field == "permission_mode":
+                if row.get("allowed") is not True:
+                    continue
+                label, about = PROFILES.get(name, (name, row.get("description")))
+                # What a profile of the user's own allows is not known, so it counts as full access.
+                choice = {"id": name, "label": label, "full_access": name not in (":read-only", ":workspace")}
+                if short_line(about):
+                    choice["description"] = about
+                if choice["full_access"]:
+                    choice["warning"] = FULL_WARNING if name in PROFILES else OWN_WARNING
+            else:
+                label = row.get("displayName") or name
+                if row.get("hidden", False) is not False or not short_line(label):
+                    continue
+                choice = {"id": name, "label": label, "full_access": False}
+            choices.setdefault(name, choice)
+        return list(choices.values())
+
+    def _read_choices(self, status):
+        """Ask for each list once for each connection, and only while the agent is idle: a list that does not come takes
+        seconds. Returns the status, read again: a turn can begin during the list."""
+        asked = False
+        for field in SETTINGS:
+            if field in self._listed or time.monotonic() < self._listed_after.get(field, 0):
+                continue
+            asked = True
+            try:
+                self._listed[field] = self._choices(field)
+            except CodexRejected:  # An older server can still show the conversation.
+                self._listed_after[field] = time.monotonic() + LIST_RETRY
+            except RuntimeError:
+                self._listed_after[field] = time.monotonic() + LIST_RETRY
+                break  # One slow list for each look.
+        return self._status() if asked else status
+
+    def _offer(self, field):
+        # The value of now is a part: an offer from before a change in the terminal must not undo that change.
+        choices = self._listed.get(field)
+        if field == "permission_mode":
+            now = self._permissions
+            choices = [{**row, "wider": is_wider(row["id"], now)} for row in choices or []]
+        else:
+            now = self._context.get("model")
+            choices = choices if now else None
+        token = self._token(field, (now, choices) if choices else None)
+        return {"id": token, "choices": choices} if token else None
+
+    def change_setting(self, field, offer, choice, deadline=math.inf, confirmed=False):
+        """Change the model or the permissions once: "sent", "busy", "gone" (the offer is old), "refused" or "uncertain".
+        After `deadline`, of the monotonic clock, nothing is sent: the page gave up on the answer. Each change of the
+        permissions needs `confirmed`."""
+        with self._lock:
+            if field not in SETTINGS or not self.supports_settings or not self.allow_send:
+                return "refused"
+            saved = self._targets.get(field)
+            if not saved or saved[1] != offer:
+                return "gone"
+            if time.monotonic() > deadline:
+                return "refused"
+            asks = self._asks
+            try:
+                # Before the list too: a press while the agent works gets its answer at once.
+                if self._status() == "active" or self._turn_id or self._pending:
+                    return "busy"
+                # Codex accepts even a model that it does not list. A turn can begin during the list, so the looks at the
+                # turn are the last thing before the change.
+                try:
+                    self._listed[field] = self._choices(field)
+                except RuntimeError:
+                    self._listed_after[field] = time.monotonic() + LIST_RETRY
+                    raise
+                status, turns = self._status(), self._turn_rows(1)
+                if (status not in ("active", "idle") or not isinstance(turns, list)
+                        or not all(isinstance(row, dict) and isinstance(row.get("status"), str) for row in turns)):
+                    return "refused"
+                # A turn that began during these calls is in `_turn_id`.
+                if (status == "active" or self._turn_id or self._pending or self._asks != asks
+                        or any(row["status"] == "inProgress" for row in turns)):
+                    return "busy"
+                current = self._offer(field)
+                if not current or current["id"] != offer:
+                    return "gone"
+                row = next((row for row in current["choices"] if row["id"] == choice), None)
+                if row is None or time.monotonic() > deadline:
+                    return "refused"
+                # For a narrower one too: another client can have changed the permissions in a report that is not read yet,
+                # so `wider` is for the page to show and decides nothing here.
+                if field == "permission_mode" and confirmed is not True:
+                    return "refused"
+            except (ValueError, RuntimeError):
+                return "refused"
+
+            # A second press with this offer must not send the change again.
+            self._targets.pop(field, None)
+            try:
+                self._call("thread/settings/update", {"threadId": self.thread_id, SETTINGS[field][1]: choice})
+            except CodexRejected:
+                return "refused"
+            except RuntimeError:
+                return "uncertain"
+            finally:
+                if field == "permission_mode":
+                    # Whatever the answer is, only a later report tells what holds now. One that came during the call
+                    # can be from before the change.
+                    self._permissions = None
+            return "sent"
 
     def control(self, action, token, generation, message=None):
         """Stop the turn that the last snapshot offered. Every other action, and a text, is refused."""
@@ -776,12 +1064,17 @@ class CodexAdapter:
             try:
                 # Only retry a read on a stale connection. Never replay a submission or approval.
                 connected = self._ws is not None
+                turn_before = self._turn_id
                 try:
                     status = self._status()
                 except RuntimeError as exc:
                     if not connected or not isinstance(exc.__cause__, ConnectionError):
                         raise
                     status = self._status()
+                if self.supports_settings and self.allow_send and status == "idle":
+                    status = self._read_choices(status)
+                if status == "idle" and self._turn_id not in (None, turn_before):
+                    status = "active"  # A turn began after Codex wrote the status, and its events came first.
                 if status != "active":
                     self._pending.clear()
                     self._changes.clear()
@@ -789,7 +1082,27 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
-                self._events, earlier, times, _ = self._history()
+                generation, known_times = self._generation, dict(self._turn_times)
+                known = {**self._events, **self._live}
+                context = self._context
+                try:
+                    self._events, earlier, times, _ = self._history()
+                except RuntimeError:
+                    # Keep the confirmed status and the last rows when history fails. Check for an unloaded
+                    # thread on reconnect, and keep the confirmed view if that check fails too.
+                    earlier, times = None, known_times
+                    if self._ws is None:
+                        self._keep_view(generation, known)
+                        try:
+                            status = self._status()
+                        except RuntimeError as exc:
+                            if exc.__cause__ is None and not isinstance(exc, CodexRejected):
+                                raise
+                            self._keep_view(generation, known)
+                            self._context = context
+                        if status not in {"active", "idle"}:
+                            self._disconnect()
+                            raise RuntimeError("The registered Codex thread is not loaded") from None
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
                     more_live_text = (stored["role"] == live["role"] == "assistant"
@@ -808,12 +1121,14 @@ class CodexAdapter:
                 status = "unavailable"
                 self._pending.clear()
             turn = None
+            events = {**self._events, **self._live}
             if status == "active":
+                generation = self._generation
                 try:
                     turn = self._active_turn()
+                    events = {**self._events, **self._live}
                 except (ValueError, RuntimeError):
-                    pass
-            events = {**self._events, **self._live}
+                    self._keep_view(generation, events)
             result: Snapshot = {
                 "events": display_events(events, times),
                 "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()],
@@ -826,8 +1141,13 @@ class CodexAdapter:
                 result["pictures"] = True
             if self.files and result["send"]:
                 result["files"] = files.capability("codex")
-            if self._context:
-                result["context"] = self._context
+            # The permissions as they are here, where the offers are made too: a report can come after the status.
+            context = {**self._context, **({"permission_mode": self._permissions} if self._permissions else {})}
+            if context:
+                result["context"] = context
+            offers = {field: offer for field in SETTINGS if (offer := self._offer(field))} if result["send"] else None
+            if offers:
+                result["setting_offers"] = offers
             if earlier is not None:
                 result["earlier"] = earlier
             if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:
@@ -906,29 +1226,33 @@ class CodexAdapter:
     def send(self, text, generation, message_id=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.
 
-        The queue gets the text only when Codex certainly did not take it for the running turn. A RuntimeError that is
-        not CodexRejected can mean that the message arrived.
+        The queue gets the text only when Codex certainly did not take it for the running turn. A ValueError means that
+        nothing was sent: every read and check before the first input ends in one. A RuntimeError that is not
+        CodexRejected can mean that the message arrived.
         """
         validate_message(text, multiline=self.multiline)
         with self._lock:
             if not self.allow_send or not generation or generation != self._generation:
-                raise RuntimeError("Codex input is unavailable")
-            status = self._status()
+                raise ValueError("Codex input is unavailable")
+            turn_id = None
+            try:
+                status = self._status()
+                if status == "active":
+                    try:
+                        turn_id = self._current_turn()
+                    except CodexRejected:
+                        pass  # Only the read was refused: the queue takes the message.
+            except RuntimeError as exc:
+                raise ValueError("Codex input is unavailable") from exc
             if status not in {"active", "idle"} or generation != self._generation:
-                raise RuntimeError("Codex input is unavailable")
-            if status == "active":
-                try:
-                    turn_id = self._current_turn()
-                except CodexRejected:
-                    turn_id = None  # Only the read was refused; no message has left yet.
-                if generation != self._generation:
-                    raise RuntimeError("Codex input is unavailable")
-                if turn_id:
-                    word = self._steer(turn_id, text)
-                    if word == "taken":
-                        return "turn"
-                    if word != "refused":
-                        raise RuntimeError("Could not confirm delivery to the current turn")
+                raise ValueError("Codex input is unavailable")
+            # From here an input goes out, so a lost answer is a RuntimeError.
+            if turn_id:
+                word = self._steer(turn_id, text)
+                if word == "taken":
+                    return "turn"
+                if word != "refused":
+                    raise RuntimeError("Could not confirm delivery to the current turn")
             self._call("thread/queue/add", {
                 "threadId": self.thread_id,
                 "clientUserMessageId": str(uuid.uuid4()),

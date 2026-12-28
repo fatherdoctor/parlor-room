@@ -3,6 +3,9 @@
 A passkey is a key that your phone or computer keeps for this one site. You use it with your finger, your face or the
 PIN of the device. No password exists, and nothing of your finger or face leaves the device.
 
+**In 0.4.0 this is new:** it is tested in a browser with made-up devices, and not yet with a real phone. A site that is
+updated from 0.3 stays with links until you turn passkeys on.
+
 A new site is set up for passkeys where it can have them. Parlor Room knows two ways to sign in, and one counts at a
 time: **passkeys**, or **links** as before (`parlor-room passkeys on` and `off` at the terminal of the computer of
 Parlor Room).
@@ -77,6 +80,12 @@ was made first ends. The passkeys stay, and so do the sign-ins of other people.
 An ordinary link cannot sign you in at the four-session limit. Sign out a device in **Settings** > **Devices** first.
 Each account can have eight passkeys. At that limit, remove an unused passkey before making another.
 
+A new passkey is named after the device that made it: Windows PC, Mac, Linux computer, Android phone, Android tablet,
+iPhone or iPad. A name that you give it yourself replaces that. A new sign-in keeps the same kind of name for the
+device that signed in. Parlor Room takes the name from what the browser says and keeps only that word, with no model
+and no version; an iPad that asks for desktop pages says that it is a Mac. A browser that it does not know gets no
+name, and a passkey from it is called "Passkey". Passkeys and sign-ins from before this version stay as they were.
+
 ## A lost phone
 
 **If the site uses links**, open **Settings** > **Devices** on another signed-in device and press **Sign out**
@@ -130,14 +139,20 @@ their sign-ins at once; the old passkey works again when access is turned on aga
 
 ## Coming from 0.3
 
-The update changes no sign-in: links work as before until you turn passkeys on.
+The update keeps each browser signed in. The new version converts the access file of 0.3.1 when it reads it: each
+sign-in that has not expired becomes a device of the one owner, and the cookie of that browser goes on working. The
+open link of 0.3 lived ten minutes and does not carry over.
 
-1. Start the server, and run `parlor-room passkeys on` at its terminal. It first checks that passkeys can work here, and
-   changes nothing when they cannot.
-2. Open the link it prints and make your passkey.
-3. Turning passkeys on ends every sign-in made without a passkey. In another browser, use **Sign in with a passkey**
-   if the new passkey is available there. Otherwise use **Add a device**, **Make a sign-in link** in **People**, or
-   `parlor-room enroll-device` at the terminal to make another passkey.
+1. For passkeys, first give the site a name, if it has none: see
+   [A site without a name or a certificate](#a-site-without-a-name-or-a-certificate).
+2. Start the server of the new version. Each browser that was signed in stays signed in. A browser that was signed
+   out needs a link: run `parlor-room enroll-device` at the computer of Parlor Room and open the link it prints
+   there. The link works once, for ten minutes. `parlor-room key` prints a link too, but it ends every sign-in, so
+   use it when no browser is signed in.
+3. The site signs in with links until you turn passkeys on. To do that, run `parlor-room passkeys on` at the terminal
+   while the server runs. It first checks that passkeys can work here, and changes nothing when they cannot.
+4. Open the link it prints and make your passkey. This ends your sign-ins in other browsers: sign in there with the
+   passkey, or use **Add a device**.
 
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
 its role with no touch. The passkeys are kept, and so are the sign-ins that they made.
@@ -180,6 +195,21 @@ A browser gives a passkey only for a name on a secure page. These can have one:
   or a name ending in `.localhost` requires loopback addresses in `binds` and `clients`.
 - A real name with HTTPS and a certificate that the browser trusts. Set `sign_in.name` to the lowercase domain
   name and include it as the host of an entry in `hosts`. Use that address to sign in.
+
+An update does not change the configuration, so a site from 0.3 has no name for passkeys yet. For a site on this
+computer without a certificate, add two things to the configuration (`~/.config/parlor-room/site.json`, unless you
+chose another file): the block `sign_in`, and the host with the port of your site. Keep the hosts that are there. With
+port 8447:
+
+```json
+"hosts": ["127.0.0.1:8447", "parlor.localhost:8447"],
+"sign_in": {"name": "parlor.localhost"},
+```
+
+The name must be in `hosts` exactly once, and `binds` and `clients` may hold only loopback addresses; else the site does
+not start. Run `parlor-room check`: it prints `Address: http://parlor.localhost:8447`. Then restart the server. From now
+on `parlor-room key` prints links with this name. A browser that is signed in at `127.0.0.1` is not signed in at the
+new name.
 
 A bare IP address or plain HTTP under a name outside `localhost` cannot use passkeys. The server checks that it
 can reach the page before turning passkeys on. Each browser must also trust the HTTPS certificate. The server

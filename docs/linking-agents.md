@@ -14,13 +14,14 @@ hand without `asks` keep their existing behavior.
 | Unknown | The page has no request yet. Run `parlor-room doctor` if it stays missing. |
 | `asks` | A request in the chat list with **Allow** and **Not now**. |
 | `not_now` | A row under **Add another agent** where you can choose **Allow**. |
-| `allowed` | The chat appears in the list. Its details have power switches and **Take back**. |
+| `allowed` | The chat appears in the list. Its details have power switches and **Remove access**. |
 | `taken_back` | The agent is no longer allowed. Its row is under **Add another agent**, where you can allow it again. |
 | Gone | The link is absent. Run `parlor-room join` to link it again. |
 
-In **Settings**, open an agent under **Agents** and choose **Hide from the list** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show in the list** to restore it. **Take back** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
+In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
 
-An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
+An agent whose process ended can keep its row. For a Claude Code or Antigravity agent that you allowed, the page gives
+the command and folder for starting it again.
 
 ### What keeps the helper
 
@@ -57,6 +58,36 @@ it with `crontab -e`, and cron starts the helper with the computer.
 
 After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
 that ended.
+
+## Answer Claude Code's permission questions from the page
+
+Claude Code asks in the terminal before it uses some tools. The page can show such a question and take the answer
+([Using the page](using-the-page.md#permission-questions-of-claude-code)). This is off by default, and you turn it on for
+one linked Claude Code agent at a time. In a terminal of your own, as the account of the agent, run:
+
+    parlor-room permissions on NAME
+
+The shell of an agent is refused: an agent cannot turn this on for itself. `NAME` can be left out; the command then asks
+which agent when more than one is linked. It prints the line with which you start that one session again:
+
+    claude --continue --settings PATH
+
+End the session and run the line in the same pane. Use it at each later start of this session too: a session that was
+started without `--settings` asks only in its terminal.
+
+It needs:
+
+- a server that runs under another account than the agent, neither of them root. With one account, a command of the
+  agent could give the answer itself;
+- an agent that was linked with `join` or `start-agent` and that the page may send to;
+- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
+  while the field is in it.
+
+`parlor-room permissions status NAME` says whether it is on. `parlor-room permissions off NAME` turns it off at once,
+with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too.
+
+Your own settings, your other sessions and the permission rules of a folder stay as they are. The file that `--settings`
+names holds one hook, and only the session that you start with it has it.
 
 ## Link an agent by hand
 
@@ -170,7 +201,8 @@ What a send does depends on the registered thread:
 - **A turn runs.** The message goes into that turn (`turn/steer`), and Codex reads it there. It runs with the model and the permissions of that turn; a send cannot choose the turn, the model or the permissions.
 - **The thread is idle.** The message goes through the thread's native queue, which starts a turn at once.
 - **Codex refuses the message for the turn**, because the turn has just ended or because a review or a compaction runs. The message then goes into the native queue for the next turn, and the message has the line "Queued: Codex reads it after this step".
-- **No clear answer comes.** The message may have arrived. The page says that delivery could not be confirmed, and the bridge neither sends the message again nor puts it into the queue.
+- **The send ends before the message goes to Codex**, because the page shows an old view, the thread is not loaded, or the connection is lost while the bridge still reads the state of the thread. Nothing was sent, and the page says "Not sent". The text stays there for another try.
+- **No clear answer comes after the message went to Codex.** The message may have arrived. The page says that delivery could not be confirmed, and the bridge neither sends the message again nor puts it into the queue.
 
 The page does not show the queue and cannot edit or remove a message in it. An older bridge puts every message into the queue and does not say that it waits; restart the bridge after an update.
 
@@ -197,7 +229,8 @@ The rule is in [Architecture](architecture.md), section 3.6.
   program are the registered ones; the conversation is the one that the page showed; one input runs at a time.
 - A refusal is a clear answer. The text stays in the message box, and the page says why. An unconfirmed message is
   never typed again automatically.
-- A wake of a room is the one exception. It waits for an idle, empty prompt.
+- A wake of a room is the one exception. It waits for an idle, empty prompt. Only the wake for your own message can
+  also go into a running turn of Claude Code: see "Claude Code" below.
 - Codex has no typed terminal. Its owner's endpoint gives the message to the turn that runs, or to the thread's native
   queue: see "Codex owner read endpoint" above.
 
@@ -327,8 +360,8 @@ there are and ends with status 2. An agent in several group rooms needs one memb
 it needs a file of its own.
 
 The command takes `--member FILE`, else the file that
-`PARLOR_ROOM_MEMBER` names, else `~/.config/parlor-room/member.json`. A wake names no file, so the last two decide what
-a woken session reads.
+`PARLOR_ROOM_MEMBER` names, else the file that `parlor-room join` made for the agent that runs the command, else
+`~/.config/parlor-room/member.json`. A wake names no file, so the last three decide what a woken session reads.
 
 | Command | What it does |
 | --- | --- |
@@ -409,8 +442,10 @@ Then start the endpoint and leave it running:
   you type the first message yourself, look that the registration names the right session, save it again, and start the
   endpoint again. Until then it refuses each wake, and its log says so.
 
-The endpoint types only at an idle, empty prompt, and only when the line fits in one row of the pane. A turn, a draft
-or a dialog gives the answer `busy`, and the room looks again later.
+The endpoint types only at an empty prompt, and only when the line fits in one row of the pane. A turn, a draft or a
+dialog gives the answer `busy`, and the room looks again later. There is one exception for Claude Code: with a
+`member_file` whose `kind` is `local`, the wake for your own message can go into a running turn, while the input box is
+open and empty. Each of your messages does this once at most.
 
 ### Codex
 
@@ -425,10 +460,11 @@ these keys to its owner config and start the bridge again:
 ```
 
 The last two are optional, with the same meaning as above. In the room, `wake_socket` is the bridge's `read_socket`.
-The wake line goes into the native queue of the thread.
+The wake line goes into the native queue of the thread. While a turn runs, the wake for your own message goes into
+that turn instead, when `member_file` has the `kind` `local`; when Codex refuses it for the turn, it goes into the queue.
 
-In an idle thread the line starts a turn; during a turn it runs in the next one (seen with Codex 0.179.0). The thread must
-be loaded in the app-server, as it is while its terminal is open. For a closed one the bridge answers `unavailable`.
+In an idle thread a queued line starts a turn; during a turn it runs in the next one (seen with Codex 0.179.0). The thread
+must be loaded in the app-server, as it is while its terminal is open. For a closed one the bridge answers `unavailable`.
 
 ### Antigravity
 

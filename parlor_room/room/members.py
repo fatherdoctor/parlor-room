@@ -13,8 +13,8 @@ A direct room has a socket of its own (`Listener`). All other rooms share the on
 agent first and its room then, and `read` without a room gives the room that waits longest.
 
 The configuration (`tx.room.members`) says who can be in the room, and the table `room_removed` who was taken out.
-The roster is the first without the second. The socket still knows a removed member, and answers its verbs with
-`403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
+The roster also includes the confirmed outside agents of an exchange room. The socket still knows a removed member,
+and answers its verbs with `403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
 methods of `Removal` with a module name beside them, as `mutes.set_muted` is. A member that comes back starts at the
 newest message, so `Removal` writes its rows in `deliveries` and `delivery_marks`, the tables of `fanout.py`.
 
@@ -47,6 +47,7 @@ import socketserver
 import stat
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 
 from .. import terminal_owner
@@ -708,13 +709,16 @@ class Listener:
         A message that joined an open ask (the preset "Scheduled") is part of that ask: it lies between the message that
         opened the ask and `asked_seq`, the last one that joined. A message of a turn (`in_order.py`) is not new to a member
         that it asks later: the line of this field would tell it to begin before its turn."""
-        found = [row["seq"] for row in tx.execute(
-            "SELECT m.seq FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
+        rows = tx.execute(
+            "SELECT m.seq, m.sender_id FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
             " WHERE d.member_id = :member AND d.state IN ('staged', 'fetched') AND m.sender_role = 'operator'"
             " AND NOT (d.mentioned = 1 AND EXISTS (SELECT 1 FROM reply_triggers AS t WHERE (t.member_id = :member"
             " AND m.seq BETWEEN t.trigger_seq AND COALESCE(t.asked_seq, t.trigger_seq))"
             " OR (t.root_seq = m.seq AND t.source = 'mention' AND t.\"round\" > 0)))"
-            " ORDER BY m.seq LIMIT :limit", {"member": member_id, "limit": MAX_PERSON_NEW})]
+            " ORDER BY m.seq", {"member": member_id})
+        # This list can name messages beyond the current page. Only this site's operator can appear in it.
+        local = (row["seq"] for row in rows if not pipeline.outside_id(tx.room, row["sender_id"]))
+        found = list(islice(local, MAX_PERSON_NEW))
         return {"person_new": found} if found else {}
 
     @staticmethod
@@ -975,14 +979,13 @@ def ensure_schema(tx):
 
 def active(tx, member_id):
     """The member is on the roster now and not offline. A live member is offline while its session is not listed
-    or its pinned owner process has ended; a runner member is active while it is on the roster."""
-    return (any(member.member_id == member_id for member in roster(tx))
-            and Roster.is_active(tx.room, member_id))
+    or its pinned owner process has ended. In a room with an exchange the partner must also have confirmed the member at
+    its current revision; after a cut that no longer counts. An outside member is never active here."""
+    return Roster.local_active(tx, member_id)
 
 
 def roster(tx):
-    """The `RoomMember` records of the room of `tx` without the removed members, as a tuple. Each has its present handle
-    and in `former` the old ones that still name it."""
+    """The local records still in the room and the confirmed outside agents, as a tuple."""
     return Roster.records(tx)
 
 

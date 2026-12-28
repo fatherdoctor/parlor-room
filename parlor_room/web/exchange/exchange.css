@@ -1,0 +1,11 @@
+/* The exchange room of the page (docs/designs/v05-exchange-room.md, section 7, task 25). The banner above a shared
+   room is one quiet line, as the notices of the footer are; the menu entry and the Settings section take the styles
+   of the menu and of the dialog, so this file has no rule for them. The colors are the tokens of app.css; this file
+   names no color of its own. */
+
+.exchange-note {
+  margin: 0;
+  padding: .2rem .2rem 0;
+  color: var(--muted);
+  font-size: .85rem;
+}
