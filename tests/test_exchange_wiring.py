@@ -17,6 +17,7 @@ from unittest.mock import patch
 from parlor_room import exchange, routes
 from parlor_room.exchange import records
 from parlor_room.main import main
+from parlor_room.room import service
 from parlor_room.server import api_table
 from passkey_site import PasskeySite
 
@@ -88,7 +89,7 @@ class SiteCase(unittest.TestCase):
 
 class StartTests(SiteCase):
     def serve(self, start):
-        """Serve with a stand-in for each part; return the parts in the order they opened, and what `run` gives."""
+        """Record the order in which the room service opens and closes the exchange around the page."""
         events = []
 
         def part(name):
@@ -99,22 +100,31 @@ class StartTests(SiteCase):
                 events.append(f"{name} closed")
             return opened
 
+        real_service = service.running
+
+        @contextlib.contextmanager
+        def rooms(settings):
+            events.append("room")
+            with real_service(settings):
+                yield
+            events.append("room closed")
+
         with (patch("parlor_room.exchange.start", side_effect=start or part("exchange")),
               patch("parlor_room.room.WINDOWS", False),
-              patch("parlor_room.room.service.running", side_effect=part("room")),
+              patch("parlor_room.room.service.running", rooms),
               patch("parlor_room.main.Server", side_effect=part("page"))):
             return events, run("serve", self.path)
 
-    def test_the_exchange_opens_before_the_room_and_the_page_and_closes_after_them(self):
+    def test_the_room_hosts_the_exchange_for_the_lifetime_of_the_page(self):
         events, (code, _, _) = self.serve(None)
-        self.assertEqual((code, events), (0, ["exchange", "room", "page", "page closed", "room closed",
-                                              "exchange closed"]))
+        self.assertEqual((code, events), (0, ["room", "exchange", "page", "page closed", "exchange closed",
+                                              "room closed"]))
 
     def test_an_exchange_that_does_not_start_stops_the_site(self):
         for problem in (ValueError("an invented reason"), OSError("an invented reason")):
             with self.subTest(problem=type(problem).__name__):
                 events, (code, _, err) = self.serve(problem)
-                self.assertEqual((code, events), (1, []))
+                self.assertEqual((code, events), (1, ["room"]))
                 self.assertIn("an invented reason", err)
 
 

@@ -336,11 +336,6 @@ def main(argv=None):
                     listeners.enter_context(watching(remote_service))
             except (OSError, ValueError) as exc:
                 parser.exit(1, f"parlor-room: The remote does not start: {exc}\n")
-        # Before the room and the page: a half-built exchange opens neither. Without an exchange room it does nothing.
-        try:
-            listeners.enter_context(exchange.start(settings))
-        except (OSError, ValueError) as exc:
-            parser.exit(1, f"parlor-room: The exchange does not start: {exc}\n")
         # A site without a room can make its first one on the page. A Windows host runs no room at all.
         from . import room
         if not room.WINDOWS:

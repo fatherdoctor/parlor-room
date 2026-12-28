@@ -30,10 +30,9 @@ REMOVED_WORDS = "Removed from the room"
 
 
 def running(room_id):
-    """The running exchange of one room, or None. Nothing provides a running exchange in this build: the
-    start of the exchange opens the carrier socket (section 3.5) and names no room, so every route answers
-    `no_exchange` for every room until the wiring that gives a room its running exchange exists."""
-    return None
+    """The active exchange of this room, if any."""
+    from .running import get
+    return get(room_id)
 
 
 def _error(word):
