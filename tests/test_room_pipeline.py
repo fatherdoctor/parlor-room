@@ -631,6 +631,8 @@ class ExternalPostTests(unittest.TestCase):
             "sent ahead of this clock": {"sent": NOW + 16 * 60},
             "no time": {"sent": None},
             "a time that is no number": {"sent": True},
+            "a time that compares with nothing": {"sent": float("nan")},
+            "a time beyond every clock": {"sent": 10 ** 400},
             "no gate": {"gate": None},
             "a gate that names nobody": {"answer": []},
             "a gate with an unclear answer": {"answer": "claude-a"},

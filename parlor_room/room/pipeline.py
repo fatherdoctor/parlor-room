@@ -362,7 +362,9 @@ def external_asks(gates, tx, ctx, stored):
     if sender.role != "operator" or ctx.kind != "message":
         return []
     sent = ctx.sent
-    if type(sent) not in (int, float) or abs(tx.now - sent) > exchange_records.ASK_FRESH_SECONDS:
+    fresh = exchange_records.ASK_FRESH_SECONDS
+    # Only a comparison that holds is a yes: NaN fails it, and a number of any size is compared without arithmetic.
+    if type(sent) not in (int, float) or not tx.now - fresh <= sent <= tx.now + fresh:
         return []
     asks = getattr(gates, "exchange_asks", None)
     if not callable(asks):
