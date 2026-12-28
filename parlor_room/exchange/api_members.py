@@ -25,16 +25,21 @@ cut; `revision` is the revision of the pairing as the page read it. Then:
     asks      Only a local agent of this room has the switch. The partner's member, and a member that is not
               there, are `422 invalid_setting`.
 
-The Confirm is written by `keys.Keys.confirm`, in the order of section 3.3: the room writer first, then the lock
-of the key file; the approval with its numbers as an intent beside the key file; the room's part (`room_part`);
-and last the key file as `confirmed`. The transaction of the room commits after that. A Confirm that stops between
-the intent and the key file leaves the intent, and the room's part is rolled back. The next Confirm finishes that
-intent with its own numbers before anything else (`keys.Keys.recover`), as a start of the server does.
+The Confirm is written in the order of section 3.3, in two transactions of the room, each with the room writer
+first and then the lock of the key file:
+
+    1. `keys.Keys.confirm` keeps the approval with its numbers as an intent beside the key file, and the room's
+       part (`room_part`) is written. The key file stays as it was, and the transaction commits.
+    2. `keys.Keys.recover` runs the same part again, which changes nothing now, and publishes `confirmed`.
+
+So the key file never says `confirmed` before the cursor and the `hello` are stored. A Confirm that stops at any
+point leaves the intent, and the next Confirm finishes it with its own numbers, as a start of the server does.
 
 A table or a key file that cannot be read answers `503 exchange_unavailable`, and nothing is assumed: the number
 of free places is read in the transaction of the decision, and a row that cannot be read admits nobody.
 """
 
+from contextlib import contextmanager
 from functools import wraps
 
 from .. import routes
@@ -158,20 +163,57 @@ def room_part(tx, site):
     return apply
 
 
-def resumed(site, apply, body):
-    """Finish a Confirm that stopped after its intent was written, with the numbers of that intent. True when it
-    was this very approval, of the same pair at the same revision: then nothing is left to confirm.
+class Applied(Exception):
+    """The room's part is written and its transaction has to commit before the key file is published."""
 
-    Only an approval that an owner gave is finished here, and only while the key file is as it was approved:
-    `keys.Keys.recover` does nothing for another revision."""
-    finished = []
 
-    def again(row, intent):
-        apply(row, intent)
-        finished.append(intent)
+@contextmanager
+def approving(site, body):
+    """One transaction of a Confirm: `tx`, and the `apply` for the key file. It works for this very approval only,
+    the pair and the revision that the owner named."""
+    with api_settings.room_tx(body["room"]) as tx:
+        part = room_part(tx, site)
 
-    site.keys.recover(again)
-    return any((intent["pair"], intent["revision"]) == (body["pair"], body["revision"]) for intent in finished)
+        def apply(row, intent):
+            if (intent["pair"], intent["revision"]) != (body["pair"], body["revision"]):
+                raise ValueError("stale_revision")
+            part(row, intent)
+
+        try:
+            yield tx, apply
+        except ValueError as error:
+            # Before the transaction of the room reads it as a table that cannot be used.
+            word = "stale_revision" if str(error) == "stale_revision" else "exchange_state"
+            raise refused(word) from None
+
+
+def prepare(site, body, record, kind):
+    """The first transaction: the intent beside the key file and the room's part, and no `confirmed` yet. An
+    intent that an earlier Confirm left is used as it is, with its own numbers."""
+    with approving(site, body) as (tx, apply):
+        def hold(row, intent):
+            apply(row, intent)
+            raise Applied       # stops the key module before it publishes; the intent stays
+
+        try:
+            site.keys.recover(hold)
+            # No intent was left. The key file checks the pair and the revision again under its lock.
+            site.keys.confirm(body["pair"], body["revision"], apply=hold, **bounds(tx, site, record, kind))
+        except Applied:
+            pass                # so the transaction commits
+
+
+def publish(site, body):
+    """The second transaction: the key file becomes `confirmed`. A request beside this one may have finished the
+    same approval, or cut the pairing, so the key file says how it ended."""
+    with approving(site, body) as (_, apply):
+        site.keys.recover(apply)
+    record = site.keys.record()
+    if record["state"] == "cut":
+        raise refused("exchange_cut")
+    # An open key change is confirmed already: only its approval or a cut moves the revision on.
+    if record["state"] != "confirmed" or record["pair"] != body["pair"] or record["revision"] <= body["revision"]:
+        raise refused("exchange_state")
 
 
 @answering
@@ -189,18 +231,8 @@ def confirm(request):
     # "Two sites used this invitation": the owners cut and pair again, and this pairing is never confirmed.
     if kind == PAIR and second_origin(site):
         raise refused("exchange_state")
-    # The room writer first, then the lock of the key file inside `recover` and `confirm`.
-    with api_settings.room_tx(body["room"]) as tx:
-        apply = room_part(tx, site)
-        numbers = bounds(tx, site, record, kind)
-        try:
-            if not resumed(site, apply, body):
-                # The key file checks the pair and the revision again under its lock.
-                site.keys.confirm(body["pair"], body["revision"], apply=apply, **numbers)
-        except ValueError as error:
-            # Before the transaction of the room reads it as a table that cannot be used.
-            word = "stale_revision" if str(error) == "stale_revision" else "exchange_state"
-            raise refused(word) from None
+    prepare(site, body, record, kind)
+    publish(site, body)
     return done(body, state="confirmed")
 
 

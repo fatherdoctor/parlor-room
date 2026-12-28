@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from parlor_room.exchange import api, api_members, keys, outbox, records, roster
 from parlor_room.room import store
+from parlor_room.room.pipeline import Refusal
 from parlor_room.routes import Request
 
 import exchange_fakes as fakes
@@ -233,18 +234,31 @@ class ConfirmTests(MembersCase):
                 self.assertEqual((again.code, again.data), refused(409, "exchange_state"))
                 self.assertEqual(len(self.said(site)), epoch)
 
-    def test_a_confirm_that_failed_in_the_room_is_finished_by_the_next_one(self):
-        # The step of the room that fails once, for each kind.
-        for kind, step, epoch, prev_last in ((PAIR, "number", 1, 0), (CHANGE, "start_epoch", 2, 1)):
-            with self.subTest(kind=kind):
+    def test_a_confirm_that_failed_is_finished_by_the_next_one(self):
+        def refuse(tx):
+            tx.rollback()
+            raise Refusal(503, "policy_unavailable")
+
+        broken = {"side_effect": OSError("an invented reason")}
+        # What fails once, and whether the room's part was stored before it: the write of the room, the commit of
+        # the room, and the write of the key file.
+        commit = ("the commit", lambda: patch.object(store.Transaction, "commit", refuse), False)
+        key_file = ("the key file", lambda: patch.object(keys.Keys, "_save", **broken), True)
+        cases = [(PAIR, 1, 0, ("the room", lambda: patch.object(outbox, "number", **broken), False)),
+                 (CHANGE, 2, 1, ("the room", lambda: patch.object(outbox, "start_epoch", **broken), False)),
+                 (PAIR, 1, 0, commit), (CHANGE, 2, 1, commit), (PAIR, 1, 0, key_file), (CHANGE, 2, 1, key_file)]
+        for kind, epoch, prev_last, (what, failing, stored) in cases:
+            with self.subTest(kind=kind, fails=what):
                 site, newest = self.ready(kind)
                 _, body = self.open(site)
                 before, said = site.keys.record(), self.said(site)
-                with patch.object(outbox, step, side_effect=OSError("an invented reason")):
+                with failing():
                     answer = call(api_members.confirm, body)
                 self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
-                # Nothing is confirmed and nothing is numbered, and the approval is kept with its numbers.
-                self.assertEqual((site.keys.record(), self.said(site)), (before, said))
+                # Nothing is confirmed, the approval is kept with its numbers, and the `hello` is stored whole
+                # or not at all.
+                self.assertEqual(site.keys.record(), before)
+                self.assertEqual(len(self.said(site)), len(said) + stored)
                 self.assertIsNotNone(site.keys.intent_record())
                 self.message()
                 # The page sends the same Confirm again: it finishes the one that was approved.
