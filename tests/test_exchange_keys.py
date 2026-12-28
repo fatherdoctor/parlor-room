@@ -166,6 +166,34 @@ class PairingTests(unittest.TestCase):
             self.assertEqual(site.record()["state"], "cut")
         self.start_pair()
         self.assertNotEqual(self.north.record()["pair"], old)
+        self.south.cut()
+        with self.assertRaises(ValueError):
+            self.open_site("south").accept(invitation)
+        self.assertEqual(self.south.record()["state"], "cut")
+
+    def test_a_changed_slug_still_allows_the_cut_and_a_new_pair(self):
+        self.north.invite()
+        renamed = keys.Keys(self.root / "north", ROOM, "west", "West", clock=lambda: self.now)
+        with self.assertRaises(ValueError):
+            renamed.record()
+        renamed.cut()
+        renamed.invite()
+        self.assertEqual(renamed.record()["site_slug"], "west")
+
+    def test_distrust_also_ends_an_older_unfinished_drain(self):
+        self.start_pair()
+        self.approve(self.north)
+        row = self.north.record()
+        self.north.rekey()
+        self.approve(self.north)
+        self.north.switch(row["pair"], 2, 9, settled=3)
+        self.north.rekey(distrust=True)
+        self.north.receive_key(row["partner"], 1, 4)
+        self.approve(self.north)
+        with self.assertRaises(ValueError):
+            self.north.receive_key(row["partner"], 1, 4)
+        self.north.switch(row["pair"], 3, 9, settled=3)
+        self.assertEqual(self.north.record()["closed"], [])
 
     def test_confirmation_resumes_at_the_approved_boundary(self):
         self.start_pair()

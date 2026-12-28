@@ -181,6 +181,7 @@ class Keys:
         self.file = Access(path)
         _require(self.file.path.suffix != ".lock")
         self.intent = Access(str(path) + ".intent")
+        self.used = Access(str(path) + ".used")
         self.room, self.slug, self.label = room, site_slug, label
         self.clock = clock
         self.second_origin = None
@@ -209,13 +210,26 @@ class Keys:
             _require(isinstance(data, dict))
             return data
 
-    def _read(self):
+    def _read(self, any_slug=False):
         row = self._private_json(self.file.path)
         if row is None:
             return None
         _validate(row)
-        _require(row["room"] == self.room and row["site_slug"] == self.slug)
+        # A changed slug ends the use of a pairing, but never its cut or a new pairing after it.
+        _require(row["room"] == self.room
+                 and (any_slug or row["state"] == _CUT or row["site_slug"] == self.slug))
         return row
+
+    def _used(self):
+        """Pairs that were cut and replaced, each with the time when its invitation expires."""
+        used = self._private_json(self.used.path) or {}
+        _require(all(_matches(r.PAIR_ID, pair) and _number(end) for pair, end in used.items()))
+        return used
+
+    def _retire(self, row, now):
+        """Before a cut pair leaves the key file, bar its invitation for the rest of its life."""
+        used = {**self._used(), row["pair"]: row["invited"] + r.INVITATION_SECONDS}
+        self._publish(self.used, {pair: end for pair, end in used.items() if end > now})
 
     def record(self):
         with self.locked():
@@ -255,6 +269,8 @@ class Keys:
             old = self._read()
             _require(old is None or old["state"] == _CUT)
             now = int(self.clock())
+            if old is not None:
+                self._retire(old, now)
             row = self._new(now)
             self._save(row)
             return _encode(row, self.label, now)
@@ -262,9 +278,13 @@ class Keys:
     def accept(self, invitation):
         with self.locked():
             row = self._read()
-            other = _decode(invitation, int(self.clock()))
+            now = int(self.clock())
+            other = _decode(invitation, now)
             if other["epoch"] == 1:
                 _require(row is None or (row["state"] == _CUT and row["pair"] != other["pair"]))
+                _require(other["pair"] not in self._used())
+                if row is not None:
+                    self._retire(row, now)
                 row = self._new(other["expires"] - r.INVITATION_SECONDS, other)
             else:
                 _require(row is not None and row["state"] == _CONFIRMED and "next" not in row
@@ -309,7 +329,8 @@ class Keys:
 
     def cut(self):
         with self.locked():
-            row = self.record()
+            row = self._read(any_slug=True)
+            _require(row is not None)
             if row["state"] != _CUT:
                 row.pop("next", None)
                 row["state"] = _CUT
@@ -341,7 +362,8 @@ class Keys:
 
         For first confirmation insert the export cursor at through. For a change,
         freeze the old outbox at prev_last and number the confirmed hello once.
-        With distrust also close the old input stream at settled in that transaction.
+        With distrust also close the old input stream at settled in that transaction,
+        and any earlier stream that still drains at its own settled number.
         """
         with self.locked():
             row = self.record()
@@ -389,7 +411,9 @@ class Keys:
                      and pair == row["pair"] and _number(epoch) and epoch == saved["epoch"]
                      and _number(last) and _number(settled))
             change = row.pop("next")
-            if not change["distrust"] and settled < last:
+            if change["distrust"]:
+                row["closed"] = []  # A stolen file held these values too.
+            elif settled < last:
                 row["closed"].append(dict(zip(r.PAIR_FILE_CLOSED_FIELDS, (row["epoch"], row[_VALUE], last))))
             row["epoch"] = epoch
             row[_VALUE] = change[_VALUE]
@@ -416,8 +440,9 @@ class Keys:
             _require(row["state"] != _CUT and origin is not None and origin == row["partner"]
                      and _number(epoch, 1) and _number(n, 1))
             saved = self._intent(row)
+            # A confirmed distrust ends every earlier value, also one that still drains.
+            _require(epoch > row["epoch"] or not (saved and row.get("next", {}).get("distrust")))
             if epoch == row["epoch"]:
-                _require(not (saved and row.get("next", {}).get("distrust")))
                 active = row
             elif epoch > row["epoch"]:
                 _require(saved and saved["revision"] + 1 == row["revision"] and epoch == saved["epoch"] and n == 1)
