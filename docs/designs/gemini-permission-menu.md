@@ -194,6 +194,9 @@ On the version that runs here, with invented names, no "always" or "Persist" row
 Build card 1 needs `01` to `03`, A1, A3, A6 and A7. Build card 2 also needs A2, A4, A5 and A8, and the owner's yes
 after he has heard of A5.
 
+One change to the copies in `probes/screens/agy-1.5.30-menus/`, made after the capture: in `02-cutoffs.json` the long filler of
+one repeated letter `a` is now the letter `z` at the same length, so that it does not read as a key. No cut-off place or width changed.
+
 ## 7. Build cards
 
 Both T-CRIT, pool build, priority 3. One reader of another model family reads the limits alone, against section 4
