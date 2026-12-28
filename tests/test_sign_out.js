@@ -1,6 +1,8 @@
-// Settings, "This device": one question before the sign-out, and no message text in the page after it.
+// Settings, "Devices": signing out the device in use asks once, keeps the passkey in passkey mode, keeps link-mode
+// words in link mode, and drops drafts and transcripts only after the server answered.
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { test } = require("node:test");
 const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 const { FakeNode, fakeDocument, memoryStorage, settle } = require("./test_device_prefs.js");
@@ -8,7 +10,10 @@ const { declarations, web } = require("./web_source.js");
 
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
-async function checkButton() {
+const HERE = { id: "here", issued: 1764763200, last_used_day: "2026-12-27", name: "Linux computer", kind: "computer", passkey: "p1", this: true, this_device: true };
+const PASSKEY = { id: "p1", label: "Laptop", syncs: false, last_used_day: "2026-12-27", kind: "computer", this: true };
+
+test("sign out of the device in use lives in Devices, asks once, and clears page state after the answer", async () => {
   const steps = [];
   let answer = { status: 200, body: { ok: true } };
   let focused = null;
@@ -17,6 +22,7 @@ async function checkButton() {
   const storage = memoryStorage([["parlor-room:room-post:desk", "{\"draft\":\"Invented room text\"}"]]);
   storage.clear = () => { steps.push("storage"); storage.values.clear(); };
   const doc = fakeDocument([]);
+  doc.createElementNS = (_space, tag) => new FakeNode(tag);
   Object.assign(globalThis, {
     document: doc, localStorage: memoryStorage(), sessionStorage: storage,
     window: {
@@ -35,7 +41,13 @@ async function checkButton() {
 
   const { answerUpcalls } = await load("core/legacy-dom.js");
   answerUpcalls({ endSession: () => steps.push("end"), accessRequired: () => steps.push("the texts are offered") });
+  const { me, setMe } = await load("core/me.js");
+  const { getState } = await load("core/store.js");
+  const access = await load("access/index.js");
   const { mountSettings } = await load("settings/dialogs.js");
+
+  access.init();
+  setMe({ ...me(getState()), account: "kite", label: "Kite", role: "viewer", capabilities: ["read"], mode: "link", devices: [HERE], passkeys: [] });
   mountSettings();
   await settle();
 
@@ -51,22 +63,24 @@ async function checkButton() {
     "POST /api/logout {}", "end", "storage", "address /", "reload",
   ];
 
-  assert.match(dialog.textContent, /This device/);
-  assert.deepEqual(buttons(), ["Sign out this device", "Done"]);
+  // The separate "This device" section is gone; sign-out lives in Devices on the "You are here" box.
+  assert.doesNotMatch(dialog.textContent, /This device/);
+  assert.match(dialog.textContent, /You are here/);
+  assert.deepEqual(buttons(), ["Sign out", "Done"]);
   assert.equal(focused, null, "drawing the dialog moves no focus");
 
   // The question comes first, and Cancel asks the server nothing.
-  await press("Sign out this device");
+  await press("Sign out");
   assert.deepEqual(buttons(), ["Cancel", "Sign out", "Done"]);
   assert.match(dialog.textContent, /Sign out this device\?/);
   assert.equal(focused.textContent, "Cancel");
   await press("Cancel");
-  assert.deepEqual(buttons(), ["Sign out this device", "Done"]);
-  assert.equal(focused.textContent, "Sign out this device");
+  assert.deepEqual(buttons(), ["Sign out", "Done"]);
+  assert.equal(focused.textContent, "Sign out");
   assert.deepEqual(steps, []);
 
   // The second press of a double click does not answer the question.
-  await press("Sign out this device");
+  await press("Sign out");
   await press("Sign out", 2);
   assert.deepEqual(steps, []);
 
@@ -90,52 +104,43 @@ async function checkButton() {
   assert.deepEqual(steps, [], "one sign-out sends one request");
 
   // A device that has no cookie any more is signed out, so it ends at the same screen.
-  dialog.remove?.();
   doc.body.replaceChildren();
   answer = { status: 401, body: { error: "Invented" } };
   mountSettings();
   await settle();
   const again = doc.getElementById("settings-dialog");
-  const pressAgain = async words => {
-    const [button] = again.all(node => node.localName === "button" && node.textContent.trim() === words);
+  const pressIn = async (root, words) => {
+    const [button] = root.all(node => node.localName === "button" && node.textContent.trim() === words);
+    assert(button, `no button "${words}"`);
     for (const callback of button.listeners.click) callback.call(button, { type: "click", target: button, detail: 1 });
     await settle();
   };
-  await pressAgain("Sign out this device");
-  await pressAgain("Sign out");
+  await pressIn(again, "Sign out");
+  await pressIn(again, "Sign out");
   assert.deepEqual(steps, signedOut);
 
-  // The question names what signs in again on this site, on a phone and on a wide page.
-  const { me, setMe } = await load("core/me.js");
-  const { getState } = await load("core/store.js");
-  for (const [mode, wide, named, other] of [
-    [undefined, false, /access link/, /passkey/],
-    ["link", false, /access link/, /passkey/],
-    ["link", true, /access link/, /passkey/],
-    ["passkey", false, /passkey/, /access link/],
-    ["passkey", true, /passkey/, /access link/],
+  // The question names what signs in again on this site: passkey vs link mode.
+  for (const [mode, passkeys, named, other] of [
+    [undefined, [], /access link/, /passkey/],
+    ["link", [], /access link/, /passkey/],
+    ["passkey", [PASSKEY], /You sign in again with your passkey\./, /access link/],
   ]) {
     doc.body.replaceChildren();
-    window.matchMedia = () => new FakeNode("media");
-    setMe({ ...me(getState()), mode });
+    setMe({ ...me(getState()), mode, devices: [HERE], passkeys });
     mountSettings();
     await settle();
-    // The page is wide only for the question: the sections of a wide page need a real browser.
-    window.matchMedia = () => Object.assign(new FakeNode("media"), { matches: wide });
     const asked = doc.getElementById("settings-dialog");
-    const [button] = asked.all(node => node.localName === "button" && node.textContent.trim() === "Sign out this device");
-    for (const callback of button.listeners.click) callback.call(button, { type: "click", target: button, detail: 1 });
-    await settle();
-    const label = `${mode}, ${wide ? "wide" : "phone"}`;
-    assert.equal(asked.all(node => node.localName === "dialog" && node.open).length, wide ? 1 : 0, label);
-    assert.match(asked.textContent, named, label);
-    assert.doesNotMatch(asked.textContent, other, label);
+    await pressIn(asked, "Sign out");
+    const label = String(mode);
+    const askBox = asked.all(node => node.getAttribute("class") === "ask")[0];
+    assert(askBox, label);
+    assert.match(askBox.textContent, named, label);
+    assert.doesNotMatch(askBox.textContent, other, label);
   }
-  console.log("Sign out this device asks once, and drops the page's text only after the server answered.");
-}
+});
 
 // The sign-in screen itself, called as the button calls it: no draft and no transcript is left.
-function checkScreen() {
+test("the sign-in screen holds no draft and no transcript", () => {
   const nothing = () => {};
   const nodes = {};
   const box = () => ({ textContent: "", hidden: false, value: "", children: [],
@@ -166,10 +171,4 @@ function checkScreen() {
   assert.deepEqual([...env.events.children], ["This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link."]);
   assert.deepEqual(recovered, []);
   assert.notEqual(nodes["draft-recovery"]?.open, true);
-  console.log("The sign-in screen holds no draft and no transcript.");
-}
-
-checkButton().then(checkScreen).catch(error => {
-  console.error(error);
-  process.exitCode = 1;
 });
