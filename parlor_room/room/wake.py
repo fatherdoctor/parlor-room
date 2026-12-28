@@ -4,7 +4,7 @@ The rules are those of the room design, section 6.3. One row of `wake_state` bel
 
     no row -> deferred -> sending -> sent -> repeated -> stopped
                               \\-> uncertain            (never sent again for this trigger)
-    outside                                             (a handoff in a room whose waker is a mailbox)
+    outside                                             (an automatic ask in a room whose waker is a mailbox)
     cancelled                                           (`triggers.py` writes it when the trigger ends)
 
 One attempt is one member and all of its triggers that wait for a wake; of a runner, the oldest ones that one call
@@ -25,6 +25,15 @@ What this module reads outside its own table, each a table for which section 4.7
 (the acknowledgement of a member), `deliveries` (whether a member read since a wake), `reply_triggers.asked_seq`
 (the newest operator mention that joined a trigger) and `rate_buckets` (the room cap, for the `allowance` key).
 A table that its module does not create yet counts as empty. This module sends the word `wake` and never `stop`.
+
+**An ask of the other site** (exchange design, sections 3.8 and 3.11) is a trigger with the source `external`. Its
+wake is automatic in every respect: the cause `auto`, the member's automatic numbers, the room cap, the times of an
+automatic look, and in a room whose waker is a mailbox no request of the room at all. Only a trigger of the source
+`mention` gives the cause `operator`, and only this site's operator opens one. In a room with an exchange each pass,
+and each attempt before anything becomes `sending`, first reads the state of the key file (`Cut`): a pairing that is
+not confirmed has no ask open, so every open `external` trigger is cancelled there, and a state that nobody can read
+wakes nobody for such a trigger. So a cut from the terminal, which writes the key file and nothing else, ends the
+asks of the other site with the next pass, and before any wake for one of them.
 """
 
 import math
@@ -32,6 +41,7 @@ import secrets
 import threading
 import time
 
+from ..exchange import records as exchange_records
 from . import endpoint, in_order, pipeline
 from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
 
@@ -63,6 +73,11 @@ DEFAULT_LOOK = 300
 
 # A trigger with this source was opened by an operator message.
 OPERATOR_SOURCE = "mention"
+# A trigger with this source is an ask of the other site's operator, in a room with an exchange.
+EXTERNAL_SOURCE = exchange_records.TRIGGER_SOURCE
+# The one state of a pairing in which such an ask can be open, and the reason of the cancel in every other state.
+PAIR_CONFIRMED = exchange_records.PAIR_STATES[2]
+CUT_REASON = "stopped"
 # After this many `unknown` answers in a row for an idle session, the page says that its screen is not recognized.
 UNKNOWN_LOOKS = 3
 # The answers of an endpoint after which the page says that the member cannot be woken.
@@ -197,6 +212,46 @@ class Rows:
             cls.unclear(tx, row["attempt_id"])
 
 
+class Cut:
+    """The pairing of a room with an exchange, as the wake controller reads it (exchange design, section 3.11).
+
+    The terminal command of the cut writes the key file and nothing else, also while the server runs. So the room
+    reads the state of that file itself: in each pass, which the timer makes every 5 seconds
+    (`records.CUT_READ_SECONDS`), and in each attempt before a row becomes `sending`. The read holds the lock of the
+    pairing inside the transaction of the room, in the order that `exchange/keys.py` names: the room first.
+    """
+
+    @staticmethod
+    def state(room):
+        """The state word of the key file of this room, read now; None when nobody can say: no key file, one that
+        is not private or not valid, one of another room or site slug, or a module that is not built."""
+        block = getattr(room, "exchange", None)
+        try:
+            from ..exchange import keys
+            state = keys.Keys(block.pair_file, room.id, block.site_slug, block.operator_name).record()["state"]
+        except Exception:
+            return None
+        return state if isinstance(state, str) and state in exchange_records.PAIR_STATES else None
+
+    @classmethod
+    def checked(cls, gates, tx):
+        """True when an ask of the other site may be woken in this room now: only while the pairing is confirmed.
+
+        In every other state that the key file names (`cut`, and `invited` or `accepted` of a pairing that came after
+        a cut) no such ask can be open, so every open `external` trigger is cancelled here, in this transaction,
+        with its wake rows. A state that nobody can read cancels nothing and wakes nobody: a check that cannot run
+        refuses. A room without an exchange has no ask of another site, and the answer is no there too.
+        """
+        if getattr(tx.room, "exchange", None) is None:
+            return False
+        state = cls.state(tx.room)
+        if state == PAIR_CONFIRMED:
+            return True
+        if state is not None:
+            gates.triggers.cancel(tx, {"source": EXTERNAL_SOURCE}, CUT_REASON)
+        return False
+
+
 class Look:
     """The time of the next look after a "no" (the table of the design, section 6.3)."""
 
@@ -243,8 +298,9 @@ class Plan:
 
     @staticmethod
     def cause(cover):
-        """`operator` when an operator message opened one of the triggers and no wake was sent for it yet. A
-        handoff, the repeat and every later wake of a trigger are automatic."""
+        """`operator` when a message of this site's operator opened one of the triggers and no wake was sent for it
+        yet. A handoff, an ask of the other site (`external`), a source that this file does not know, the repeat
+        and every later wake of a trigger are automatic."""
         for trigger, row in cover:
             if trigger["source"] == OPERATOR_SOURCE and (row is None or not row["woken"]):
                 return "operator"
@@ -275,9 +331,11 @@ class Plan:
 class Pass:
     """One look at the wake work of one room, in one transaction."""
 
-    def __init__(self, gates, tx, nudged=()):
+    def __init__(self, gates, tx, nudged=(), asks=True):
         self.gates, self.tx, self.now = gates, tx, tx.now
         self.nudged = set(nudged)  # the members whose `idle` note arrived
+        # The answer of `Cut.checked` where a wake can follow. A pass that only reads shows every trigger.
+        self.asks = asks
         self.roster = {member.member_id: member for member in gates.members.roster(tx)}
 
     def clear(self):
@@ -294,14 +352,18 @@ class Pass:
     def waiting(self):
         """Member ID -> its open triggers that still have wake work, each as `(trigger, row)`.
 
-        An `ack` that covers the message of a trigger ends the wake work for it; a `read` alone does not. A
-        handoff in a room whose waker is a mailbox gets the row `outside` here, and nothing is sent for it.
+        An `ack` that covers the message of a trigger ends the wake work for it; a `read` alone does not. In a room
+        whose waker is a mailbox every automatic ask, a handoff and an ask of the other site alike, gets the row
+        `outside` here, and nothing is sent for it: there the room wakes for its own operator's word and for nothing
+        else. An ask of the other site is not among them while nobody can say that the pairing stands (`Cut`).
         """
         tx = self.tx
         acked, asked = Tables.acked(tx), Tables.asked(tx)
         outside = getattr(tx.room, "waker", "room") == "outside"
         found = {}
         for trigger in self.gates.triggers.pending(tx):
+            if trigger["source"] == EXTERNAL_SOURCE and self.asks is not True:
+                continue
             row = Rows.get(tx, trigger["trigger_id"])
             covered = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
             if (acked.get(trigger["member_id"], 0) >= covered
@@ -310,7 +372,7 @@ class Pass:
                 if row is not None and row["state"] == "stopped":
                     Rows.drop(tx, trigger["trigger_id"])
                 continue
-            if row is None and outside and trigger["source"] == "handoff":
+            if row is None and outside and trigger["source"] != OPERATOR_SOURCE:
                 Rows.put(tx, trigger, "outside", at=self.now)
                 row = Rows.get(tx, trigger["trigger_id"])
             found.setdefault(trigger["member_id"], []).append((trigger, row))
@@ -735,10 +797,12 @@ class Controller:
         gates = pipeline.real_gates()
         with self.passing:
             with gates.store.transaction(self.room_id) as tx:
+                # Before anything else, in the start pass too: after a cut no ask of the other site stays open.
+                asks = Cut.checked(gates, tx)
                 # Before anything is asked: a row that is `sending` with no attempt behind it is `uncertain`.
                 Rows.lost(tx, tx.now - OPEN_SECONDS if self.recovered else None)
                 Rows.correct(tx)
-                room = Pass(gates, tx, nudged)
+                room = Pass(gates, tx, nudged, asks)
                 room.clear()
                 plans = room.plans()
             self.recovered = True
@@ -796,9 +860,12 @@ def record(tx, ctx, decision):
     allowed, else `deferred` with the reason and the time of the next look.
 
     The triggers are read here again, in the transaction of the gates. When they are gone, or the operator's
-    trigger that gave the attempt its cause is, nothing becomes `sending`, and `ask` then asks nobody.
+    trigger that gave the attempt its cause is, nothing becomes `sending`, and `ask` then asks nobody. The state of
+    the pairing is read here again too (`Cut`), so a cut that came after the pass ends the asks of the other site
+    before any wake for them.
     """
-    room = Pass(pipeline.real_gates(), tx)
+    gates = pipeline.real_gates()
+    room = Pass(gates, tx, asks=Cut.checked(gates, tx))
     cover = room.cover(ctx.member_id)
     if not cover:
         return
