@@ -5,6 +5,7 @@ One table per promise, with the like cases together. Every site, member and text
 value is made at run time, and the only socket is a Unix socket in a temporary folder.
 """
 
+import inspect
 import json
 import os
 import tempfile
@@ -22,6 +23,17 @@ from exchange_fakes import FIXTURE, ROOM
 
 EXCHANGE_ROOM = {"id": "exchange", "kind": "shared", "exchange": {"site_slug": "north"}}
 LOCAL_ROOM = {"id": "desk", "kind": "local"}
+# The stand-in of each interface of a site, and the real thing of the branch that replaces it: the name inside
+# the module of the class the stand-in stands in for, or `None` for a module of plain functions.
+STAND_INS = {"keys": "Keys", "inbox": None, "outbox": None, "border": None, "roster": "Roster",
+             "receipts": None, "retention": None}
+
+
+def shape(function, drop):
+    """The parameters of one call as `(name, kind)` pairs, without the first `drop` of them. The kind says whether
+    the call takes the value beside it or only behind a `*`, which is half of what a parameter is."""
+    parameters = list(inspect.signature(function).parameters.values())[drop:]
+    return [(parameter.name, parameter.kind.name) for parameter in parameters]
 
 
 def package(*, missing=(), unfinished=(), broken=()):
@@ -627,8 +639,68 @@ class StandInTests(SocketCase):
         stream = north.stream(north.partner, 1)
         self.assertEqual((stream["state"], stream["held_why"], len(north.messages)), ("held", "fork", 1))
         self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "held")
-        north.inbox.again(north.partner, 1)
+        north.inbox.again(ROOM, north.partner, 1, pair=north.pair, held_n=stream["held_n"])
         self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "taken")
+
+
+class StandInShapeTests(unittest.TestCase):
+    """Each stand-in takes the parameters the real module of the branch gives the same call."""
+
+    def test_each_stand_in_takes_what_its_real_module_takes(self):
+        """A route built against a stand-in must work on the real module too, so every public method of a
+        stand-in that the real module also names takes the same parameters, in the same order, each in the same
+        place: beside the call or only behind a `*`.
+
+        The defaults are not compared. A stand-in gives one the real module leaves out, so the calls the tests
+        still make work: `keys.confirm` takes `apply` from its caller, and the calls here give it none.
+
+        A stand-in stays for a part that is not built yet. `StandInServer` is the other end of the socket that
+        `carrier_socket` implements, not a stand-in for it, and the carrier it stands in for (`carrier`,
+        `carrier_git`) has no module on this branch, so it is not compared. A call of a stand-in that the real
+        thing has no name for is the stand-in's own, and is not compared either: `FakeRetention.remove` is one,
+        and `retention` names `delete`, which takes the transaction the stand-in does not hold."""
+        site = fakes.FakeSite()
+        stood = {name for name in exchange.MODULES
+                 if getattr(site, name, None).__class__.__module__ == fakes.__name__}
+        self.assertEqual(stood, set(STAND_INS))
+        for name in exchange.MODULES:
+            if name not in stood:
+                continue
+            try:
+                module = exchange.module(name)
+            except exchange.NotBuilt:
+                continue                       # a part that is not built yet keeps its stand-in as it is
+            holder = STAND_INS[name]
+            real = getattr(module, holder) if holder else module
+            stand_in = getattr(site, name)
+            for call, method in inspect.getmembers(type(stand_in), inspect.isfunction):
+                if call.startswith("_"):
+                    continue
+                other = getattr(real, call, None)
+                if not callable(other):
+                    continue                   # the real thing has no name for this call
+                own = shape(method, 1)                            # without `self`
+                theirs = shape(other, 1 if holder else 0)         # a real class method takes `self` too
+                with self.subTest(module=name, call=call):
+                    self.assertEqual(own, theirs)
+
+
+class StandInRefusalTests(unittest.TestCase):
+    """A stand-in refuses a call the way the real module refuses it, for the values it holds itself."""
+
+    def test_a_stand_in_refuses_what_its_real_module_refuses(self):
+        """One table of two calls. `keys.Keys.switch` refuses a pair, an epoch or a call with no change pending
+        with `ValueError("exchange_state")` (`keys.py`, `_require`), so the stand-in must refuse the same and not
+        fail on the state it holds. `receipts.snapshot` answers a `link` word behind the `state` it gives
+        (`receipts.py`, `link`), so a stand-in that takes a `state` must move the word with it."""
+        site = fakes.FakeSite()
+        for state, word in (("cut", "cut"), ("invited", "pending"), ("confirmed", "current")):
+            with self.subTest(call="receipts.snapshot", state=state):
+                answer = site.receipts.snapshot(state=state)
+                self.assertEqual((answer["state"], answer["link"]), (state, word))
+        with self.subTest(call="keys.switch"), self.assertRaises(ValueError) as raised:
+            site.keys.switch(site.pair, site.epoch, 0, settled=0)
+        self.assertEqual(raised.exception.args, ("exchange_state",))
 
 
 if __name__ == "__main__":
