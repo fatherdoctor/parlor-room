@@ -39,7 +39,7 @@ A table or a key file that cannot be read answers `503 exchange_unavailable`, an
 of free places is read in the transaction of the decision, and a row that cannot be read admits nobody.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 
 from .. import routes
@@ -192,7 +192,11 @@ def approving(site, body):
 def prepare(site, body, record, kind):
     """The first transaction: the intent beside the key file and the room's part, and no `confirmed` yet. An
     intent that an earlier Confirm left is used as it is, with its own numbers."""
-    with approving(site, body) as (tx, apply):
+    with approving(site, body) as (tx, apply), site.keys.locked():
+        # Pinning a second origin does not bump the revision. Keep the lock through approval.
+        if kind == PAIR and second_origin(site):
+            raise refused("exchange_state")
+
         def hold(row, intent):
             apply(row, intent)
             raise Applied       # stops the key module before it publishes; the intent stays
@@ -229,9 +233,6 @@ def confirm(request):
     record = site.keys.record()
     kind = open_confirmation(record)
     if kind is None or body["pair"] != record["pair"] or body["revision"] != record["revision"]:
-        raise refused("exchange_state")
-    # "Two sites used this invitation": the owners cut and pair again, and this pairing is never confirmed.
-    if kind == PAIR and second_origin(site):
         raise refused("exchange_state")
     prepare(site, body, record, kind)
     publish(site, body)
@@ -278,6 +279,20 @@ def row_of(book, site, where, name, value):
     return shown(book, site, next(row for row in rows if row["site"] == where and row[name] == value), rows)
 
 
+@contextmanager
+def member_tx(site, body):
+    """A cut or key change may have completed while the owner waited for the room writer."""
+    pair = site.pair
+    locked = getattr(site.keys, "locked", nullcontext)
+    with api_settings.room_tx(body["room"]) as tx, locked():
+        record = site.keys.record()
+        if record["state"] == "cut":
+            raise refused("exchange_cut")
+        if record["pair"] != pair or record["revision"] != body["revision"]:
+            raise refused("stale_revision")
+        yield tx
+
+
 # --- POST /api/exchange/handle ---
 
 @answering
@@ -291,7 +306,7 @@ def handle(request):
             or not records.CROSSING_ID.fullmatch(crossing_id)
             or not isinstance(decision, str) or decision not in records.HANDLE_DECISIONS):
         raise refused("exchange_state")
-    with api_settings.room_tx(body["room"]) as tx:
+    with member_tx(site, body) as tx:
         places = records.BORDER[PLACES].default
         if decision == "confirm":
             # The number of this site, as stored now. A row that cannot be read refuses: it is never "no limit".
@@ -316,7 +331,7 @@ def asks(request):
     member_id = body.get("member_id")
     if not isinstance(member_id, str):
         raise refused("invalid_setting")
-    with api_settings.room_tx(body["room"]) as tx:
+    with member_tx(site, body) as tx:
         book = roster.Roster(tx, site.pair)
         book.asks(member_id, body.get("on"))
         return done(body, member=row_of(book, site, LOCAL, "member_id", member_id))

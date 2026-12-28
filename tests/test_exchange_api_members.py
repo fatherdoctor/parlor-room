@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.exchange import api, api_members, keys, outbox, records, roster
+from parlor_room.exchange import api, api_members, api_settings, keys, outbox, records, roster
 from parlor_room.room import store
 from parlor_room.room.pipeline import Refusal
 from parlor_room.routes import Request
@@ -269,6 +269,42 @@ class ConfirmTests(MembersCase):
                 answer = call(api_members.confirm, body)
                 self.assertEqual((answer.code, answer.data), (200, {"state": "confirmed"}))
                 self.assert_confirmed(site, body, epoch, prev_last, newest)
+
+    def test_pairing_changes_while_waiting_for_the_room_writer(self):
+        transaction = api_settings.room_tx
+
+        def before_writer(room):
+            change()
+            return transaction(room)
+
+        for action in ("pair", "handle", "asks"):
+            for event in (("origin",) if action == "pair" else ("cut", "rekey")):
+                with self.subTest(action=action, event=event):
+                    site = self.pinned()
+                    _, body = self.open(site)
+                    if action == "pair":
+                        offer = self.hello(site, secrets.token_hex(8))
+                        change = lambda: self.assertEqual(site.keys.pin(*offer), "origin")
+                        send = lambda: call(api_members.confirm, body)
+                        word = "exchange_state"
+                    else:
+                        self.assertEqual(call(api_members.confirm, body).code, 200)
+                        self.local(site, LOCAL)
+                        with self.book(site) as book:
+                            book.receive(STATEMENT)
+                        change = site.keys.cut if event == "cut" else site.keys.rekey
+                        word = "exchange_cut" if event == "cut" else "stale_revision"
+                        if action == "handle":
+                            send = lambda: self.decide(site, AGENT, "confirm")
+                        else:
+                            send = lambda: self.switch(site, "moss", True)
+                    before = self.rows()
+                    with patch.object(api_settings, "room_tx", before_writer):
+                        answer = send()
+                    self.assertEqual((answer.code, answer.data), refused(409, word))
+                    self.assertEqual(self.rows(), before)
+                    if action == "pair":
+                        self.assertEqual((site.state, site.keys.intent_record(), self.said(site)), ("invited", None, []))
 
     def test_confirm_refuses_digits_a_pairing_value_and_every_state_that_does_not_fit(self):
         north = self.pinned()
