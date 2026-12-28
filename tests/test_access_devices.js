@@ -115,6 +115,21 @@ test("each role sees its own devices, and only an owner asks for those of the ot
   }
 });
 
+test("an owner can sign out another person's grouped sessions without changing their passkey", async () => {
+  const other = { account: "moss", kind: "computer", passkey: "p2" };
+  const list = { ...everybody, devices: [device("one", { ...other, name: "Mac" }),
+    device("two", { ...other, name: "Windows PC" }), device("three", { ...other, kind: "phone" })] };
+  const page = await start("owner", { list, more: { mode: "passkey" } });
+  const row = page.rows()[2];
+  assert.match(row.textContent, /Signed in 2 times/);
+  assert.deepEqual(page.buttons(row).map(button => button.textContent), ["Sign out"]);
+  await page.press(row, "Sign out");
+  await page.press(row, "Sign out");
+  assert.deepEqual(page.asked.slice(1), [["/api/devices/revoke", { device: "one" }], ["/api/devices/revoke", { device: "two" }]]);
+  assert.equal(page.rows().length, 3);
+  await page.end();
+});
+
 test("the last use is a day, and today has its word", async () => {
   const now = new Date();
   const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(part => String(part).padStart(2, "0")).join("-");
@@ -275,6 +290,7 @@ test("a sign-out asks once, and the row goes only after the answer", async () =>
     assert.equal(page.rows().length, 2, "a failure keeps the row");
     said.add(old().all(node => node.getAttribute("role") === "status")[0].textContent);
   }
+  assert.doesNotMatch(old().textContent, /this device/i);
   assert.equal(said.size, 3, "each kind of failure has its own reason");
   assert.ok(!said.has(""));
 
@@ -407,6 +423,16 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
       await boxes.nth(5).waitFor();
       assert.equal(await dialog.getByRole("heading", { name: "This device" }).count(), 0, "no This device section");
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), `${width} ${colorScheme}: no horizontal scroll`);
+
+      const here = boxes.first();
+      const logout = here.getByRole("button", { name: "Sign out", exact: true });
+      await logout.click();
+      const cancel = here.getByRole("button", { name: "Cancel" });
+      assert.ok(await cancel.evaluate(node => node === document.activeElement));
+      if (phone) await cancel.click();
+      else await page.keyboard.press("Escape");
+      await cancel.waitFor({ state: "detached" });
+      assert.ok(await logout.evaluate(node => node === document.activeElement));
 
       // At phone width, action buttons sit under the text side by side at >= 44px high.
       if (phone) {

@@ -6,11 +6,12 @@
 //   POST /api/passkey/sign-in   {key?, credential}   -> the cookie
 //
 // The options and the credentials are the JSON forms of the W3C's Web Authentication: each buffer is base64url.
-import { request } from "../core/api.js";
+import { answered, request } from "../core/api.js";
 import { events, textElement } from "../core/legacy-dom.js";
 import { me, signedIn } from "../core/me.js";
 import { getState } from "../core/store.js";
 import { setSessionStatus } from "../messages/ui-messages.js";
+import { ANSWER_MS } from "./link-once.js";
 
 const CHALLENGE_MS = 120000;
 const MAKE = "Make a passkey";
@@ -226,13 +227,12 @@ function nameDevice({ id, label, kind }) {
     close.addEventListener("click", finish);
     form.addEventListener("submit", async event => {
       event.preventDefault();
-      if (done) return;
+      if (done || save.disabled) return;
       const next = input.value.trim();
       save.disabled = true;
-      close.disabled = true;
       if (next && next !== serverName) {
         try {
-          await request("/api/passkeys/label", { passkey: id, label: next });
+          await answered(request("/api/passkeys/label", { passkey: id, label: next }), ANSWER_MS);
         } catch {
           // A failure keeps the name of the server and never blocks the sign-in.
         }
@@ -276,7 +276,7 @@ export function firstPasskey(key, fragment) {
     say(view, "Done.");
     let current = null;
     try {
-      const answer = await request("/api/me");
+      const answer = await answered(request("/api/me"), ANSWER_MS);
       current = Array.isArray(answer?.passkeys) ? answer.passkeys.find(item => item.this) ?? null : null;
     } catch {
       // Keep the name of the server and never block the sign-in.

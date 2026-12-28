@@ -94,10 +94,12 @@ test("a device is renamed without a touch and removed with one, and Remove names
     await rows.nth(1).getByRole("textbox").fill("<u>Old phone</u>");
     await press(rows.nth(1), "Save");
     await says("<u>Old phone</u>");
+    assert.ok(await rows.nth(1).getByRole("button", { name: "Rename" }).evaluate(node => node === document.activeElement));
     await press(rows.nth(1), "Remove");
     await says("Remove <u>Old phone</u>? It is signed out now, and its passkey stops working. To use it again, you add it as a new device.");
     await press(rows.nth(1), "Remove");
     await says("<u>Old phone</u> is removed.");
+    assert.ok(await rows.first().getByRole("button", { name: "Sign out" }).evaluate(node => node === document.activeElement));
     assert.deepEqual(sends, [["label", { passkey: "p2", label: "<u>Old phone</u>" }, false], ["remove", { passkey: "p2" }, true]]);
     assert.match((await titles())[0], /remove the passkey "<u>Old phone<\/u>"/);
     assert.equal(await rows.count(), 1);
@@ -115,6 +117,9 @@ test("a device is renamed without a touch and removed with one, and Remove names
     await says("Signs in with the passkey of My phone");
     await press(rows.nth(1), "Remove");
     await says("This also signs out Mac (You are here).");
+    assert.ok(await rows.nth(1).getByRole("button", { name: "Cancel" }).evaluate(node => node === document.activeElement));
+    await press(rows.nth(1), "Cancel");
+    assert.ok(await rows.nth(1).getByRole("button", { name: "Remove" }).evaluate(node => node === document.activeElement));
   }, { me: crossMe });
 
   // A sole passkey that is not the box in use cannot be removed here.
@@ -138,6 +143,8 @@ test("a lost device: Remove opens the lost action, the list, one box cleared, an
     await says("No answer came.");
     await press(rows.nth(1), "I lost it: remove, and show what it did");
     await says("<b>Phone</b> is signed out everywhere. In its last 30 days it allowed this:");
+    assert.doesNotMatch(await rows.nth(1).textContent(), /passkey still works/);
+    assert.ok(await rows.nth(1).getByRole("button", { name: "Keep all" }).evaluate(node => node === document.activeElement));
     assert.match((await titles())[0], /report "<b>Phone<\/b>" as lost/);
     for (const words of [/A passkey "<i>Tablet<\/i>" of Moss, on /, "role from Viewer to Owner, mailbox Garden, access turned on",
       /A passkey of Moss, on .*: already gone/, /"Slate" of Moss, on .*: the only passkey of this person\. To stop it,/]) await says(words);

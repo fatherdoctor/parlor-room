@@ -21,7 +21,7 @@ import { qrCells } from "./qr.js";
 const LIST_FAILED = "Could not load the devices of the other people. Open Settings again to try again.";
 const REFUSED = {
   401: "Not signed out: this device has no access now. Open a new sign-in link.",
-  403: "Not signed out: your role may not sign out this device.",
+  403: "Not signed out: your role may not sign out the selected device.",
 };
 const PASSKEYS_OFF = {
   name_needed: "Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or parlor.localhost).",
@@ -57,6 +57,7 @@ function latestDay(sessions) {
 }
 
 function stateWords(box) {
+  if (box.found) return "Signed out. Its passkey was removed.";
   const count = box.sessions.length;
   if (box.here) return count > 1 ? `Signed in now · Signed in ${count} times` : "Signed in now";
   if (box.signedIn) {
@@ -178,14 +179,22 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
   return boxes;
 }
 
-function buildOtherBoxes(devices) {
-  return devices.map(device => ({
-    key: `session:${device.id}`,
-    kind: normalizeKind(device.kind),
-    name: sessionName(device),
+function buildOtherBoxes(devices, passkeys) {
+  // The owner sees sign-ins and their public passkey IDs, without the other person's passkey labels.
+  const groups = new Map();
+  for (const device of devices) {
+    const kind = normalizeKind(device.kind);
+    const key = passkeys && kind && device.passkey ? `via:${kind}:${device.passkey}` : `session:${device.id}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(device);
+  }
+  return [...groups].map(([key, sessions]) => ({
+    key,
+    kind: normalizeKind(sessions[0].kind),
+    name: sessionName(sessions[0]),
     here: false,
     signedIn: true,
-    sessions: [device],
+    sessions,
     passkey: null,
     viaPasskey: null,
     found: null,
@@ -483,7 +492,12 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
           </div>
         </form>
       ` : asking === "sign-out" ? html`
-        <div class="ask" key="sign-out">
+        <div class="ask" key="sign-out" onKeyDown=${event => {
+          if (event.key === "Escape" && selfSignOut && window.matchMedia("(min-width: 44.0625rem)").matches) {
+            event.preventDefault();
+            ask(null);
+          }
+        }}>
           <p>${signOutQuestion()}</p>
           <div class="act">
             <button type="button" class="bt" ref=${firstControl} data-first aria-disabled=${off} onClick=${() => ask(null)}>Cancel</button>
@@ -531,7 +545,7 @@ export function DevicesSetting() {
   const own = known ? left(person.devices) : [{ id: "current", this_device: true }];
   const ownBoxes = buildOwnBoxes(own, ownPasskeys, person.mode, open);
   const people = owner && others ? listOf(others.accounts).filter(({ id }) => id !== person.account)
-    .map(({ id, label }) => ({ id, label, boxes: buildOtherBoxes(left(others.devices).filter(({ account }) => account === id)) }))
+    .map(({ id, label }) => ({ id, label, boxes: buildOtherBoxes(left(others.devices).filter(({ account }) => account === id), passkeys) }))
     .filter(({ boxes }) => boxes.length) : [];
   order.current = [...ownBoxes, ...people.flatMap(({ boxes }) => boxes)].map(({ key }) => key);
 

@@ -121,6 +121,7 @@ test("naming step offers suggestions by kind, and closing or a rename failure ne
     ["computer", "Windows PC", ["Office PC", "Home PC", "Laptop"], "save", true],
     ["phone", "iPhone", ["My phone", "Work phone"], "close", false],
     ["tablet", "iPad", ["My tablet"], "fail", true],
+    ["phone", "iPhone", ["My phone", "Work phone"], "stall", true],
   ];
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
@@ -131,6 +132,8 @@ test("naming step offers suggestions by kind, and closing or a rename failure ne
       await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
       await page.addInitScript(authenticator);
       const renamed = [];
+      let stalled;
+      if (action === "stall") await page.clock.install();
       await page.route(`${origin}/**`, route => {
         const { pathname } = new URL(route.request().url());
         if (pathname === "/api/passkey/options") {
@@ -156,6 +159,10 @@ test("naming step offers suggestions by kind, and closing or a rename failure ne
         }
         if (pathname === "/api/passkeys/label") {
           renamed.push(route.request().postDataJSON());
+          if (action === "stall") {
+            stalled = route;
+            return;
+          }
           return route.fulfill(action === "fail" ? { status: 500, json: { error: "broken" } } : { json: { ok: true } });
         }
         if (pathname === "/api/sessions") {
@@ -177,10 +184,17 @@ test("naming step offers suggestions by kind, and closing or a rename failure ne
       } else {
         await box.locator(".chips button").first().click();
         assert.equal(await box.locator("input").inputValue(), chips[0], kind);
+        const sent = page.waitForRequest(request => request.url().endsWith("/api/passkeys/label"));
         await box.getByRole("button", { name: "Save", exact: true }).click();
+        await sent;
+        if (action === "stall") {
+          assert.ok(await box.getByRole("button", { name: "Close", exact: true }).isEnabled());
+          await page.clock.fastForward(30000);
+        }
       }
       // Regardless of Save, Close, or rename failure, sign-in proceeds to the chats.
       await page.waitForFunction(() => document.body.textContent.includes("Desk"));
+      if (stalled) await stalled.abort();
       assert.deepEqual(renamed, shouldSend ? [{ passkey: "p1", label: chips[0] }] : [], kind);
       assert.deepEqual(errors, [], kind);
     }
