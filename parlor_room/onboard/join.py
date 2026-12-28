@@ -490,9 +490,20 @@ class Join:
     def make_files(self):
         """The token, and the member file with the process of today. What else the owner put there stays."""
         record = self.record
+        member = record.read("member.json")
+        link = str(self.place.links / f"{record.id}.json")
+        if (record.read("helper.json").get("link"), member.get("socket"), member.get("console_uid")) != (
+                link, self.place.socket, self.place.uid):
+            # Revoke consent before changing the site. Retire any pending answers before consent can be given again.
+            try:
+                record.path(PERMISSIONS_MARK).unlink()
+            except FileNotFoundError:
+                pass
+            else:
+                end_helper(record.id)
         make_once(record.path("token"), secrets.token_hex(32) + "\n")
         self.write("member.json", {
-            "id": record.id, "kind": "local", "token_file": str(record.path("token")), **record.read("member.json"),
+            "id": record.id, "kind": "local", "token_file": str(record.path("token")), **member,
             "socket": self.place.socket, "console_uid": self.place.uid, "owner_process": process_of(self.agent)})
 
     def write(self, name, value, *, helper=False):

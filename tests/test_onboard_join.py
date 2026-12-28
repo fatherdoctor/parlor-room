@@ -29,7 +29,7 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, find, join, member_files, paths, permission_rule, units
+from parlor_room.onboard import allow_api, claude_permissions, find, join, member_files, paths, permission_rule, units
 from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
@@ -537,6 +537,33 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(([path.name for path in other.iterdir()], list(self.links.iterdir())), (["claude-rivet.json"], []))
         self.assertEqual(self.run_command("leave")[0], 0)
         self.assertEqual(list(other.iterdir()), [])
+
+    def test_page_answers_follow_the_owners_consent_for_each_site(self):
+        self.agent("rivet")
+        with patch.object(join, "under_agent", return_value=False):
+            agent, found = join.choose_agent(None)
+        agent = join.with_conversation(agent, found, [])
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        site = join.Place(self.links, str(self.root / "member"), os.geteuid() + 1, page_decides=False)
+        cases = (
+            ("same site", site.links, site.socket, site.uid, True),
+            ("folder", other, site.socket, site.uid, False),
+            ("socket", site.links, str(self.root / "other-member"), site.uid, False),
+            ("account", site.links, site.socket, site.uid + 1, False),
+        )
+        with (patch.object(join.Join, "start"), patch.object(claude_permissions, "need_person")):
+            for case, folder, endpoint, uid, kept in cases:
+                with self.subTest(case=case):
+                    record = join.Join(agent, found, site).run()
+                    self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
+                    target = join.Place(folder, endpoint, uid, page_decides=False)
+                    joined = join.Join(agent, found, target).run()
+                    self.assertEqual(joined.id, record.id)
+                    self.assertEqual(joined.path(PERMISSIONS_MARK).exists(), kept)
+                    if not kept:
+                        self.assertEqual(self.run_command("permissions", "on", joined.id)[0], 0)
+                        self.assertTrue(joined.path(PERMISSIONS_MARK).exists())
 
     def test_doctor_says_what_is_true_of_a_linked_agent(self):
         agent = self.agent("rivet")
