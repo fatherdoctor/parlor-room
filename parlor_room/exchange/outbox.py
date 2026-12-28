@@ -17,6 +17,12 @@ a cut where the call says so.
     mark_published(room, through, rewrite, pair=)   what the remote accepted, for the carrier socket
     envelopes, need                     the stored envelopes and the four keys of `need`, as `tx` reads them
     outbound(tx, pair)                  the state of each own message, for the snapshot
+    account_crossing_id(pairing, account_id)    the crossing ID of one account of this site (section 3.2)
+
+Who sent a message crosses as a crossing ID only. An agent has the one of its roster row. A person has the keyed
+one of the account, made here and never stored with the account: the account ID, its label and its role stay.
+Who is confirmed is asked of `roster.Roster.members()`, because the partner's confirmation of this site's members
+stands beside the table and not in it.
 
 The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
 one transaction, so a stop at any point leaves all of them or none.
@@ -36,8 +42,11 @@ from contextlib import contextmanager
 from ..masking import mask_text
 from ..room import store
 from ..room.pipeline import Refusal
-from . import keys, records
+from . import keys, records, roster
 
+
+_OPERATOR = records.MEMBER_ROLES[1]
+account_crossing_id = roster.account_crossing_id
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS exchange_outbox (
@@ -302,9 +311,10 @@ def export(tx, pairing, check):
         return []
     holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
     formats, features = json.loads(partner["formats"]), json.loads(partner["features"])
+    stated = _stated(tx, pair)
     places = []
     for row in rows:
-        sender = _crossing_id(tx, pair, row)
+        sender = _crossing_id(tx, pairing, stated, row)
         if sender is None:
             continue
         fields = _message(tx, pair, pairing["site"], row, sender)
@@ -322,18 +332,38 @@ def export(tx, pairing, check):
     return places
 
 
-def _crossing_id(tx, pair, row):
+def _stated(tx, pair):
+    """The members of this site that the partner confirmed at their current revision, as the roster says it:
+    separate maps from local member ID to crossing ID for agents and operators."""
+    agents, operators = {}, {}
+    for member in roster.Roster(tx, pair).members():
+        if (member["site"] != roster.LOCAL or member["state"] != roster.CONFIRMED
+                or member["confirmed_rev"] != member["rev"]):
+            continue
+        if member["role"] == _OPERATOR:
+            operators[member["member_id"]] = member["crossing_id"]
+        else:
+            agents[member["member_id"]] = member["crossing_id"]
+    return agents, operators
+
+
+def _crossing_id(tx, pairing, stated, row):
     """The crossing ID of the sender when this row is a chat line of this site by a member that the partner
-    confirmed at its current revision, else None."""
+    confirmed at its current revision, else None. `stated` is what `_stated` gave in this transaction.
+
+    The message of a person crosses under the keyed ID of the account alone, and only while the roster states an
+    operator entry with that very ID. So no ID crosses that this site did not state, and no row of the roster can
+    lend a person the ID of an agent or of another account."""
     if row["kind"] not in records.MESSAGE_KINDS or row["sender_id"].startswith(records.OUTSIDE_PREFIX):
         return None
     # A row of any pairing counts: what came from outside once never crosses another border.
     if tx.execute("SELECT 1 FROM exchange_seen WHERE seq = ?", (row["seq"],)).fetchone():
         return None
-    member = tx.execute("SELECT crossing_id FROM exchange_members WHERE pair = ? AND site = 'local'"
-                        " AND member_id = ? AND state = 'confirmed' AND confirmed_rev = rev",
-                        (pair, row["sender_id"])).fetchone()
-    return None if member is None else member["crossing_id"]
+    agents, operators = stated
+    if row["sender_role"] == _OPERATOR:
+        made = account_crossing_id(pairing, row["sender_id"])
+        return made if operators.get(row["sender_id"]) == made else None
+    return agents.get(row["sender_id"])
 
 
 def _message(tx, pair, site, row, sender):
