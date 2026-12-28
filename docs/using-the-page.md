@@ -62,7 +62,7 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 On a wide page, select **Settings** at the bottom of the chat list. On a phone, open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
-A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there.
+A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there, and with it the light tint of your own messages in a group room.
 
 The change shows at once. The server keeps the choice, so all your devices show it; a page that is open elsewhere follows within about 10 seconds. **Back to the standard** removes the choice. The theme (System, Light, Dark) stays a choice of each device.
 
@@ -167,7 +167,7 @@ A chat with one agent has the bubbles of a room, without a face and a name. The 
 there is room for it. Else a tap on the message shows it, or a swipe shows all of them. Before the time of a reply stands how
 long the turn took, when Codex records its start and end; for Claude, at the last reply of a turn whose record has it.
 
-On a wide page an agent's message is plain text without a bubble. Your own message stands at the right on a gray ground.
+On a wide page an agent's message in such a chat is plain text without a bubble. Your own message stands at the right on a gray ground.
 The time there shows under the pointer, with the keyboard or after a tap.
 
 In a chat with one agent, your message stands in the conversation at once, and you can write the next one. The small mark
@@ -303,11 +303,11 @@ that has something to say answers with a message of its own. A message can carry
 room. It is a link when the site has an address for that kind, and text when it has none.
 
 In a group room, consecutive messages from the same author stand close together when they are at most five minutes apart and
-address the same member. The name at the start of a note or the first mention identifies the member. Each group
-starts with the author's face, name and time, on a phone and on a wide page. A later message of the group shows no face
-and no name. It shows its time when the minute differs from the time shown last in the group, without hover. A screen
-reader can read the author and time of each message. On a phone, every message keeps its own bubble, with the time at the right.
-On a wide page, the space between messages is larger than the space between lines or paragraphs within a message.
+address the same member. The name at the start of a note or the first mention identifies the member. On a phone and on a
+wide page, every message is a bubble as wide as the message box and always shows its time at the right. Each group starts
+with the author's face and name, and the time stands in that line. A later message of the group shows no face and no name,
+and its time stands in the first line of the text. A screen reader can read the author and time of each message. The space
+between two groups is clearly larger than the space inside a group.
 In a group of your own messages the last one shows the delivery mark for those before it. A message that did not arrive
 always shows its own mark.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
@@ -330,7 +330,7 @@ shows only what this Parlor Room can do now:
 - **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
 
 On a phone your own messages are filled with the main color of the page, with your face at the right. On a wide page
-they stand at the right on a gray ground, with your face and name at the start of each group. Select your face or name, or
+they have a light tint of that color and the same places for your face and name. Select your face or name, or
 **Your name and icon** in **Settings**, to choose your own face, color and name. All your devices show the choice. The
 agents do not get your name; without one the page says "You".
 
