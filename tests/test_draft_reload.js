@@ -45,6 +45,7 @@ async function withPage(run) {
       if (pathname === "/api/me" || pathname.startsWith("/api/passkey/")) return route.fulfill({ status: 404, json: { error: "none" } });
       if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: server.sessions } });
+      if (pathname === "/api/room/summary" && server.deleted) return route.fulfill({ status: 410, json: { error: "room_deleted" } });
       if (pathname === "/api/send") return route.fulfill(server.acceptSend ? { json: { ok: true, delivery: "confirmed" } } : { status: 409, json: { error: "refused" } });
       if (pathname === "/api/room/send") return route.fulfill(server.acceptSend ? { json: { ok: true } } : { status: 422, json: { error: "invalid_message" } });
       return route.fulfill({ status: 404, json: { error: "none" } });
@@ -201,12 +202,20 @@ test("a typed text stays when the tab storage is empty, and goes when emptied, s
     await afterClear.page.waitForFunction(() => document.querySelector(".room .composer textarea")?.value === "");
     assert.deepEqual(await afterClear.page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft"))), []);
 
-    // Deleting a room (even while another chat is open) removes its saved draft.
+    // A room that only left the list keeps its saved draft. A deleted one loses it, also while another chat is open.
     await afterClear.roomField.fill("Gone with room");
     await afterClear.choose("rivet");
+    const saved = () => afterClear.page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft")));
     server.sessions = [rivet, moss, kite];
     await afterClear.refresh();
-    assert.deepEqual(await afterClear.page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft"))), []);
+    await afterClear.page.waitForTimeout(200);
+    assert.equal((await saved()).length, 1);
+    server.sessions = [rivet, moss, kite, desk];
+    await afterClear.refresh();
+    server.sessions = [rivet, moss, kite];
+    server.deleted = true;
+    await afterClear.refresh();
+    await afterClear.page.waitForFunction(() => !Object.keys(localStorage).some(name => name.includes("draft")));
   });
 });
 

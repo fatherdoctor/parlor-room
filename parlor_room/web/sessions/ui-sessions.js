@@ -12,7 +12,7 @@ import {
 import { createSlice, getState } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { closeView } from "../core/view.js";
-import { clearDrafts, pruneRoomDrafts, readDraft, saveDraft } from "../lib/device-prefs.js";
+import { clearDrafts, readDraft, saveDraft, savedRoomDrafts } from "../lib/device-prefs.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
 import { restoreOutbox } from "../messages/ui-outbox.js";
@@ -394,6 +394,14 @@ async function saveMoves() {
   refreshMovedList();
 }
 
+// A room that left the list can be hidden, or away with a changed configuration. Its saved text goes only when its
+// routes answer 410: the room was deleted.
+function forgetDeletedDraft(id) {
+  request(`/api/room/summary?${new URLSearchParams({ room: id })}`).catch(({ status }) => {
+    if (status === 410) forgetDraft(id);
+  });
+}
+
 // An owner can link or remove an agent while the page is open: the list follows the server, keeping the state
 // (draft, events) of every session that stays. The first chat of an empty list opens by itself, and no other one does: when
 // the open one goes the person chooses, also when only one is left.
@@ -420,7 +428,7 @@ function mergeSessionList(rows) {
     if (listed.has(id)) continue;
     if (known.get(id)?.kind === "room") {
       // The open room is forgotten by rooms/index.js once it checks whether the room was deleted.
-      if (id !== activeGone && typeof forgetDraft === "function") forgetDraft(id);
+      if (id !== activeGone && typeof forgetDeletedDraft === "function") forgetDeletedDraft(id);
       states.delete(id);
       continue;
     }
@@ -498,8 +506,8 @@ export function loadSessions(response) {
   signedOutShown = false;
   sessions = validSessions(response.sessions);
   for (const session of sessions) states.set(session.id, newSessionState(session.id));
-  if (typeof pruneRoomDrafts === "function") {
-    pruneRoomDrafts(new Set(sessions.filter(session => session.kind === "room").map(session => session.id)));
+  if (typeof forgetDeletedDraft === "function") {
+    for (const id of savedRoomDrafts()) if (!sessions.some(session => session.id === id)) forgetDeletedDraft(id);
   }
   if (typeof publishSessions === "function") publishSessions();
   if (sessions.length) {

@@ -179,7 +179,7 @@ async function openTab(storage, { dark = false, fill } = {}) {
 module.exports = { FakeNode, blocked, fakeDocument, memoryStorage, openTab, settle };
 
 async function checkPreferences() {
-  const { DEVICE_PREFS, readDevicePref, saveDevicePref, resetDevicePrefs, readDraft, saveDraft, clearDrafts, pruneRoomDrafts } =
+  const { DEVICE_PREFS, readDevicePref, saveDevicePref, resetDevicePrefs, readDraft, saveDraft, clearDrafts, savedRoomDrafts } =
     await import(pathToFileURL(path.join(web, "lib/device-prefs.js")).href);
 
   // The text size key predates the model; a saved choice must survive the upgrade.
@@ -227,9 +227,7 @@ async function checkPreferences() {
   saveDraft("desk", "", false, drafts);
   assert.equal(readDraft("desk", false, drafts), "");
   assert.equal(readDraft("desk", true, drafts), "Room draft");
-  pruneRoomDrafts(new Set(["desk"]), drafts);
-  assert.equal(readDraft("desk", true, drafts), "Room draft");
-  assert.equal(readDraft("garden", true, drafts), "");
+  assert.deepEqual(savedRoomDrafts(drafts), ["desk", "garden"]);
   saveDraft("rivet", "Rivet draft", false, drafts);
   clearDrafts(drafts);
   assert.equal(readDraft("rivet", false, drafts), "");
@@ -239,7 +237,8 @@ async function checkPreferences() {
   assert.equal(readDraft("rivet", false, null), "");
   saveDraft("rivet", "Blocked", false, blocked);
   clearDrafts(blocked);
-  pruneRoomDrafts(new Set(), blocked);
+  assert.deepEqual(savedRoomDrafts(blocked), []);
+  assert.deepEqual(savedRoomDrafts(null), []);
   console.log("Device preferences fall back to the site, then the default, and reset one or all.");
 }
 

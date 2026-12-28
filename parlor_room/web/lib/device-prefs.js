@@ -118,23 +118,16 @@ export function clearDrafts(storage = browserStorage()) {
   }
 }
 
-// Removes saved room drafts whose room is no longer in `keep` (a Set of room IDs).
-export function pruneRoomDrafts(keep, storage = browserStorage()) {
-  if (!storage) return;
-  const names = [];
+// The IDs of the rooms that have a saved draft in this browser.
+export function savedRoomDrafts(storage = browserStorage()) {
+  const ids = [];
   try {
-    for (let index = 0; index < storage.length; index += 1) {
+    for (let index = 0; index < storage?.length; index += 1) {
       const name = storage.key(index);
-      if (name?.startsWith(ROOM_DRAFT_PREFIX) && !keep.has(name.slice(ROOM_DRAFT_PREFIX.length))) names.push(name);
+      if (name?.startsWith(ROOM_DRAFT_PREFIX)) ids.push(name.slice(ROOM_DRAFT_PREFIX.length));
     }
   } catch {
-    return;
+    return [];
   }
-  for (const name of names) {
-    try {
-      storage.removeItem(name);
-    } catch {
-      // As above.
-    }
-  }
+  return ids;
 }
