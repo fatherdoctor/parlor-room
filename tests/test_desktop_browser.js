@@ -178,7 +178,7 @@ test("a chat shows the times of its messages for the pointer and for the keyboar
   }, { id: "desk" });
 });
 
-test("a direct room keeps the plain text and the narrow own message of a one-on-one chat on a wide page", async () => {
+test("a direct room keeps the face at the right on a phone and the narrow own message on a wide page", async () => {
   const direct = { ...room, room: { ...room.room, form: "direct" }, members: room.members.slice(0, 1) };
   await withPage(async page => {
     const [[left, right]] = await edges(page, ".room > .composer");
@@ -188,6 +188,13 @@ test("a direct room keeps the plain text and the narrow own message of a one-on-
     const grounds = await page.locator(".message > .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
     assert.deepEqual(grounds, [CALM.light.own, NONE]);
   }, { id: "desk", data: direct });
+  await withPage(async page => {
+    const own = '.room[data-form="direct"] .message[data-role="operator"]';
+    const [[left, right], [name, nameEnd], [time, timeEnd], [face, faceEnd]] = await Promise.all(
+      [".body", ".name", "time", ".face"].map(async part => (await edges(page, `${own} ${part}`))[0]));
+    assert.ok(left < name && name - left < 30 && name < nameEnd && nameEnd <= time);
+    assert.ok(time < timeEnd && timeEnd < face && face < faceEnd && faceEnd < right);
+  }, { id: "desk", data: direct, width: 390, touch: true });
 });
 
 test("room groups keep one face and name, and each message shows its time at both widths", async () => {
