@@ -87,6 +87,21 @@ class OtherProgram(BaseHTTPRequestHandler):
         pass
 
 
+class ParlorProgram(BaseHTTPRequestHandler):
+    """A listener that answers in the words of our page, as the site itself does."""
+
+    def do_GET(self):
+        body = b"<html>Parlor Room</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
 class DoctorTests(unittest.TestCase):
     def setUp(self):
         # Neither the site nor the linked agents of the account that runs the tests count here.
@@ -174,6 +189,72 @@ class DoctorTests(unittest.TestCase):
                               "open_folder": {"folder": self.access}}[key]
                 self.assertEqual((status, faults(lines)),
                                  (1, [say(key, **{"site": site, **values})]))
+
+    def test_the_answers_at_the_sites_port(self):
+        """What `ask_port` says of the port: free, ours only with a verified Parlor answer, another program's, or a
+        listener that cannot be verified."""
+        def settings(clients):
+            return SimpleNamespace(port=self.port, clients=(ipaddress.ip_network(clients),),
+                                   certificate=None, hosts={"parlor.localhost"})
+
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            self.port = free.getsockname()[1]
+        cases = (  # the name, the clients, what listens at the port, the answer
+            ("free", "127.0.0.1/32", None, doctor.FREE),
+            ("a Parlor answer", "127.0.0.1/32", ParlorProgram, doctor.OURS),
+            ("another program", "127.0.0.1/32", OtherProgram, doctor.OTHER),
+            ("a listener that never answers", "127.0.0.1/32", "silent", doctor.OTHER),
+            ("unverified", "10.0.0.0/8", OtherProgram, doctor.UNVERIFIED),
+        )
+        for name, clients, listener, expected in cases:
+            with self.subTest(name), contextlib.ExitStack() as held:
+                if listener is not None and listener != "silent":
+                    running = HTTPServer(("127.0.0.1", self.port), listener)
+                    threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+                    held.callback(running.server_close)
+                    held.callback(running.shutdown)
+                elif listener == "silent":
+                    place = held.enter_context(socket.socket())
+                    place.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    place.bind(("127.0.0.1", self.port))
+                    place.listen(1)
+                self.assertEqual(doctor.ask_port(settings(clients), "127.0.0.1"), expected)
+
+    def test_an_unverified_listener_is_a_taken_port_and_no_running_room(self):
+        """A listener the site cannot verify counts as another program's port: `doctor` says so, and reports no
+        running room."""
+        self.site("other")
+        config = json.loads(self.config.read_text())
+        del config["sign_in"]  # A site with a localhost name keeps only loopback clients.
+        config["clients"] = ["10.0.0.0/8"]
+        self.config.write_text(json.dumps(config))
+        status, lines = self.doctor(self.config)
+        self.assertEqual((status, faults(lines)), (1, [doctor.UNCHECKED_PORT.format(port=self.port)]))
+        self.assertNotIn("ok: server", lines)
+        self.assertNotIn("Parlor Room does not run", "\n".join(lines))
+
+    def test_an_unverified_bind_outranks_the_other_binds(self):
+        """Over two binds, a listener that cannot be verified counts as another program's port, whatever the other
+        bind answers: one port fault with the words that fit the other bind, and no server line."""
+        settings = SimpleNamespace(binds=(ipaddress.ip_address("127.0.0.1"), ipaddress.ip_address("127.0.0.2")),
+                                   port=4321, clients=(), certificate=None, hosts={"parlor.localhost"})
+        unchecked = doctor.UNCHECKED_PORT.format(port=4321)
+        cases = (  # the name, the answers at the two binds, the line
+            ("verified beside it", (doctor.OURS, doctor.UNVERIFIED), unchecked),
+            ("free beside it", (doctor.FREE, doctor.UNVERIFIED), unchecked),
+            ("another program beside it", (doctor.OTHER, doctor.UNVERIFIED),
+             say("port_taken", path="/none", port=4321)),
+        )
+        for name, answers, sentence in cases:
+            with self.subTest(name):
+                # On this computer every loopback connection answers from 127.0.0.1, so the two binds cannot each
+                # reach their own answer of `ask_port` over real sockets: the answers stand in for them.
+                told = {"127.0.0.1": answers[0], "127.0.0.2": answers[1]}
+                with patch.object(doctor, "ask_port", side_effect=lambda _settings, address: told[str(address)]):
+                    lines = doctor.port_lines(settings, Path("/none"), "", implicit=True)
+                self.assertEqual([(line.check, line.sentence, line.fault) for line in lines],
+                                 [("port", sentence, True)])
 
     def test_commands_name_the_legacy_configuration(self):
         self.site(None)
@@ -482,7 +563,11 @@ class DoctorTests(unittest.TestCase):
             return subprocess.run(["tmux", "-S", path, "-f", "/dev/null", *args], capture_output=True, text=True,
                                   timeout=5, check=True).stdout
 
-        tmux("new-session", "-d", "-s", "rivet", "printf 'The word is plover 42.\\n-----\\n> plover\\n-----\\n'; sleep 60")
+        # tmux parses the words of its command line, so a `;` or a quote there does not stay one word for the shell:
+        # the script stays in a file of its own.
+        script = root / "pane.sh"
+        script.write_text("printf 'The word is plover 42.\\n-----\\n> plover\\n-----\\n'\nsleep 60\n")
+        tmux("new-session", "-d", "-s", "rivet", "/bin/sh", str(script))
         self.addCleanup(tmux, "kill-server")
         pane = tmux("list-panes", "-a", "-F", "#{pane_id}").strip()
         deadline = time.monotonic() + 5
