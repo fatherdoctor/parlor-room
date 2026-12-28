@@ -5,7 +5,7 @@ with an exchange. Its key file is a real file in the folder of the test, written
 (`exchange_fakes.FakeKeys.record`), and the cut is the real call of the terminal command (`keys.Keys.cut`), which
 writes that file and tells the server nothing. An ask arrives through `pipeline.external_post`, as the inbox takes it;
 who is asked is the answer of a stand-in for the exchange gate. The modules of the exchange family that own a table
-are stand-ins, so these tests hold before and after the family is built.
+are stand-ins, except the roster, whose tables the room reads.
 All sites, members and messages are invented, and nothing here opens a socket.
 """
 
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import keys, records
+from parlor_room.exchange import keys, records, roster
 from parlor_room.room import pipeline, store, wake
 from parlor_room.room.pipeline import ExternalContext, Principal
 from parlor_room.site_config import RoomConfig, RoomExchange
@@ -46,7 +46,9 @@ class ExternalCase(WakeCase):
         super().setUp()
         self.asks = []  # the local members that the exchange gate names for the next message
         self.gates.exchange_asks = lambda tx, stored, sender, sent: list(self.asks)
-        family = patch.object(exchange, "module", lambda name: SimpleNamespace(ensure_schema=lambda tx: None))
+        # The room reads its members from the exchange roster, so that module makes its real tables.
+        family = patch.object(exchange, "module", lambda name: roster if name == "roster" else
+                              SimpleNamespace(ensure_schema=lambda tx: None))
         family.start()
         self.addCleanup(family.stop)
         self.north, _ = fakes.two_sites()
