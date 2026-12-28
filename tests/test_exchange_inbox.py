@@ -322,6 +322,22 @@ class InboxTests(unittest.TestCase):
         self.assertEqual([(row["member_id"], row["source"]) for row in self.rows("reply_triggers")],
                          [("moss", records.TRIGGER_SOURCE), (LOCAL, records.TRIGGER_SOURCE)])
 
+    def test_everyone_passes_over_an_open_ask_in_the_scheduled_preset(self):
+        self.ready()
+        with store.transaction(ROOM) as tx:
+            for member in (LOCAL, "moss"):
+                roster.Roster(tx, self.pair).asks(member, True)
+            tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
+            for key, value in (("order", ["moss", LOCAL]), ("preset", "scheduled")):
+                tx.execute("INSERT INTO room_policy (member_id,key,value) VALUES (?,?,?)",
+                           (policy.ROOM, key, json.dumps(value)))
+        for n, body in ((3, "@north/check"), (4, "@everyone")):
+            self.assertEqual(self.take(self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
+                                                  body=body)), "taken")
+        first, second = (row["seq"] for row in self.rows("messages"))
+        self.assertEqual([(row["member_id"], row["trigger_seq"], row["round"]) for row in self.rows("reply_triggers")],
+                         [("moss", first, 0), (LOCAL, second, 1)])
+
     def test_pair_and_cut_are_checked_inside_each_transaction(self):
         self.ready()
         original = store.transaction
