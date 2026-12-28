@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 from ..audit import audit
 from ..local_socket import clear_socket, peer_uid, unix_server
+from ..room import catalog
 from . import has_exchange, module, records
 from .running import registered
 from .records import StalePair
@@ -318,6 +319,11 @@ def running(settings):
     """Serve the carrier socket of the one exchange room while the block runs. A socket that does not open is an
     OSError or a ValueError, and stops the start."""
     room = next(room for room in settings.rooms if has_exchange(room))
+    if catalog.is_deleted(settings, room.id):
+        # The page deleted the room and its block is still in the configuration: there is nothing to serve, and the
+        # other rooms start.
+        yield
+        return
     with registered(room, settings) as site:
         server = CarrierSocket(Site(site), room.exchange.carrier_socket, room.exchange.carrier_uid)
         server.start()

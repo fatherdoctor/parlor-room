@@ -13,8 +13,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room import exchange
 from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, records, roster, running
-from parlor_room.room import members, store
+from parlor_room.room import catalog, members, service, store
 from parlor_room.room.pipeline import Message
 from parlor_room.sessions import Settings
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
@@ -150,6 +151,33 @@ class RunningTests(unittest.TestCase):
             self.hello()
             site.need()
             self.assertEqual([r["type"] for r in self.lines()], ["hello", "roster"])
+
+    def test_the_room_service_runs_the_exchange_over_the_room_of_the_catalog(self):
+        # The carrier is another program with a card of its own: the server only checks that its files are there.
+        self.enterContext(patch.object(exchange, "MODULES", tuple(
+            name for name in exchange.MODULES if name not in ("carrier", "carrier_git"))))
+        self.pending()
+        self.settings.access.issue()
+        # Nothing opened the database yet: the start makes the tables of the exchange and finishes the Confirm.
+        with service.running(self.settings):
+            site = api.running(self.room)
+            self.assertEqual((site.state, [line["type"] for line in self.lines()]), ("confirmed", ["hello"]))
+            self.hello()
+            site.need()
+            self.confirm_stated()
+            # A change of the room on the page gives the store a new record of it.
+            row = catalog.Catalog.current.rename(self.room, 1, "Another name")
+            self.say("crossing")
+            site.need()
+            self.assertEqual([line.get("body", line["type"]) for line in self.lines()], ["hello", "roster", "crossing"])
+            with store.transaction(self.room) as tx:
+                self.assertEqual((tx.room.kind, tx.room.exchange), ("shared", self.settings.rooms[0].exchange))
+            catalog.Catalog.current.delete(self.room, row.revision, False)
+            self.assertIsNone(service.closed(self.room))
+        # The block of a room that the page deleted stops no start.
+        with service.running(self.settings):
+            self.assertIsNone(api.running(self.room))
+            self.assertFalse(self.path.exists())
 
     def test_start_and_next_pass_use_current_accounts_and_profiles(self):
         row = self.pending()
