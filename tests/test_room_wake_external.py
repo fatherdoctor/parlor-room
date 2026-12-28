@@ -100,6 +100,16 @@ class ExternalCase(WakeCase):
 class CauseTests(ExternalCase):
     """C2.7, and section 3.8: the wake of an external trigger is always an automatic wake."""
 
+    def test_an_external_ask_waits_for_an_automatic_wake_beside_a_local_mention(self):
+        external = self.arrive()
+        local = self.ask(room=ROOM)
+        self.look()
+        self.assertEqual((self.causes(), self.state(local)), (["operator"], ("open", "sent")))
+        self.look()
+        self.assertEqual(self.state(external), ("open", None))
+        self.look(wake.OPEN_SECONDS)
+        self.assertEqual((self.causes(), self.row(external, ROOM)["cause"]), (["operator", "auto"], "auto"))
+
     def test_the_cause_is_auto_for_a_live_member_and_a_runner_and_never_operator(self):
         for member_id, kind in (("claude-a", "live"), ("runner-7", "runner")):
             with self.subTest(member_id):
@@ -158,6 +168,20 @@ class CauseTests(ExternalCase):
 
 class CutTests(ExternalCase):
     """F9 and C4.3: the ask is committed before any wake, and after a cut nothing asked stays open."""
+
+    def test_a_cut_after_sending_commits_prevents_the_endpoint_request(self):
+        trigger_id = self.arrive()
+        ask = wake.ask
+
+        def cut_before_ask(ctx):
+            self.assertEqual(self.state(trigger_id), ("open", "sending"))
+            self.cut()
+            return ask(ctx)
+
+        with patch.object(wake, "ask", side_effect=cut_before_ask):
+            self.look()
+        self.assertEqual((self.asked, self.state(trigger_id)), ([], ("cancelled", "cancelled")))
+        self.assertEqual((self.cap(ROOM), self.ledger_lines()), (0, []))
 
     def unsignalled(self, member_id):
         """The server stops between the commit of the inbox and the wake: nothing signals the controller."""
