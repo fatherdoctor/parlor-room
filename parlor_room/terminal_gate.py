@@ -359,6 +359,8 @@ class Gate:
             self.ticket.unlink(missing_ok=True)
 
     def verify_submission(self):
+        """The state that one send may paste with, or None. A gate that reads the screen for a send does it here,
+        under the input lock: `GeminiGate` takes no text while the screen says `dialog`."""
         if self.automatic is not None:
             _, state = self.inspect(for_send=True)
             return state
