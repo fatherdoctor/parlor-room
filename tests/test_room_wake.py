@@ -88,8 +88,10 @@ class WakeCase(unittest.TestCase):
             (members, "roster", lambda tx: tx.room.members),
             (members, "active", lambda tx, member_id: member_id in self.active),
             (members, "owner_uid", lambda tx, member_id: OWNER_UID),
+            # As the real parser: in a shared room the roster also holds the `Sites` record, which names nobody.
             (mentions, "parse", lambda body, roster: [
-                member.member_id for member in roster if "@" + member.handle in body]),
+                member.member_id for member in roster
+                if isinstance(member, RoomMember) and "@" + member.handle in body]),
             (mentions, "whole_room", lambda body: "@everyone" in body),
             (images, "describe", lambda tx, seqs: {}),
             (mutes, "healthy", lambda tx: True),
