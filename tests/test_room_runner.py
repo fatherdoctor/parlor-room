@@ -412,7 +412,16 @@ class RequestTests(RunnerCase):
         return path
 
     def ask(self, request):
-        """What the handler answers to one line, and the turns that it began."""
+        """What the handler answers to one line, and the turns that it began.
+
+        The handler runs on its own thread, because the send has to drain while a reader exists: a line of up to
+        MAX_JSON is too long for the socketpair buffer alone. The wait for that thread is bounded and then
+        checked. Without the check a starved thread could outlive the wait and the test would go on with a live
+        thread: the reply of an accepted request is sent before `runner.spawn` runs, so `begun` and the handler's
+        work could land after the checks of the test, and a refusal read of a starved thread has no end of its
+        own. Here the read happens only once the handler has ended, so the answer, the audit entry and `begun`
+        are all complete when this returns; a handler that outlives the wait fails here instead.
+        """
         data = request if isinstance(request, bytes) else json.dumps(request).encode() + b"\n"
         begun = []
         self.runner.spawn = lambda work, *args: begun.append(args)
@@ -429,6 +438,7 @@ class RequestTests(RunnerCase):
             except OSError:
                 pass
             worker.join(5)
+            self.assertFalse(worker.is_alive(), "the handler thread outlived the wait")
             try:
                 with client.makefile("rb") as stream:
                     line = stream.readline()
@@ -459,6 +469,18 @@ class RequestTests(RunnerCase):
             self.assertEqual(self.ask({"type": "stop", "id": WAKE, "wake": OTHER}), (None, []))
         self.assertEqual(self.audits, [("runner_request", "peer_refused")] * 2)
         self.assert_nothing_happened()
+
+    def test_another_account_gets_no_answer_200_times(self):
+        """The same proof 200 runs in a row, the two request forms alternating. Each run answers nothing and
+        leaves nothing behind, and each run has its own handler thread, so a run whose answer or audit entry
+        landed late, or whose thread outlived the wait, fails here."""
+        forms = [{"type": "wake", "id": WAKE, "cause": "auto"}, {"type": "stop", "id": WAKE, "wake": OTHER}]
+        with patch.object(runner, "peer_uid", return_value=os.geteuid() + 1):
+            for count in range(200):
+                self.assertEqual(self.ask(forms[count % 2]), (None, []))
+                self.assertEqual(len(self.audits), count + 1)
+                self.assert_nothing_happened()
+        self.assertEqual(self.audits, [("runner_request", "peer_refused")] * 200)
 
     def test_off_without_a_valid_enable_file(self):
         switch = self.root / "runner.enabled"
