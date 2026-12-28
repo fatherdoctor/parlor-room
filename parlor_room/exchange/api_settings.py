@@ -18,8 +18,8 @@ of this number and the number the partner states, and applies nothing by itself 
 as an ordinary change. No pairing value, no invitation and no text of a message is read or answered here, and
 `server.py` has checked the Host, the Origin, the cookie and the role before a handler.
 
-`409 exchange_cut` of section 3.13 is not answered here yet: the state of the pairing lives in the key file of
-`keys.py`, and that module is not built, so a cut pairing is not yet refused by this route.
+`keys.py` stores the pairing state in the key file. This route does not yet check it for the
+`409 exchange_cut` refusal of section 3.13.
 """
 
 import json

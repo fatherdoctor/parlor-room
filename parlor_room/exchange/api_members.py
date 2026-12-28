@@ -35,11 +35,14 @@ first and then the lock of the key file:
 So the key file never says `confirmed` before the cursor and the `hello` are stored. A Confirm that stops at any
 point leaves the intent, and the next Confirm finishes it with its own numbers, as a start of the server does.
 
+A second site can use the invitation until the key file says `confirmed`, so each of the two transactions looks for
+it under both locks and refuses. The intent and the `hello` of the first one may stay: the owner cuts and pairs again.
+
 A table or a key file that cannot be read answers `503 exchange_unavailable`, and nothing is assumed: the number
 of free places is read in the transaction of the decision, and a row that cannot be read admits nobody.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from functools import wraps
 
 from .. import routes
@@ -91,7 +94,7 @@ def running(room_id):
 
 def write(request):
     """The checks that every write of this file shares, in their order. Returns the site and the body."""
-    if not routes.permitted(getattr(request.device, "role", None), "owner"):
+    if not routes.permitted(request.device.role, "owner"):
         raise refused("exchange_not_owner")
     body = request.body if isinstance(request.body, dict) else {}
     site = running(body.get("room"))
@@ -121,24 +124,19 @@ def open_confirmation(record):
     return None
 
 
-def second_origin(site):
-    """Whether a second site used the invitation before the Confirm (section 3.3). The key file notes it when
-    it pins; a site may show the same note itself."""
-    return any(getattr(holder, "second_origin", None) is not None for holder in (site, site.keys))
-
-
-def bounds(tx, site, record, kind):
+def bounds(tx, record, kind):
     """The numbers that a Confirm records in its intent, read under the room writer (`keys.Keys.confirm`).
 
     A new pairing: `through`, the newest message of the room; nothing up to it ever leaves. A key change:
     `prev_last`, the last number of this site in the epoch that ends, and `settled`, the last number of the
-    partner in it that is settled here. `settled` is the inbox's, and the inbox is not built: it is read from the
-    streams of the site, as `api.hold` reads them. The new hello uses the live outbox bound."""
+    partner in it that is settled here. The inbox advances `need` only after settling a number.
+    The new hello uses the live outbox bound."""
     if kind == PAIR:
         return {"through": tx.execute("SELECT COALESCE(MAX(seq), 0) FROM messages").fetchone()[0]}
     last = tx.execute("SELECT COALESCE(MAX(n), 0) FROM exchange_outbox WHERE pair = ? AND epoch = ?",
                       (record["pair"], record["epoch"])).fetchone()[0]
-    stream = site.streams.get((record["partner"], record["epoch"]))
+    stream = tx.execute("SELECT need FROM exchange_streams WHERE pair=? AND origin=? AND epoch=?",
+                        (record["pair"], record["partner"], record["epoch"])).fetchone()
     return {"prev_last": last, "settled": stream["need"] - 1 if stream else 0}
 
 
@@ -170,10 +168,25 @@ class Applied(Exception):
 
 
 @contextmanager
+def locked_room(site, body):
+    # Keep the pairing stable until the room writer has committed or rolled back.
+    with ExitStack() as locks, api_settings.room_tx(body["room"]) as tx:
+        locks.enter_context(site.keys.locked())
+        yield tx
+
+
+def number_roster(tx, record, book, numbers):
+    # A key change can leave the new epoch waiting for the partner. The next pass picks up pending decisions.
+    if outbox._may_send(tx, record, "roster"):
+        statement = book.statement(numbers if numbers["show_limits"] else None)
+        outbox.number(tx, record, "roster", statement)
+
+
+@contextmanager
 def approving(site, body):
     """One transaction of a Confirm: `tx`, and the `apply` for the key file. It works for this very approval only,
     the pair and the revision that the owner named."""
-    with api_settings.room_tx(body["room"]) as tx:
+    with locked_room(site, body) as tx:
         part = room_part(tx, site)
 
         def apply(row, intent):
@@ -184,18 +197,24 @@ def approving(site, body):
         yield tx, apply
 
 
+def refuse_second_origin(tx, record):
+    """Refuse a new pairing whose invitation a second site used too. The inbox stores that origin in the room, and
+    the revision does not move with it. The caller holds the room writer and the pairing lock."""
+    if open_confirmation(record) == PAIR and tx.execute(
+            "SELECT 1 FROM room_meta WHERE key=?", ("exchange_second_origin:" + record["pair"],)).fetchone():
+        raise refused("exchange_state")
+
+
 def prepare(site, body, kind):
     """The first transaction: the intent beside the key file and the room's part, and no `confirmed` yet. An
     intent that an earlier Confirm left is used as it is, with its own numbers."""
-    with approving(site, body) as (tx, apply), site.keys.locked():
+    with approving(site, body) as (tx, apply):
         record = site.keys.record()
         if record["state"] == "cut":
             raise refused("exchange_cut")
         if (record["pair"], record["revision"]) != (body["pair"], body["revision"]):
             raise refused("stale_revision")
-        # Pinning a second origin does not bump the revision. Keep the lock through approval.
-        if kind == PAIR and second_origin(site):
-            raise refused("exchange_state")
+        refuse_second_origin(tx, record)
 
         intent = site.keys.intent_record()
         if intent is not None and intent["revision"] != record["revision"]:
@@ -207,7 +226,7 @@ def prepare(site, body, kind):
 
         try:
             site.keys.recover(hold)
-            site.keys.confirm(body["pair"], body["revision"], apply=hold, **bounds(tx, site, record, kind))
+            site.keys.confirm(body["pair"], body["revision"], apply=hold, **bounds(tx, record, kind))
         except Applied:
             pass                # so the transaction commits
 
@@ -215,14 +234,21 @@ def prepare(site, body, kind):
 def publish(site, body):
     """The second transaction: the key file becomes `confirmed`. A request beside this one may have finished the
     same approval, or cut the pairing, so the key file says how it ended."""
-    with approving(site, body) as (_, apply):
+    with approving(site, body) as (tx, apply):
+        before = site.keys.record()
+        # The locks were free since `prepare`, so a second site can have arrived.
+        refuse_second_origin(tx, before)
+        # Read before publishing: a refusal here must leave the pairing unconfirmed.
+        numbers = api_settings.read(tx)[0]
         site.keys.recover(apply)
-    record = site.keys.record()
-    if record["state"] == "cut":
-        raise refused("exchange_cut")
-    # An open key change is confirmed already: only its approval or a cut moves the revision on.
-    if record["state"] != "confirmed" or record["pair"] != body["pair"] or record["revision"] <= body["revision"]:
-        raise refused("exchange_state")
+        record = site.keys.record()
+        if record["state"] == "cut":
+            raise refused("exchange_cut")
+        if (record["state"] != "confirmed" or record["pair"] != body["pair"]
+                or record["revision"] <= body["revision"]):
+            raise refused("exchange_state")
+        if before["revision"] == body["revision"]:
+            number_roster(tx, record, roster.Roster(tx, record["pair"]), numbers)
 
 
 @answering
@@ -286,14 +312,13 @@ def row_of(book, site, where, name, value):
 def member_tx(site, body):
     """A cut or key change may have completed while the owner waited for the room writer."""
     pair = site.pair
-    locked = getattr(site.keys, "locked", nullcontext)
-    with api_settings.room_tx(body["room"]) as tx, locked():
+    with locked_room(site, body) as tx:
         record = site.keys.record()
         if record["state"] == "cut":
             raise refused("exchange_cut")
         if record["pair"] != pair or record["revision"] != body["revision"]:
             raise refused("stale_revision")
-        yield tx
+        yield tx, record
 
 
 # --- POST /api/exchange/handle ---
@@ -309,13 +334,21 @@ def handle(request):
             or not records.CROSSING_ID.fullmatch(crossing_id)
             or not isinstance(decision, str) or decision not in records.HANDLE_DECISIONS):
         raise refused("exchange_state")
-    with member_tx(site, body) as tx:
-        places = records.BORDER[PLACES].default
-        if decision == "confirm":
-            # The number of this site, as stored now. A row that cannot be read refuses: it is never "no limit".
-            places = api_settings.read(tx)[0][PLACES]
-        book = roster.Roster(tx, site.pair, max_outside_members=places)
+    with member_tx(site, body) as (tx, record):
+        # Admission and the limits we state to the partner must agree in this transaction.
+        try:
+            numbers = api_settings.read(tx)[0]
+        except Refusal:
+            # Nobody is admitted without the numbers, but the owner can still refuse or remove.
+            if decision == "confirm":
+                raise
+            numbers = None
+        places = (numbers or {}).get(PLACES, records.BORDER[PLACES].default)
+        book = roster.Roster(tx, record["pair"], max_outside_members=places)
         book.decide(crossing_id, body.get("rev"), decision)
+        # A statement needs the numbers; without them it waits for a later pass.
+        if numbers is not None:
+            number_roster(tx, record, book, numbers)
         return done(body, member=row_of(book, site, OUTSIDE, "crossing_id", crossing_id))
 
 
@@ -334,8 +367,8 @@ def asks(request):
     member_id = body.get("member_id")
     if not isinstance(member_id, str):
         raise refused("invalid_setting")
-    with member_tx(site, body) as tx:
-        book = roster.Roster(tx, site.pair)
+    with member_tx(site, body) as (tx, record):
+        book = roster.Roster(tx, record["pair"])
         book.asks(member_id, body.get("on"))
         return done(body, member=row_of(book, site, LOCAL, "member_id", member_id))
 
