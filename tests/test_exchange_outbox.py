@@ -29,7 +29,9 @@ from exchange_fakes import FIXTURE, NOW, ROOM
 # What may stand in no envelope: it is part of the names that belong to this site only.
 MARK = "stays-here"
 AGENT, OPERATOR = MARK + "-session", "operator"
-CROSSING = {AGENT: "5d2e9a41c07b", OPERATOR: "81f3c6d07a2e"}
+MEMBERS = (AGENT, OPERATOR)
+# The agent has the ID of its roster row. The operator has the keyed one of the pairing: `OutboxCase.crossing`.
+CROSSING = {AGENT: "5d2e9a41c07b"}
 SECOND_PAIR = "00ff" * 4
 
 
@@ -88,10 +90,17 @@ class OutboxCase(unittest.TestCase):
         self.insert("exchange_partner", {"pair": self.north.pair, "confirmed": confirmed, "release": "0.5.0",
                                          "formats": json.dumps(formats), "features": json.dumps(features)})
 
+    def crossing(self, member_id):
+        """The crossing ID under which a member of North is on its roster."""
+        if member_id in CROSSING:
+            return CROSSING[member_id]
+        return outbox.account_crossing_id(self.north.keys.record(), member_id)
+
     def member(self, member_id, **changes):
-        self.insert("exchange_members", {"pair": self.north.pair, "site": "local", "crossing_id": CROSSING[member_id],
-                                         "member_id": member_id, "rev": 2, "confirmed_rev": 2, "state": "confirmed",
-                                         **changes})
+        self.insert("exchange_members", {"pair": self.north.pair, "site": "local",
+                                         "crossing_id": self.crossing(member_id), "member_id": member_id,
+                                         "rev": 2, "confirmed_rev": 2, "state": "confirmed",
+                                         "role": "agent" if member_id == AGENT else "operator", **changes})
 
     def outside(self, seq, n, **changes):
         """The row of a message that came from the partner."""
@@ -109,11 +118,11 @@ class OutboxCase(unittest.TestCase):
     def pair_up(self):
         self.confirm()
         self.partner()
-        for member_id in CROSSING:
+        for member_id in MEMBERS:
             self.member(member_id)
 
-    def post(self, body="The draft is ready.", sender=OPERATOR, **fields):
-        role = "operator" if sender == OPERATOR else "agent"
+    def post(self, body="The draft is ready.", sender=OPERATOR, role=None, **fields):
+        role = role or ("operator" if sender == OPERATOR else "agent")
         with self.tx() as tx:
             return store.append(tx, Message(sender, role, secrets.token_hex(16), body, **fields)).seq
 
@@ -155,6 +164,9 @@ class OutboxCase(unittest.TestCase):
         return (rows, marks)
 
     def assert_south_takes(self, rows):
+        # South confirmed the operator entry that North states. Its ID is made for each pairing, so no fixture has it.
+        entry = next(row for row in self.south.roster.rows if row["role"] == "operator")
+        entry["crossing_id"] = self.crossing(OPERATOR)
         for row in rows:
             with self.subTest(n=row["n"]):
                 self.assertEqual(self.south.inbox.take(ROOM, self.north.site, *(row[name] for name in
@@ -206,7 +218,7 @@ class ConfirmTests(OutboxCase):
         self.assertEqual((self.number("roster", **roster), self.export()), (None, []))
         self.assertEqual(self.number("hello", **self.hello(), confirmed=False), (1, 1))
         self.confirm()
-        for member_id in CROSSING:
+        for member_id in MEMBERS:
             self.member(member_id)
         self.post("After the Confirm here.")
         for confirmed in (None, 0):                             # no hello of the partner yet, then one without Confirm
@@ -310,7 +322,8 @@ class ContentTests(OutboxCase):
         self.assertEqual(own["for"], {"origin": self.north.site, "epoch": 1, "n": 1})
         self.assertEqual((done["ref"], done["outcome"]),
                          ({"kind": "record", "id": "card-12"}, {"state": "uncertain", "key": action}))
-        self.assertEqual([payload["sender"] for payload in (picture, done)], [CROSSING[OPERATOR], CROSSING[AGENT]])
+        self.assertEqual([payload["sender"] for payload in (picture, done)],
+                         [self.crossing(OPERATOR), CROSSING[AGENT]])
         self.assertEqual({payload["sent"] for payload in self.payloads()}, {written})
         for row in self.rows():
             self.assertNotIn(MARK.encode(), row["line"])
@@ -456,7 +469,7 @@ class SocketCallsTests(OutboxCase):
                                    ([], False, {"epoch": 1, "n": 1})])
         self.confirm()
         self.partner()
-        for member_id in CROSSING:
+        for member_id in MEMBERS:
             self.member(member_id)
         self.post("After the Confirm here.")
         self.assertEqual(self.export(), [(1, 2)])
