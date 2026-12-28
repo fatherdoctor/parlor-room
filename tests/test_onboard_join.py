@@ -499,10 +499,10 @@ class JoinTests(unittest.TestCase):
     def test_the_site_of_another_account_looks_for_the_file_of_antigravity(self):
         log = self.home / ".gemini" / "brain" / "chat.jsonl"
         log.parent.mkdir(parents=True)
-        log.touch()
+        log.write_text(json.dumps({"content": "pebble-word"}) + "\n")
         agent = find.Agent("agy", os.getpid(), 1, str(self.home), "Rivet", None, find.NOT_NAMED, None, None, None, True)
         with (patch.object(join, "at_terminal", return_value=True), patch.object(join, "under_agent", return_value=False),
-              patch.object(find, "grows", lambda candidates, seconds: next(iter(candidates), None)),
+              patch.object(sys, "stdin", io.StringIO("pebble-word\n")),
               contextlib.redirect_stdout(io.StringIO())):
             # No root: that is what `--site` gives.
             self.assertEqual(join.with_conversation(agent, [agent], []).conversation, str(log))
@@ -561,6 +561,56 @@ class JoinTests(unittest.TestCase):
         self.end(agent)
         self.agent("rivet")
         self.assertIn(say("restarted", **rivet), self.run_command("doctor")[1])
+
+
+@unittest.skipUnless(os.name == "posix", "requires POSIX folders")
+class ChosenWordTests(unittest.TestCase):
+    """`join` links a chat on the word the person typed in the session of the chosen agent, and never on a file that
+    only grew because another agent works."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="word-"))).resolve()
+        self.home = root / "home"
+        self.home.mkdir(mode=0o700)
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        self.enterContext(patch.dict(os.environ, {**environ, "HOME": str(self.home)}, clear=True))
+        self.gemini = self.home / ".gemini"
+        self.gemini.mkdir(mode=0o700)
+
+    def agent(self, pid, name):
+        return find.Agent("gemini", pid, pid, str(self.home), name, None, find.NOT_NAMED, None, None, None, True)
+
+    def test_the_word_links_the_chosen_chat_and_no_growing_log_of_another(self):
+        word = "pebble-phrase"
+        line = json.dumps({"content": word}) + "\n"
+        grown = "".join(json.dumps({"content": "moss works"}) + "\n" for _ in range(50))
+        cases = [
+            ("the word stands in the chosen chat alone", line, grown, f"{word}\n", "chosen.jsonl"),
+            ("the word stands in the growing chat of another too", line, grown + line, f"{word}\n", None),
+            ("the word stands in no chat", json.dumps({"content": "kite"}) + "\n", grown, f"{word}\n", None),
+            ("the person types no word", json.dumps({"content": "kite"}) + "\n", grown, "\n", None),
+            ("the window closes at the prompt", json.dumps({"content": "kite"}) + "\n", grown, "", None),
+        ]
+        for name, chosen_body, other_body, window, expected in cases:
+            with self.subTest(name):
+                for path in self.gemini.iterdir():
+                    path.unlink()
+                (self.gemini / "chosen.jsonl").write_text(chosen_body)
+                # The log of Moss grows: it is the longer one, yet growth is no evidence of the chat of Kite.
+                (self.gemini / "other.jsonl").write_text(other_body)
+                self.assertGreater(os.path.getsize(self.gemini / "other.jsonl"),
+                                   os.path.getsize(self.gemini / "chosen.jsonl"))
+                chosen, other = self.agent(101, "Kite"), self.agent(102, "Moss")
+                with (patch.object(join, "at_terminal", return_value=True),
+                      patch.object(join, "under_agent", return_value=False),
+                      patch.object(sys, "stdin", io.StringIO(window)),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    if expected is None:
+                        with self.assertRaises(join.Stop):
+                            join.with_conversation(chosen, [chosen, other], [self.gemini])
+                    else:
+                        agent = join.with_conversation(chosen, [chosen, other], [self.gemini])
+                        self.assertEqual(agent.conversation, str(self.gemini / expected))
 
 
 @unittest.skipUnless(os.name == "posix", "requires POSIX folders")

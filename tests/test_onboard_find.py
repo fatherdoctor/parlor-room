@@ -212,8 +212,10 @@ class FindTests(unittest.TestCase):
         path = self.house.root / "tmux"
 
         def tmux(*args):
+            # As the other tmux tests of this repository, the server gets a shell that is there. A pane whose shell is
+            # missing ends at once, its session ends, and the server ends with the last pane of it.
             return subprocess.run(["tmux", "-S", str(path), "-f", "/dev/null", *args], capture_output=True, text=True,
-                                  timeout=5, check=True).stdout.strip()
+                                  timeout=5, check=True, env={**os.environ, "SHELL": "/bin/sh"}).stdout.strip()
 
         tmux("new-session", "-d", "-s", "rivet", "sleep 60")
         self.addCleanup(tmux, "kill-server")
@@ -244,6 +246,25 @@ class FindTests(unittest.TestCase):
         for names, expected in (((), None), (("two",), "two"), (("new",), "new"), (("one", "two"), None)):
             with self.subTest(names):
                 self.assertEqual(grown(*names), str(folder / expected) if expected else None)
+
+    def test_the_file_that_holds_the_word(self):
+        folder = self.house.work("rivet")
+        one, two, three = (folder / name for name in ("one", "two", "three"))
+        one.write_text('{"content": "alpha"}\n')
+        two.write_text('{"content": "beta"}\n')
+        three.write_text('{"content": "alpha", "next": "alpha"}\n')
+        gone = folder / "gone"  # It cannot be read, so it holds no word.
+        cases = [
+            ("one file holds the word", [one, two, three, gone], "beta", two),
+            ("two files hold the word", [one, two, three, gone], "alpha", None),
+            ("no file holds the word", [one, two, three, gone], "gamma", None),
+            ("no word", [one, two, three, gone], "", None),
+            # No word is no evidence, also with one candidate: an empty word stands in every file.
+            ("one file and no word", [one], "", None),
+        ]
+        for name, paths, word, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(find.said(paths, word), expected)
 
 
 if __name__ == "__main__":
