@@ -578,6 +578,8 @@ async function put(session, state, copy) {
   askFor(state, copy);
   try {
     const answer = await answered(request("/api/send", { session: session.id, text: copy.text, generation: copy.generation, id: copy.mark }), SEND_ANSWER_MS);
+    // A sign-out can have dropped this state. Its texts must not come back into the tab's storage (reconcileOutbox saves).
+    if (states.get(session.id) !== state) return;
     settle(copy, answer?.delivery === "confirmed" ? "delivered" : "sent", answer?.queued === true ? QUEUED : "");
     state.answerPending = answer?.delivery === "pending" && state.deliveryId !== copy.mark;
     // A snapshot can have brought the message while the request ran, so the row goes now, as in putAttached: an entry

@@ -338,6 +338,19 @@ async function test() {
     assert.deepEqual(page.marks(), [["Race", "Received"]], "one row, the entry of the transcript");
   }
   {
+    // A sign-out while the request runs: the late answer writes no text back into the storage of the tab.
+    const storage = new Map();
+    const page = openPage(storage);
+    page.snapshot();
+    page.press("Race");
+    page.press("Waits behind it");
+    page.snapshot({ events: [said("u1", "Race")] });
+    page.env.states.clear();
+    storage.clear();
+    await page.answer({ ok: true, delivery: "pending" });
+    assert.deepEqual([...storage.keys()], [], "the storage stays empty after a sign-out");
+  }
+  {
     // A message that itself holds the marks of a paste: the server shows it without them.
     const page = openPage();
     page.snapshot();
