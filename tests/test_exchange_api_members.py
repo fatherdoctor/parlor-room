@@ -63,6 +63,14 @@ class KeySite:
         self.keys = pairing
         self.streams, self.reports = {}, []
         self.receipts = SimpleNamespace(snapshot=dict)
+        self.inbox = SimpleNamespace(close=self.close)
+
+    @staticmethod
+    def close(tx, origin, epoch, settled, *, pair):
+        """The end of a stream at its last settled number, in the transaction of the Confirm. The inbox is not
+        built; this stands in for its one call."""
+        tx.execute("INSERT OR REPLACE INTO exchange_streams (pair, origin, epoch, need, state)"
+                   " VALUES (?, ?, ?, ?, 'closed')", (pair, origin, epoch, settled + 1))
 
     def __getattr__(self, name):
         if name not in SHOWN:
@@ -84,12 +92,13 @@ class MembersCase(unittest.TestCase):
         self.rooms += 1
         store.configure((SimpleNamespace(id=ROOM, kind="shared",
                                          database=str(self.folder / f"{self.rooms}" / "exchange.sqlite3")),))
-        table = records.TABLES["exchange_settings"]
         with store.transaction(ROOM) as tx:
             roster.ensure_schema(tx)
             outbox.ensure_schema(tx)
-            tx.execute(f"CREATE TABLE exchange_settings ({', '.join(table.columns)},"
-                       f" PRIMARY KEY ({', '.join(table.primary)}))")
+            for name in ("exchange_settings", "exchange_streams"):      # of modules that are not built
+                table = records.TABLES[name]
+                tx.execute(f"CREATE TABLE {name} ({', '.join(table.columns)},"
+                           f" PRIMARY KEY ({', '.join(table.primary)}))")
         self.enterContext(patch.object(api, "running", lambda room_id: site if room_id == ROOM else None))
         site.roster = SimpleNamespace(confirmed=lambda crossing_id: self.asked(site, crossing_id))
         return site
@@ -203,6 +212,13 @@ class ConfirmTests(MembersCase):
         with store.transaction(ROOM) as tx:
             return outbox.confirm(tx, site.keys.record())
 
+    def ended(self, site):
+        """The streams of South that a Confirm closed: the epoch, and the first number that is not taken."""
+        with store.transaction(ROOM) as tx:
+            return [tuple(row) for row in tx.execute(
+                "SELECT epoch, need FROM exchange_streams WHERE pair = ? AND origin = ? AND state = 'closed'",
+                (site.pair, site.partner))]
+
     def assert_confirmed(self, site, body, epoch, prev_last, newest):
         """The key file says `confirmed` one revision on, the one `hello` of that epoch says so to the partner,
         and the boundary of the chat is the newest message from before the pairing."""
@@ -229,6 +245,8 @@ class ConfirmTests(MembersCase):
                 # The last number of this site in the old epoch, and the last settled number of South in it.
                 intent = site.keys.intent_record()
                 self.assertEqual(intent and (intent["prev_last"], intent["settled"]), frozen)
+                # Only a key change with distrust ends the old epoch of South here, after its settled number.
+                self.assertEqual(self.ended(site), [(1, 4)] if distrust else [])
                 # A second Confirm fits no state, and says nothing more to the partner.
                 again = call(api_members.confirm, {**body, "revision": site.revision})
                 self.assertEqual((again.code, again.data), refused(409, "exchange_state"))
@@ -247,9 +265,10 @@ class ConfirmTests(MembersCase):
         cases = [(PAIR, 1, 0, ("the room", lambda: patch.object(outbox, "number", **broken), False)),
                  (CHANGE, 2, 1, ("the room", lambda: patch.object(outbox, "start_epoch", **broken), False)),
                  (PAIR, 1, 0, commit), (CHANGE, 2, 1, commit), (PAIR, 1, 0, key_file), (CHANGE, 2, 1, key_file)]
-        for kind, epoch, prev_last, (what, failing, stored) in cases:
-            with self.subTest(kind=kind, fails=what):
-                site, newest = self.ready(kind)
+        runs = [(distrust, *case) for case in cases for distrust in ((False, True) if case[0] == CHANGE else (False,))]
+        for distrust, kind, epoch, prev_last, (what, failing, stored) in runs:
+            with self.subTest(kind=kind, distrust=distrust, fails=what):
+                site, newest = self.ready(kind, distrust)
                 _, body = self.open(site)
                 before, said = site.keys.record(), self.said(site)
                 with failing():
@@ -260,11 +279,14 @@ class ConfirmTests(MembersCase):
                 self.assertEqual(site.keys.record(), before)
                 self.assertEqual(len(self.said(site)), len(said) + stored)
                 self.assertIsNotNone(site.keys.intent_record())
+                self.assertEqual(self.ended(site), [(1, 4)] if distrust and stored else [])
                 self.message()
-                # The page sends the same Confirm again: it finishes the one that was approved.
+                site.streams[site.partner, 1] = {"need": 6}
+                # The page sends the same Confirm again: it finishes the one that was approved, at its numbers.
                 answer = call(api_members.confirm, body)
                 self.assertEqual((answer.code, answer.data), (200, {"state": "confirmed"}))
                 self.assert_confirmed(site, body, epoch, prev_last, newest)
+                self.assertEqual(self.ended(site), [(1, 4)] if distrust else [])
 
     def test_confirm_refuses_digits_a_pairing_value_and_every_state_that_does_not_fit(self):
         north = self.pinned()

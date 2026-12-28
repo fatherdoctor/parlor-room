@@ -148,12 +148,19 @@ def room_part(tx, site):
     A new pairing gets its cursor at the `through` of the intent and the one `hello` that says `confirmed`. A
     key change ends the numbers of the old epoch and numbers the one `hello` of the new one; the boundary of the
     chat does not move. Safe to run twice: the cursor is written once, `outbox.start_epoch` resumes, and the
-    `hello` of a new pairing is numbered only in the transaction that writes the cursor."""
+    `hello` of a new pairing is numbered only in the transaction that writes the cursor.
+
+    A key change with `distrust` also ends what the partner may still send under the old value. The streams are
+    the inbox's, and the inbox is not built, so the site's one does it: `site.inbox.close(tx, origin, epoch,
+    settled, pair=)` closes the stream of this epoch at `settled` and each earlier one where it stands, in `tx`,
+    and changes nothing when it is called again. A site without it fails the Confirm: it is never passed over."""
     def apply(row, intent):
         hello = {"label": site.keys.label, "site_slug": row["site_slug"], "release": version(),
                  "formats": [records.CONTRACT_VERSION], "features": sorted(set(outbox.FEATURES.values()))}
         if "next" in row:
             outbox.start_epoch(tx, row, hello)
+            if row["next"]["distrust"]:
+                site.inbox.close(tx, row["partner"], row["epoch"], intent["settled"], pair=row["pair"])
             return
         written = {found[0] for found in tx.execute("SELECT key FROM exchange_cursor WHERE pair = ?", (row["pair"],))}
         outbox.confirm(tx, row, intent["through"])
