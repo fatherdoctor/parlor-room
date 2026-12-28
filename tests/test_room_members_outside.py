@@ -1,4 +1,7 @@
-"""The room sees confirmed exchange agents but the member socket only names local callers."""
+"""The room lists the confirmed agents of the other site, and only local agents that the partner confirmed can act.
+
+The store and the exchange roster are the real modules, on a database and a key file in a temporary folder. The pairing
+and the statements of the partner come from the fakes. All sites, members and values are invented."""
 
 import hashlib
 import json
@@ -8,76 +11,133 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from exchange_fakes import two_sites
+from exchange_fakes import FIXTURE, two_sites
 
-from parlor_room.exchange import records
+from parlor_room.exchange import records, roster
 from parlor_room.room import members, store
-from parlor_room.site_config import RoomConfig, RoomMember
+from parlor_room.room.pipeline import Refusal
+from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
+
+STATEMENT = FIXTURE["envelopes"]["roster"]
+AGENT, OPERATOR = STATEMENT["members"]
+LOCAL = "rivet"
+OUTSIDE = records.OUTSIDE_PREFIX + AGENT["id"]
 
 
 class OutsideMembers(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.site, _ = two_sites()
-        self.outside = self.site.roster.rows[0]
         self.value = secrets.token_hex(16)
         self.digest = hashlib.sha256(self.value.encode("ascii")).hexdigest()
-        self.local = RoomMember(None, "rivet", self.digest, member_id="rivet", kind="runner", uid=1234)
-        config = RoomConfig(self.site.room, "North", str(folder / "room.sqlite3"),
-                            str(folder / "member.sock"), (self.local,), kind="shared")
-        path = folder / "pair.json"
-        pairing = self.site.keys.record()
-        path.write_text(json.dumps({name: pairing[name] for name in ("room", "pair", "state")}), encoding="utf-8")
-        self.room = SimpleNamespace(**vars(config), exchange=SimpleNamespace(pair_file=path))
+        # A runner is active without a session, so only the exchange decides here.
+        self.local = RoomMember(None, LOCAL, self.digest, member_id=LOCAL, kind="runner", uid=1234)
+        self.pair_file = folder / "exchange.pair.json"
+        self.room = RoomConfig(
+            self.site.room, "North and South", str(folder / "room.sqlite3"), str(folder / "member.sock"),
+            (self.local,), kind="shared", exchange=RoomExchange(
+                self.site.site_slug, self.site.repository, str(self.pair_file), str(folder / "carrier.sock"),
+                4250, "North desk"))
+        self.write_pairing()
         store.configure((self.room,))
         self.addCleanup(store.configure, ())
-        table = records.TABLES["exchange_members"]
+        self.propose("Rivet")
+
+    def write_pairing(self):
+        self.pair_file.write_text(json.dumps(self.site.keys.record()), encoding="utf-8")
+        self.pair_file.chmod(records.PAIR_FILE_MODE)
+
+    def cut(self):
+        self.site.keys.cut()
+        self.write_pairing()
+
+    def book(self, call):
         with store.transaction(self.room.id) as tx:
-            tx.execute(f"CREATE TABLE exchange_members ({', '.join(table.columns)}, PRIMARY KEY ({', '.join(table.primary)}))")
+            return call(roster.Roster(tx, self.site.pair))
 
-    def put(self, tx, row):
-        columns = records.TABLES["exchange_members"].columns
-        tx.execute(f"INSERT OR REPLACE INTO exchange_members ({', '.join(columns)})"
-                   f" VALUES ({', '.join('?' for _ in columns)})", tuple(row[name] for name in columns))
+    def propose(self, name):
+        """This site states its agent; another name is a new `rev`."""
+        self.book(lambda book: book.sync_local([{**AGENT, "member_id": LOCAL, "handle": LOCAL, "name": name}]))
 
-    def test_outside_roster_and_local_activity_use_current_confirmation(self):
-        local = {**self.outside, "site": "local", "member_id": self.local.member_id, "handle": self.local.handle}
-        for revision, confirmed, state, expected in (
-            (1, None, "proposed", False),
-            (1, 1, "confirmed", True),
-            (2, 1, "confirmed", False),
-            (2, 2, "withdrawn", False),
-            (2, 2, "confirmed", True),
-        ):
-            with self.subTest(revision=revision, confirmed=confirmed, state=state), store.transaction(self.room.id) as tx:
-                changes = dict(rev=revision, confirmed_rev=confirmed, state=state)
-                self.put(tx, {**self.outside, **changes})
-                self.put(tx, {**local, **changes})
-                roster = {member.member_id: member for member in members.roster(tx)}
-                self.assertIn(self.local.member_id, roster)
-                self.assertEqual(members.active(tx, self.local.member_id), expected)
-                outside = roster.get(self.outside["member_id"])
-                self.assertEqual(outside is not None, expected)
-                if expected:
-                    self.assertEqual(outside.site, "outside")
-                    self.assertIsNone(outside.session)
-                    self.assertIsNone(outside.token_sha256)
-                    self.assertIsNone(outside.wake_socket)
+    def partner_confirms(self, *revisions):
+        def receive(book):
+            own, = book.statement()["members"]
+            book.receive({**STATEMENT, "confirmed": [{"id": own["id"], "rev": rev} for rev in revisions]})
+        self.book(receive)
 
-    def test_member_socket_refuses_an_outside_caller(self):
+    def partner_states(self, rev, name):
+        self.book(lambda book: book.receive({**STATEMENT, "members": [{**AGENT, "rev": rev, "name": name}, OPERATOR]}))
+
+    def decide(self, member, rev, decision):
+        self.book(lambda book: book.decide(member["id"], rev, decision))
+
+    def listed(self):
         with store.transaction(self.room.id) as tx:
-            self.put(tx, self.outside)
-            outside = next(member for member in members.roster(tx) if member.site == "outside")
-        # Even if a caller's account and request value match, the site of the record bars authentication.
-        known = replace(outside, kind="runner", uid=self.local.uid, token_sha256=self.digest)
+            return {member.member_id: member for member in members.roster(tx)}
+
+    def test_a_local_member_is_active_only_while_the_partner_confirms_its_current_revision(self):
+        for name, step, active in (
+                ("proposed", lambda: None, False),
+                ("confirmed", lambda: self.partner_confirms(1), True),
+                ("renamed", lambda: self.propose("Moss"), False),
+                ("an older statement again", lambda: self.partner_confirms(1), False),
+                ("the new revision confirmed", lambda: self.partner_confirms(2), True),
+                ("the confirmation taken back", self.partner_confirms, False),
+                # The local agents go on among themselves.
+                ("cut", self.cut, True)):
+            with self.subTest(name):
+                step()
+                self.assertIn(LOCAL, self.listed())
+                with store.transaction(self.room.id) as tx:
+                    self.assertIs(members.active(tx, LOCAL), active)
+
+    def test_an_outside_agent_is_in_the_roster_only_while_it_is_confirmed_here(self):
+        self.partner_states(1, "Juniper")
+        # The operator of the other site is confirmed too, and is no agent of the room.
+        self.decide(OPERATOR, 1, "confirm")
+        for name, step, present in (
+                ("proposed", lambda: None, False),
+                ("confirmed", lambda: self.decide(AGENT, 1, "confirm"), True),
+                ("renamed", lambda: self.partner_states(2, "Kite"), False),
+                ("the new revision confirmed", lambda: self.decide(AGENT, 2, "confirm"), True),
+                ("removed", lambda: self.decide(AGENT, 2, "remove"), False),
+                ("confirmed again", lambda: self.decide(AGENT, 2, "confirm"), True),
+                ("cut", self.cut, False)):
+            with self.subTest(name):
+                step()
+                listed = self.listed()
+                self.assertEqual(set(listed), {LOCAL, OUTSIDE} if present else {LOCAL})
+                with store.transaction(self.room.id) as tx:
+                    self.assertIs(members.active(tx, OUTSIDE), False)
+                    sites = {row["id"]: (row["site"], row["session"]) for row in members.summary(tx)}
+                if present:
+                    outside = listed[OUTSIDE]
+                    self.assertEqual((outside.site, outside.handle), ("outside", AGENT["handle"]))
+                    self.assertEqual((outside.session, outside.token_sha256, outside.wake_socket), (None, None, None))
+                    self.assertEqual(sites[OUTSIDE], ("outside", None))
+
+    def test_an_outside_agent_is_never_a_caller_of_the_member_socket(self):
+        self.partner_states(1, "Juniper")
+        self.decide(AGENT, 1, "confirm")
+        outside = self.listed()[OUTSIDE]
         server, client = socket.socketpair()
         with server, client, patch.object(members, "peer_identity", return_value=(1235, self.local.uid)):
-            connection = members.Connection(server, self.room, known=(known,))
-            request = {"verb": "idle", "member": known.member_id, "token": self.value}
-            client.sendall(json.dumps(request).encode("ascii") + b"\n")
-            answer = members.Listener(self.room).answer(connection)
-        self.assertFalse(answer["ok"])
-        self.assertEqual(answer["code"], 403)
+            self.assertEqual(members.Connection(server, self.room).known, (self.local,))
+            # Even with the account and the value of a real caller, the site alone bars it.
+            known = replace(outside, kind="runner", uid=self.local.uid, token_sha256=self.digest)
+            for site, admitted in (("local", True), ("outside", False)):
+                with self.subTest(site=site):
+                    connection = members.Connection(server, self.room, known=(replace(known, site=site),))
+                    connection.token, connection.verb = self.value, "idle"
+                    if admitted:
+                        self.assertEqual(members.principal(connection).member_id, OUTSIDE)
+                    else:
+                        with self.assertRaises(Refusal) as caught:
+                            members.principal(connection)
+                        self.assertEqual(caught.exception.code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -975,7 +975,8 @@ def ensure_schema(tx):
 
 def active(tx, member_id):
     """The member is on the roster now and not offline. A live member is offline while its session is not listed
-    or its pinned owner process has ended. A shared room also requires confirmation at the current revision."""
+    or its pinned owner process has ended. In a room with an exchange the partner must also have confirmed the member at
+    its current revision; after a cut that no longer counts. An outside member is never active here."""
     return Roster.local_active(tx, member_id)
 
 

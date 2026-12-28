@@ -1,8 +1,6 @@
 """The room roster, member profiles, handles, and removals."""
 
-import json
 from dataclasses import replace
-from pathlib import Path
 
 from .. import terminal_owner
 from ..exchange import records as exchange
@@ -343,41 +341,56 @@ class Profiles:
 
 
 class ExchangeRoster:
-    """Current confirmations for the pairing configured for this room."""
+    """The agents of a room with an exchange that are confirmed now (exchange design, section 3.7).
 
-    TABLE = next(name for name, table in exchange.TABLES.items()
-                 if table.owner == "roster" and "confirmed_rev" in table.columns)
+    A room without an `exchange` block loads no module of the exchange family here but `records`."""
+
     LOCAL, OUTSIDE = exchange.MEMBER_SITES
-    CONFIRMED = exchange.MEMBER_STATES[1]
-    AGENT = exchange.MEMBER_ROLES[0]
+    PAIRED, CUT = exchange.PAIR_STATES[2:]
 
     @staticmethod
-    def pair(room):
+    def pairing(room):
+        """The state and the pair ID in the key file of this room, or two times None when nobody can say.
+
+        This takes no lock of the pairing: the inbox asks for the roster while it holds that lock. The file is always
+        replaced whole, so a read never sees half of a change."""
         block = getattr(room, "exchange", None)
         if block is None:
-            return None
+            return None, None
+        from ..exchange import keys
         try:
-            pairing = json.loads(Path(block.pair_file).read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            return None
-        if (isinstance(pairing, dict) and pairing.get("room") == room.id
-                and pairing.get("state") == exchange.PAIR_STATES[2]):
-            pair = pairing.get("pair")
-            if isinstance(pair, str) and exchange.PAIR_ID.fullmatch(pair):
-                return pair
-        return None
+            row = keys.Keys._private_json(block.pair_file)
+        except (OSError, ValueError):
+            return None, None
+        pair = None if row is None or row.get("room") != room.id else row.get("pair")
+        if not isinstance(pair, str) or not exchange.PAIR_ID.fullmatch(pair):
+            return None, None
+        return row.get("state"), pair
 
     @classmethod
     def confirmed(cls, tx, site):
-        pair = cls.pair(tx.room)
-        if pair is None:
+        """The rows of the agents of one site that the other site confirmed at their current `rev`. The partner's word on
+        our own agents is not in their rows: `members` of the exchange roster puts it there. Rows that cannot be read are
+        never read as "nobody"."""
+        state, pair = cls.pairing(tx.room)
+        if state != cls.PAIRED:
             return ()
-        return tx.execute(
-            f"SELECT member_id, crossing_id, handle, name, look, kind, provider FROM {cls.TABLE}"
-            " WHERE pair = ? AND site = ? AND role = ? AND state = ? AND confirmed_rev = rev"
-            " ORDER BY crossing_id",
-            (pair, site, cls.AGENT, cls.CONFIRMED),
-        )
+        from ..exchange import roster as partners
+        try:
+            rows = partners.Roster(tx, pair).members()
+        except Exception as error:
+            raise Refusal(503, "policy_unavailable") from error
+        return tuple(sorted((row for row in rows if row["site"] == site and row["role"] == partners.AGENT
+                             and row["state"] == partners.CONFIRMED and row["confirmed_rev"] == row["rev"]),
+                            key=lambda row: row["crossing_id"]))
+
+    @classmethod
+    def admits(cls, tx, member_id):
+        """Whether the exchange lets this local agent act. Without an exchange there is nobody to ask, and after a cut the
+        local agents go on among themselves (section 3.11)."""
+        if getattr(tx.room, "exchange", None) is None or cls.pairing(tx.room)[0] == cls.CUT:
+            return True
+        return any(row["member_id"] == member_id for row in cls.confirmed(tx, cls.LOCAL))
 
     @classmethod
     def outside(cls, tx):
@@ -464,12 +477,8 @@ class Roster:
     @classmethod
     def local_active(cls, tx, member_id):
         """Whether this member may act locally in this room."""
-        room = tx.room
-        if not cls.is_active(room, member_id) or member_id in Removal.ids(tx):
-            return False
-        if getattr(room, "exchange", None) is None:
-            return getattr(room, "kind", None) != "shared"
-        return any(row["member_id"] == member_id for row in ExchangeRoster.confirmed(tx, ExchangeRoster.LOCAL))
+        return (cls.is_active(tx.room, member_id) and member_id not in Removal.ids(tx)
+                and ExchangeRoster.admits(tx, member_id))
 
     @staticmethod
     def works(session):
