@@ -31,7 +31,8 @@ const pendingOf = (kind, changes = {}) => ({ pair, epoch: kind === "rekey" ? 2 :
   partner_slug: "south", revision: REVISION, kind, distrust: false, ...changes });
 const siteOf = ({ state = "confirmed", pending = null, members = [], owner = true } = {}) => ({
   status: { exchange: { ...snapshot, state }, carrier: {}, ...(owner && { revision: REVISION, pending_confirm: pending }) },
-  members: { members, takes: null },
+  members: { pair, site_slug: "north", partner_slug: "south", takes: null,
+    local: members.filter(row => row.site === "local"), outside: members.filter(row => row.site === "outside") },
 });
 
 // `answer(name, body, site)` plays a write: it may change `site` and give an answer; without one the answer is good.
@@ -190,7 +191,7 @@ test("a decision names the revision of the proposal, and a refusal is words in i
     }, () => {
       if (!refused) {
         const state = decision === "confirm" ? "confirmed" : "refused";
-        site.members.members = [{ ...member, state, confirmed_rev: state === "confirmed" ? member.rev : null }];
+        site.members.outside = [{ ...member, state, confirmed_rev: state === "confirmed" ? member.rev : null }];
       }
       return refused;
     });
@@ -218,7 +219,7 @@ test("the asks switch is only at an agent of this site, warns before it is on, a
     assert.equal(await box.isChecked(), true, "the switch shows what the server holds");
     assert.deepEqual(sends, [true, false].map(on => ["asks", { room, member_id: "rivet", on, revision: REVISION }]));
   }, (name, { on }) => {
-    if (!refused) site.members.members = [outside, operator, { ...local, asks: Number(on) }];
+    if (!refused) site.members.local = [{ ...local, asks: on }];
     return refused;
   });
 });
