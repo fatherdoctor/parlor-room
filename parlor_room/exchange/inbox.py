@@ -139,15 +139,20 @@ class _Session:
                               (f"exchange_{name}:{self.pair}",)).fetchone()
         return row[0] if row else None
 
+    def pending_bound(self):
+        """The last number of the current epoch, once the hello of the next one is committed, or None."""
+        last = self.recalled(f"prev_last:{self.intent['epoch']}") if self.pending else None
+        return None if last is None else int(last)
+
     def recover(self):
         """A committed first hello is the authority to finish a switch after a stop."""
         if self.row["state"] != CONFIRMED:
             return
         if self.pending:
-            last = self.recalled(f"prev_last:{self.intent['epoch']}")
+            last = self.pending_bound()
             if last is None:
                 return
-            self.switch = (self.pair, self.intent["epoch"], int(last), self.stream(self.epoch)["need"] - 1)
+            self.switch = (self.pair, self.intent["epoch"], last, self.stream(self.epoch)["need"] - 1)
         if not self.intent or self.switch and not self.distrust:
             for epoch, last in self.bounds.items():
                 if self.stream(epoch)["need"] > last:
@@ -195,8 +200,8 @@ class _Session:
             return "shape"
         if epoch == self.epoch and self.pending:
             # A stop between the hello commit and the file switch cannot extend the old epoch.
-            last = self.recalled(f"prev_last:{self.intent['epoch']}")
-            if last is not None and n > int(last) and not self.distrust:
+            last = self.pending_bound()
+            if last is not None and n > last and not self.distrust:
                 return "epoch_closed"
         if epoch > self.epoch:
             if epoch != self.row.get("next", {}).get("epoch"):
@@ -285,8 +290,9 @@ class _Session:
         if verdict == "skipped":
             triggers.Room.notify(self.tx, f"exchange_skip:{self.pair}:{epoch}:{n}",
                                  f"Skipped outside message {epoch}/{n}.")
-        stream.update(need=n + 1, held_why=None, held_n=None,
-                      state=CLOSED if self.bounds.get(epoch) == n else OPEN)
+        # The key file does not list the current epoch as closed until its switch is complete.
+        bound = self.pending_bound() if epoch == self.epoch else self.bounds.get(epoch)
+        stream.update(need=n + 1, held_why=None, held_n=None, state=CLOSED if bound == n else OPEN)
         self.save(stream)
         if n > records.VERDICTS_KEPT:
             self.tx.execute("""DELETE FROM exchange_seen WHERE pair=? AND origin=? AND epoch=? AND n<=?
@@ -299,7 +305,7 @@ class _Session:
         self.tx.execute("SAVEPOINT effect")
         try:
             if payload["type"] == "message":
-                result = self.message(stream, payload)
+                result = self.message(payload)
             else:
                 self.control(stream, payload)
                 result = None, None
@@ -346,12 +352,12 @@ class _Session:
             if oldest.epoch == stream["epoch"]:
                 stream["oldest_offered"] = max(stream["oldest_offered"], oldest.n)
 
-    def message(self, stream, data):
+    def message(self, data):
         crossing = data["sender"]
         if not self.roster.confirmed(crossing):
             return "unknown_member", None
         member = next(m for m in self.roster.members() if m["site"] == OUTSIDE and m["crossing_id"] == crossing)
-        refused = exchange.module("border").allow(self.tx, data, newest_verified=stream["newest_verified"])
+        refused = exchange.module("border").allow(self.tx, data)
         if refused is not None:
             if refused not in records.NOT_TAKEN_REASONS:
                 raise pipeline.Refusal(503, "exchange_unavailable")

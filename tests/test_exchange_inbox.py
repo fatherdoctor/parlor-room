@@ -55,7 +55,7 @@ class InboxTests(unittest.TestCase):
             tx.execute(f"CREATE TABLE IF NOT EXISTS {name} ({','.join(table.columns)},"
                        f"PRIMARY KEY ({','.join(table.primary)}))")
 
-    def allow(self, tx, payload, *, newest_verified):
+    def allow(self, tx, payload):
         return self.site.border.allow(payload["sender"])
 
     def take(self, offer):
@@ -233,6 +233,22 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(self.streams()[0]["state"], "closed")
         self.assertFalse(self.file.record()["closed"])
         self.assertEqual(self.take(self.offer("gone", epoch=2, n=2)), "taken")
+
+    def test_old_epoch_closes_when_its_last_number_settles_during_an_interrupted_switch(self):
+        self.ready()
+        self.rekey()
+        self.confirm()
+        with patch.object(keys.Keys, "switch", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.take(self.offer("hello", epoch=2, prev_last=3))
+        store.configure((self.room,))
+        self.assertEqual(self.file.record()["epoch"], 1)
+        # No `streams` in between: it would finish the switch first.
+        self.assertEqual(self.take(self.offer(n=3)), "taken")
+        row = self.file.record()
+        self.assertEqual((row["epoch"], row["closed"], "next" in row), (2, [], False))
+        self.assertEqual([(s["epoch"], s["state"], s["need"]) for s in self.streams()],
+                         [(1, "closed", 4), (2, "open", 2)])
 
     def test_only_hello_and_one_partner_before_confirmation(self):
         self.assertEqual(self.take(self.offer()), "unpaired")
