@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
-  # A run may finish; of the merges that come in the meantime only the newest waits. With a cancel, a long run never ended.
+  group: checks-${{ github.event.pull_request.number || github.sha }}
+  # Each pushed commit of a branch gets its own run, to the end: a waiting run in a shared group is cancelled by the next merge.
   # A pull request needs only its newest commit.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
