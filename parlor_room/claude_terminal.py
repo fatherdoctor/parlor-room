@@ -37,8 +37,8 @@ from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_B
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
-    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
-    complete_lines_backwards, is_written, new_place, picture_record, proofs,
+    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_enqueued, claude_hidden,
+    claude_user_text, complete_lines_backwards, is_written, matches_receipt, new_place, picture_record, proofs,
 )
 
 
@@ -169,6 +169,29 @@ class ClaudeGate(RegisteredGate):
         super().relinked()
         if getattr(self, "announced", False):
             self.announce()
+
+    def received(self, source, message, sent_at, deadline):
+        """`Gate.received`, and whether the row that proved the send was the enqueue at Enter or the prompt itself.
+        The word is written here and nowhere else: `waits_in_queue` is False for Claude, so a send that the gate
+        accepts always comes through here, and a send that it refuses is no send."""
+        start = source.tell()
+        seen = super().received(source, message, sent_at, deadline)
+        stop = source.tell()
+        self.queued = bool(seen) and self.enqueued(source, start, stop, message, sent_at)
+        return seen
+
+    def enqueued(self, source, start, stop, message, sent_at):
+        """True when the first row between `start` and `stop` that proves `message` is a queue enqueue. The gate has
+        read these rows once already, and this pass ends at the row that it matched."""
+        source.seek(start)
+        while source.tell() < stop:
+            try:
+                row = json.loads(source.readline())
+            except (ValueError, RecursionError):
+                continue
+            if matches_receipt(row, "claude", message, sent_at):
+                return claude_enqueued(row)
+        return False
 
     # The transcript
 
@@ -885,7 +908,11 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     action = "gate_send"
                     with turn:
                         accepted = gate.send(request, uid)
+                    # A gate that reports the word says that the text only waits in the queue of Claude Code: that
+                    # is no proof that the turn read it, so the page can take it back when the session ends.
                     reply = {"accepted": accepted}
+                    if accepted and getattr(gate, "queued", False) is True:
+                        reply["queued"] = True
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
