@@ -499,11 +499,15 @@ class JoinTests(unittest.TestCase):
     def test_the_site_of_another_account_looks_for_the_file_of_antigravity(self):
         log = self.home / ".gemini" / "brain" / "chat.jsonl"
         log.parent.mkdir(parents=True)
-        log.write_text(json.dumps({"content": "pebble-word"}) + "\n")
+        output = io.StringIO()
+
+        def answer(_prompt):
+            phrase = output.getvalue().strip().split()[-1]
+            log.write_text(json.dumps({"content": phrase}) + "\n")
+            return ""
         agent = find.Agent("agy", os.getpid(), 1, str(self.home), "Rivet", None, find.NOT_NAMED, None, None, None, True)
         with (patch.object(join, "at_terminal", return_value=True), patch.object(join, "under_agent", return_value=False),
-              patch.object(sys, "stdin", io.StringIO("pebble-word\n")),
-              contextlib.redirect_stdout(io.StringIO())):
+              patch("builtins.input", answer), contextlib.redirect_stdout(output)):
             # No root: that is what `--site` gives.
             self.assertEqual(join.with_conversation(agent, [agent], []).conversation, str(log))
 
@@ -581,30 +585,37 @@ class ChosenWordTests(unittest.TestCase):
         return find.Agent("gemini", pid, pid, str(self.home), name, None, find.NOT_NAMED, None, None, None, True)
 
     def test_the_word_links_the_chosen_chat_and_no_growing_log_of_another(self):
-        word = "pebble-phrase"
-        line = json.dumps({"content": word}) + "\n"
-        grown = "".join(json.dumps({"content": "moss works"}) + "\n" for _ in range(50))
+        old_phrase = "pebble-phrase"
         cases = [
-            ("the word stands in the chosen chat alone", line, grown, f"{word}\n", "chosen.jsonl"),
-            ("the word stands in the growing chat of another too", line, grown + line, f"{word}\n", None),
-            ("the word stands in no chat", json.dumps({"content": "kite"}) + "\n", grown, f"{word}\n", None),
-            ("the person types no word", json.dumps({"content": "kite"}) + "\n", grown, "\n", None),
-            ("the window closes at the prompt", json.dumps({"content": "kite"}) + "\n", grown, "", None),
+            ("the phrase is in the chosen chat alone", True, False, "", "chosen.jsonl"),
+            ("the phrase is in both chats", True, True, "", None),
+            ("the phrase is in neither chat", False, False, "", None),
+            ("an old phrase is entered from the other chat", False, False, old_phrase, None),
+            ("the window closes at the prompt", False, False, None, None),
         ]
-        for name, chosen_body, other_body, window, expected in cases:
+        for name, chosen_matches, other_matches, reply, expected in cases:
             with self.subTest(name):
-                for path in self.gemini.iterdir():
-                    path.unlink()
-                (self.gemini / "chosen.jsonl").write_text(chosen_body)
-                # The log of Moss grows: it is the longer one, yet growth is no evidence of the chat of Kite.
-                (self.gemini / "other.jsonl").write_text(other_body)
-                self.assertGreater(os.path.getsize(self.gemini / "other.jsonl"),
-                                   os.path.getsize(self.gemini / "chosen.jsonl"))
+                chosen_log = self.gemini / "chosen.jsonl"
+                other_log = self.gemini / "other.jsonl"
+                chosen_log.write_text(json.dumps({"content": "kite"}) + "\n")
+                other_log.write_text(json.dumps({"content": old_phrase}) + "\n")
                 chosen, other = self.agent(101, "Kite"), self.agent(102, "Moss")
+                output = io.StringIO()
+
+                def answer(_prompt):
+                    if reply is None:
+                        raise EOFError
+                    phrase = output.getvalue().strip().split()[-1]
+                    if chosen_matches:
+                        with chosen_log.open("a", encoding="utf-8") as target:
+                            target.write(json.dumps({"content": phrase}) + "\n")
+                    with other_log.open("a", encoding="utf-8") as target:
+                        target.write(json.dumps({"content": phrase if other_matches else "moss works"}) + "\n")
+                    return reply
+
                 with (patch.object(join, "at_terminal", return_value=True),
                       patch.object(join, "under_agent", return_value=False),
-                      patch.object(sys, "stdin", io.StringIO(window)),
-                      contextlib.redirect_stdout(io.StringIO())):
+                      patch("builtins.input", answer), contextlib.redirect_stdout(output)):
                     if expected is None:
                         with self.assertRaises(join.Stop):
                             join.with_conversation(chosen, [chosen, other], [self.gemini])
@@ -613,7 +624,7 @@ class ChosenWordTests(unittest.TestCase):
                         self.assertEqual(agent.conversation, str(self.gemini / expected))
 
     def test_a_new_chat_made_at_the_prompt_is_found_through_overlapping_roots(self):
-        word = "juniper-phrase"
+        output = io.StringIO()
         sub = self.gemini / "brain"
         sub.mkdir()
         other_log = self.gemini / "other.jsonl"
@@ -623,13 +634,13 @@ class ChosenWordTests(unittest.TestCase):
         def answer(_prompt):
             with other_log.open("a", encoding="utf-8") as target:
                 target.write(json.dumps({"content": "moss keeps working"}) + "\n")
-            (sub / "chosen.jsonl").write_text(json.dumps({"content": word}) + "\n")
-            return word
+            phrase = output.getvalue().strip().split()[-1]
+            (sub / "chosen.jsonl").write_text(json.dumps({"content": phrase}) + "\n")
+            return ""
 
         with (patch.object(join, "at_terminal", return_value=True),
               patch.object(join, "under_agent", return_value=False),
-              patch("builtins.input", answer),
-              contextlib.redirect_stdout(io.StringIO())):
+              patch("builtins.input", answer), contextlib.redirect_stdout(output)):
             agent = join.with_conversation(chosen, [chosen, other], [self.gemini, sub])
         self.assertEqual(agent.conversation, str(sub / "chosen.jsonl"))
 
