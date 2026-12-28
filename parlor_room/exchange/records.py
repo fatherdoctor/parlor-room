@@ -132,7 +132,7 @@ TABLES = {
                                      "hop", "verdict", "seq", "sent", "taken_at"),
                            ("pair", "origin", "epoch", "n")),
     "exchange_streams": Table("inbox", ("pair", "origin", "epoch", "need", "newest_verified", "state",
-                                        "held_why", "held_n", "oldest_offered"), ("pair", "origin", "epoch")),
+                                        "held_why", "held_n", "oldest_offered", "newer"), ("pair", "origin", "epoch")),
     "exchange_counts": Table("border", ("reason", "day", "count"), ("reason", "day")),
     "exchange_members": Table("roster", ("pair", "site", "crossing_id", "member_id", "rev", "confirmed_rev",
                                          "role", "handle", "name", "look", "kind", "provider", "model", "state",
@@ -173,7 +173,7 @@ SOCKET_REQUESTS = {
 SOCKET_VERBS = tuple(SOCKET_REQUESTS)
 NEED_FIELDS = ("api", "state", "pair", "site", "partner", "repository", "streams", "out_after", "oldest",
                "rewrite", "resume")
-NEED_STREAM_FIELDS = ("origin", "epoch", "need", "newest_verified", "state")
+NEED_STREAM_FIELDS = ("origin", "epoch", "need", "newest_verified", "state", "newer")
 OUT_FIELDS = ("files", "more", "through")
 OUT_FILE_FIELDS = ("epoch", "n", "line", "mac")
 REPORT_FIELDS = ("at", "result", "detail")
