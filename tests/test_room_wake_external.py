@@ -35,6 +35,8 @@ ACCEPTED, BUSY = base.ACCEPTED, base.BUSY
 
 ROOM = fakes.ROOM
 EXTERNAL = records.TRIGGER_SOURCE
+SEEN_TABLE = "exchange_seen"
+SEEN_COLUMNS = records.TABLES[SEEN_TABLE].columns
 OUTSIDE_OPERATOR = Principal(records.OUTSIDE_PREFIX + "c4" * 6, "operator", "outside")
 DESK_NAME = "North desk"
 
@@ -84,6 +86,11 @@ class ExternalCase(WakeCase):
                               f"@{self.north.site_slug}/{handle} please look at the plan", sent=self.now)
         with store.transaction(ROOM) as tx:
             stored = pipeline.external_post(self.gates, tx, ctx)
+            tx.execute(f"CREATE TABLE IF NOT EXISTS {SEEN_TABLE} ({', '.join(SEEN_COLUMNS)})")
+            seen = dict(fakes.FIXTURE["rows"][SEEN_TABLE], pair=self.pairing().record()["pair"],
+                        seq=stored.seq, n=self.count, sent=self.now, taken_at=self.now)
+            tx.execute(f"INSERT INTO {SEEN_TABLE} VALUES ({', '.join('?' for _ in SEEN_COLUMNS)})",
+                       tuple(seen[column] for column in SEEN_COLUMNS))
         pipeline.external_wake(self.gates, ctx, stored)
         trigger_id = self.trigger_at(member_id, stored.seq, ROOM)
         self.assertEqual(self.trigger(trigger_id, ROOM)["source"], EXTERNAL)
@@ -226,9 +233,21 @@ class CutTests(ExternalCase):
             self.pairing().invite()
             return trigger_id
 
+        def confirmed_again():
+            trigger_id = invited_again()
+            pairing = self.pairing()
+            row = pairing.record()
+            partner = fakes.FakeSite(state="invited", pairing=bytes.fromhex(row[records.PAIR_FILE_PRIVATE[0]]))
+            partner.pair = row["pair"]
+            self.assertIsNone(pairing.pin(*partner.from_partner("hello")))
+            row = pairing.record()
+            pairing.confirm(row["pair"], row["revision"], through=0, apply=lambda *_: None)
+            return trigger_id
+
         cases = (("before the first pass", cut_now), ("while the ask waits for its next look", waiting),
                  ("between the pass and the request", in_the_attempt),
-                 ("with a new invitation before the next pass", invited_again))
+                 ("with a new invitation before the next pass", invited_again),
+                 ("with a new confirmation before the next pass", confirmed_again))
         for name, arrange in cases:
             with self.subTest(name):
                 self.pair()
@@ -241,6 +260,9 @@ class CutTests(ExternalCase):
                 self.assertEqual(len(self.asked), requests)
                 self.assertEqual(self.trigger(trigger_id, ROOM)["state"], "cancelled")
                 self.assertIn(self.states(ROOM).get(trigger_id), (None, "cancelled"))
+        fresh = self.arrive()
+        self.look()
+        self.assertEqual((self.causes()[-1], self.state(fresh)), ("auto", ("open", "sent")))
         # The room stays: this site's operator still asks its own agents, at its own floor.
         self.on_decide = None
         mention = self.ask("@codex-c please look", "codex-c", room=ROOM)

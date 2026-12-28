@@ -33,7 +33,8 @@ automatic look, and in a room whose waker is a mailbox no request of the room at
 and each attempt before recording `sending` and again before the endpoint request, reads the state of the key file
 (`Cut`): a pairing that is
 not confirmed has no ask open, so every open `external` trigger is cancelled there, and a state that nobody can read
-wakes nobody for such a trigger. So a cut from the terminal, which writes the key file and nothing else, ends the
+wakes nobody for such a trigger. A confirmed pairing can wake only asks recorded for its pair in `exchange_seen`.
+So a cut from the terminal, which writes the key file and nothing else, ends the
 asks of the other site with the next pass, or at the final check of an attempt that has yet to reach it.
 """
 
@@ -223,16 +224,16 @@ class Cut:
     """
 
     @staticmethod
-    def state(room):
-        """The state word of the key file of this room, read now; None when nobody can say: no key file, one that
+    def pairing(room):
+        """The state and pair ID of this room, read now; None when nobody can say: no key file, one that
         is not private or not valid, one of another room or site slug, or a module that is not built."""
         block = getattr(room, "exchange", None)
         try:
             from ..exchange import keys
-            state = keys.Keys(block.pair_file, room.id, block.site_slug, block.operator_name).record()["state"]
+            row = keys.Keys(block.pair_file, room.id, block.site_slug, block.operator_name).record()
         except Exception:
             return None
-        return state if isinstance(state, str) and state in exchange_records.PAIR_STATES else None
+        return row["state"], row["pair"]
 
     @classmethod
     def checked(cls, gates, tx):
@@ -245,11 +246,23 @@ class Cut:
         """
         if getattr(tx.room, "exchange", None) is None:
             return False
-        state = cls.state(tx.room)
+        pairing = cls.pairing(tx.room)
+        if pairing is None:
+            return False
+        state, pair = pairing
         if state == PAIR_CONFIRMED:
+            if not tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exchange_seen'").fetchone():
+                return False
+            # The same partner can confirm a new pair before this process next sees the file.
+            stale = tx.execute(
+                "SELECT trigger_id FROM reply_triggers AS ask WHERE ask.state = 'open' AND ask.source = ?"
+                " AND NOT EXISTS (SELECT 1 FROM exchange_seen AS seen"
+                " WHERE seen.seq = ask.trigger_seq AND seen.pair = ?)",
+                (EXTERNAL_SOURCE, pair)).fetchall()
+            for row in stale:
+                gates.triggers.cancel(tx, {"trigger": row["trigger_id"]}, CUT_REASON)
             return True
-        if state is not None:
-            gates.triggers.cancel(tx, {"source": EXTERNAL_SOURCE}, CUT_REASON)
+        gates.triggers.cancel(tx, {"source": EXTERNAL_SOURCE}, CUT_REASON)
         return False
 
 
