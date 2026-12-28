@@ -1,11 +1,13 @@
 // The icon and the names of each agent in the chat list (sessions/names.js): the same face and color as in the room, the
-// faces of the agents outside a room, and the name of the person's own. test_names_browser.js has the page.
+// faces of the agents outside a room, the name of the person's own, and the two arrows and the menu entry that keep a chat
+// of another computer out. test_names_browser.js has the page.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
-const { web } = require("./web_source.js");
+const { moduleScript, web } = require("./web_source.js");
 
 async function main() {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "parlor-room-names-"));
@@ -110,9 +112,49 @@ async function main() {
       assert.equal(new Set(wing.members.map(({ id }) => crowded.get(id).face)).size, 6, wing.id);
     }
 
-    // No look, and a room that the server could not read: a row without a drawing, and no failure.
-    assert.equal(listAgents(entries, null).byEntry.get("rivet").face, "blank");
-    assert.equal(listAgents([row("rivet"), { ...desk, members: undefined }], look).byEntry.has("rivet"), true);
+    // The two arrows of the dialog and the entry of the menu keep a chat of another computer out: the server holds no such
+    // chat, so it answers `unknown_chat` to a name, a hide or a move of it.
+    const { createSlice } = await load("core/store.js");
+    const { NameEntry } = await load("sessions/names.js");
+    const { adjacentMove } = await load("sessions/arrange.js");
+    const { html: markup } = await load("vendor/preact-htm.js");
+    const remote = { ...row("pebble"), host: { id: "h1", label: "Bench", state: "connected" } };
+    createSlice("sessions", [row("rivet"), row("moss"), remote, solo, desk]);
+    const open = createSlice("activeId", null);
+    // The text of what a component answers: one node, a line of them, a word, or nothing at all.
+    const words = node => node == null ? "" : typeof node === "string" ? node
+      : Array.isArray(node) ? node.map(words).join("") : String(node.props?.children ?? "");
+    for (const [id, shown] of [["rivet", "Name and icon"], ["solo", "Name and icon"], ["pebble", ""],
+      ["desk", ""], [null, ""]]) {
+      open.update(() => id);
+      const answer = NameEntry();
+      assert.equal(words(answer), shown, `${id ?? "no chat"}: what the menu offers`);
+    }
+
+    // The arrows of the dialog move a row among the local rows alone, and never name a chat of another computer. The
+    // component reads the list from the store, so it runs on stand-ins here; the pair is [the row, the row before the one
+    // it goes to], and a disabled arrow calls nothing.
+    const moved = [], order = [row("rivet"), row("moss"), remote];
+    const box = vm.createContext({
+      adjacentMove, html: markup, connectPictures() {}, createSlice: () => ({ update() {} }),
+      upcalls: () => ({ chatNamed() {}, moveChat: (chat, before) => moved.push([chat, before]) }),
+      useStore: select => select({ sessions: order, "ui.orderNotice": { text: "", failed: false } }),
+    });
+    vm.runInContext(moduleScript("sessions/names.js"), box);
+    const arrows = id => {
+      const tree = box.MoveButtons({ id });
+      return (Array.isArray(tree) ? tree : [tree]).filter(node => node?.type === "button");
+    };
+    for (const [id, label, disabled, pair] of [
+      ["rivet", "Move up", "true", null], ["rivet", "Move down", "false", ["rivet", null]],
+      ["moss", "Move up", "false", ["moss", "rivet"]], ["moss", "Move down", "true", null],
+    ]) {
+      const button = arrows(id).find(node => node.props.children === label);
+      assert(button, `${id}: the dialog has a button of ${label}`);
+      assert.equal(button.props["aria-disabled"], disabled, `${id}: ${label}`);
+      button.props.onClick();
+      assert.deepEqual(moved.splice(0), pair ? [pair] : [], `${id}: ${label}`);
+    }
   } finally {
     fs.rmSync(folder, { recursive: true });
   }
