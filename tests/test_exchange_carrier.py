@@ -202,18 +202,6 @@ def chunks_from(first, offers):
     return {carrier.chunk_path(1, first + at): chunk(*offers[at:at + 100]) for at in range(0, len(offers), 100)}
 
 
-class TipWhileHeld(fakes.FakeInbox):
-    """An inbox whose `tip` also checks a line of a held stream. The hold stays as it is."""
-
-    def tip(self, room_id, origin, epoch, *offer):
-        stream = self.site.stream(origin, epoch)
-        state, stream["state"] = stream["state"], "open"
-        try:
-            return super().tip(room_id, origin, epoch, *offer)
-        finally:
-            stream["state"] = state
-
-
 class CarrierCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -292,13 +280,37 @@ class PassTests(CarrierCase):
 
     def test_unknown_api_stops_cleanly(self):
         self.say(self.north, "one")
-        for api in (2, True, None):
-            with self.subTest(api=api):
-                self.north.site.api = api
-                self.north.server.requests.clear()
-                self.assertEqual("unsupported_api", self.north.loop.run(Ending(1)))
-                self.assertEqual(["need"], self.north.server.requests)
-        self.assertEqual([], self.north.steps)
+        self.north.site.api = 2
+        self.assertEqual("unsupported_api", self.north.loop.run(Ending(1)))
+        self.assertEqual((["need"], []), (self.north.server.requests, self.north.steps))
+
+    def test_a_bad_answer_is_a_failed_pass_and_the_next_one_goes_on(self):
+        site, answer = self.north.site, self.north.server.answer
+        self.say(self.north, "one", "two", "three")
+        stream = site.need()["streams"][0]
+        cases = [("need", {"api": api}) for api in (True, None, "1")]
+        cases += [("need", {"repository": text}) for text in ("\ud800", "a\0b")]
+        cases += [("need", {"streams": [{**stream, **change}]}) for change in (
+            {"state": "other"}, {"newer": 3}, {"newer": {"epoch": 2, "n": 1}}, {"newer": {"epoch": 1}})]
+        page = site.outbox.page((1, 0), 50)
+        one, two, three = page["files"]
+        cases += [("out", {"files": files}) for files in ([], [one], [two, three],
+            [one, three], [one, one], [one, {**two, "epoch": 2}], [one, {**two, "epoch": 3, "n": 1}])]
+        cases += [("in", {"verdict": word}) for word in ("other", None, ["taken"])]
+        for verb, change in cases:
+            with self.subTest(verb=verb, change=str(change)[:60]):
+                self.north.server.answer = lambda raw, verb=verb, change=change: (
+                    answer(raw) if json.loads(raw)["type"] != verb
+                    else change if verb == "in" else {**answer(raw), **change})
+                if verb == "in":
+                    self.south.write({FIRST: chunk(site.from_partner("message", n=1))})
+                self.assertEqual("no_server", self.north.once())
+                self.assertFalse(self.north.ref.exists())
+                self.north.start()
+                self.assertEqual("stopped", self.north.loop.run(Ending(1)))
+        self.north.server.answer = answer
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual(([1, 2, 3], 1), (self.north.numbers(), len(site.messages)))
 
     def test_run_goes_on_until_it_is_stopped(self):
         ending = Ending(3)
@@ -491,7 +503,8 @@ class ArrivalTests(CarrierCase):
         self.say(self.south, "one", "two", "three")
         self.south.once()
         site, real = self.north.site, self.north.site.need
-        stale = [{"origin": site.partner, "epoch": 1, "need": 3, "newest_verified": 0, "state": "open"}]
+        stale = [{"origin": site.partner, "epoch": 1, "need": 3, "newest_verified": 0, "state": "open",
+                  "newer": None}]
         needs = iter([{**real(), "streams": stale}])
         site.need = lambda: next(needs, None) or real()
         self.north.once()
@@ -588,25 +601,35 @@ class ArrivalTests(CarrierCase):
         self.north.start()
         self.assertEqual("habit_broken", self.north.once())
 
-    def test_a_newer_format_outlasts_a_carrier_that_dies_right_after_the_answer(self):
-        site, answer, saved = self.north.site, self.north.server.answer, []
-        journal = self.north.state / f"{site.pair}.json"
-        good = chunk(site.from_partner("message", n=1))
-        self.south.write({FIRST: good})
-        self.north.once()
-
-        def watched(raw):
-            if json.loads(raw)["type"] == "tip":
-                saved.append(journal.read_bytes())      # what a carrier that dies in this request leaves behind
-            return answer(raw)
-        self.north.server.answer = watched
-        newer = [site.from_partner("message", n=n, v=2) for n in (2, 3)]
-        self.south.write({FIRST: good + chunk(*newer)})
-        self.north.once()
-        journal.write_bytes(saved[1])
-        self.south.write({FIRST: good + chunk(newer[0])})
-        self.north.start()
-        self.assertEqual("habit_broken", self.north.once())
+    def test_a_newer_format_outlasts_a_carrier_that_never_heard_the_answer(self):
+        site, stream = self.north.site, self.north.site.stream(self.north.site.partner, 1)
+        good, *newer = [site.from_partner("message", n=n, v=1 + (n > 1)) for n in (1, 2, 3)]
+        for state, before in (("open", [good]), ("held", [good, newer[0]])):
+            with self.subTest(state):
+                self.north.start()
+                self.south.write({FIRST: chunk(*before)})
+                self.assertEqual("ok", self.north.once())
+                stream["state"] = "open"
+                self.south.write({FIRST: chunk(good, *newer)})
+                with mock.patch.object(self.north.loop, "_offer", side_effect=lambda verb, offer: (
+                        site.inbox.tip(site.room, *offer), stop())):    # the server saved, and the carrier dies
+                    with self.assertRaises(Stopped):
+                        self.north.once()
+                self.north.start()
+                self.assertEqual(({1: len(before)}, {"epoch": 1, "n": 3}), (self.north.seen(), stream["newer"]))
+                stream["state"] = state
+                self.south.write({FIRST: chunk(good, newer[0])})
+                self.assertEqual("habit_broken", self.north.once())
+                self.south.write({FIRST: chunk(good, *newer)})
+                self.north.start()
+                self.assertEqual("habit_broken", self.north.once())
+                # The owner accepts a branch without them. That is no new stop.
+                self.south.write({FIRST: chunk(good)})
+                self.north.clear()
+                self.assertEqual("ok", self.north.once())
+                self.assertEqual("ok", self.north.once())
+                stream.update(state="open", newer=None)
+                self.north.loop.journal.save(excused=None)
 
     def test_more_lines_than_a_partner_writes_are_not_read(self):
         self.say(self.north, "waits")
@@ -965,6 +988,20 @@ class RewriteTests(CarrierCase):
         self.check()
         self.assertEqual(1, self.north.steps.count("pushed"))
 
+    def test_removals_without_end_do_not_hold_the_pass(self):
+        self.say(self.north, "one")
+
+        def another():
+            self.assertLess(self.north.steps.count("built"), 10)
+            self.north.site.outbox.rewrite += 1
+        self.north.at["built"] = another
+        self.assertEqual("error", self.north.once())
+        self.assertEqual(("error", "rewrites"), self.north.report("push"))
+        self.assertEqual((3, False), (self.north.steps.count("built"), self.north.ref.exists()))
+        self.north.at.clear()
+        self.assertEqual("ok", self.north.once(5))
+        self.assertEqual([1], self.north.numbers())
+
     def test_a_removal_after_a_stop_drops_the_waiting_commit(self):
         self.say(self.north, "one", "a harbor secret", "three")
         self.north.crash("push")
@@ -1122,16 +1159,9 @@ class HabitTests(CarrierCase):
             site.stream(site.partner, 1).update(state="held", held_why="fork", held_n=5)
             self.say(self.north, "waits")
             return {FIRST: chunk(*offers[:4], *forged)}
-        self.assertEqual("error", self.back(files))
-        for _ in range(3):
-            self.north.once(5)
-        self.assertEqual(("error", "unverified"), self.north.report("fetch"))
+        self.assertEqual("habit_broken", self.back(files))
+        self.assertEqual(("habit_broken", "numbers_back"), self.north.report("fetch"))
         self.assertFalse(self.north.ref.exists())
-        # With the newest one back in its place chat goes on, whatever a stranger adds and after a restart too.
-        self.south.write({FIRST: chunk(*self.offers, *forged)})
-        self.north.start()
-        self.assertEqual("ok", self.north.once())
-        self.assertEqual([1], self.north.numbers())
 
     def test_more_epochs_than_one_pass_can_ask_about(self):
         site, count = self.north.site, 205
@@ -1290,6 +1320,16 @@ class HabitTests(CarrierCase):
 
     def test_a_clean_up_of_the_partner_is_no_jump(self):
         self.assertEqual("ok", self.back(lambda offers: {carrier.chunk_path(1, 4): chunk(*offers[3:])}))
+
+    def test_a_stop_that_the_disk_refuses_holds_and_is_written_later(self):
+        self.north.write({"note.txt": b"not ours"})
+        with mock.patch.object(carrier, "write_atomic", side_effect=OSError):
+            for _ in range(2):
+                self.assertEqual("habit_broken", self.north.once())
+        self.north.ref.unlink()
+        self.assertEqual("habit_broken", self.north.once())
+        self.north.start()
+        self.assertEqual("habit_broken", self.north.once())
 
     def test_a_stop_outlasts_a_restart_and_ends_only_on_a_higher_resume(self):
         self.say(self.north, "one")
@@ -1473,7 +1513,6 @@ class PairingTests(CarrierCase):
 
     def test_a_removal_by_the_partner_while_its_stream_is_held(self):
         north, site = self.north, self.north.site
-        site.inbox = TipWhileHeld(site)
         offers = [site.from_partner("message", n=n) for n in range(1, 11)]
         offers[7] = offers[7]._replace(mac="0" * 64)
         self.south.write({FIRST: chunk(*offers)})

@@ -51,6 +51,7 @@ TIP_FINAL = TIP_REFUSED[:4]     # of the bytes alone; the others can change with
 CHUNK_PATH = re.compile(rf"{records.CHUNK_ROOT}/([1-9][0-9]{{0,9}})/([0-9]{{{records.CHUNK_NAME_DIGITS}}})"
                         + re.escape(records.CHUNK_SUFFIX))
 WINDOW = records.PASS_ENVELOPES + 1      # of a long branch, one pass remembers one line more than it can offer
+PASS_BUILDS = 3                 # commits built in one pass while removals change what is staged
 MAX_NUMBER = 10 ** records.CHUNK_NAME_DIGITS - 1
 
 
@@ -253,7 +254,8 @@ class Journal:
                 envelope that passed the check of the server
     `resume`    how often the owner had cleared a stop when this was written; None when `setup-check` made
                 the file, and then the first stop writes it
-    `excused`   for each epoch, `newest_verified` when the owner last cleared a stop: the branch may be behind it
+    `excused`   for each epoch, the numbers of `newest_verified` and `newer` when the owner last cleared a stop:
+                the branch may be behind them
     `rebuild`   the owner cleared a stop on a commit that may lack published envelopes, and no rewrite replaced it
     `refused`   the rewrite whose forced push the repository refused, or None
     `stopped`   `{"why", "at"}` of a break of the habit
@@ -299,7 +301,7 @@ class Journal:
         pending, stopped = marks["pending"], marks["stopped"]
         return (isinstance(marks["expected"], (str, type(None))) and number(marks["resume"])
                 and number(marks["refused"]) and marks["rebuild"] in (None, True)
-                and by_epoch(marks["seen"], evidence) and by_epoch(marks["excused"], _whole)
+                and by_epoch(marks["seen"], evidence) and by_epoch(marks["excused"], place)
                 and (pending is None or isinstance(pending, dict) and set(pending) == set(cls.PENDING)
                      and isinstance(pending["candidate"], str) and place(pending["through"])
                      and number(pending["rewrite"]) and number(pending["generation"]))
@@ -370,6 +372,7 @@ class Loop:
         self.busy_until = self.ticks()
         self.settled = False                    # the evidence of each epoch is confirmed for the fetched branch
         self.tipped, self.about = {}, None      # what `tip` said of a line, and the state it was said in
+        self.unsaved = False                    # a stop that the journal could not take yet
         self.checked = False                    # a pending push was compared with the remote and may go again
         never = {"at": 0, "result": "ok", "detail": "not_yet"}
         self.reports = {"fetch": never, "push": dict(never)}
@@ -392,17 +395,22 @@ class Loop:
 
     def _need(self):
         need = ask(self.path, {"type": "need"})
-        if type(need.get("api")) is not int or need["api"] != records.API_VERSION:
+        if not _whole(need.get("api")):
+            raise ServerError
+        if need["api"] != records.API_VERSION:
             raise UnsupportedApi
         if (set(need) != set(records.NEED_FIELDS) or need["state"] not in records.PAIR_STATES
                 or not _matches(records.PAIR_ID, need["pair"]) or not _matches(records.SITE_ID, need["site"])
                 or not (need["partner"] is None or _matches(records.SITE_ID, need["partner"]))
                 or not isinstance(need["repository"], str) or not need["repository"]
+                or not need["repository"].isprintable()
                 or not (need["rewrite"] is None or _whole(need["rewrite"])) or not _whole(need["resume"])
                 or not isinstance(need["streams"], list)
                 or not all(isinstance(row, dict) and set(row) == set(records.NEED_STREAM_FIELDS)
                            and _whole(row["epoch"], 1) and _whole(row["need"], 1)
-                           and _whole(row["newest_verified"]) for row in need["streams"])):
+                           and _whole(row["newest_verified"]) and row["state"] in ("open", "held", "closed")
+                           and (row["newer"] is None or _position(row["newer"]).epoch == row["epoch"])
+                           for row in need["streams"])):
             raise ServerError
         return {**need, "out_after": _position(need["out_after"]), "oldest": _position(need["oldest"])}
 
@@ -418,15 +426,15 @@ class Loop:
                          line=base64.b64encode(offer.line).decode("ascii"), mac=offer.mac)
 
     def _out(self, after):
-        """The envelopes of this site after one place, up to the newest one at the start of the first page."""
+        """The envelopes of this site after one place, up to the newest one at the start of the first page. Each number
+        follows the one before, or starts the next epoch: a hole would stay on the branch for good."""
         envelopes, bound = [], None
         while True:
             page = self._ask("out", after=_place(after), limit=records.OUT_LIMIT)
             if set(page) != set(records.OUT_FIELDS) or not isinstance(page["files"], list):
                 raise ServerError
-            if not page["files"]:
-                return envelopes
-            bound = bound or _position(page["through"])
+            if bound is None:
+                bound = _position(page["through"]) if page["files"] or page["through"] is not None else after
             for entry in page["files"]:
                 if not isinstance(entry, dict) or set(entry) != set(records.OUT_FILE_FIELDS):
                     raise ServerError
@@ -435,14 +443,17 @@ class Loop:
                     line = base64.b64decode(entry["line"], validate=True)
                 except (TypeError, ValueError):
                     raise ServerError from None
-                if (not after < here or here.n > MAX_NUMBER or not _matches(records.MAC, entry["mac"])
+                if (here not in ((after.epoch, after.n + 1), (after.epoch + 1, 1)) or here.n > MAX_NUMBER
+                        or not _matches(records.MAC, entry["mac"])
                         or b"\n" in line or len(line) > records.MAX_LINE):
                     raise ServerError
                 if here > bound:
                     return envelopes
                 envelopes.append((*here, line, entry["mac"]))
                 after = here
-            if not page["more"]:
+            if not page["files"] or not page["more"]:
+                if after < bound:
+                    raise ServerError       # the end is missing, and a rewrite would drop it from the branch
                 return envelopes
 
     def _status(self):
@@ -488,11 +499,19 @@ class Loop:
         return self.journal.resume is not None and need["resume"] > self.journal.resume
 
     def _stop(self, need, why):
-        """The stop is in the journal, so a restart does not end it. Only a higher `resume` does."""
-        self.journal.save(stopped={"why": why, "at": int(self.clock())}, resume=need["resume"])
+        """The stop is in the journal, so a restart does not end it. Only a higher `resume` does. It holds here
+        also while the disk refuses it, and each pass tries again."""
+        self.journal.stopped, self.journal.resume = {"why": why, "at": int(self.clock())}, need["resume"]
+        self.unsaved = True
         return self._say_stopped()
 
     def _say_stopped(self):
+        if self.unsaved:
+            try:
+                self.journal.save()
+                self.unsaved = False
+            except OSError:
+                pass
         stopped = self.journal.stopped
         for name in self.reports:
             self.reports[name] = {"at": stopped["at"], "result": "habit_broken", "detail": stopped["why"]}
@@ -514,7 +533,7 @@ class Loop:
         if cleared:
             # The owner looked: the branches as they are now are the new marks.
             journal.save(expected=tip, pending=None, seen=None, stopped=None, resume=need["resume"], refused=None,
-                         excused={str(row["epoch"]): row["newest_verified"]
+                         excused={str(row["epoch"]): self._verified(row)
                                   for row in self._streams(need).values()},
                          rebuild=journal.rebuild or (True if tip != journal.expected else None))
             self._report("push")        # a stop is over, also when nothing waits to be pushed
@@ -541,6 +560,11 @@ class Loop:
         yet, over, or invented by somebody, and is left alone."""
         return {row["epoch"]: row for row in need["streams"]
                 if row["origin"] == need["partner"] and row["state"] != "closed"}
+
+    @staticmethod
+    def _verified(row):
+        """The highest number of a format that the server reads, and of a newer one, that passed its check."""
+        return [row["newest_verified"], row["newer"]["n"] if row["newer"] else 0]
 
     def _partner(self, need, tips):
         if need["partner"] is None:
@@ -609,14 +633,14 @@ class Loop:
         """True when the evidence of one epoch is confirmed, False when there never was any, None when the server
         does not tell now. An envelope of a newer format is evidence too, but the server cannot use its number: the
         search goes on below it, down to the highest one that the server knows."""
-        # Known limit: when the answer `newer_format` is lost, nothing remembers that envelope.
         epoch, known, kept = str(row["epoch"]), row["newest_verified"], seen.get(str(row["epoch"]))
-        verified = known if known > (self.journal.excused or {}).get(epoch, 0) else 0
-        mark = max(verified, kept[0] if kept else 0)
+        # The server saves its numbers before it answers `tip`, so they outlast an answer that was lost.
+        excused = (self.journal.excused or {}).get(epoch, (0, 0))
+        mark = max(kept[0] if kept else 0, *(n for n, old in zip(self._verified(row), excused) if n > old), 0)
         here = found = unsure = False
         judged, window, waiting = {}, [], set()
         for line in branch.lines(row["epoch"], min(mark, known + 1)):
-            here = here or line[:2] == kept
+            here = here or line[:2] == kept and line[0] == mark
             key = row["epoch"], *line[:2]
             if key in self.tipped:
                 judged[key] = line
@@ -647,7 +671,7 @@ class Loop:
             word = self.tipped[key]
             if word in ("ok", "newer_format") and not found:
                 seen[epoch], found = line[:2], True
-                self.journal.save(seen=seen)        # before the next request: the server may not remember it
+                self.journal.save(seen=seen)
             if word == "ok":
                 return True
             unsure = unsure or word == "unpaired"
@@ -660,6 +684,8 @@ class Loop:
     def _in(self, offer):
         """The verdict of one `in`. Something new makes the next fetches come sooner."""
         verdict = self._offer("in", offer).get("verdict")
+        if verdict not in records.VERDICTS:
+            raise ServerError
         if verdict == "full":
             # The next fetch comes soon. Our own messages do not wait for it: the branch is confirmed.
             self.busy_until = self.ticks() + records.FETCH_BUSY_FOR
@@ -701,7 +727,8 @@ class Loop:
         journal = self.journal
         if not self.settled:
             return "ok"
-        while True:
+        builds = 0
+        while builds < PASS_BUILDS:
             need = self._need()
             if not self._same(need):
                 return "ok"
@@ -713,6 +740,7 @@ class Loop:
                     journal.save(pending=None)
                     continue
             else:
+                builds += 1
                 pending = self._stage(need, now)
                 if pending is None:
                     return "ok"
@@ -738,6 +766,7 @@ class Loop:
             self._published(pending)
             self._report("push")
             return "ok"
+        raise CarrierError("error", "rewrites")     # the next pass goes on
 
     def _same(self, need):
         return need["state"] != "cut" and (need["pair"], need["repository"]) == self.opened
