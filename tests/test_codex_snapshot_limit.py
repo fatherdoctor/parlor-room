@@ -84,10 +84,64 @@ class SnapshotLimitTests(unittest.TestCase):
                 self.assertEqual([event["id"] for event in result["events"]], [NOTICE, "recent", "newest"])
                 self.assertEqual(result["earlier"], "recent")
 
+    def test_a_row_without_a_time_between_two_recent_turns_leaves_no_hole(self):
+        """A row with no usable time is no recent one, so the recent selection drops it between two kept turns.
+        The page then keeps the contiguous tail: the rows in between stay when they fit, and the cursor points at
+        the oldest kept one, so no dropped row is newer than the cursor and out of the page's reach."""
+        def events_with(middle):
+            return [item("old", "x" * 1200, 3 * HOUR, "old"), item("before", "x" * 100, 60, "one"), middle,
+                    item("after", "x" * 100, 60, "two"), item("newest", "x" * 100, 60, "two")]
+
+        no_time = item("between", "x" * 100)
+        del no_time["timestamp"]
+        not_a_number = item("between", "x" * 100)
+        not_a_number["timestamp"] = "yesterday"
+        too_large = item("between", "x" * 1400)
+        del too_large["timestamp"]
+        # The turn-charging path leaves the same hole: a large recent turn comes first and is dropped, the newer
+        # turn is selected, and a row with no time sits between two of that turn's rows.
+        charged_middle = item("between", "x" * 100, turn="two")
+        del charged_middle["timestamp"]
+        charged = [item("large", "x" * 1500, 60, "one"), item("before", "x" * 100, 60, "two"), charged_middle,
+                   item("after", "x" * 100, 60, "two")]
+        cases = [("no time", events_with(no_time), ["before", "between", "after", "newest"], "before"),
+                 ("a time that is no number", events_with(not_a_number),
+                  ["before", "between", "after", "newest"], "before"),
+                 # Too large for the tail: it stays out, but it is older than the cursor, so the page reaches it.
+                 ("too large to fit", events_with(too_large), ["after", "newest"], "after"),
+                 ("a hole the turn charging leaves", charged, ["before", "between", "after"], "before")]
+        for name, events, kept, cursor in cases:
+            with self.subTest(name):
+                result = self.trim(state(events))
+                self.assertEqual([event["id"] for event in result["events"]], [NOTICE, *kept])
+                self.assertEqual(result["earlier"], cursor)
+
+    def test_a_tail_that_starts_at_a_row_with_no_time_still_gives_a_cursor(self):
+        """The adapter pages from a row by its ID, also when Codex does not know the turn's start, so a snapshot
+        that drops older rows still points at the oldest kept one even when that row has no time of its own."""
+        wide = item("wide", "x" * 3000, 60, "one")
+        between = item("between", "Example")
+        del between["timestamp"]
+        last = item("last", "Example")
+        del last["timestamp"]
+        result = self.trim(state([wide, between, last]))
+        self.assertEqual([event["id"] for event in result["events"]], [NOTICE, "between", "last"])
+        # The dropped `wide` is older than the cursor, so the page reaches it.
+        self.assertEqual(result["earlier"], "between")
+
     def test_no_cursor_past_seven_days(self):
         events = [item(f"item-{i}", "x" * 200, 8 * 24 * HOUR) for i in range(80)]
         result = self.trim(state(events))
         self.assertEqual(result["events"][-1], events[-1])
+        self.assertNotIn("earlier", result)
+
+    def test_no_cursor_at_a_row_with_no_time_below_one_past_seven_days(self):
+        """The adapter stops at the row older than a week, before it finds the row with no time."""
+        between = item("between", "Example")
+        del between["timestamp"]
+        old = 8 * 24 * HOUR
+        result = self.trim(state([item("wide", "x" * 3000, old), between, item("last", "Example", old)]))
+        self.assertEqual([event["id"] for event in result["events"]], [NOTICE, "between", "last"])
         self.assertNotIn("earlier", result)
 
     def test_random_snapshots_fit_in_order_with_the_newest_item(self):
