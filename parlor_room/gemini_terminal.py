@@ -506,7 +506,7 @@ class MenuAnswers:
         """The state for a guarded key while `agy` is the program in front, or None."""
         gate = self.gate
         name = gate.program()
-        return (gate.pane_fields(), gate.generation, name) if name and gate.stop_program() else None
+        return (gate.pane_fields(), gate.generation, name) if name and gate.stop_program(name) else None
 
     # The look of `status`.
 
@@ -598,7 +598,7 @@ class MenuAnswers:
                 return False
             state = self.state()
             _, rows, x, y, _ = look
-            return state is not None and self.gate.guarded_key(
+            return state is not None and self.relay.is_wanted() and self.gate.guarded_key(
                 state, x, y, "C-u", time.monotonic() + self.after_seconds, rows=rows) == b"cleared"
         except (OSError, subprocess.SubprocessError):
             return False
@@ -635,9 +635,15 @@ class MenuAnswers:
     def press(self, request, choice):
         gate = self.gate
         gate.inspect()
+        box = gate.message_box()
+        if box is not None:
+            self.box_is_back(box)
+            return GONE
         shown = self.shown()
-        if (shown is None or request != f"{self.episode}:{shown.name}" or not self.same_record(shown.name)
-                or gate.trial.word is not None):
+        if shown is None or request != f"{self.episode}:{shown.name}" or gate.trial.word is not None:
+            return GONE
+        if not self.same_record(shown.name):
+            self.blocked = True
             return GONE
         state = self.state()
         if state is None or not self.relay.is_wanted():
@@ -653,9 +659,9 @@ class MenuAnswers:
         if pressed == "stale":
             self.sent, self.blocked, gate.digit_left = None, False, left
             return GONE
-        return self.after(request, shown.name, number)
+        return self.after(request, shown.name, number, confirmed=pressed == "pressed")
 
-    def after(self, request, name, number):
+    def after(self, request, name, number, *, confirmed):
         """The first word that the looks after the number prove. `digit_left` stays until a later look clears it."""
         gate = self.gate
         until = time.monotonic() + self.after_seconds
@@ -672,6 +678,10 @@ class MenuAnswers:
             gate.digit_left = None
         if box == self.box:
             self.begin(box)
+            # The terminal can close a menu even when the tmux command never ran.
+            if not confirmed:
+                self.relay.withdraw(self.producer, request, answered=False)
+                return UNCERTAIN
             return APPLIED
         if box == number and self.take_digit(number):
             self.begin("")
@@ -981,10 +991,10 @@ class GeminiGate(RegisteredGate):
         """The known questions are those of Claude Code. Every question of this provider refuses."""
         return False
 
-    def stop_program(self):
+    def stop_program(self, name=None):
         """True when the program in front is one that passed the trial. An interpreter or the shell of a script says
         nothing by its name, so the registered process decides."""
-        name = self.program().casefold()
+        name = (self.program() if name is None else name).casefold()
         if name in terminal_owner.RUNTIME_WRAPPERS or name in terminal_owner.SHELLS:
             command = terminal_owner.process_command(self.owner_pid, self.uid)
             return command is not None and terminal_owner.command_matches(*command, STOP_PROGRAMS)

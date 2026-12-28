@@ -276,6 +276,49 @@ class AnswerTests(unittest.TestCase):
         with self.gate.lock():  # A send is on its way.
             self.assertEqual((self.answer(entry), self.terminal.keys), ("gone", []))
 
+    def test_the_program_checked_is_the_one_in_the_condition(self):
+        entry = self.card()
+        self.terminal.program = "gemini"
+        with patch.object(self.gate, "program", side_effect=["gemini", "agy"]):
+            self.assertEqual((self.answer(entry), self.terminal.keys), ("gone", []))
+
+    def test_the_answer_look_counts_for_the_episode(self):
+        entry = self.card()
+        self.transcript.write_text("{}\n")
+        self.assertEqual(self.answer(entry), "gone")
+        self.assertEqual(self.look(OTHER), [])
+        self.assertEqual(self.terminal.keys, [])
+
+    def test_a_box_at_answer_time_starts_a_new_episode(self):
+        entry = self.card()
+        self.terminal.show(AFTER)
+        self.assertEqual(self.answer(entry), "gone")
+        new, = self.look(MENU)
+        self.assertNotEqual(new["id"], entry["id"])
+        self.assertEqual(self.terminal.keys, [])
+
+    def test_an_unconfirmed_key_and_a_closed_menu_do_not_prove_an_answer(self):
+        entry = self.card()
+
+        def failed():
+            self.terminal.show(AFTER)
+            raise OSError("no reply from tmux")
+
+        self.terminal.before_press = failed
+        self.assertEqual((self.answer(entry), self.closed(entry)), ("uncertain", "uncertain"))
+        self.assertEqual(self.terminal.keys, [])
+
+    def test_turning_approvals_off_prevents_a_later_clear(self):
+        wanted = [True]
+        self.fresh(wanted=lambda: wanted[0])
+        entry = self.card()
+        self.terminal.at_press["1"] = self.shows(OTHER)
+        self.assertEqual(self.answer(entry), "uncertain")
+        wanted[0] = False
+        self.look(with_text(AFTER, "1"))
+        self.assertEqual(self.terminal.keys, ["1"])
+        self.assertEqual(self.send().get("reason"), "draft")
+
     def test_a_changed_question_comes_as_a_new_card(self):
         entry = self.card()
         self.terminal.before_press = self.shows(OTHER)
