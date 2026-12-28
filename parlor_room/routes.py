@@ -18,7 +18,8 @@ from .messages import MessageError
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
 MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
            "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
-            "passkey_api", "search.api", "devices_api", "files_api", "trophies_api")
+            "passkey_api", "search.api", "devices_api", "files_api", "trophies_api",
+           "exchange.api", "exchange.api_members", "exchange.api_settings")
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 # The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
@@ -124,6 +125,19 @@ PERMISSIONS = {
     ("POST", "/api/agents/not-now"): "owner",
     ("POST", "/api/agents/powers"): ("owner", "touch"),  # its rule: only when a switch is turned on
     ("POST", "/api/agents/take-back"): "owner",
+
+    # The exchange room (docs/designs/v05-exchange-room.md, section 3.12). The cut never waits for a touch.
+    ("GET", "/api/exchange/status"): "viewer",
+    ("GET", "/api/exchange/members"): "viewer",
+    ("POST", "/api/exchange/delete"): "operator",
+    ("POST", "/api/exchange/confirm"): ("owner", "touch"),
+    ("POST", "/api/exchange/cut"): "owner",
+    ("POST", "/api/exchange/purge-external"): "owner",
+    ("POST", "/api/exchange/hold"): "owner",
+    ("POST", "/api/exchange/handle"): "owner",
+    ("POST", "/api/exchange/asks"): ("owner", "touch"),  # its rule: only when the switch is turned on
+    ("GET", "/api/exchange/settings"): "owner",
+    ("POST", "/api/exchange/settings"): "owner",
 }
 
 

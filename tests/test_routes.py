@@ -96,6 +96,13 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/passkey/options"): "passkey_options",
             ("POST", "/api/passkey/register"): "passkey_register",
             ("POST", "/api/passkey/sign-in"): "passkey_sign_in",
+            # The exchange room: tests/test_exchange_wiring.py has what they answer.
+            ("GET", "/api/exchange/status"): None, ("GET", "/api/exchange/members"): None,
+            ("GET", "/api/exchange/settings"): None, ("POST", "/api/exchange/settings"): "exchange_settings",
+            ("POST", "/api/exchange/confirm"): "exchange_confirm", ("POST", "/api/exchange/cut"): "exchange_cut",
+            ("POST", "/api/exchange/purge-external"): "exchange_purge",
+            ("POST", "/api/exchange/hold"): "exchange_hold", ("POST", "/api/exchange/delete"): "exchange_delete",
+            ("POST", "/api/exchange/handle"): "exchange_handle", ("POST", "/api/exchange/asks"): "exchange_asks",
             **PEOPLE})
 
     def test_the_table_is_built_from_the_room_modules_too(self):
