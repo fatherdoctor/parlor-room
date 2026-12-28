@@ -3,7 +3,6 @@
 import hashlib
 import json
 import re
-import sqlite3
 from contextlib import ExitStack, contextmanager
 
 from .. import exchange
@@ -17,7 +16,7 @@ from .roster import AGENT, LOCAL, OUTSIDE, Roster
 MAX_INTEGER = (1 << 63) - 1
 OPEN, HELD, CLOSED = records.STREAM_STATES
 INVITED, ACCEPTED, CONFIRMED, CUT = records.PAIR_STATES
-FAILURES = (sqlite3.Error, OSError, pipeline.Refusal, exchange.NotBuilt)
+FAILURES = (*store.DATABASE_ERRORS, pipeline.Refusal, exchange.NotBuilt)
 
 
 def ensure_schema(tx):
