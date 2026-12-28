@@ -558,6 +558,16 @@ class JoinTests(unittest.TestCase):
                     record = join.Join(agent, found, site).run()
                     self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
                     target = join.Place(folder, endpoint, uid, page_decides=False)
+                    if not kept:
+                        # A run that breaks off at its first write has cleared the consent and changed nothing else.
+                        names = ("member.json", "session.json", "helper.json")
+                        before = [record.read(name) for name in names]
+                        with (patch.object(join, "put", side_effect=join.Stop("It broke off.")),
+                              self.assertRaises(join.Stop)):
+                            join.Join(agent, found, target).run()
+                        self.assertFalse(record.path(PERMISSIONS_MARK).exists())
+                        self.assertEqual([record.read(name) for name in names], before)
+                        self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
                     joined = join.Join(agent, found, target).run()
                     self.assertEqual(joined.id, record.id)
                     self.assertEqual(joined.path(PERMISSIONS_MARK).exists(), kept)

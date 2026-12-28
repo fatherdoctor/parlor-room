@@ -456,16 +456,16 @@ def run(args):
         if args.action == "on":
             need_person()  # An agent may not give itself this.
         record = join.choose_record(args.name, f"permissions {args.action}", own_only=False)
-        # Join revokes consent under this lock before replacing the site files.
-        with locked():
-            if args.action == "on":
+        if args.action == "on":
+            # Join revokes consent under this lock before replacing the site files: no consent comes in between.
+            with locked():
                 print(turn_on(record))
-            elif args.action == "off":
-                record.path(MARK).unlink(missing_ok=True)  # A session that names the settings must still start.
-                print(WORDS["off"].format(name=record.name))
-            else:
-                state = "on" if os.path.lexists(record.path(MARK)) else "off"
-                print(WORDS[f"status_{state}"].format(name=record.name))
+        elif args.action == "off":  # It waits for no lock: the owner can always take the consent back.
+            record.path(MARK).unlink(missing_ok=True)  # A session that names the settings must still start.
+            print(WORDS["off"].format(name=record.name))
+        else:
+            state = "on" if os.path.lexists(record.path(MARK)) else "off"
+            print(WORDS[f"status_{state}"].format(name=record.name))
         return 0
     except (join.Stop, NoPerson, ValueError, OSError) as error:
         print(error, file=sys.stderr)
