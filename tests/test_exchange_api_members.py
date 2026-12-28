@@ -1,45 +1,39 @@
 """The routes of the people of an exchange room: the Confirm of a pairing, both rosters, the decision about a
 proposal, and the asks switch (docs/designs/v05-exchange-room.md, section 3.12; task 23 of its section 7).
 
-One table per promise, with the like cases together. The Confirm runs against the real key file of `keys.Keys`
-in a temporary folder and the real outbox; for the other routes the pairing is the fake of
-`tests/exchange_fakes.py`. The members stand in a real room database in a temporary folder and are reached
-through the real roster. Every site, member and text is invented, every pairing value is made at run time, and
-no request leaves this process.
+Each room uses the running exchange, temporary pairing files and a real inbox and outbox.
 """
 
 import json
 import secrets
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.exchange import (api, api_members, api_settings, border, inbox, keys, outbox, records,
-                                  retention, roster, running)
+from parlor_room.exchange import (api, api_members, api_settings, envelope, inbox, keys, outbox, records,
+                                  roster, running)
 from parlor_room.room import store
 from parlor_room.room.pipeline import Refusal
 from parlor_room.routes import Request
-from parlor_room.site_config import RoomConfig, RoomExchange
 
 from test_exchange_api import ApiCase
-import exchange_fakes as fakes
-from exchange_fakes import ROOM
+from test_exchange_running import configure
 
 
-STATEMENT = fakes.FIXTURE["envelopes"]["roster"]
+FIXTURE = json.loads(Path(__file__).with_name("fixtures").joinpath("exchange_contract.json").read_text())
+ROOM = FIXTURE["room"]
+STATEMENT = FIXTURE["envelopes"]["roster"]
 AGENT, OPERATOR = STATEMENT["members"]
 OUT = records.OUTSIDE_PREFIX + AGENT["id"]
 # A local agent of North, and its operator entry.
-LOCAL = {**{name: AGENT[name] for name in records.ROSTER_MEMBER_FIELDS[2:]}, "member_id": "moss", "name": "Moss"}
+LOCAL = {**{name: AGENT[name] for name in records.ROSTER_MEMBER_FIELDS[2:]}, "member_id": "moss", "name": "Rivet"}
 DESK = {**{name: OPERATOR[name] for name in records.ROSTER_MEMBER_FIELDS[2:]}, "member_id": "desk",
-        "name": "North desk"}
+        "name": "Kite"}
 PLACES = "max_outside_members"
 PAIR, CHANGE = records.CONFIRM_KINDS     # a new pairing, and a key change
-# What a site shows of its key file: no private value of it.
-SHOWN = ("pair", "state", "revision", "site_slug", "partner", "partner_slug")
 
 
 def call(handler, body=None, role="owner", room=ROOM):
@@ -58,44 +52,63 @@ def outside(number, handle, name):
     return {**AGENT, "id": f"{number:012x}", "handle": handle, "name": name}
 
 
-class KeySite:
-    """The running exchange of North over the real key file: what the routes read of a site, and each value
-    as the key file holds it now."""
-
-    def __init__(self, pairing):
-        self.keys = pairing
-        self.streams, self.reports = {}, []
-        self.receipts = SimpleNamespace(snapshot=dict)
-
-    def __getattr__(self, name):
-        if name not in SHOWN:
-            raise AttributeError(name)
-        return self.keys.record()[name]
-
-
 class MembersCase(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="exchange-members-")))
-        self.enterContext(patch.object(store, "CLOCK", lambda: fakes.NOW))
+        self.registry = self.enterContext(ExitStack())
         self.addCleanup(store.configure, ())
-        self.rooms = 0
-        self.north = self.start(fakes.two_sites()[0])
 
-    def start(self, site):
-        """A new room database for one site, which the route table then finds as the running exchange of the
-        fixture room. The inbox of the fake asks the real roster of the room who is confirmed."""
-        self.rooms += 1
-        store.configure((SimpleNamespace(id=ROOM, kind="shared",
-                                         database=str(self.folder / f"{self.rooms}" / "exchange.sqlite3")),))
-        with store.transaction(ROOM) as tx:
-            roster.ensure_schema(tx)
-            outbox.ensure_schema(tx)
-            table = records.TABLES["exchange_settings"]
-            tx.execute(f"CREATE TABLE exchange_settings ({', '.join(table.columns)},"
-                       f" PRIMARY KEY ({', '.join(table.primary)}))")
-        self.enterContext(patch.object(api, "running", lambda room_id: site if room_id == ROOM else None))
-        site.roster = SimpleNamespace(confirmed=lambda crossing_id: self.asked(site, crossing_id))
+    def invited(self):
+        self.registry.close()
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
+        settings = configure(self.folder)
+        self.room = settings.rooms[0]
+        site = self.registry.enter_context(running.registered(self.room, settings))
+        self.invitation = site.keys.invite()
+        self.other = keys.Keys(self.folder / "south", ROOM, "south", "Kite")
+        self.other.accept(self.invitation)
+        self.n = 1
         return site
+
+    def offer(self, source, n, category, **fields):
+        row = source.record()
+        value = keys.send_key(bytes.fromhex(row["secret"]), row["pair"], row["site"], 1)
+        return envelope.build(value, dict(v=records.CONTRACT_VERSION, pair=row["pair"], origin=row["site"],
+                                          epoch=1, n=n, type=category, sent=int(store.CLOCK()), **fields))
+
+    def hello(self, sender, n, confirmed):
+        return self.offer(sender, n, "hello", label=sender.label, site_slug=sender.record()["site_slug"],
+                          release="1", formats=[records.CONTRACT_VERSION], features=[], confirmed=confirmed,
+                          prev_last=0)
+
+    def take(self, site, offer):
+        result = inbox.take(ROOM, *offer, pair=site.pair)
+        if result in ("taken", "unknown_member"):
+            self.n += 1
+        return result
+
+    def pinned(self, confirmed=False):
+        site = self.invited()
+        self.assertEqual(self.take(site, self.hello(self.other, self.n, confirmed)), "taken")
+        return site
+
+    def second_site(self, site):
+        other = keys.Keys(self.folder / "west", ROOM, "west", "Scout")
+        other.accept(self.invitation)
+        self.assertEqual(self.take(site, self.hello(other, 1, False)), "origin")
+
+    def start(self):
+        site = self.pinned(confirmed=True)
+        self.assertEqual(call(api_members.confirm, self.open(site)[1]).code, 200)
+        return site
+
+    def open(self, site):
+        pending = api.pending_confirm(site.keys.record())
+        return pending, {"pair": pending["pair"], "revision": pending["revision"]}
+
+    def said(self, site):
+        """Every envelope that this site numbered, as its payload."""
+        with store.transaction(ROOM) as tx:
+            return [json.loads(row["line"]) for row in outbox.envelopes(tx, site.pair, (0, 0))]
 
     @contextmanager
     def book(self, site):
@@ -109,24 +122,24 @@ class MembersCase(unittest.TestCase):
     def local(self, site, *members):
         """The local members of the room block; returns the proposals as this site states them."""
         with self.book(site) as book:
-            exchange = SimpleNamespace(operator_name=DESK["name"])
-            with patch.object(book.tx.room, "exchange", exchange, create=True):
-                book.sync_local(members, pairing=site.keys.record())
+            book.sync_local(members, pairing=site.keys.record())
             return book.statement()["members"]
 
-    def deliver(self, site, offer=None, **changes):
-        """One roster statement of the partner through the inbox of the site. Only a taken one reaches the
-        roster, as in the inbox transaction. Returns the verdict."""
-        payload = {name: changes.get(name, STATEMENT[name]) for name in records.TYPE_FIELDS["roster"][0]}
-        verdict = site.inbox.take(ROOM, *(offer or site.from_partner("roster", **payload)))
-        if verdict == "taken":
-            with self.book(site) as book:
-                book.receive(payload)
-        return verdict
+    def proposal(self, **changes):
+        fields = {name: changes.get(name, STATEMENT[name]) for name in records.TYPE_FIELDS["roster"][0]}
+        return self.offer(self.other, self.n, "roster", **fields)
+
+    def deliver(self, site, **changes):
+        return self.take(site, self.proposal(**changes))
 
     def post(self, site):
-        """One message of the fixture's outside agent, as the carrier offers it: the verdict."""
-        return site.inbox.take(ROOM, *site.from_partner("message"))
+        return self.take(site, self.offer(self.other, self.n, "message", sender=AGENT["id"],
+                                          msg_id=secrets.token_hex(16), kind="message", body="A review.",
+                                          seen={"epoch": 1, "n": 1}))
+
+    def messages(self):
+        with store.transaction(ROOM) as tx:
+            return [row[0] for row in tx.execute("SELECT body FROM messages")]
 
     def setting(self, value):
         with store.transaction(ROOM) as tx:
@@ -149,36 +162,13 @@ class MembersCase(unittest.TestCase):
 
 
 class ConfirmTests(MembersCase):
-    """The Confirm over the real key file. South is a site ID made at run time: its first `hello` is sealed
-    with the value of the invitation, as a partner that accepted it seals."""
-
-    def invited(self):
-        """North right after `invite`, with a room of its own: it knows no partner yet."""
-        pairing = keys.Keys(self.folder / f"north-{self.rooms}.pair", ROOM, "north", "North",
-                            clock=lambda: fakes.NOW)
-        pairing.invite()
-        return self.start(KeySite(pairing))
-
-    def hello(self, site, origin):
-        """The first `hello` of one site that holds the invitation of North, as a carrier offers it."""
-        record = site.keys.record()
-        partner = fakes.FakeSite(state="invited", pairing=bytes.fromhex(record[records.PAIR_FILE_PRIVATE[0]]))
-        partner.pair, partner.site = record["pair"], record["site"]
-        return partner.from_partner("hello", origin=origin)
-
-    def pinned(self):
-        """North invited, and the key file has pinned South by its first `hello`."""
-        site = self.invited()
-        self.assertIsNone(site.keys.pin(*self.hello(site, secrets.token_hex(8))))
-        return site
-
     def message(self):
         """One more stored message of the room: its `seq`."""
         with store.transaction(ROOM) as tx:
             return tx.execute(
                 "INSERT INTO messages (msg_id, sender_id, sender_role, client_msg_id, kind, body, mentions,"
                 " created_at) VALUES (?, 'desk', 'operator', ?, 'message', 'An invented line.', '[]', ?)",
-                (secrets.token_hex(16), secrets.token_hex(16), fakes.NOW)).lastrowid
+                (secrets.token_hex(16), secrets.token_hex(16), tx.now)).lastrowid
 
     def ready(self, kind, distrust=False):
         """A site whose confirmation of this kind is open, and the newest message from before its pairing. A
@@ -189,25 +179,10 @@ class ConfirmTests(MembersCase):
         if kind == CHANGE:
             self.assertEqual(call(api_members.confirm, self.open(site)[1]).code, 200)
             self.message()
+            self.assertEqual(self.take(site, self.hello(self.other, self.n, True)), "taken")
+            self.assertEqual(self.deliver(site), "taken")
             site.keys.rekey(distrust=distrust)
-            site.streams[site.partner, 1] = {"need": 4}
         return site, newest
-
-    def open(self, site):
-        """The body of the Confirm, from what the status shows to an owner."""
-        block = RoomExchange("north", "shared", str(site.keys.file.path), "", 0, site.keys.label)
-        with store.transaction(ROOM) as tx:
-            for module in (border, inbox, retention):
-                module.ensure_schema(tx)
-            room = RoomConfig(ROOM, "Exchange", tx.room.database, "", (), kind="shared", exchange=block)
-        with patch.object(api, "running", running.get), running.registered(room, None):
-            pending = call(api.status).data["pending_confirm"]
-        return pending, {"pair": pending["pair"], "revision": pending["revision"]}
-
-    def said(self, site):
-        """Every envelope that this site numbered, as its payload."""
-        with store.transaction(ROOM) as tx:
-            return [json.loads(row["line"]) for row in outbox.envelopes(tx, site.pair, (0, 0))]
 
     def boundary(self, site):
         """The message up to which nothing of the room ever leaves, as the outbox stored it."""
@@ -225,6 +200,8 @@ class ConfirmTests(MembersCase):
         self.assertEqual((said[-1]["confirmed"], said[-1]["prev_last"], said[-1]["site_slug"]),
                          (True, prev_last, "north"))
         self.assertEqual(self.boundary(site), newest)
+        if epoch == 2:
+            self.assertEqual(site.keys.intent_record()["settled"], 3)
 
     def test_confirm_takes_the_room_the_pair_and_the_revision_for_a_pairing_and_for_a_key_change(self):
         # Kind, distrust, the epoch of the hello, and its prev_last.
@@ -295,8 +272,7 @@ class ConfirmTests(MembersCase):
                     _, body = self.open(site)
                     if action == "pair":
                         if event == "origin":
-                            offer = self.hello(site, secrets.token_hex(8))
-                            change = lambda: self.assertEqual(site.keys.pin(*offer), "origin")
+                            change = lambda: self.second_site(site)
                             word = "exchange_state"
                         else:
                             change = site.keys.cut
@@ -369,7 +345,7 @@ class ConfirmTests(MembersCase):
             answer = call(api_members.confirm, body)
         self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
         # A second site used the invitation: the owners cut and pair again, and this pairing is not confirmed.
-        self.assertEqual(north.keys.pin(*self.hello(north, secrets.token_hex(8))), "origin")
+        self.second_site(north)
         answer = call(api_members.confirm, {**body, "revision": north.revision})
         self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
         # None of these confirmed anything, kept an approval or said a word to the partner.
@@ -385,14 +361,20 @@ class ConfirmTests(MembersCase):
 
 class HandleTests(MembersCase):
     def test_each_decision_needs_the_rev_of_the_proposal_as_it_is_now(self):
-        north = self.north
+        north = self.pinned(confirmed=True)
         own = self.local(north, LOCAL)[0]
+        self.assertEqual(call(api_members.confirm, self.open(north)[1]).code, 200)
+        said = self.said(north)
+        self.assertEqual([(line["type"], line["n"]) for line in said], [("hello", 1), ("roster", 2)])
+        self.assertEqual(said[-1]["members"], [own])
+        self.assertEqual(said[-1]["takes"], {name: records.BORDER[name].default for name in records.TAKES_FIELDS})
+        api_settings.posted(self.room, {"change": {"show_limits": False}, "revision": 0})
         proposals = {"confirm": outside(1, "review", "Juniper"), "refuse": outside(2, "draft", "Scout"),
                      "remove": outside(3, "notes", "Pebble")}
         self.assertEqual(self.deliver(north, members=[*proposals.values(), OPERATOR]), "taken")
         expected = {"confirm": ("confirmed", 1, True), "refuse": ("refused", None, False),
                     "remove": ("refused", None, False)}
-        for decision, member in proposals.items():
+        for n, (decision, member) in enumerate(proposals.items(), 3):
             member_id = records.OUTSIDE_PREFIX + member["id"]
             for name, rev in (("a later rev", 2), ("no rev", None), ("a rev as text", "1"), ("a flag", True),
                               ("the rev 0", 0)):
@@ -409,6 +391,11 @@ class HandleTests(MembersCase):
                 self.assertEqual((row["crossing_id"], row["rev"], row["address"]),
                                  (member["id"], 1, f"@south/{member['handle']}"))
                 self.assertEqual(self.rows()[member_id], row)
+                statement = self.said(north)[-1]
+                self.assertIsNone(statement["takes"])
+                self.assertEqual((statement["type"], statement["n"], statement["members"], statement["confirmed"]),
+                                 ("roster", n, [own],
+                                  [{"id": proposals["confirm"]["id"], "rev": 1}]))
         # What is no decision about a proposal of the partner.
         others = [("a word that is no decision", {"crossing_id": OPERATOR["id"], "decision": "approve"}),
                   ("a member that the partner did not propose", {"crossing_id": "9" * 12}),
@@ -422,7 +409,7 @@ class HandleTests(MembersCase):
         self.assertFalse(self.rows("local")["moss"]["active"])
 
     def test_a_clash_is_taken_here_and_a_full_room_has_no_free_place(self):
-        north = self.north
+        north = self.start()
         clashes = [outside(1, "review", "Scout"), outside(2, "draft", AGENT["name"].upper())]
         free = outside(3, "notes", "Pebble")
         self.assertEqual(self.deliver(north, members=[AGENT, *clashes, free, OPERATOR]), "taken")
@@ -449,13 +436,13 @@ class HandleTests(MembersCase):
         self.assertTrue(self.asked(north, free["id"]))
 
     def test_f22_a_member_that_is_not_confirmed_at_its_rev_posts_nothing_and_is_not_active(self):
-        north = self.north
+        north = self.start()
         self.assertEqual(self.deliver(north), "taken")
         # Named by the partner and not confirmed here: the proposal, and no message of it.
         row = self.rows()[OUT]
         self.assertEqual((row["state"], row["active"], row["address"], row["taken_here"]),
                          ("proposed", False, "@south/review", False))
-        self.assertEqual((self.post(north), north.messages), ("unknown_member", []))
+        self.assertEqual((self.post(north), self.messages()), ("unknown_member", []))
         self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
         self.assertEqual(self.post(north), "taken")
         # The partner renames the handle: a new `rev`, which the confirmation of the old one does not cover.
@@ -470,7 +457,7 @@ class HandleTests(MembersCase):
         self.assertEqual(self.post(north), "unknown_member")
         self.assertEqual(self.decide(north, renamed, "confirm").data["member"]["active"], True)
         self.assertEqual(self.post(north), "taken")
-        self.assertEqual(len(north.messages), 2)
+        self.assertEqual(len(self.messages()), 2)
         # The same for a member of this site: the partner's confirmation names `(id, rev)`.
         first = self.local(north, LOCAL)[0]
         said = [{"id": first["id"], "rev": first["rev"]}]
@@ -530,7 +517,7 @@ class HeldRosterTests(ApiCase):
 
 class AsksTests(MembersCase):
     def test_asks_is_a_switch_of_a_local_agent_only(self):
-        north = self.north
+        north = self.start()
         self.local(north, LOCAL, DESK)
         self.assertEqual(self.deliver(north), "taken")
         self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
@@ -555,7 +542,7 @@ class AsksTests(MembersCase):
 
 class EveryRouteTests(MembersCase):
     def test_the_writes_refuse_a_lower_role_a_stale_revision_a_cut_and_a_room_with_none(self):
-        north = self.north
+        north = self.start()
         self.local(north, LOCAL)
         self.assertEqual(self.deliver(north), "taken")
         self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
@@ -586,7 +573,7 @@ class EveryRouteTests(MembersCase):
         self.assertEqual((row["state"], row["active"], self.rows()["moss"]["asks"]), ("confirmed", False, False))
 
     def test_a_table_that_cannot_be_read_refuses(self):
-        north = self.north
+        north = self.start()
         self.local(north, LOCAL)
         self.assertEqual(self.deliver(north), "taken")
         with store.transaction(ROOM) as tx:

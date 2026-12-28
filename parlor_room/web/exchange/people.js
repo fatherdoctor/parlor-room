@@ -3,7 +3,7 @@
 // every change. This part shows what it answered, and draws every name as text.
 //
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm}
-// GET /api/exchange/members?room=  {members: [a row of `exchange_members`, of both sites], takes}
+// GET /api/exchange/members?room=  {pair, site_slug, partner_slug, local, outside, takes}
 // POST /api/exchange/confirm       {room, pair, revision}
 // POST /api/exchange/handle        {room, crossing_id, rev, decision, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
@@ -138,7 +138,8 @@ function People({ room }) {
     if (turn === turns.current) {
       setStatus(good ? state.value : null);
       setFailed(good ? null : state.reason?.error === "no_exchange" ? "absent" : "failed");
-      setRoster(Array.isArray(members.value?.members) ? members.value.members : null);
+      const lists = members.value;
+      setRoster(Array.isArray(lists?.local) && Array.isArray(lists.outside) ? lists : null);
     }
     return good;
   }
@@ -233,9 +234,8 @@ function People({ room }) {
   const owner = Number.isInteger(status?.revision);
   const canChange = owner && link.state === "confirmed";
   const pending = owner && link.state !== "cut" ? status.pending_confirm : null;
-  const rows = status && roster ? roster : [];
-  const local = rows.filter(row => row.site === "local");
-  const outside = rows.filter(row => row.site === "outside");
+  const { local = [], outside = [] } = (status && roster) || {};
+  const rows = [...local, ...outside];
   const noteAt = id => note?.id === id ? note.words : "";
   const isTaken = row => !isConfirmed(row) && (taken[row.crossing_id] === row.rev
     || Boolean(row.handle) && outside.some(other => other !== row && isConfirmed(other) && other.handle === row.handle));
