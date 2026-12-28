@@ -209,7 +209,7 @@ class CommandTests(GitCase):
                  for tip in (one, two, new)]
         push = [at, "push", "--porcelain", "--no-follow-tags", "--no-signed", "--no-recurse-submodules"]
         table = {
-            "init": [["init", "--quiet", "--bare", "--template=", "--object-format=sha1", f"{carrier.clone}.new"]],
+            "init": [["init", "--quiet", "--bare", "--template=", "--object-format=sha1", str(carrier.fresh)]],
             "ls-remote": [[at, "ls-remote", "--refs", "--", URL, BRANCHES + "*"]],
             "fetch": [[at, "fetch", "--quiet", "--no-progress", "--no-tags", "--no-recurse-submodules",
                        "--no-write-fetch-head", "--no-auto-maintenance", "--atomic", "--depth=1", "--stdin",
@@ -217,7 +217,9 @@ class CommandTests(GitCase):
             "config": [[at, "config", "--list", "-z"]],
             "for-each-ref": [[at, "for-each-ref", "--format=%(objectname) %(refname)", "refs/parlor/"]],
             "ls-tree": [[at, "ls-tree", "-r", "-z", "-l", "--full-tree", tip, "v1/"]
-                        for tip in (south, one, two, new)],
+                        for tip in (south, one, two, new)]
+            + [[at, "ls-tree", "-r", "-t", "-z", "--full-tree", tree]
+               for pair in zip(trees, (one, two, new)) for tree in pair],
             "cat-file": [[at, "cat-file", "--batch"], *([at, "cat-file", "commit", tip] for tip in (one, two, new)),
                          [at, "cat-file", "-e", new + "^{commit}"]],
             "hash-object": [[at, "hash-object", "-w", "--stdin"]],
@@ -238,8 +240,10 @@ class CommandTests(GitCase):
             rows = ran.setdefault(next(word for word in rest if not word.startswith("-")), [])
             if rest not in rows:
                 rows.append(rest)
+        for rows in (*ran.values(), *table.values()):
+            rows.sort()
         self.assertEqual(ran, table)
-        self.assertEqual(len(carrier_git.COMMANDS), len(table) + 2)      # `cat-file` has three rows
+        self.assertEqual(len(carrier_git.COMMANDS), len(table) + 3)      # `cat-file` has three rows, `ls-tree` two
 
     def test_only_an_https_or_ssh_address_is_a_repository(self):
         for address, name in (("https://git.example.org/both/record.git", "https"), (URL, "ssh"),
@@ -719,7 +723,7 @@ class ReadTests(GitCase):
         code = ("import sys, time; from parlor_room.exchange.carrier_git import GitCarrier\n"
                 "carrier = GitCarrier(*sys.argv[1:4]); carrier.read(*sys.argv[4:])\n"
                 "print(carrier.readers[0].pid, flush=True); time.sleep(60)")
-        process = subprocess.Popen([sys.executable, "-B", "-c", code, URL, str(self.north.clone), PAIR,
+        process = subprocess.Popen([sys.executable, "-B", "-c", code, URL, str(self.north.folder), PAIR,
                                     self.tips[SOUTH], FIRST], stdout=subprocess.PIPE,
                                    cwd=Path(carrier_git.__file__).parents[2])
         self.addCleanup(process.stdout.close)
@@ -838,7 +842,7 @@ class PushTests(GitCase):
 
     def test_a_new_clone_keeps_the_journal_and_makes_the_same_commit(self):
         carrier = self.carrier()
-        journal = carrier.clone.with_name(f"{PAIR}.json")
+        journal = carrier.folder.with_name(f"{PAIR}.json")
         tip = self.publish(carrier, {FIRST: LINE})
         pending = carrier.build(tip, {FIRST: LINE * 2})
         journal.write_text(json.dumps([tip, pending]))
@@ -890,6 +894,60 @@ class PushTests(GitCase):
     def test_only_chunk_files_go_out(self):
         for files in ({"README": b"x"}, {"v1/1/../../x": b"x"}, {FIRST: b"a" * (records.CHUNK_READ_MAX + 1)}):
             self.says("error", "no_chunk", self.carrier().build, None, files)
+
+    def test_nothing_but_chunk_files_goes_out_whoever_made_the_commit(self):
+        blob = self.git("hash-object", "-w", "--stdin", data=LINE).decode().strip()
+        empty = self.git("hash-object", "-w", "-t", "tree", "--stdin", data=b"").decode().strip()
+        carrier = self.carrier()
+        carrier.fetch(NORTH, ANY)
+        for name, row in {"a file beside the chunks": f"100644 blob {blob}\tREADME",
+                          "another name": f"100644 blob {blob}\tv1/1/notes.txt",
+                          "a name of other bytes": f"100644 blob {blob}\tv1/1/\udcff.jsonl",
+                          "a program": f"100755 blob {blob}\t{SECOND}",
+                          "a link": f"120000 blob {blob}\t{SECOND}",
+                          "a submodule": f"160000 commit {'1' * 40}\t{SECOND}",
+                          "a folder with the name of a file": f"040000 tree {empty}\t{SECOND}",
+                          "an empty folder": f"040000 tree {empty}\tnotes"}.items():
+            with self.subTest(outgoing=name):
+                # One folder after another, as `mktree` wants them.
+                parts = {"": [], "v1": [], "v1/1": [f"100644 blob {blob}\t0000000001.jsonl"]}
+                about, _, path = row.partition("\t")
+                folder, _, last = path.rpartition("/")
+                parts[folder].append(f"{about}\t{last}")
+                tree = None
+                for folder, inner in (("v1/1", "1"), ("v1", "v1"), ("", "")):
+                    data = "".join(f"{line}\0" for line in parts[folder]).encode("utf-8", "surrogateescape")
+                    tree = self.git("mktree", "-z", "--missing", data=data).decode().strip()
+                    parts[folder.rpartition("/")[0]].append(f"040000 tree {tree}\t{inner}")
+                made = self.git("commit-tree", tree, "-m", "x").decode().strip()
+                self.git("push", "-q", "-f", str(self.remote), f"{made}:{BRANCHES}{SOUTH}")
+                self.git("--git-dir", str(carrier.clone), "fetch", "-q", str(self.remote), made, where=None)
+                with patch.object(carrier, "_git", wraps=carrier._git) as ran:
+                    self.says("refused", "strange_file", carrier.push, NORTH, made, None, False)
+                    if "empty" not in name and "folder" not in name:    # an index holds no folders
+                        self.says("refused", "strange_file", carrier.build, made, {FIRST: LINE * 2})
+                rows = [call.args[0] for call in ran.call_args_list]
+                self.assertFalse({"push", "commit"} & set(rows))
+        self.assertIsNone(self.tip())
+
+    def test_only_the_line_of_git_for_this_branch_says_that_the_tip_was_strange(self):
+        carrier, git = self.carrier(), shutil.which("git")
+        tip = carrier.build(None, {FIRST: LINE})
+        line = "!\t{}:{}\t[rejected] (stale info)"
+        own = line.format(tip, BRANCHES + NORTH)
+        for name, out, error, words in (
+                ("its line", own, "", ("habit_broken", "own_branch")),
+                ("words of the remote", "", f"remote: {own}", ("error", None)),
+                ("its line, said by another", "", own, ("error", None)),
+                ("another branch", line.format(tip, BRANCHES + SOUTH), "", ("error", None)),
+                ("a longer line", f"x{own}", "", ("error", None))):
+            (self.top / "out").write_text(f"To {URL}\n{out}\nDone\n")
+            (self.top / "error").write_text(error)
+            self.script(self.top / "bin/git", f'case " $* " in *" push "*) cat {self.top / "out"}; '
+                        f'cat {self.top / "error"} >&2; exit 1;; esac\nexec {git} "$@"')
+            with self.subTest(said=name), \
+                    patch.dict(os.environ, PATH=f"{self.top / 'bin'}:{os.environ['PATH']}"):
+                self.says(*words, carrier.push, NORTH, tip, None, False)
 
 
 class SetupTests(GitCase):
@@ -1036,7 +1094,7 @@ class StopTests(GitCase):
     """A stop at each write, and a full disk: the next carrier on the same folder goes on."""
 
     ROWS = ("init", "settings", "look", "fetch", "refs", "base", "store", "place", "tree", "commit", "head",
-            "list", "push")
+            "list", "outgoing", "push")
 
     def finish(self, folder, tip, files):
         """What a new process does. In the end there is one commit more, whole."""
@@ -1185,6 +1243,98 @@ class StopTests(GitCase):
             path.write_bytes(b"")
         self.finish("north", tip, {FIRST: LINE * 2})
         self.assertFalse([path for path in left if path.exists()])
+
+    def test_the_cleanup_follows_no_link(self):
+        outside = self.top / "outside"
+        names = ("x.lock", "tmp_x", "tmp_obj_x", "index-x/index", "objects/pack/tmp_x", "HEAD", "config")
+        for place in ("", "objects", "objects/pack", "objects/00", "refs", "index-y", "the folder", "new", "old"):
+            with self.subTest(link=place or "the clone"):
+                for name in names:
+                    (outside / name).parent.mkdir(parents=True, exist_ok=True)
+                    (outside / name).write_bytes(carrier_git.CLONE_SETTINGS if name == "config" else b"")
+                folder = place or "whole"
+                carrier = self.carrier(folder)
+                carrier.fetch(NORTH, ANY)
+                link = {"the folder": carrier.folder, "new": carrier.fresh, "old": carrier.old}.get(
+                    place, carrier.clone / place)
+                if link.is_dir():
+                    shutil.rmtree(link)
+                link.symlink_to(outside)
+                if place == "new":
+                    shutil.rmtree(carrier.clone)
+                if place == "old":
+                    carrier._discard()
+                tip = self.publish(self.carrier(folder), {FIRST: LINE})
+                self.assertEqual([name for name in names if not (outside / name).exists()], [])
+                self.assertEqual({path.name for path in outside.iterdir()}, {name.split("/")[0] for name in names})
+                self.assertFalse(any(path.is_symlink() for path in carrier.beside.rglob("*")))
+                self.assertEqual(self.tip(), tip)
+                self.git("update-ref", "-d", BRANCHES + NORTH, where="remote")
+
+    def test_the_cleanup_leaves_what_lies_beside_the_folder(self):
+        carrier = self.carrier()
+        beside = [carrier.folder.with_name(carrier.folder.name + end) / "file" for end in (".new", ".old")]
+        for path in beside:
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"")
+        carrier.fetch(NORTH, ANY)
+        carrier._discard()
+        carrier.fetch(NORTH, ANY)
+        self.assertEqual([path for path in beside if not path.exists()], [])
+
+    def test_a_clone_that_cannot_lose_its_name_is_not_used_either(self):
+        tip = self.branch([("100644", FIRST, LINE)])
+        carrier = self.carrier()
+        carrier.fetch(NORTH, ANY)
+        self.assertEqual(carrier.read(tip, FIRST), LINE)
+        with patch.object(Path, "rename", side_effect=PermissionError(errno.EACCES, "no")):
+            with self.assertRaises(OSError):
+                carrier._discard()
+            mark = carrier.clone / "objects/mark"
+            mark.write_bytes(b"")
+            for _ in range(2):
+                for method, *args in ((carrier.files, tip), (carrier.read, tip, FIRST), (carrier.fetch, NORTH, ANY),
+                                      (carrier.push, NORTH, tip, None, False), (carrier.build, None, {FIRST: LINE})):
+                    self.says("error", "local", method, *args)
+                self.assertFalse(carrier.has(tip))
+                carrier = self.carrier()        # a new process does not use it either
+        self.assertEqual(carrier.fetch(NORTH, ANY), {SOUTH: tip})
+        self.assertFalse(mark.exists())
+        with patch.object(Path, "mkdir", side_effect=PermissionError(errno.EACCES, "no")):
+            with self.assertRaises(OSError):
+                carrier._discard()          # not even the mark for the next process
+            self.says("error", "local", carrier.files, tip)
+        self.assertEqual(carrier.fetch(NORTH, ANY), {SOUTH: tip})
+        self.assertEqual(carrier.read(tip, FIRST), LINE)
+
+    def test_a_clone_whose_removal_failed_is_not_used_again(self):
+        self.branch([("100644", FIRST, LINE)])
+        carrier, real = self.carrier(), shutil.rmtree
+        carrier.fetch(NORTH, ANY)
+        mark = carrier.clone / "objects/mark"
+        mark.write_bytes(b"")
+
+        def fails(path, *args, **options):
+            if not options.get("ignore_errors"):
+                raise PermissionError(errno.EACCES, "no")
+        with patch.object(carrier_git.shutil, "rmtree", fails):
+            for _ in range(2):                  # a second one too, while the first is still there
+                carrier.clone.mkdir(parents=True, exist_ok=True)
+                with self.assertRaises(OSError):
+                    carrier._discard()
+                self.assertFalse(carrier.clone.exists())
+            for _ in range(2):                  # a new process does not go on either
+                self.says("error", "local", self.carrier().fetch, NORTH, ANY)
+                self.assertFalse(carrier.clone.exists())
+        self.assertIs(shutil.rmtree, real)
+        self.assertEqual(len(self.carrier().fetch(NORTH, ANY)), 1)
+        self.assertFalse(mark.exists() or carrier.old.exists())
+        # The same for a clone that git found damaged: the first error is told, and the clone is gone.
+        carrier = self.carrier()
+        (carrier.clone / "HEAD").write_bytes(b"")
+        with patch.object(carrier_git.shutil, "rmtree", fails):
+            self.says("error", None, carrier.fetch, NORTH, ANY)
+        self.assertFalse(carrier.clone.exists())
 
     def test_a_damaged_clone_is_replaced_after_the_failure(self):
         blob = self.git("hash-object", "--stdin", data=LINE * 2).decode().strip()

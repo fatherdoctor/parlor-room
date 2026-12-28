@@ -6,10 +6,10 @@ only file of the package that starts a process.
 and a short machine word or None: never a path, an address or words of git. The loop decides about passes, chunks
 and numbers, and keeps the journal; `setup_check` uses the same journal.
 
-`folder` is the bare clone. It can go at any time: the same files on the same parent make the same commit again,
-so a pending push survives a new clone. The journal lies outside it, and so does the lock file that one carrier
-holds from its first use of the folder until `close`, or until it is dropped or its process ends, and with it
-the `git` that still writes there.
+`folder` belongs to the carrier alone: the bare clone is in it, and one that is being made or removed. It can go
+at any time: the same files on the same parent make the same commit again, so a pending push survives a new clone.
+The journal lies outside it, and so does the lock file that one carrier holds from its first use of the folder
+until `close`, or until it is dropped or its process ends, and with it the `git` that still writes there.
 """
 
 import errno
@@ -69,6 +69,7 @@ COMMANDS = {
     "has": (*CLONE, "cat-file", "-e", "{commit}^{{commit}}"),
     "head": (*CLONE, "cat-file", "commit", "{commit}"),
     "list": (*CLONE, "ls-tree", "-r", "-z", "-l", "--full-tree", "{commit}", records.CHUNK_ROOT + "/"),
+    "outgoing": (*CLONE, "ls-tree", "-r", "-t", "-z", "--full-tree", "{tree}"),     # all of it: `_outgoing`
     "blobs": (*CLONE, "cat-file", "--batch"),       # stays, and answers one object ID after another: `_blob`
     "store": (*CLONE, "hash-object", "-w", "--stdin"),
     "base": (*CLONE, "read-tree", "{commit}"),
@@ -81,9 +82,9 @@ COMMANDS = {
     "check": (*CLONE, "fsck", "--no-dangling", "--no-progress"),
 }
 # The most that one file written by a command may hold, its output included. The rest may write one pack.
-LIMITS = dict.fromkeys(("look", "refs", "list"), records.PASS_BYTES)
+LIMITS = dict.fromkeys(("look", "refs", "list", "outgoing"), records.PASS_BYTES)
 # What was too large, for `detail`.
-LARGE = {"look": "branches", "refs": "branches", "fetch": "pack", "list": "files"}
+LARGE = {"look": "branches", "refs": "branches", "fetch": "pack", "list": "files", "outgoing": "files"}
 
 # The settings of the clone itself, in place of those that `init` writes. A clone with any other goes.
 CLONE_SETTINGS = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n"
@@ -114,10 +115,15 @@ REPOSITORIES = (("https", re.compile(r"https://[^\s/@\x00-\x1f]+/[^\s\x00-\x1f]+
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CHUNK = re.compile(rf"{records.CHUNK_ROOT}/[1-9][0-9]{{0,9}}/[0-9]{{{records.CHUNK_NAME_DIGITS}}}"
                    + re.escape(records.CHUNK_SUFFIX))
+# All that a commit of this carrier holds: chunk files, and the folders that they are in.
+OUTGOING = re.compile(rf"100644 blob [0-9a-f]+\t{CHUNK.pattern}|040000 tree [0-9a-f]+\t"
+                      rf"{records.CHUNK_ROOT}(/[1-9][0-9]{{0,9}})?")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
 
 # The remote took the objects and one of its rules refused the branch, and it was no trouble of its own.
 RULE = re.compile(r"^!\t.*\[remote rejected\] \((?!unpacker|failed|cannot|error)", re.MULTILINE)
+# git's own line for the one branch that it pushes: the remote had another tip than the expected one.
+STALE = "!\t{commit}:refs/heads/{branches}{site}\t[rejected] (stale info)"
 # What git says when it fails, in the order of the search. ssh names a refused sign-in and an unreachable
 # host in one breath, so the refusal comes first.
 FAILURES = (
@@ -181,6 +187,14 @@ def _limits(size):
     return apply
 
 
+def _remove(path):
+    """Remove what lies at `path`. A link goes itself, never what it leads to. A failure is an OSError."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def _end(readers):
     """End the `git` that answers reads, if there is one. It has no child and writes nothing."""
     while readers:
@@ -203,9 +217,10 @@ class GitCarrier:
     def __init__(self, repository, folder, pair):
         if not records.PAIR_ID.fullmatch(pair):
             raise ValueError("The pair is 16 hex digits")
-        self.clone = Path(folder)
-        self.beside = self.clone.parent
-        self.fresh = self.clone.with_name(self.clone.name + ".new")
+        self.folder = Path(folder)
+        self.beside = self.folder.parent
+        self.clone, self.fresh, self.old = (self.folder / name for name in ("clone", "new", "old"))
+        self.condemned = False      # `_condemned`
         self.names = {"protocol": protocol(repository), "repository": repository, "clone": self.clone,
                       "fresh": self.fresh, "branches": f"{records.BRANCH_PREFIX}{pair}/"}
         self.close = None           # ends the reader and gives the lock of the folder back
@@ -218,7 +233,7 @@ class GitCarrier:
         if self.close and self.close.alive:
             return
         self.beside.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock = os.open(self.clone.with_name(self.clone.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        lock = os.open(self.folder.with_name(self.folder.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -226,6 +241,8 @@ class GitCarrier:
             raise CarrierError("error", "busy") from None
         self.lock, self.close = lock, weakref.finalize(self, _leave, lock, self.readers)
         self.listed = None, None
+        if self.folder.is_symlink():
+            self.folder.unlink()
 
     # --- What the loop calls ---
 
@@ -316,6 +333,7 @@ class GitCarrier:
         parents = [line[7:] for line in head.split("\n") if line.startswith("parent ")]
         if parents != ([expected] if expected and not force else []):
             raise CarrierError("refused", "not_forward")
+        self._outgoing(tip)
         # The secret check of every push, whoever made the commit: each chunk file that `expected` does not
         # have, or with `force` each one.
         known = self._list(expected) if expected and not force else {}
@@ -420,6 +438,12 @@ class GitCarrier:
         self.listed = tip, found
         return found
 
+    def _outgoing(self, tree):
+        """Refuse a tree, or the tree of a commit, that holds anything but chunk files in their places."""
+        for entry in self._git("outgoing", tree=tree).split(b"\0"):
+            if entry and not OUTGOING.fullmatch(entry.decode("utf-8", "replace")):
+                raise CarrierError("refused", "strange_file")
+
     def _blob(self, blob, size):
         """The bytes of one blob, whose size the listing gave. One `git` answers one question after another. After
         anything but a whole and right answer it ends, so no answer is ever taken for that of another question.
@@ -475,6 +499,7 @@ class GitCarrier:
                             for path, data in sorted(files.items()))
             self._git("place", env=index, data=rows)
             tree = self._git("tree", env=index).decode("ascii").strip()
+        self._outgoing(tree)
         return self._git("commit", *(("-p", parent) if parent else ()), tree=tree,
                          message=message).decode("ascii").strip()
 
@@ -493,18 +518,22 @@ class GitCarrier:
         need = 2 * records.FETCH_PACK_BYTES + branches * BRANCH_BYTES
         if need > records.CLONE_BYTES:
             raise CarrierError("too_large", "branches")
+        self.folder.mkdir(mode=0o700, exist_ok=True)
+        # No git of this carrier makes a link in the clone. With one, what is below may lie anywhere.
+        if self._condemned() or os.path.lexists(self.clone) and (
+                self.clone.is_symlink() or not self.clone.is_dir()
+                or any(item.is_symlink() for item in self.clone.rglob("*"))):
+            self._discard()
         if self.clone.is_dir():
             for left in (*self.clone.rglob("*.lock"), *self.clone.glob("objects/pack/tmp_*"),
-                         *self.clone.glob("objects/??/tmp_obj_*")):
-                left.unlink(missing_ok=True)
-            for left in self.clone.glob("index-*"):
-                shutil.rmtree(left)
+                         *self.clone.glob("objects/??/tmp_obj_*"), *self.clone.glob("index-*")):
+                _remove(left)
             settings = self.clone / "config"
             if (not settings.is_file() or settings.read_bytes() != CLONE_SETTINGS
                     or self._used() + need > records.CLONE_BYTES):
                 self._discard()
         if not self.clone.is_dir():
-            shutil.rmtree(self.fresh, ignore_errors=True)
+            _remove(self.fresh)
             self.fresh.mkdir(mode=0o700)
             self._git("init")
             (self.fresh / "config").write_bytes(CLONE_SETTINGS)
@@ -515,19 +544,32 @@ class GitCarrier:
         _end(self.readers)
         self.listed = None, None
 
+    def _condemned(self):
+        """A clone has to go and did not yet. The folder `old` says so to the next process too."""
+        return self.condemned or os.path.lexists(self.old)
+
     def _discard(self):
+        """The clone loses its name first, in one step. When a step fails, nothing goes on before it is done."""
+        self.condemned = True
         self._forget()
-        shutil.rmtree(self.clone, ignore_errors=True)
+        if self.old.is_symlink():
+            self.old.unlink()
+        self.old.mkdir(mode=0o700, parents=True, exist_ok=True)       # an earlier one may still be there
+        if os.path.lexists(self.clone):
+            self.clone.rename(self.old / secrets.token_hex(8))
+        self.condemned = False
+        _remove(self.old)
 
     def _mend(self):
         """After an error: a clone that fails git's own check goes, and the next pass fetches a new one."""
         try:
-            self._git("check")
-        except CarrierError as stop:
-            if (stop.result, stop.detail) == ("error", None):
-                self._discard()
+            try:
+                self._git("check")
+            except CarrierError as stop:
+                if (stop.result, stop.detail) == ("error", None):
+                    self._discard()
         except OSError:
-            pass
+            pass                        # the first error is told
 
     def _sign_in(self):
         """The settings of the person that belong to the sign-in, as `(name, value)` in their order."""
@@ -568,6 +610,8 @@ class GitCarrier:
         """Run one row of the table and return its output. Any failure is a `CarrierError`."""
         words = self._words(row, **values)
         self.hold()
+        if self._condemned():
+            raise CarrierError("error", "local")
         # A git that writes here holds the lock too, and so outlives a killed carrier without company. The other
         # two change nothing here, and may start a helper that keeps a password for longer than this process.
         shared = () if row in ("look", "push") else (self.lock,)
@@ -591,8 +635,9 @@ class GitCarrier:
                     left.stat().st_size >= records.FETCH_PACK_BYTES
                     for left in self.clone.glob("objects/pack/tmp_*")):
                 raise CarrierError("too_large", LARGE.get(row))
-            said = (out.read(65536) + errors.read(65536)).decode("utf-8", "replace")
-        if row == "push" and "[rejected] (stale info)" in said:
+            told = out.read(65536).decode("utf-8", "replace")
+            said = told + errors.read(65536).decode("utf-8", "replace")
+        if row == "push" and STALE.format(**self.names, **values) in told.split("\n"):
             raise CarrierError("habit_broken", "own_branch")    # git saw another tip than `expected`
         if row == "push" and RULE.search(said):
             raise CarrierError("refused", "rule")
