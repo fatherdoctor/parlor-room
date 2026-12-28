@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import access_history
 from .access_history import ROLES, _identifier, _label, _number, _touch
-from .challenges import CHALLENGE_SECONDS, LINK_PURPOSES,LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
+from .challenges import CHALLENGE_SECONDS, LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
 
 
 COOKIE = "parlor_room_operator"
@@ -51,6 +51,11 @@ _BROWSER = re.compile(
     r" (?:Chrome|CriOS|Firefox|FxiOS|Safari|Edg|EdgA|EdgiOS|OPR|SamsungBrowser)/[0-9]+(?:\.[0-9]+)*(?= |$)"
 )
 _MOBILE = re.compile(r" Mobile(?:/[A-Za-z0-9.]+)?(?= |$)")
+# A site that was opened from the home screen of an iPhone or iPad names no browser: this is all that follows the
+# brackets. It counts for these two only.
+_HOME_SCREEN = re.compile(r" AppleWebKit/[0-9]+(?:\.[0-9]+)* \(KHTML, like Gecko\) Mobile/[A-Za-z0-9]+")
+HOME_SCREEN_DEVICES = ("iphone", "ipad")
+MAX_MADE = 64  # The browser words that wait for the proof of a new passkey, at most.
 PRIVATE_ERROR = "The access folder must belong to this account and not be writable by others"
 RECOVERY = "Run parlor-room key to replace the old or damaged access file"
 
@@ -64,16 +69,20 @@ def _unique_fields(pairs):
 
 def seen_from(text):
     """The key of `SEEN` for the User-Agent text of a browser, or None. Only whole words of the platform part count,
-    the first brackets after `Mozilla/5.0`. A known browser product must follow. A text that is no
+    the first brackets after `Mozilla/5.0`. A known browser product must follow; only an iPhone or iPad may also end
+    as a site from its home screen does, with no browser product. A text that is no
     text, too long, not printable ASCII, of no known platform or of two of them gives None. The answer is a word of
-    this file, never a part of the text."""
+    this file, never a part of the text. It is a label for a list and decides nothing."""
     if (not isinstance(text, str) or len(text) > MAX_BROWSER_TEXT or not text.isascii() or not text.isprintable()):
         return None
     found = _PLATFORM.match(text)
     if not found:
         return None
     products = text[found.end():]
-    if not _PRODUCTS.fullmatch(products) or not _BROWSER.search(products):
+    if not _PRODUCTS.fullmatch(products):
+        return None
+    browser = bool(_BROWSER.search(products))
+    if not browser and not _HOME_SCREEN.fullmatch(products):
         return None
     words = [word.strip() for word in found[1].split(";")]
     mobile = "Mobile" in words or bool(_MOBILE.search(products))
@@ -90,7 +99,9 @@ def seen_from(text):
         "linux": "X11" in words and any(word == "Linux" or word.startswith("Linux ") for word in words),
     }
     named = [key for key, hit in hits.items() if hit]
-    return named[0] if len(named) == 1 else None
+    if len(named) != 1 or not browser and named[0] not in HOME_SCREEN_DEVICES:
+        return None
+    return named[0]
 
 
 def _named(row):
@@ -368,11 +379,15 @@ class Access:
     def registered(self, link, ident):
         """Within `browser()`: this browser made the passkey `ident` with the link of this key. The proof is another
         request, whose browser can say something else, so the word waits here, in memory only. The pending
-        registration was made before this call and lives as long, so it never outlives its word."""
+        registration was made before this call and lives as long, so it never outlives its word. At most `MAX_MADE`
+        words wait: the oldest go first, and a passkey whose word is gone is named after the browser of its proof."""
         now = time.monotonic()
+        key = digest(link), ident
         with self._made_lock:
-            self._made = {key: item for key, item in self._made.items() if item[1] > now}
-            self._made[digest(link), ident] = getattr(self._local, "seen", None), now + CHALLENGE_SECONDS
+            self._made = {name: item for name, item in self._made.items() if item[1] > now and name != key}
+            self._made[key] = getattr(self._local, "seen", None), now + CHALLENGE_SECONDS  # The newest is the last.
+            for name in list(self._made)[:-MAX_MADE]:
+                del self._made[name]
 
     def _made_on(self, link, ident):
         """For a new passkey: the browser that `registered` it, else the one of this request. An unknown one is not

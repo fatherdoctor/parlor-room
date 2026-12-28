@@ -4,7 +4,7 @@ import functools
 import unittest
 from unittest.mock import patch
 
-from parlor_room.access import public_id
+from parlor_room.access import public_id, seen_from
 from parlor_room.passkey_api import challenges_of
 from parlor_room.routes import ENROLL
 from passkey_fakes import text
@@ -19,6 +19,8 @@ IPAD = ("Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHT
 WINDOWS = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 "
            "Safari/537.36")
 HOSTILE = "Mozilla/5.0 (Windows NT 10.0) " + "Zebra9 " * 200
+# How a site that was opened from a home screen ends: it names no browser.
+HOME_SCREEN = " AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
 
 
 def short(device):
@@ -75,6 +77,22 @@ class DevicesApiTests(PasskeySite):
         for kept in (self.access.path.read_text(encoding="utf-8"), self.log.getvalue()):
             for word in ("Zebra9", "Chrome", "Firefox", "Mozilla"):
                 self.assertNotIn(word, kept)
+
+    def test_a_site_from_the_home_screen_is_named_on_an_iphone_and_an_ipad_only(self):
+        for name, says, key in (
+                ("iPhone home screen", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)" + HOME_SCREEN, "iphone"),
+                ("iPad home screen", "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X)" + HOME_SCREEN, "ipad"),
+                ("Android with that ending", "Mozilla/5.0 (Linux; Android 10; K)" + HOME_SCREEN, None),
+                ("Mac with that ending", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" + HOME_SCREEN, None),
+                ("Windows with that ending", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" + HOME_SCREEN, None),
+                ("iPhone with more behind it", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)" + HOME_SCREEN
+                 + " Zebra9/1.0", None),
+                ("iPad in the browser", IPAD, "ipad"),
+                ("Linux", LINUX, "linux"),
+                ("Windows", WINDOWS, "windows"),
+                ("no browser", HOSTILE, None)):
+            with self.subTest(name):
+                self.assertEqual(seen_from(says), key)
 
     def test_a_passkey_is_named_after_the_browser_that_made_it_and_not_after_that_of_the_proof(self):
         for number, (made_by, proved_by, passkey, session) in enumerate((
