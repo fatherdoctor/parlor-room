@@ -578,13 +578,19 @@ async function put(session, state, copy) {
   askFor(state, copy);
   try {
     const answer = await answered(request("/api/send", { session: session.id, text: copy.text, generation: copy.generation, id: copy.mark }), SEND_ANSWER_MS);
+    // A sign-out can have dropped this state. Its texts must not come back into the tab's storage (reconcileOutbox saves).
+    if (states.get(session.id) !== state) return;
     settle(copy, answer?.delivery === "confirmed" ? "delivered" : "sent", answer?.queued === true ? QUEUED : "");
     state.answerPending = answer?.delivery === "pending" && state.deliveryId !== copy.mark;
+    // A snapshot can have brought the message while the request ran, so the row goes now, as in putAttached: an entry
+    // that arrived during the request is matched after the answer, and not at the next snapshot.
+    reconcileOutbox(state);
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
-    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "");
+    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "",
+      refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
   }
 }
@@ -692,13 +698,15 @@ function signInEnded(state) {
 
 // A text with a line break or a tab that the server refused with a sentence: nothing of it was typed, and the person
 // may want it as one line. It goes back into the box with that sentence, and its row goes.
-// A box that already holds a new draft keeps it, and the message then stays a row that was not sent.
+// A box that already holds a new draft, a waiting file or pictures keeps them, and the message then stays a row that
+// was not sent. The text keeps the generation it was sent with: a session that changed since asks the person again.
 function backToBox(session, state, copy, sentence) {
   const shown = active?.id === session.id;
   if ((shown ? message.value : state.draft ?? "").trim()) return false;
+  if (state.draftFile || state.draftPictures?.length) return false;
   state.outbox = state.outbox.filter(item => item !== copy);
   state.draft = copy.text;
-  state.draftGeneration = state.generation ?? state.lastGeneration;
+  state.draftGeneration = copy.generation ?? state.generation ?? state.lastGeneration;
   if (shown) message.value = copy.text;
   state.feedback = { text: sentence, error: true };
   return true;
@@ -743,7 +751,7 @@ function sendAgain(state, copy) {
 function bringTextBack(state, copy) {
   const lost = copy.file ? "file" : "picture";
   if (!backToBox(active, state, copy, `The ${lost} is lost.${copy.text.trim() ? " Add it again." : ""}`)) {
-    return setNotice("Send or clear the text in the box first. Then this one comes back to it.", true);
+    return setNotice("Send or clear the box first. Then this one comes back to it.", true);
   }
   saveOutbox(state);
   renderEvents(state);
