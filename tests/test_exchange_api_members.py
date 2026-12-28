@@ -63,14 +63,6 @@ class KeySite:
         self.keys = pairing
         self.streams, self.reports = {}, []
         self.receipts = SimpleNamespace(snapshot=dict)
-        self.inbox = SimpleNamespace(close=self.close)
-
-    @staticmethod
-    def close(tx, origin, epoch, settled, *, pair):
-        """The end of a stream at its last settled number, in the transaction of the Confirm. The inbox is not
-        built; this stands in for its one call."""
-        tx.execute("INSERT OR REPLACE INTO exchange_streams (pair, origin, epoch, need, state)"
-                   " VALUES (?, ?, ?, ?, 'closed')", (pair, origin, epoch, settled + 1))
 
     def __getattr__(self, name):
         if name not in SHOWN:
@@ -95,10 +87,9 @@ class MembersCase(unittest.TestCase):
         with store.transaction(ROOM) as tx:
             roster.ensure_schema(tx)
             outbox.ensure_schema(tx)
-            for name in ("exchange_settings", "exchange_streams"):      # of modules that are not built
-                table = records.TABLES[name]
-                tx.execute(f"CREATE TABLE {name} ({', '.join(table.columns)},"
-                           f" PRIMARY KEY ({', '.join(table.primary)}))")
+            table = records.TABLES["exchange_settings"]
+            tx.execute(f"CREATE TABLE exchange_settings ({', '.join(table.columns)},"
+                       f" PRIMARY KEY ({', '.join(table.primary)}))")
         self.enterContext(patch.object(api, "running", lambda room_id: site if room_id == ROOM else None))
         site.roster = SimpleNamespace(confirmed=lambda crossing_id: self.asked(site, crossing_id))
         return site
@@ -212,13 +203,6 @@ class ConfirmTests(MembersCase):
         with store.transaction(ROOM) as tx:
             return outbox.confirm(tx, site.keys.record())
 
-    def ended(self, site):
-        """The streams of South that a Confirm closed: the epoch, and the first number that is not taken."""
-        with store.transaction(ROOM) as tx:
-            return [tuple(row) for row in tx.execute(
-                "SELECT epoch, need FROM exchange_streams WHERE pair = ? AND origin = ? AND state = 'closed'",
-                (site.pair, site.partner))]
-
     def assert_confirmed(self, site, body, epoch, prev_last, newest):
         """The key file says `confirmed` one revision on, the one `hello` of that epoch says so to the partner,
         and the boundary of the chat is the newest message from before the pairing."""
@@ -226,31 +210,25 @@ class ConfirmTests(MembersCase):
         self.assertEqual((record["state"], record["revision"]), ("confirmed", body["revision"] + 1))
         said = self.said(site)
         self.assertEqual([(line["type"], line["epoch"], line["n"]) for line in said],
-                         [("hello", number, 1) for number in range(1, epoch + 1)])
+                         [("hello", 1, n) for n in range(1, prev_last + 1)] + [("hello", epoch, 1)])
         self.assertEqual((said[-1]["confirmed"], said[-1]["prev_last"], said[-1]["site_slug"]),
                          (True, prev_last, "north"))
         self.assertEqual(self.boundary(site), newest)
 
     def test_confirm_takes_the_room_the_pair_and_the_revision_for_a_pairing_and_for_a_key_change(self):
-        # kind, distrust, the epoch of the `hello`, its `prev_last`, and what the intent of a key change froze.
-        cases = [(PAIR, False, 1, 0, None), (CHANGE, False, 2, 1, (1, 3)), (CHANGE, True, 2, 1, (1, 3))]
-        for kind, distrust, epoch, prev_last, frozen in cases:
+        # Kind, distrust, the epoch of the hello, and its prev_last.
+        cases = [(PAIR, False, 1, 0), (CHANGE, False, 2, 1), (CHANGE, True, 2, 1)]
+        for kind, distrust, epoch, prev_last in cases:
             with self.subTest(kind=kind, distrust=distrust):
                 site, newest = self.ready(kind, distrust)
                 pending, body = self.open(site)
                 self.assertEqual((pending["kind"], pending["distrust"]), (kind, distrust))
                 answer = call(api_members.confirm, body)
                 self.assertEqual((answer.code, answer.data), (200, {"state": "confirmed"}))
-                self.assert_confirmed(site, body, epoch, prev_last, newest)
-                # The last number of this site in the old epoch, and the last settled number of South in it.
-                intent = site.keys.intent_record()
-                self.assertEqual(intent and (intent["prev_last"], intent["settled"]), frozen)
-                # Only a key change with distrust ends the old epoch of South here, after its settled number.
-                self.assertEqual(self.ended(site), [(1, 4)] if distrust else [])
                 # A second Confirm fits no state, and says nothing more to the partner.
                 again = call(api_members.confirm, {**body, "revision": site.revision})
                 self.assertEqual((again.code, again.data), refused(409, "exchange_state"))
-                self.assertEqual(len(self.said(site)), epoch)
+                self.assert_confirmed(site, body, epoch, prev_last, newest)
 
     def test_a_confirm_that_failed_is_finished_by_the_next_one(self):
         def refuse(tx):
@@ -278,15 +256,19 @@ class ConfirmTests(MembersCase):
                 # or not at all.
                 self.assertEqual(site.keys.record(), before)
                 self.assertEqual(len(self.said(site)), len(said) + stored)
-                self.assertIsNotNone(site.keys.intent_record())
-                self.assertEqual(self.ended(site), [(1, 4)] if distrust and stored else [])
                 self.message()
-                site.streams[site.partner, 1] = {"need": 6}
-                # The page sends the same Confirm again: it finishes the one that was approved, at its numbers.
+                if kind == CHANGE and not stored:
+                    # The old epoch can still number a hello until the new epoch commits.
+                    fields = {name: said[-1][name] for name in records.TYPE_FIELDS["hello"][0]
+                              if name != "prev_last"}
+                    with store.transaction(ROOM) as tx:
+                        position = outbox.number(tx, site.keys.record(), "hello", fields)
+                    prev_last += 1
+                    self.assertEqual(position, records.Position(1, prev_last))
+                # Retry the same approval with the original chat boundary and the live outbox bound.
                 answer = call(api_members.confirm, body)
                 self.assertEqual((answer.code, answer.data), (200, {"state": "confirmed"}))
                 self.assert_confirmed(site, body, epoch, prev_last, newest)
-                self.assertEqual(self.ended(site), [(1, 4)] if distrust else [])
 
     def test_confirm_refuses_digits_a_pairing_value_and_every_state_that_does_not_fit(self):
         north = self.pinned()

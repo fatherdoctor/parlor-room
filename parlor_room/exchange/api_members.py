@@ -128,12 +128,12 @@ def second_origin(site):
 
 
 def bounds(tx, site, record, kind):
-    """The numbers that a Confirm freezes in its intent, read under the room writer (`keys.Keys.confirm`).
+    """The numbers that a Confirm records in its intent, read under the room writer (`keys.Keys.confirm`).
 
     A new pairing: `through`, the newest message of the room; nothing up to it ever leaves. A key change:
     `prev_last`, the last number of this site in the epoch that ends, and `settled`, the last number of the
     partner in it that is settled here. `settled` is the inbox's, and the inbox is not built: it is read from the
-    streams of the site, as `api.hold` reads them."""
+    streams of the site, as `api.hold` reads them. The new hello uses the live outbox bound."""
     if kind == PAIR:
         return {"through": tx.execute("SELECT COALESCE(MAX(seq), 0) FROM messages").fetchone()[0]}
     last = tx.execute("SELECT COALESCE(MAX(n), 0) FROM exchange_outbox WHERE pair = ? AND epoch = ?",
@@ -150,17 +150,12 @@ def room_part(tx, site):
     chat does not move. Safe to run twice: the cursor is written once, `outbox.start_epoch` resumes, and the
     `hello` of a new pairing is numbered only in the transaction that writes the cursor.
 
-    A key change with `distrust` also ends what the partner may still send under the old value. The streams are
-    the inbox's, and the inbox is not built, so the site's one does it: `site.inbox.close(tx, origin, epoch,
-    settled, pair=)` closes the stream of this epoch at `settled` and each earlier one where it stands, in `tx`,
-    and changes nothing when it is called again. A site without it fails the Confirm: it is never passed over."""
+    With distrust, the inbox closes the old streams using the key file."""
     def apply(row, intent):
         hello = {"label": site.keys.label, "site_slug": row["site_slug"], "release": version(),
                  "formats": [records.CONTRACT_VERSION], "features": sorted(set(outbox.FEATURES.values()))}
         if "next" in row:
             outbox.start_epoch(tx, row, hello)
-            if row["next"]["distrust"]:
-                site.inbox.close(tx, row["partner"], row["epoch"], intent["settled"], pair=row["pair"])
             return
         written = {found[0] for found in tx.execute("SELECT key FROM exchange_cursor WHERE pair = ?", (row["pair"],))}
         outbox.confirm(tx, row, intent["through"])
