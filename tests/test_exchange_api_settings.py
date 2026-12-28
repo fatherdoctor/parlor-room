@@ -9,6 +9,7 @@ calls them, with no socket of any kind.
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,22 +22,17 @@ import exchange_fakes as fakes
 from exchange_fakes import FIXTURE, ROOM
 
 
-class SharedRoom(RoomConfig):
-    """A room block that holds the `exchange` block of section 3.1. The configuration of this version does not read
-    that block yet, so the test names it here; the store keys a room by its `id`, as it does for every room."""
-
-    exchange = {"site_slug": "north", "operator_name": "North desk"}
-
-
 class SettingsCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="exchange-settings-")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.addCleanup(store.configure, ())
-        self.room = SharedRoom(ROOM, "North and South", str(self.folder / "exchange.sqlite3"),
-                               str(self.folder / "member.sock"), (), kind="shared")
-        store.configure((self.room,))
+        self.room = RoomConfig(ROOM, "North and South", str(self.folder / "exchange.sqlite3"),
+                               str(self.folder / "member.sock"), (), kind="shared",
+                               exchange={"site_slug": "north", "operator_name": "North desk"})
+        # The store makes the whole exchange family for a room with the block; these routes need their own two tables.
+        store.configure((replace(self.room, exchange=None),))
         self.north, self.south = fakes.two_sites()
         for name in ("exchange_settings", "exchange_partner"):
             self.made(name)
@@ -245,7 +241,7 @@ class ChangeTests(SettingsCase):
 class RoomTests(SettingsCase):
     def test_a_room_that_is_unknown_or_holds_no_exchange_block_is_one_answer(self):
         local = RoomConfig("desk", "Attic", str(self.folder / "desk.sqlite3"), str(self.folder / "desk.sock"), ())
-        store.configure((self.room, local))
+        store.configure((replace(self.room, exchange=None), local))
         for method, room_id in (("GET", "no-such-room"), ("GET", "desk"), ("POST", "desk")):
             with self.subTest(method=method, room=room_id):
                 answer = self.ask(method, {"room": room_id} if method == "POST" else None, {"room": [room_id]})
