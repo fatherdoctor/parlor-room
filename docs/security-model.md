@@ -235,7 +235,7 @@ Sends and approvals default to off. Claude and Gemini accept browser input only 
 
 The audit records hold no text of a request. This is no wall against the agent's own account: code that runs as that account can already type in the agent's terminal.
 
-**Answers to permission menus of Antigravity CLI.** The gate has the steps for it, and no command turns them on yet. `agy` has no hook, so the gate reads the menu from the screen and types the number of one row. The two accounts, the fresh ID and the one answer for each request are those of Claude Code. In addition:
+**Answers to permission menus of Antigravity CLI.** They are off until a person runs [`parlor-room permissions on`](linking-agents.md#answer-antigravity-cli-permission-questions-from-the-page) for one agent. `agy` has no hook, so the gate reads the menu from the screen and types the number of one row. The two accounts, the fresh ID and the one answer for each request are those of Claude Code. In addition:
 
 - No process can connect as the producer: it is a part of the helper and has no socket.
 - Only a version of `agy` with captured menus counts, and only a screen that fits one of them row by row. A menu that is cut, that hides a token, or that tmux cannot compare without doubt stays in the terminal.

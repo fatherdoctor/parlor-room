@@ -40,8 +40,8 @@ the producer stays one system:
 | A guarded key | `press_stop`, `guarded_key`: one `tmux if-shell -F` that checks pane, cursor, program and tag, and presses | The same form for one number; Ctrl+U as it is |
 
 The entry that the producer opens has the shape that the relay takes today: `context` is `{"Tool": "agy Command",
-"Command": TEXT}` (or `agy Create file`, `agy Pending edit`, `agy File access`, each with one main part), and
-`choices` is Allow once and Deny, Deny with its `scope` line. `Snapshot.pending` and `/api/decision` keep their
+"Command": TEXT}` (or `agy Create file`, `agy Pending edit`, `agy File access`, each with one main part, and
+then `Terminal`, the sentence about the columns of limit 2), and `choices` is Allow once and Deny, Deny with its `scope` line. `Snapshot.pending` and `/api/decision` keep their
 shape. **Two additions to a shape:** a row of `Snapshot.answered` can have the word `terminal`, and an optional
 `by`. This snapshot has no `docs/interfaces/`.
 

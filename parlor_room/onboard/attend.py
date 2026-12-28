@@ -221,6 +221,16 @@ if HOST:
                     return "dialog"
             return reason
 
+    class ScreenAnswers(MenuAnswers):
+        """Its cards also say how wide the terminal is: a line break there can be a wrap of the terminal."""
+
+        @staticmethod
+        def content(menu):
+            content = MenuAnswers.content(menu)
+            # The second row of a menu is the rule over the whole width.
+            content["context"]["Terminal"] = f"As the terminal shows it at {len(menu.rows[1])} columns."
+            return content
+
     class AttendedWake:
         """Stands before the wake gate class of a provider: the helper looks at the conversation before each wake. The
         switch is the function that `WakeConfig.gate` takes."""
@@ -914,7 +924,7 @@ class Helper:
             return
         relay = PermissionRelay(gate, wanted=lambda: os.path.lexists(self.folder / PERMISSIONS_MARK))
         if self.program == "agy":
-            gate.menu_answers = MenuAnswers(gate, relay)
+            gate.menu_answers = ScreenAnswers(gate, relay)
             self.permissions = gate.permissions = relay
             return
         endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")

@@ -23,9 +23,13 @@ from unittest.mock import patch
 from parlor_room import approvals_api, sessions, sessions_api
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
+from parlor_room.gemini_menu import load_menus, read_menu
 from parlor_room.gemini_terminal import MENU_CHOICES, MENU_PARTS
+from parlor_room.onboard import attend
 from parlor_room.transcript import MAX_ANSWERED_TEXT
 
+# Named here and not taken from the package: the release check runs the tests against an installed package.
+SCREENS = Path(__file__).resolve().parent.parent / "probes" / "screens"
 ORIGIN = "http://parlor-room.test"
 OWNER = "b" * 32
 BROKEN = "broken"  # a reply that is no JSON line
@@ -455,6 +459,28 @@ class GeminiTests(PromptCase):
                 self.assertIn((identifier, outcome), self.words(snapshot))
                 row = next(line for line in snapshot["answered"] if line["id"] == identifier)
                 self.assertEqual(row.get("by"), None if outcome == "terminal" else "Moss")
+
+    def test_the_helper_attaches_the_producer_and_the_card_names_the_width(self):
+        folder, own = self.transcript.parent, os.geteuid()
+        helper = SimpleNamespace(program="agy", folder=folder, permissions=None)
+        gate = SimpleNamespace(caller_uid=own, uid=own)
+        attend.Helper.open_permissions(helper, gate)
+        self.assertEqual((helper.permissions, hasattr(gate, "menu_answers")), (None, False), "one account")
+        gate.caller_uid = own + 1
+        attend.Helper.open_permissions(helper, gate)
+        self.assertIs(helper.permissions, gate.permissions)
+        self.assertFalse(gate.permissions.is_wanted())
+        (folder / attend.PERMISSIONS_MARK).touch()
+        self.assertTrue(gate.permissions.is_wanted())
+        looks = json.loads((SCREENS / "agy-1.5.30-menus" / "01-four-menus-widths.json").read_text(encoding="utf-8"))
+        for columns in (120, 80):
+            with self.subTest(columns=columns):
+                look = looks["menus"]["command"][str(columns)]
+                menu = read_menu(look["rows"], look["columns"], load_menus("1.5.30", SCREENS))
+                card, = self.shown({"id": secrets.token_hex(16), **gate.menu_answers.content(menu)})["pending"]
+                self.assertEqual(card["parts"], [
+                    {"name": "Command", "text": "   touch alpha.txt"},
+                    {"name": "Terminal", "text": f"As the terminal shows it at {columns} columns."}])
 
     def test_callers_without_browser_write_access_are_refused(self):
         item = self.question()
