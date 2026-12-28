@@ -154,7 +154,7 @@ class Running:
         """Whether another site used this invitation before the Confirm: the note the inbox kept in the room, and
         the one this process saw on the key file. The Confirm route refuses the same pairing (`prepare`)."""
         note = tx.execute("SELECT value FROM room_meta WHERE key=?", (SECOND_ORIGIN + pair,)).fetchone()
-        return note is not None or api_members.second_origin(self)
+        return note is not None or self.keys.second_origin is not None
 
     def start(self):
         try:
