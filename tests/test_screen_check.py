@@ -180,7 +180,8 @@ class RecordedScreens(unittest.TestCase):
                 self.assertIn(empty, (None, look.empty))
 
     def test_each_known_version_still_reads_as_recorded(self):
-        files = sorted(screen_check.SCREENS.glob("*.json"))
+        # `NAME-VERSION-menus.json` is a list of permission menus and no recording: tests/test_gemini_menu.py reads it.
+        files = sorted(path for path in screen_check.SCREENS.glob("*.json") if not path.stem.endswith("-menus"))
         self.assertTrue(files)
         for path in files:
             self.check(path)

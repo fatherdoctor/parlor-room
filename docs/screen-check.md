@@ -54,6 +54,20 @@ of each step without colors, the cursor and the two readings. Addresses, the scr
 which can name a plan or an account, are taken out. **Read the file before you publish it:** the check cannot know every
 name. The tests then read each recorded screen again after every change of Parlor Room.
 
+## The permission menus of Antigravity
+
+`probes/screens/agy-VERSION-menus.json` lists the permission menus of one version: for each menu its header, its
+question, its numbered rows in order with the Allow row and the Deny row named, its footer and the least columns, and
+for all of them the three signs that something was cut. `parlor_room/gemini_menu.py` reads a screen against this list
+and gives nothing for a screen that does not fit row by row. It presses no key, and no page uses it yet.
+
+- **Where the helper finds it.** In `probes/screens/` of the checkout that the helper runs from. A package installed
+  without a checkout has no such folder. A list that is not found means no buttons: the question stays in the terminal.
+- **A new version has no list**, also when the screen check passes: the check and `--record` do not make one. Capture
+  the menus of that version by hand, with invented names, before you write its list.
+- **The raw captures** of version 1.5.30 are in `probes/screens/agy-1.5.30-menus/`. `tests/test_gemini_menu.py` reads
+  them. Keep them as they were captured.
+
 ## Run it after an update
 
 This command checks only the programs whose version changed since its last run, without `--turn`. The first run checks

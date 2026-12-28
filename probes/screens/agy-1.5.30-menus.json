@@ -1,0 +1,70 @@
+{
+ "cli": "agy",
+ "version": "1.5.30",
+ "signs_of_a_cut": [
+  "\\.\\.\\.$",
+  "\\(\\d+ lines? hidden\\)",
+  "\\d+ more lines? \\(f for full diff\\)"
+ ],
+ "menus": {
+  "command": {
+   "header": "Command",
+   "above_thing": ["Requesting permission for:"],
+   "thing": "command",
+   "not_in_thing": ["Full command:"],
+   "above_question": [],
+   "question": "Run this command?",
+   "rows": [
+    {"words": "Yes, run command", "answer": "allow"},
+    {"words": "Yes, and always allow in this conversation for commands that start with '{start}'"},
+    {"words": "Yes, and always allow for commands that start with '{start}' (Persist to settings.json)"},
+    {"words": "No, cancel", "answer": "deny"}
+   ],
+   "footer": ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel", "Gemini Carbon · low"],
+   "least_columns": 80
+  },
+  "create_file": {
+   "header": "Create file",
+   "above_thing": [],
+   "thing": "diff",
+   "not_in_thing": [],
+   "above_question": [],
+   "question": "Allow creation of this file?",
+   "rows": [
+    {"words": "Yes, allow creation", "answer": "allow"},
+    {"words": "No, deny creation", "answer": "deny"}
+   ],
+   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel", "Gemini Carbon · low"],
+   "least_columns": 80
+  },
+  "edit_file": {
+   "header": "Pending edit",
+   "above_thing": [],
+   "thing": "diff",
+   "not_in_thing": [],
+   "above_question": ["  shift+tab to auto-approve file edits"],
+   "question": "Accept this file edit?",
+   "rows": [
+    {"words": "Yes, accept this change", "answer": "allow"},
+    {"words": "No, reject this change", "answer": "deny"}
+   ],
+   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel", "Gemini Carbon · low"],
+   "least_columns": 80
+  },
+  "file_access": {
+   "header": "File access",
+   "above_thing": [],
+   "thing": "access",
+   "not_in_thing": [],
+   "above_question": [],
+   "question": "Allow access to this file?",
+   "rows": [
+    {"words": "Yes, allow access", "answer": "allow"},
+    {"words": "Yes, and always allow non-workspace access"},
+    {"words": "No, deny access", "answer": "deny"}
+   ],
+   "footer": ["  ↑/↓ Navigate", "esc to cancel", "Gemini Carbon · low"],
+   "least_columns": 80
+  }
+ }
+}
