@@ -1156,6 +1156,19 @@ class RewriteTests(CarrierCase):
         self.assertEqual("ok", self.north.once(5))
         self.assertIsNone(self.north.site.need()["rewrite"])
 
+    def test_a_later_build_of_a_pass_gets_no_free_envelope(self):
+        self.say(self.north, *["text"] * 12)
+        self.budget(5)
+
+        def removed():
+            self.north.at.clear()
+            self.north.site.outbox.rewrite += 1
+        self.north.at["built"] = removed
+        self.north.once(5)
+        self.assertFalse(self.north.ref.exists())
+        self.assertEqual("ok", self.north.once(5))
+        self.assertEqual([1, 2, 3, 4, 5], self.north.numbers())
+
     def test_a_rewrite_over_the_budget_pushes_nothing(self):
         self.say(self.north, *["text"] * 6)
         self.north.once()

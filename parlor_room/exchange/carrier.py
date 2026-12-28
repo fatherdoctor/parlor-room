@@ -361,7 +361,7 @@ class Loop:
         """The envelopes of this site after one place, up to the newest one at the start of the first page, and whether
         the budget of the pass left some of them out. Each number follows the one before, or starts the next epoch:
         a hole would stay on the branch for good."""
-        envelopes, bound = [], None
+        envelopes, bound, fresh = [], None, self.rows == PUSH_ENVELOPES     # one always goes, in the first build
         while True:
             page = self._ask("out", after=_place(after), limit=records.OUT_LIMIT)
             if set(page) != set(records.OUT_FIELDS) or not isinstance(page["files"], list):
@@ -383,7 +383,7 @@ class Loop:
                 if here > bound:
                     return envelopes, False
                 self.rows, self.bytes = self.rows - 1, self.bytes - len(line) - len(entry["mac"])
-                if envelopes and min(self.rows, self.bytes) < 0:
+                if (envelopes or not fresh) and min(self.rows, self.bytes) < 0:
                     return envelopes, True
                 envelopes.append((*here, line, entry["mac"]))
                 after = here
