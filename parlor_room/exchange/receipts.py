@@ -69,20 +69,18 @@ def _refusal(row):
 def listed_from(rows, through):
     """The first position of the range that one receipt covers completely (section 3.10).
 
-    It is the earliest verdict that a site still holds, raised above the newest refusal that the receipt cannot
-    name: a receipt names at most `records.RECEIPT_NOT_TAKEN` of them, and the older ones stay below
-    `listed_from`, so no receipt of this one shows them as Taken. A `through` with no verdict at or below it
-    leaves the range empty, and `through` plus one says so; `receipt` never meets that, since it names the
-    newest verdict that it holds.
+    It goes down from `through`, inside its epoch, and stops above the first missing verdict (section 3.4) and
+    above the newest refusal that the receipt cannot name: a receipt names at most `records.RECEIPT_NOT_TAKEN`
+    of them. What is below stays not confirmed and is never shown as Taken. With no verdict at `through` the
+    range is empty, and `through` plus one says so.
     """
-    held = sorted(place(row) for row in rows if place(row) <= through)
-    if not held:
-        return _after(through)
-    start = held[0]
-    refusals = sorted(place(row) for row in rows
-                      if row["verdict"] in records.NOT_TAKEN_REASONS and start <= place(row) <= through)
-    if len(refusals) > records.RECEIPT_NOT_TAKEN:
-        start = _after(refusals[-records.RECEIPT_NOT_TAKEN - 1])
+    held = {place(row): row["verdict"] for row in rows}
+    start, refused = _after(through), 0
+    while (below := records.Position(start.epoch, start.n - 1)) in held:
+        refused += held[below] in records.NOT_TAKEN_REASONS
+        if refused > records.RECEIPT_NOT_TAKEN:
+            break
+        start = below
     return start
 
 
@@ -102,26 +100,23 @@ def receipt(seen, record, now, daily=False):
     the stored record of the last receipt it made, or None. A receipt is made when a `message` or a
     `tombstone` was settled since that record, at most one in `records.RECEIPT_EVERY_SECONDS`. Taking a
     statement makes none, so two sites never answer each other's receipts at once. `daily` is the daily pass
-    of section 3.10: it waits `records.RECEIPT_DAILY_SECONDS` for an advance that is still unreported instead
-    of the 30 seconds, and still says nothing when that advance holds no `message` and no `tombstone`. An
-    isolated receipt at the tail stays until a later cumulative receipt covers it, because every receipt
-    starts at the earliest verdict that is still held.
+    of section 3.10: it reports any envelope but a `receipt` that is unreported for
+    `records.RECEIPT_DAILY_SECONDS`. An isolated receipt at the tail stays until a later one covers it.
+    A receipt covers one epoch, the oldest that is due, because no row says where an epoch ended.
     """
     rows = sorted(seen, key=place)
-    if not rows:
-        return None
-    through = place(rows[-1])
     said = None if record is None else _place(record["through"])
-    unreported = [row for row in rows if said is None or place(row) > said]
-    if not unreported:
-        return None
+    # The rest of an old epoch is drained after the `hello` of the new one, so it can settle below `said`.
+    unreported = [row for row in rows if said is None or place(row) > said
+                  or row["epoch"] < said.epoch and row["taken_at"] >= record["at"]]
     # A statement says nothing about a message of the partner, so taking one makes no receipt of its own.
-    if not any(row["type"] in TRIGGERS for row in unreported):
+    due = [row for row in unreported if row["type"] in TRIGGERS]
+    if daily:
+        due = [row for row in unreported if row["type"] != "receipt"
+               and now - row["taken_at"] >= records.RECEIPT_DAILY_SECONDS]
+    if not due or record is not None and now - record["at"] < records.RECEIPT_EVERY_SECONDS:
         return None
-    if record is not None and not daily and now - record["at"] < records.RECEIPT_EVERY_SECONDS:
-        return None
-    if record is not None and daily and now - record["at"] < records.RECEIPT_DAILY_SECONDS:
-        return None
+    through = max(place(row) for row in rows if row["epoch"] == due[0]["epoch"])
     start = listed_from(rows, through)
     refusals = [row for row in rows if start <= place(row) <= through
                 and row["verdict"] in records.NOT_TAKEN_REASONS]
@@ -176,8 +171,9 @@ def apply(rows, fields):
     """
     through = _place(fields["through"])
     start = _place(fields["listed_from"])
-    named = {_place(item): item["why"] for item in fields["not_taken"]
-             if item["why"] in records.NOT_TAKEN_REASONS}
+    # A reason that this release does not know is not shown, but the row is still not taken.
+    named = {_place(item): item["why"] if item["why"] in records.NOT_TAKEN_REASONS else None
+             for item in fields["not_taken"]}
     moved = []
     for row in rows:
         if row["state"] in SETTLED_STATES:
@@ -187,8 +183,7 @@ def apply(rows, fields):
         # receipt holds: a number outside the range keeps its state (section 3.2).
         if not start <= position <= through:
             continue
-        why = named.get(position)
-        row.update(state="not_taken" if why is not None else "taken", why=why)
+        row.update(state="not_taken" if position in named else "taken", why=named.get(position))
         moved.append(row)
     return moved
 
@@ -277,7 +272,7 @@ def _external(seen, rows, crossings):
 
 
 def snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slug, partner, removed=(),
-             crossings=None):
+             crossings=None, unsent=()):
     """The `exchange` key of the room snapshot (section 3.12), and no other key of it.
 
     `seen` are the rows of `exchange_seen` of this partner, `streams` the rows of `exchange_streams`, `rows`
@@ -285,6 +280,7 @@ def snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slu
     `reports` the `status` reports of the carrier (oldest first), `removed` the rows of `exchange_deleted`
     that carry a local sequence, and `crossings` maps the sequence of one taken message of the partner to the
     position of this site's stream that its `seen` named.
+    `unsent` are the rows of `exchange_unsent`: messages that stayed local (section 3.10).
 
     A room with no exchange block has no such key at all, and the caller leaves it out (section 3.12).
     """
@@ -304,7 +300,8 @@ def snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slu
                                            "n": held["held_n"], "why": held["held_why"]},
         "external": _external(seen, rows, crossings),
         "outbound": {str(row["seq"]): outbound(row) for row in rows
-                     if row["seq"] is not None and row["type"] != "gone"},
+                     if row["seq"] is not None and row["type"] != "gone"}
+        | {str(row["seq"]): outbound({"state": records.NOT_SENT, "why": row["why"]}) for row in unsent},
         "not_taken_here": dict(counts or {}),
         "removed": [row["seq"] for row in removed if row["seq"] is not None],
     }

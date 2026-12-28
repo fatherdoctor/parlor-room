@@ -123,11 +123,12 @@ class ReceiptOutTests(unittest.TestCase):
         self.north, self.south = fakes.two_sites()
 
     def test_the_range_of_a_receipt(self):
-        """`listed_from` is the earliest verdict held, raised above the refusals that one receipt cannot name."""
+        """`listed_from` is above the last missing verdict and the refusals that one receipt cannot name."""
         held = [{"epoch": 1, "n": n, "verdict": None} for n in (1, 2, 3)]
         self.assertEqual(receipts.listed_from(held, records.Position(1, 3)), records.Position(1, 1))
         refused = [{"epoch": 1, "n": n, "verdict": "rate"} for n in range(1, 61)]
         self.assertEqual(receipts.listed_from(refused, records.Position(1, 60)), records.Position(1, 11))
+        self.assertEqual(receipts.listed_from([held[0], held[2]], records.Position(1, 3)), records.Position(1, 3))
         # A `through` with no verdict at or below it leaves an empty range.
         self.assertEqual(receipts.listed_from(held, records.Position(1, 0)), records.Position(1, 1))
         self.assertEqual(receipts.listed_from([], records.Position(1, 5)), records.Position(1, 6))
@@ -138,6 +139,12 @@ class ReceiptOutTests(unittest.TestCase):
             self.assertEqual(north.inbox.take(ROOM, *north.from_partner(name)), "taken")
         self.assertIsNone(receipts.receipt(north.seen.values(), None, north.now))
         self.assertIsNone(receipts.receipt(north.seen.values(), None, north.now, daily=True))
+        # The daily pass reports a statement after a day, but never a receipt alone.
+        later = north.now + records.RECEIPT_DAILY_SECONDS
+        daily = receipts.start_pass(north.seen.values(), None, later, daily=True)
+        self.assertEqual(daily.fields["through"], {"epoch": 1, "n": 3})
+        alone = [row for row in north.seen.values() if row["type"] == "receipt"]
+        self.assertIsNone(receipts.receipt(alone, None, later, daily=True))
         # A message beside the statements does make one.
         self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "taken")
         made = receipts.receipt(north.seen.values(), None, north.now)
@@ -243,6 +250,21 @@ class ReceiptOutTests(unittest.TestCase):
                 receipts.published(south.outbox.rows, records.Position(2, 2), south.now)
                 receipts.apply(south.outbox.rows, receipt_fields)
                 self.assertEqual(states(south.outbox.rows), wanted)
+
+    def test_a_made_receipt_covers_one_epoch(self):
+        """The old epoch is reported first, also what it settles after the `hello` of the new one."""
+        seen, record = [{"epoch": 2, "n": 1, "type": "hello", "verdict": "taken", "taken_at": 0}], None
+        # (when, the message that settles then, the start of the receipt that follows)
+        for now, through, start in ((0, (1, 1), (1, 1)), (30, (2, 2), (2, 1)), (60, (1, 2), (1, 1))):
+            seen.append({**fakes.position(through), "type": "message", "verdict": "taken", "taken_at": now})
+            fields, record = receipts.start_pass(seen, record, now)
+            self.assertEqual((fields["through"], fields["listed_from"]),
+                             (fakes.position(through), fakes.position(start)))
+
+    def test_a_refusal_with_an_unknown_reason_is_not_taken(self):
+        made = self.south.outbox.add("message")
+        receipts.apply([made], says((1, 1), (1, 1), [(1, 1, "newer_word")]))
+        self.assertEqual((made["state"], made["why"]), ("not_taken", None))
 
 
 class CrossedTests(unittest.TestCase):
@@ -358,14 +380,15 @@ class SnapshotTests(unittest.TestCase):
         value = receipts.snapshot(north.seen.values(), north.streams.values(), north.outbox.rows,
                                   north.border.counts, [], north.now, pair=north.pair, state=north.state,
                                   site_slug=north.site_slug,
-                                  partner={"site": south.site, "slug": south.site_slug, "label": south.label})
+                                  partner={"site": south.site, "slug": south.site_slug, "label": south.label},
+                                  unsent=[{"pair": north.pair, "seq": 7, "why": "secret"}])
         self.assertEqual((value["link"], value["link_reason"]), ("away", None))
         self.assertIsNone(value["last_in"])
         self.assertIsNone(value["last_out"])
         self.assertTrue(value["rewrite_supported"])
         self.assertIsNone(value["held"])
         self.assertEqual((value["external"], value["outbound"], value["not_taken_here"], value["removed"]),
-                         ({}, {}, {}, []))
+                         ({}, {"7": {"state": "not_sent", "why": "secret"}}, {}, []))
 
 
 if __name__ == "__main__":
