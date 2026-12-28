@@ -1,5 +1,5 @@
-// The part "Devices" of Settings, for everybody: one colored box per device, combining each passkey with same-kind
-// sign-ins and holding the sign-out of the device in use. An owner also sees the devices of other people.
+// The part "Devices" of Settings, for everybody: one colored box per device, combining each passkey with the sign-ins
+// that stand in it and holding the sign-out of the device in use. An owner also sees the devices of other people.
 //
 // A device is { id, issued, last_used_day, name, kind, passkey, this, this_device }: `issued` in seconds, the day as
 // "2026-12-20", `kind` in ("computer", "phone", "tablet", null). The slice `me` holds the person's own. /api/accounts
@@ -74,8 +74,9 @@ function joinNames(items) {
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-// Combines the person's sign-ins and passkeys into one box per device. Same-kind sign-ins join their passkey's box;
-// cross-kind synced sign-ins get a box of their own naming the passkey; link-mode or unlinked sign-ins stay separate.
+// Combines the person's sign-ins and passkeys into one box per device. A sign-in joins its passkey's box, unless the
+// two kinds are both known and differ: a sign-in of another kind then gets a box of its own that names the passkey.
+// Link-mode or unlinked sign-ins stay separate.
 function buildOwnBoxes(devices, passkeys, mode, open) {
   const sortHere = list => [...list].sort((a, b) => Number(isHere(b)) - Number(isHere(a)));
   if (mode !== "passkey") {
@@ -94,12 +95,13 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
 
   const activePasskeys = passkeys.filter(({ id }) => !open[id]);
   const byId = new Map(activePasskeys.map(item => [item.id, item]));
-  const sameKind = new Map(activePasskeys.map(item => [item.id, []]));
+  const inBox = new Map(activePasskeys.map(item => [item.id, []]));  // passkey ID -> the sign-ins of its own box
   const crossKind = new Map();
   const unlinked = [];
 
   for (const device of devices) {
-    // A sign-in from before device metadata omits `passkey`, while its passkey still marks `this` for the current tab.
+    // A sign-in of a link names no passkey, and then no passkey marks `this`. An answer that names no passkey for the
+    // sign-in in use, while a passkey marks `this`, lets that passkey stand in for it.
     const passkey = typeof device.passkey === "string"
       ? (byId.get(device.passkey) ?? null)
       : (isHere(device) ? (activePasskeys.find(item => item.this) ?? null) : null);
@@ -108,21 +110,26 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
       continue;
     }
     const kind = normalizeKind(device.kind);
-    if (kind === normalizeKind(passkey.kind)) {
-      sameKind.get(passkey.id).push(device);
+    const theirs = normalizeKind(passkey.kind);
+    // A box of its own needs two kinds that are both known and differ. An unknown kind on either side joins the box
+    // of the passkey, as a sign-in or a passkey from before the kinds did.
+    if (kind === null || theirs === null || kind === theirs) {
+      inBox.get(passkey.id).push(device);
     } else {
-      const bucket = `${passkey.id}\0${kind ?? ""}\0${kind ? "" : device.id}`;
-      if (!crossKind.has(bucket)) crossKind.set(bucket, { passkey, sessions: [] });
+      const bucket = `${passkey.id}\0${kind}`;
+      if (!crossKind.has(bucket)) crossKind.set(bucket, { passkey, kind, sessions: [] });
       crossKind.get(bucket).sessions.push(device);
     }
   }
 
   const boxes = [
     ...activePasskeys.map(passkey => {
-      const sessions = sortHere(sameKind.get(passkey.id));
+      const sessions = sortHere(inBox.get(passkey.id));
+      // A passkey of no known kind takes the one kind that all of its sign-ins have.
+      const kinds = [...new Set(sessions.map(item => normalizeKind(item.kind)))];
       return {
         key: `passkey:${passkey.id}`,
-        kind: normalizeKind(passkey.kind),
+        kind: normalizeKind(passkey.kind) ?? (kinds.length === 1 ? kinds[0] : null),
         name: passkeyName(passkey),
         here: sessions.some(isHere),
         signedIn: sessions.length > 0,
@@ -132,14 +139,13 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
         found: null,
       };
     }),
-    ...[...crossKind.values()].map(({ passkey, sessions }) => {
+    ...[...crossKind.values()].map(({ passkey, kind, sessions }) => {
       const ordered = sortHere(sessions);
-      const first = ordered[0];
       return {
         // Not the ID of a sign-in: the box stays the same one when only some of its sign-ins end.
-        key: `via:${passkey.id}:${normalizeKind(first.kind) ?? first.id}`,
-        kind: normalizeKind(first.kind),
-        name: sessionName(first),
+        key: `via:${passkey.id}:${kind}`,
+        kind,
+        name: sessionName(ordered[0]),
         here: ordered.some(isHere),
         signedIn: true,
         sessions: ordered,

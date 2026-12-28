@@ -384,7 +384,9 @@ class AccessApiTests(unittest.TestCase):
             self.assertEqual(owner_me.data["mode"], "passkey")
             self.assertTrue(owner_me.data["has_passkey"])
             self.assertEqual(len(owner_me.data["devices"]), 2)
-            self.assertTrue(all(row["passkey"] is None for row in owner_me.data["devices"]))
+            # Neither of the two comes from a browser that says what it is, and both still name their passkey.
+            self.assertEqual([row["passkey"] for row in owner_me.data["devices"]],
+                             [public_id("cred-1"), public_id("cred-2")])
             self.assertNotIn("passkey_status", owner_me.data)
             self.assertEqual([(item["id"], item["label"], item["syncs"], item["this"])
                               for item in owner_me.data["passkeys"]],
@@ -422,6 +424,45 @@ class AccessApiTests(unittest.TestCase):
             for devices in (mine["devices"], everybody["devices"], everybody["accounts"][0]["devices"]):
                 self.assertEqual([(device["name"], device["kind"], device["passkey"]) for device in devices],
                                  [("Android phone", "phone", public_id("cred-0"))])
+
+    def test_every_sign_in_names_the_passkey_that_made_it(self):
+        """The answer of a device names the public ID of the passkey that made the sign-in, also of one from before
+        the device names. A sign-in with a link names none."""
+        windows = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                   "Chrome/126.0.0.0 Safari/537.36")
+        cases = (
+            ("a sign-in with a link", None, None, (None, None, None)),
+            ("a sign-in from before the device names", None, "cred-plain", (None, None, public_id("cred-plain"))),
+            ("a sign-in of a known browser", windows, "cred-known",
+             ("Windows PC", "computer", public_id("cred-known"))),
+            ("a sign-in of an unknown browser", "Zebra9", "cred-odd", (None, None, public_id("cred-odd"))),
+        )
+        for name, says, ident, named in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                access = Access(Path(folder) / "access.json")
+                link = access.mode_change_link()
+                owner = next(row["id"] for row in access.read()["accounts"])
+                now = time.time()
+                if ident is None:
+                    # A sign-in with a link holds no passkey, as a row that an older site wrote does.
+                    cookie = secrets.token_urlsafe(32)
+                    access.change(lambda data: data["devices"].append({
+                        "id": "old-sign-in", "account": owner, "revision": 1, "digest": digest(cookie),
+                        "issued": now, "expires": now + 30 * 86400,
+                        "last_used_day": datetime.now(timezone.utc).date().isoformat(), "passkey": None}))
+                else:
+                    row = next(item for item in access.read()["invitations"] if item["digest"] == digest(link))
+                    browser = access.browser(says) if says else contextlib.nullcontext()
+                    with browser:
+                        cookie = access.store_passkey(
+                            Pending(credential=ident, key=None, link=row["digest"], account=row["account"],
+                                    revision=row["revision"], purpose=row["purpose"], link_row=row),
+                            {"id": ident, "algorithm": -7, "key": {"x": "KEYX", "y": "KEYY"}, "count": 0,
+                             "backup_eligible": False, "backed_up": False})
+                request = routes.Request(settings=SimpleNamespace(access=access), query={}, body=None,
+                                         device=routes.Device(access, cookie))
+                for devices in (self.send(ME, request).data["devices"], self.send(ACCOUNTS, request).data["devices"]):
+                    self.assertEqual([(row["name"], row["kind"], row["passkey"]) for row in devices], [named])
 
     def test_the_browser_words_that_wait_are_bounded_and_the_oldest_go(self):
         android = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 "
