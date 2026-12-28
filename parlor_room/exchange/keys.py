@@ -232,6 +232,15 @@ class Keys:
         used = {**self._used(), row["pair"]: row["invited"] + r.INVITATION_SECONDS}
         self._publish(self.used, used)
 
+    def peek(self):
+        """The pairing as the file holds it now, or None without a file. No lock is taken, so a caller that
+        may already stand under the pairing lock of another object can use it: the file is replaced
+        atomically, and one read gives one whole record. Only for a look: a caller that writes after it, or
+        that needs the record to hold, uses `record` under `locked`."""
+        if not self.file._folder_private():
+            raise PermissionError("exchange_unavailable")
+        return self._read()
+
     def record(self):
         with self.locked():
             row = self._read()

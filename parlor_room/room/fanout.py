@@ -276,7 +276,11 @@ def stage(tx, stored, sender):
     An offline member gets its row too. A mention by the local operator opens a trigger for a member that is active and
     not muted. `@everyone` of the operator mentions every member, as a message that names each of them; from an
     agent it is text. A sender of the other site gets rows for the members of this site only and opens no trigger
-    here, whatever its role and its text: what it may ask is decided by `pipeline.external_asks` alone. A message that names nobody asks every member too where the owner chose `wake_everybody`
+    here, whatever its role and its text: what it may ask is decided by `pipeline.external_asks` alone. Its rows
+    are written with `mentioned` 0 for the same reason, also for a member that its text names: the only rows of
+    such a message that count as `mentioned` are those of the turn that `external_asks` made, and the exchange
+    gate marks them itself. So a member that an outside `@everyone` turn passed over is not asked later.
+    A message that names nobody asks every member too where the owner chose `wake_everybody`
     (`Audience.unnamed`). With the answers in order (`in_order.py`) a message that asks two or more members opens the
     trigger of the first one only, the rows stand in the order of the turn, and a `working` line for it is for the page
     alone: its row is suppressed. Whether the room or the member is paused is for `triggers.open` to check; this module has no
@@ -289,7 +293,8 @@ def stage(tx, stored, sender):
                          or (not message["mentions"] and Audience.unnamed(tx)))
     deliveries = []
     roster = [member for member in members.roster(tx) if member.member_id != sender.member_id]
-    if sender.site == exchange_records.MEMBER_SITES[1]:
+    outside = sender.site == exchange_records.MEMBER_SITES[1]
+    if outside:
         roster = [member for member in roster if member.site == exchange_records.MEMBER_SITES[0]]
     settings = triggers.Room.settings(tx) if asks else {}
     turn = asks and in_order.Order.on(settings) and len(roster if everyone else message["mentions"]) > 1
@@ -303,7 +308,7 @@ def stage(tx, stored, sender):
         if unseen:
             state = "suppressed"
         offline = members.active(tx, member_id) is not True
-        mentioned = everyone or member_id in message["mentions"]
+        mentioned = bool(not outside and (everyone or member_id in message["mentions"]))
         tx.execute("INSERT INTO deliveries (seq, member_id, state, offline, mentioned) VALUES (?, ?, ?, ?, ?)",
                    (stored.seq, member_id, state, int(offline), int(mentioned)))
         deliveries.append(Delivery(member_id, state, offline, mentioned))
