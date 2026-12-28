@@ -1,6 +1,6 @@
-"""What runs a room in the server: its member socket and its wakes, from the start of `serve` to its end.
+"""What runs a room in the server: its member socket, its exchange and its wakes, from the start of `serve` to its end.
 
-`server.py` enters `running(settings)` before it answers the first request. A room that cannot be opened then stops
+`main.py` enters `running(settings)` before it answers the first request. A room that cannot be opened then stops
 the start, with a reason: a page that shows a room which no agent can reach would look healthy and be dead.
 """
 

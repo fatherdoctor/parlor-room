@@ -3,8 +3,8 @@ stream, and the removal of an own message (docs/designs/v05-exchange-room.md, se
 
 `server.py` checks the Host, the Origin, the body size, the cookie and the role before a handler, so a handler
 never sees a request that failed a check. Each route here works on the running exchange of the room the
-request names, found by `running(room_id)`: the state one site keeps of its pairing, as the fakes of
-`tests/exchange_fakes.py` hold it. A route answers `404 no_exchange` while no exchange runs for the room —
+request names, found by `running(room_id)`: the adapter of `running.py`, which the start of the server
+registers. A route answers `404 no_exchange` while no exchange runs for the room —
 the room is unknown, or it has no `exchange` block; one answer for both.
 
 What this file holds — the five routes of the table, and `start_pass` beside them:

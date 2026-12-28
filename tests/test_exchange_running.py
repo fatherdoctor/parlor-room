@@ -1,5 +1,7 @@
 """Exchange startup and passes over a temporary room, access record and pairing."""
 
+import contextlib
+import io
 import json
 import os
 import secrets
@@ -7,13 +9,16 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
-from parlor_room.exchange import api, carrier_socket, envelope, keys, outbox, records, roster
+from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, records, roster, running
 from parlor_room.room import members, store
 from parlor_room.room.pipeline import Message
 from parlor_room.sessions import Settings
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
+from parlor_room.version import version
 
 
 def configure(folder, socket_folder=None):
@@ -38,6 +43,33 @@ class RunningTests(unittest.TestCase):
         self.file = keys.Keys(folder / "pair", self.room, "north", "Moss")
         self.other = keys.Keys(folder / "other", self.room, "south", "Kite")
         self.path = folder / "running.sock"
+        self.sent = 0       # the envelopes of the partner
+
+    def send(self, kind, **fields):
+        """The next envelope of the partner, sealed with its own key file and taken by the real inbox."""
+        row = self.other.record()
+        self.sent += 1
+        offer = envelope.build(keys.send_key(bytes.fromhex(row["secret"]), row["pair"], row["site"], 1),
+                               dict(v=records.CONTRACT_VERSION, pair=row["pair"], origin=row["site"], epoch=1,
+                                    n=self.sent, type=kind, sent=int(store.CLOCK()), **fields))
+        self.assertEqual(inbox.take(self.room, *offer, pair=row["pair"]), "taken")
+
+    def hello(self):
+        self.send("hello", label="Kite", site_slug="south", release="1", formats=[records.CONTRACT_VERSION],
+                  features=[], confirmed=True, prev_last=0)
+
+    def stated(self):
+        return [line for line in self.lines() if line["type"] == "roster"][-1]["members"]
+
+    def confirm_stated(self):
+        """The partner confirms every member that this site stated last."""
+        self.send("roster", members=[], takes=None,
+                  confirmed=[{name: member[name] for name in ("id", "rev")} for member in self.stated()])
+
+    def say(self, *texts):
+        with store.transaction(self.room) as tx:
+            for text in texts:
+                store.append(tx, Message("scout", "agent", secrets.token_hex(16), text))
 
     def run_site(self):
         return carrier_socket.running(self.settings)
@@ -100,12 +132,8 @@ class RunningTests(unittest.TestCase):
             self.file.confirm(row["pair"], row["revision"], through=0, apply=interrupt)
         return row
 
-    def partner(self, tx, pair):
-        roster.Roster(tx, pair).hello(dict(confirmed=True, release="1", formats=[records.CONTRACT_VERSION],
-                                           features=list(outbox.FEATURES.values())))
-
     def test_confirmation_survives_failed_room_write_and_waits_for_partner(self):
-        row = self.pending()
+        self.pending()
         with store.transaction(self.room) as tx:
             tx.execute("CREATE TRIGGER reject BEFORE INSERT ON exchange_outbox BEGIN SELECT RAISE(ABORT,'stop'); END")
         with self.assertRaises(sqlite3.IntegrityError), self.run_site():
@@ -119,15 +147,13 @@ class RunningTests(unittest.TestCase):
             self.assertEqual(site.state, "confirmed")
             site.need()
             self.assertEqual([r["type"] for r in self.lines()], ["hello"])
-            with store.transaction(self.room) as tx:
-                self.partner(tx, row["pair"])
+            self.hello()
             site.need()
             self.assertEqual([r["type"] for r in self.lines()], ["hello", "roster"])
 
     def test_start_and_next_pass_use_current_accounts_and_profiles(self):
         row = self.pending()
-        with store.transaction(self.room) as tx:
-            self.partner(tx, row["pair"])
+        self.hello()
         with self.run_site():
             site = api.running(self.room)
             self.assertEqual([r["type"] for r in self.lines()], ["hello", "roster"])
@@ -143,41 +169,157 @@ class RunningTests(unittest.TestCase):
             self.assertEqual(set(lines[-1]["takes"]), set(records.TAKES_FIELDS))
             self.assertNotIn(self.settings.access.read()["accounts"][0]["id"], json.dumps(lines))
             crossing = secrets.token_hex(6)
+            self.send("roster", confirmed=[], takes=None,
+                      members=[dict(id=crossing, rev=1, role="operator", handle=None, name="Kite", look=None,
+                                    kind=None, provider=None, model=None)])
             with store.transaction(self.room) as tx:
-                book = roster.Roster(tx, row["pair"])
-                book.receive(dict(members=[dict(id=crossing, rev=1, role="operator", handle=None, name="Kite",
-                                                look=None, kind=None, provider=None, model=None)],
-                                  confirmed=[], takes=None))
-                book.decide(crossing, 1, "confirm")
+                roster.Roster(tx, row["pair"]).decide(crossing, 1, "confirm")
             site.need()
             self.assertEqual(self.lines()[-1]["confirmed"], [dict(id=crossing, rev=1)])
+            for shown in (False, True):
+                with self.subTest(show_limits=shown):
+                    with store.transaction(self.room) as tx:
+                        tx.execute("INSERT OR REPLACE INTO exchange_settings (key,value) VALUES ('show_limits',?)",
+                                   (int(shown),))
+                    site.need()
+                    self.assertEqual(self.lines()[-1]["takes"] is not None, shown)
+
+    def test_only_a_deleted_account_leaves_the_stated_list(self):
+        self.pending()
+        self.hello()
+        access = self.settings.access
+        access.issue()
+        access.change(lambda record: record["accounts"].extend(
+            [dict(label="Kite", role="operator"), dict(label="Juniper", role="viewer")]))
+        away = access.path.with_name("away")
+
+        def edit(**change):
+            access.change(lambda record: next(
+                row for row in record["accounts"] if row["label"] == "Kite").update(change))
+
+        def people():
+            return {member["id"] for member in self.stated() if member["role"] == "operator"}
+
+        with self.run_site():
+            site = api.running(self.room)
+            both = people()
+            self.assertEqual(len(both), 2)      # an account that never could write is not stated
+            self.confirm_stated()
+            count = len(self.lines())
+            for name, change in (("disabled", lambda: edit(enabled=False)), ("viewer", lambda: edit(role="viewer")),
+                                 ("back", lambda: edit(role="operator", enabled=True))):
+                with self.subTest(name):
+                    change()
+                    site.need()
+                    self.assertEqual(self.lines()[count:], [])
+            # Without a trusted access file nobody is withdrawn, and a message waits for the check of its text.
+            for name, spoil in (("missing", lambda: None), ("damaged", lambda: access.path.write_text("[]"))):
+                with self.subTest(name):
+                    access.path.rename(away)
+                    spoil()
+                    self.say(name)
+                    site.need()
+                    self.assertEqual(self.lines()[count:], [])
+                    away.replace(access.path)
+                    site.need()
+                    self.assertEqual([line["body"] for line in self.lines()[count:]], [name])
+                    count += 1
+            saved = access.path.read_bytes()
+            access.change(lambda record: record["accounts"].remove(
+                next(row for row in record["accounts"] if row["label"] == "Kite")))
+            site.need()
+            left = people()
+            self.assertEqual((len(left), left < both), (1, True))
+            # A withdrawn ID never comes back: the list is refused, and the last one stays.
+            access.path.write_bytes(saved)
+            self.assertEqual(site.need()["state"], "confirmed")
+            self.assertEqual(people(), left)
+
+    def test_a_refused_roster_stops_neither_the_start_nor_a_pass(self):
+        self.pending()
+        self.hello()
+        self.settings.access.issue()
+        with self.run_site():
+            self.confirm_stated()
+            before = self.stated()
+
+        def named_like_the_operator():
+            with store.transaction(self.room) as tx:
+                members.set_profile(tx, "scout", "Moss", None, None)
+
+        def eight_agents():
+            room = self.settings.rooms[0]
+            more = [RoomMember(f"scout-{i}", f"scout-{i}", secrets.token_hex(32)) for i in range(2, 9)]
+            self.settings.rooms = (replace(room, members=(*room.members, *more)),)
+            store.configure(self.settings.rooms)
+
+        for word, spoil in (("handle_taken", named_like_the_operator), ("no_free_place", eight_agents)):
+            with self.subTest(word):
+                spoil()
+                self.say(word + " at the start")
+                log = io.StringIO()
+                with contextlib.redirect_stderr(log), self.run_site():
+                    self.say(word + " in a pass")
+                    self.assertEqual(api.running(self.room).need()["state"], "confirmed")
+                self.assertEqual([line.get("body") for line in self.lines()[-2:]],
+                                 [word + " at the start", word + " in a pass"])
+                self.assertEqual(self.stated(), before)
+                self.assertEqual([row["result"] for row in map(json.loads, log.getvalue().splitlines())
+                                  if row["action"] == records.AUDIT_CARRIER], [word])
+
+    def test_another_refusal_ends_the_start_as_a_value_error(self):
+        self.pending()
+        self.hello()
+        with store.transaction(self.room) as tx:
+            tx.execute("INSERT INTO exchange_settings (key,value) VALUES ('late_days',0)")
+        with self.assertRaisesRegex(ValueError, "exchange_unavailable"), self.run_site():
+            self.fail()
+        self.assertIsNone(api.running(self.room))
+        self.assertFalse(self.path.exists())
+
+    def test_a_new_release_is_said_once_at_the_start(self):
+        self.pending()
+        self.hello()
+        with self.run_site():
+            pass
+        with patch.object(running, "version", return_value="an invented release"):
+            for _ in range(2):
+                with self.run_site():
+                    api.running(self.room).need()
+        self.assertEqual([(line["release"], line["confirmed"]) for line in self.lines() if line["type"] == "hello"],
+                         [(version(), True), ("an invented release", True)])
+
+    def test_a_day_with_nothing_due_does_not_put_the_daily_receipt_off(self):
+        self.addCleanup(setattr, store, "CLOCK", store.CLOCK)
+        begin, hours = time.time(), 0
+        store.CLOCK = lambda: begin + hours * 3600
+        self.pending()
+        self.hello()
+        hours = 10
+        with self.run_site():
+            for hours, count in ((11, 0), (25, 1), (26, 1)):
+                with self.subTest(hours=hours):
+                    api.running(self.room).need()
+                    self.assertEqual([line["type"] for line in self.lines()].count("receipt"), count)
 
     def test_export_receipt_and_daily_cleanup_survive_restart(self):
         row = self.pending()
         value = self.settings.access.issue()
-        path = self.path.with_name("private")
-        path.write_text(secrets.token_hex(16))
-        self.settings.secret_files = (path,)
-        with store.transaction(self.room) as tx:
-            self.partner(tx, row["pair"])
+        self.hello()
         with self.run_site():
             pass
-        with store.transaction(self.room) as tx:
-            tx.execute("UPDATE exchange_members SET state='confirmed', confirmed_rev=rev WHERE member_id='scout'")
-            for text in ("first", value, path.read_text(), "last"):
-                store.append(tx, Message("scout", "agent", secrets.token_hex(16), text))
-            tx.execute("INSERT INTO exchange_seen(pair,origin,epoch,n,type,verdict,taken_at)"
-                       " VALUES(?,?,1,1,'message','taken',?)", (row["pair"], row["partner"], tx.now))
+        self.confirm_stated()
+        self.say("first", value, "last")
+        self.send("tombstone", target=dict(epoch=1, n=1))
         with self.run_site():
             self.assertEqual([r.get("body", r["type"]) for r in self.lines()],
                              ["hello", "roster", "first", "last", "receipt"])
+            self.hello()
             with store.transaction(self.room) as tx:
-                self.assertEqual([r[0] for r in tx.execute("SELECT why FROM exchange_unsent")], ["secret"] * 2)
+                self.assertEqual([r[0] for r in tx.execute("SELECT why FROM exchange_unsent")], ["secret"])
                 tx.execute("UPDATE exchange_outbox SET state='published', published_at=1 WHERE n=3")
                 tx.execute("UPDATE exchange_outbox SET made_at=0, state='taken', published_at=1 WHERE n=1")
                 tx.execute("UPDATE exchange_seen SET taken_at=0")
-                tx.execute("INSERT INTO exchange_seen(pair,origin,epoch,n,type,verdict,taken_at)"
-                           " VALUES(?,?,1,2,'roster','taken',0)", (row["pair"], row["partner"]))
         with self.run_site():
             site = api.running(self.room)
             self.assertIsNone(site.need()["rewrite"])
