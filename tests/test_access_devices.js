@@ -92,22 +92,23 @@ test("each role sees its own devices, and only an owner asks for those of the ot
     ["operator", {}, 2, []],
     ["owner", {}, 5, ["<b>Moss</b>", "Scout"]],
     ["owner", { list: null }, 2, []],
-    ["owner", { devices: [] }, 0, []],
-    ["viewer", { devices: null }, 0, []],
+    ["owner", { devices: [] }, 1, []],
+    ["viewer", { devices: null }, 1, []],
   ]) {
     const page = await start(role, options);
     const name = `${role} ${JSON.stringify(Object.keys(options))}`;
     assert.equal(page.rows().length, count, name);
     assert.deepEqual(page.host.all(node => node.localName === "h4").map(node => node.textContent), people, name);
-    assert.deepEqual(page.asked, role === "owner" && count ? [["/api/accounts"]] : [], name);
-    if (count) {
+    assert.deepEqual(page.asked, role === "owner" && options.devices !== undefined ? [] : role === "owner" ? [["/api/accounts"]] : [], name);
+    if (count > 1) {
       const [here, old] = page.rows();
       assert.match(here.textContent, /You are here.*Signed in now/);
       assert.deepEqual(page.buttons(here).map(node => node.textContent), ["Sign out"]);
       assert.deepEqual(page.buttons(old).map(node => node.textContent), ["Sign out"]);
       assert.doesNotMatch(old.textContent, /You are here|this device|\d:\d/i);
     } else {
-      assert.equal(page.host.firstChild, null, "the section stays empty");
+      assert.match(page.rows()[0].textContent, /You are here/);
+      assert.deepEqual(page.buttons(page.rows()[0]).map(node => node.textContent), ["Sign out"]);
     }
     if (options.list === null) assert.match(page.host.textContent, /Could not load/);
     await page.end();
@@ -165,7 +166,7 @@ test("how passkeys and sign-ins combine into one box per device", async () => {
       [
         { color: "slate", kind: "unknown", buttons: ["Sign out"], text: /You are here.*Signed in now/ },
         { color: "slate", kind: "unknown", buttons: ["Sign out"], text: /Signed in on .*27.*2020/ },
-        { color: null, kind: "unknown", buttons: ["Rename", "Remove"], text: /Passkey.*Signed out\. Its passkey still works\./ },
+        { color: null, kind: "unknown", buttons: ["Rename"], text: /Passkey.*Signed out\. Its passkey still works\./ },
       ],
     ],
   ];
@@ -219,6 +220,20 @@ test("two sign-ins of the same kind with one passkey sign out both, except the o
   assert.match(pc().textContent, /Signed out\. Its passkey still works\./);
   assert.equal(both.doc.activeElement.textContent, "Remove");
   await both.end();
+
+  const cross = await start("viewer", {
+    devices: [device("here", { this_device: true }),
+      device("one", { name: "Mac", kind: "computer", passkey: "phone" }),
+      device("two", { name: "Windows PC", kind: "computer", passkey: "phone" })],
+    more: { mode: "passkey", passkeys: [passkey("phone", "My phone", { kind: "phone" })] },
+  });
+  const shared = cross.rows().find(row => /Signed in 2 times/.test(row.textContent));
+  assert.ok(shared);
+  await cross.press(shared, "Sign out");
+  await cross.press(shared, "Sign out");
+  assert.deepEqual(cross.asked.filter(([url]) => url === "/api/devices/revoke"),
+    [["/api/devices/revoke", { device: "one" }], ["/api/devices/revoke", { device: "two" }]]);
+  await cross.end();
 
   // One in use, one other: Sign out revokes only the other one and keeps this browser signed in.
   const withHere = await start("viewer", {

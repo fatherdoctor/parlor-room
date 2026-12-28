@@ -110,7 +110,7 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
     if (kind === normalizeKind(passkey.kind)) {
       sameKind.get(passkey.id).push(device);
     } else {
-      const bucket = `${passkey.id}\0${kind ?? ""}\0${device.name ?? ""}`;
+      const bucket = `${passkey.id}\0${kind ?? ""}\0${kind ? "" : device.id}`;
       if (!crossKind.has(bucket)) crossKind.set(bucket, { passkey, sessions: [] });
       crossKind.get(bucket).sessions.push(device);
     }
@@ -288,6 +288,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
   const [note, setNote] = useState("");
   const sent = useRef(false);
   const asked = useRef(null);
+  const moveFocus = useRef(false);
   const drawn = useRef(false);
   const row = useRef(null);
   const signOutBtn = useRef(null);
@@ -305,7 +306,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
 
   // The pressed button goes away with each change, so the focus moves to the one that took its place.
   useLayoutEffect(() => {
-    if (drawn.current && near(row.current)) {
+    if (drawn.current && (moveFocus.current || near(row.current))) {
       const opener = { "sign-out": signOutBtn.current, remove: removeBtn.current, rename: renameBtn.current }[asked.current];
       const target = asking
         ? firstControl.current
@@ -314,6 +315,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
           : (opener ?? signOutBtn.current ?? removeBtn.current ?? renameBtn.current);
       target?.focus();
     }
+    moveFocus.current = false;
     drawn.current = true;
   }, [asking, listed]);
   useLayoutEffect(() => {
@@ -323,6 +325,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
   function ask(value) {
     // A request on its way cannot be taken back, so the question stays until its answer.
     if (sent.current) return;
+    moveFocus.current = near(row.current);
     if (value) asked.current = value;
     if (value === "rename") setText(box.passkey?.label ?? "");
     setAsking(value);
@@ -370,6 +373,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
     const stays = Boolean(box.passkey || box.here);
     const focused = near(row.current);
     if (stays) {
+      moveFocus.current = focused;
       setAsking(null);
       setNote("");
     }
@@ -524,7 +528,7 @@ export function DevicesSetting() {
   const passkeys = person.mode === "passkey";
   const ownPasskeys = listOf(person.passkeys);
   const known = listOf(person.devices).length > 0;
-  const own = left(person.devices);
+  const own = known ? left(person.devices) : [{ id: "current", this_device: true }];
   const ownBoxes = buildOwnBoxes(own, ownPasskeys, person.mode, open);
   const people = owner && others ? listOf(others.accounts).filter(({ id }) => id !== person.account)
     .map(({ id, label }) => ({ id, label, boxes: buildOtherBoxes(left(others.devices).filter(({ account }) => account === id)) }))
@@ -636,9 +640,6 @@ export function DevicesSetting() {
     setNext(({ turn }) => ({ key: neighbor, turn: turn + 1 }));
     setOpen(({ [passkeyId]: closed, ...rest }) => rest);
   }
-
-  // A server from before has no devices in its answer.
-  if (!known) return null;
 
   // The names of the mailboxes, for what a lost passkey allowed: an owner has all of them, a person the own ones.
   const mail = new Map([...listOf(person.mail), ...listOf(others?.mail)].map(({ id, label }) => [id, label || id]));
