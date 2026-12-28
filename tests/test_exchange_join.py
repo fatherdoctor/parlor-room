@@ -333,7 +333,7 @@ class JoinTests(unittest.TestCase):
                          [(self.sites["north"].agent, self.messages("north")[-1]["seq"], "open")])
         with store.transaction(self.sites["north"].room.id) as tx:
             numbers = api_settings.read(tx)[0]
-        self.assertLessEqual(len(opened), min(numbers["asks_per_member_hour"], numbers["asks_room_hour"]))
+        self.assertEqual((numbers["asks_per_member_hour"], numbers["asks_room_hour"]), (4, 12))
 
     def change_keys(self):
         self.terminal("south").accept(self.terminal("north").rekey())
@@ -350,10 +350,11 @@ class JoinTests(unittest.TestCase):
 
     def over_the_limit(self):
         """North takes one message an hour of an outside member, and the operator of South wrote two in this one."""
-        room = self.sites["north"].room
-        with store.transaction(room.id) as tx:
-            revision = api_settings.read(tx)[1]
-        api_settings.posted(room, {"change": {"member_per_hour": 1}, "revision": revision})
+        settings = self.call("north", api_settings.read_route)
+        self.assertEqual(settings.code, 200, settings.data)
+        answer = self.call("north", api_settings.write_route, change={"member_per_hour": 1},
+                           revision=settings.data["revision"])
+        self.assertEqual(answer.code, 200, answer.data)
         self.before = self.messages("north")
         self.say("south", OVER)
 
@@ -425,7 +426,7 @@ class JoinTests(unittest.TestCase):
              shown_as("confirmed", "current", ["receipt"]), shown_as("confirmed", "current", ["message"])),
             ("a key change", self.change_keys, self.changed, *both("confirmed", "current", ["hello"], epoch=2)),
             ("a message over the limit", self.over_the_limit, self.not_taken,
-             shown_as("confirmed", "current", ["receipt"], epoch=2),
+             shown_as("confirmed", "current", ["receipt", "roster"], epoch=2),
              shown_as("confirmed", "current", ["message"], epoch=2)),
             ("North cuts", self.cut, self.cut_off,
              shown_as("cut", "cut", epoch=2), shown_as("confirmed", "current", ["message"], epoch=2)),
