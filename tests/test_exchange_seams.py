@@ -18,9 +18,9 @@ from unittest.mock import patch
 
 from parlor_room import exchange
 from parlor_room.exchange import records
-from parlor_room.room import api, fanout, members, mentions, mutes, pipeline, policy, store, triggers, wake
+from parlor_room.room import api, fanout, members, mutes, pipeline, policy, store, triggers, wake
 from parlor_room.room.pipeline import ExternalContext, Message, PostContext, Principal, Refusal
-from parlor_room.site_config import RoomMember
+from parlor_room.site_config import RoomExchange, RoomMember
 
 import exchange_fakes as fakes
 from room_fakes import FakeRoom, RoomRecord
@@ -46,8 +46,11 @@ class SharedRecord(RoomRecord):
 
 def rooms(folder="/nonexistent"):
     """One shared room with an exchange and one local room, with the same agents."""
+    north = fakes.FakeSite()
+    block = RoomExchange(north.site_slug, north.repository, f"{folder}/pair.json", f"{folder}/carrier.sock",
+                         4250, north.label)
     return (SharedRecord(ROOM, "North and South", f"{folder}/exchange.sqlite3", "/nonexistent/exchange.sock", ROSTER,
-                         kind="shared", exchange={"site_slug": "north"}),
+                         kind="shared", exchange=block),
             RoomRecord("desk", "Desk", f"{folder}/desk.sqlite3", "/nonexistent/desk.sock", ROSTER))
 
 
@@ -69,9 +72,6 @@ class SeamCase(unittest.TestCase):
                 (store, "CLOCK", lambda: self.now),
                 (members, "roster", lambda tx: tx.room.members),
                 (members, "active", lambda tx, member_id: any(member.member_id == member_id for member in ROSTER)),
-                (mentions, "parse", lambda body, roster: [
-                    member.member_id for member in roster if "@" + member.handle in body]),
-                (mentions, "whole_room", lambda body: "@everyone" in body),
                 (mutes, "healthy", lambda tx: True),
                 (mutes, "hides", lambda tx, member_id, message: False),
                 (mutes, "blocks_post", lambda tx, ctx: False),

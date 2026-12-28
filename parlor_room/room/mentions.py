@@ -18,7 +18,8 @@ import re
 from bisect import bisect_left
 from dataclasses import dataclass
 
-from ..site_config import MEMBER_SITES, RoomMember
+from ..exchange.records import MEMBER_SITES
+from ..site_config import RoomMember
 
 
 MAX_MENTIONS = 8
@@ -108,7 +109,7 @@ class Sites:
     """
 
     local: str
-    outside: str
+    outside: str | None
     sender: str = LOCAL
 
     def slugs(self):

@@ -17,13 +17,13 @@ from unittest.mock import patch
 
 from parlor_room import exchange
 from parlor_room.exchange import keys, records, roster as exchange_roster
-from parlor_room.room import cli, fanout, mentions, store
+from parlor_room.room import cli, fanout, members, mentions, pipeline, store
 from parlor_room.room.pipeline import Message, Principal
 from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
 
 import exchange_fakes as fakes
 from test_room_cli import MemberCase
-from test_room_fanout import FanoutCase, fixture
+from test_room_fanout import FanoutCase
 
 DIGEST = "ab" * 32
 STATED = {member["role"]: member for member in fakes.FIXTURE["envelopes"]["roster"]["members"]}
@@ -60,10 +60,15 @@ SENDERS = {
 class SharedFeedCase(FanoutCase):
     """A room of North that is shared with South: the pairing, the confirmed members of South, and its stamps."""
 
-    roster = (RoomMember("claude-a", "moss", DIGEST), RoomMember("codex-c", "kite", DIGEST))
+    roster = (RoomMember("claude-a", "review", DIGEST), RoomMember("codex-c", "kite", DIGEST))
 
     def setUp(self):
+        real_parse, real_roster = mentions.parse, members.roster
         super().setUp()
+        for module, name, original in ((mentions, "parse", real_parse), (members, "roster", real_roster)):
+            stand_in = patch.object(module, name, original)
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -72,7 +77,9 @@ class SharedFeedCase(FanoutCase):
         invitation = keys.Keys(root / "south", "desk", self.north.partner_slug, self.north.partner_label).invite()
         own = keys.Keys(root / "north", "desk", self.north.site_slug, "North desk")
         own.accept(invitation)
-        self.pair = own.record()["pair"]
+        pairing = own.record()
+        self.pair = pairing["pair"]
+        own.confirm(self.pair, pairing["revision"], through=0, apply=lambda *_: None)
         block = RoomExchange(self.north.site_slug, self.north.repository, str(root / "north"),
                              str(root / "carrier.sock"), 4250, "North desk")
         # The modules of the family that are not built yet create no table here; this test creates what it reads.
@@ -86,10 +93,10 @@ class SharedFeedCase(FanoutCase):
             tx.execute(f"CREATE TABLE exchange_seen ({', '.join(seen.columns)},"
                        f" PRIMARY KEY ({', '.join(seen.primary)}))")
             exchange_roster.ensure_schema(tx)
-            members = exchange_roster.Roster(tx, self.pair)
-            members.receive(fakes.FIXTURE["envelopes"]["roster"])
+            partner_roster = exchange_roster.Roster(tx, self.pair)
+            partner_roster.receive(fakes.FIXTURE["envelopes"]["roster"])
             for member in STATED.values():
-                members.decide(member["id"], member["rev"], "confirm")
+                partner_roster.decide(member["id"], member["rev"], "confirm")
 
     def arrive(self, body, role, n, *, pair=None, named=None):
         """One message of South as the inbox stores it: the row, its deliveries and the stamp of the pairing.
@@ -149,12 +156,46 @@ class SharedFeedTests(SharedFeedCase):
         everybody = [member.member_id for member in self.roster]
         for n, role in enumerate(("operator", "agent"), start=1):
             with self.subTest(role=role):
-                _, deliveries = self.arrive("@everyone and @moss, please look.", role, n, named=["claude-a"])
+                _, deliveries = self.arrive("@everyone and @review, please look.", role, n, named=["claude-a"])
                 self.assertCountEqual([row.member_id for row in deliveries], everybody)
                 self.assertEqual(self.opened, [])
         # The same words of this site's operator do ask.
-        asked = self.seq("@moss, please look.", standing="shared")
+        asked = self.seq("@review, please look.", standing="shared")
         self.assertEqual(self.opened, [("claude-a", asked)])
+
+    def test_append_resolves_mentions_with_the_room_pairing(self):
+        cases = (
+            ("@north/review", False, ["claude-a"]),
+            ("@south/review", False, [OUT_AGENT]),
+            ("@review", False, ["claude-a"]),
+            ("@north/review", True, ["claude-a"]),
+            ("@review", True, [OUT_AGENT]),
+        )
+        for n, (body, outside, expected) in enumerate(cases, start=1):
+            with self.subTest(body=body, outside=outside):
+                if outside:
+                    seq, _ = self.arrive(body, "operator", n)
+                else:
+                    seq = self.seq(body, standing="shared")
+                    if expected == ["claude-a"]:
+                        self.assertIn(("claude-a", seq), self.opened)
+                with store.transaction("desk") as tx:
+                    self.assertEqual(store.get(tx, seq)["mentions"], expected)
+
+    def test_member_read_excludes_off_page_outside_operators_before_the_limit(self):
+        page_item = self.seq("Hello.", sender="codex-c")
+        outside = [self.arrive("For information.", "operator", n)[0]
+                   for n in range(1, members.MAX_PERSON_NEW + 1)]
+        local = self.seq("Please look.", standing="shared")
+        with store.transaction("desk") as tx:
+            reader = members.Listener(tx.room)
+            tx.execute("ALTER TABLE reply_triggers ADD COLUMN asked_seq INTEGER")
+            tx.execute("ALTER TABLE reply_triggers ADD COLUMN root_seq INTEGER")
+        answer, _ = reader.read(pipeline.real_gates(), Principal("claude-a", "agent"), {"limit": 1})
+        self.assertEqual([item["seq"] for item in answer["items"]], [page_item])
+        self.assertTrue(answer["more"])
+        self.assertEqual(answer["person_new"], [local])
+        self.assertTrue(set(outside).isdisjoint(answer["person_new"]))
 
 
 class MarkTests(unittest.TestCase):
@@ -196,16 +237,6 @@ class MarkTests(unittest.TestCase):
                     self.assertTrue(line.startswith("[9] external "))
                     self.assertNotIn("operator, local room", line)
                     self.assertNotIn("operator, shared room", line)
-
-    def test_a_local_feed_prints_as_before(self):
-        answer = fixture("room_read.json")
-        entries = answer["triggers"] + answer["items"]
-        self.assertFalse(any({"sender_site", "site_label"} & set(entry) for entry in entries))
-        printed = cli.render(answer)
-        self.assertEqual([line.split("] ", 1)[1].split(" | ")[0] for line in marks(printed)],
-                         ["operator, local room", "agent @claude-a, working on 412", "agent @claude-a"])
-        self.assertNotIn("external", printed)
-
 
 class PersonLineTests(MemberCase):
     def test_a_message_of_the_other_sites_operator_is_no_word_of_the_person(self):

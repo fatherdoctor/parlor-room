@@ -47,6 +47,7 @@ import socketserver
 import stat
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 
 from .. import terminal_owner
@@ -708,13 +709,16 @@ class Listener:
         A message that joined an open ask (the preset "Scheduled") is part of that ask: it lies between the message that
         opened the ask and `asked_seq`, the last one that joined. A message of a turn (`in_order.py`) is not new to a member
         that it asks later: the line of this field would tell it to begin before its turn."""
-        found = [row["seq"] for row in tx.execute(
-            "SELECT m.seq FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
+        rows = tx.execute(
+            "SELECT m.seq, m.sender_id FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
             " WHERE d.member_id = :member AND d.state IN ('staged', 'fetched') AND m.sender_role = 'operator'"
             " AND NOT (d.mentioned = 1 AND EXISTS (SELECT 1 FROM reply_triggers AS t WHERE (t.member_id = :member"
             " AND m.seq BETWEEN t.trigger_seq AND COALESCE(t.asked_seq, t.trigger_seq))"
             " OR (t.root_seq = m.seq AND t.source = 'mention' AND t.\"round\" > 0)))"
-            " ORDER BY m.seq LIMIT :limit", {"member": member_id, "limit": MAX_PERSON_NEW})]
+            " ORDER BY m.seq", {"member": member_id})
+        # This list can name messages beyond the current page. Only this site's operator can appear in it.
+        local = (row["seq"] for row in rows if not pipeline.outside_id(tx.room, row["sender_id"]))
+        found = list(islice(local, MAX_PERSON_NEW))
         return {"person_new": found} if found else {}
 
     @staticmethod

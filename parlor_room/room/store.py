@@ -22,6 +22,7 @@ from importlib import import_module
 from pathlib import Path
 from urllib.parse import quote
 
+from ..exchange.records import MEMBER_SITES
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
@@ -567,12 +568,20 @@ def append(tx, message):
         roster = import_module(f"{__package__}.members").roster(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
-        if outside_id(tx.room, message.sender_id):
-            # A bare `@handle` names a member of the sender's own site (exchange design, section 3.7), so a
-            # message of the other site cannot name a member of this site by it. Whom it asks here is decided by
-            # `pipeline.external_asks`, from the owner's grant, and never by this list.
-            others = [member for member in others if getattr(member, "site", "local") != "local"]
-        named =import_module(f"{__package__}.mentions").parse(message.body, others)
+        mentions = import_module(f"{__package__}.mentions")
+        block = getattr(tx.room, "exchange", None)
+        if block is not None:
+            from ..exchange.keys import Keys
+
+            # The inbox can already hold the pairing lock. The file is replaced atomically.
+            try:
+                pairing = Keys(block.pair_file, tx.room.id, block.site_slug, block.operator_name)._read()
+            except (OSError, ValueError):
+                pairing = None
+            local, outside = MEMBER_SITES
+            origin = outside if outside_id(tx.room, message.sender_id) else local
+            others.append(mentions.Sites(block.site_slug, pairing["partner_slug"] if pairing else None, origin))
+        named = mentions.parse(message.body, others)
     msg_id = secrets.token_hex(16)
     cursor = tx.execute(
         "INSERT INTO messages (msg_id, sender_id, sender_role, client_msg_id, kind, body, mentions, trigger_id,"
