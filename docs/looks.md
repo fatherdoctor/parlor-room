@@ -43,7 +43,7 @@ The markup is the same for every look.
 | In `.room`, in this order | `.room-head` (`.room-title` with `h1` and, in a shared room or when the room is paused or outside its hours, `.room-about` (`.room-kind` with `.short` for a wide page and `.brief` for a phone, and `.room-state` for the pause or the hours), then `.face-row`), `.feed`, `.draft-place` (`.unreached` and `.draft-image`), `.composer` (`.picker`, `textarea`, `.at-button`, `.add-button`, `.asks`, `.send-line`, `.send-button`), then `.room-facts`, the row of facts under the box on a wide page only; a person who may not write has `.view-only` there instead. The box is the same as in a one-on-one chat |
 | The faces in the head | `.face-row` with one button for each member; on a phone only the first ones, and then `.open-members`, the button for the list |
 | The menu of a face | `.member-menu` with `.menu-body`: `.member`, `.menu-items`, `.actions`, `.menu-note` |
-| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle` and `.provider` of a member without a chat name, `time`), `.copy`, `.image`, `.fold`. A notice has no `.face` and no `.by`: its `time` follows the text |
+| A message | `.message[data-kind]` with `.face` and `.body`; in the body `.by` (`.name`, `.handle` and `.provider` of a member without a chat name, `time`), `.copy`, `.image`, `.fold`. A later message of a group has no `.face` and no `.by`: its body starts with the author for a screen reader only and `time.group-time`. A notice has no `.face` and no `.by`: its `time` follows the text |
 | Members and dialogs | `.member` with `.face`, the name and `small`. In the list of the members the name and `.handle` stand in `.member-head`; in the menu of a face and in the mention picker the name stands in `.name` and the `.handle` in `small`, with `.list-name` in the menu and `.provider` in the picker. Also `.room-dialog`, `.dialog-head`, `.facts`, `.pitch`, `.name-form`, `.face-choices`, `.colors`, `.actions`, `.primary`, `.quiet` |
 | Lists and text | `.session-button`, `.unread`, `.new-notes`, `.empty-room` (`.faces`, `.choices`), `.new-line`, `.mention` (with `.at-person` when it names the person; the message then has `data-to-person`), `.table-scroll` |
 
@@ -60,7 +60,6 @@ States are attributes:
 | `data-busy` | a face | the member's session works now. The look draws a small sign; the word "busy" stands beside it for a screen reader |
 | `data-away` | a face | no message reaches the member: it is offline, paused, muted or asleep. The word stands beside it for a screen reader |
 | `data-follows` | a message in a room | in a group room, the message belongs to the same group as the one above it, by author, time and addressee. In a one-on-one chat, the message above it has the same author |
-| `data-joined` | a message in a group room | it has a message before or after it in the same group |
 | `data-other` | a message in a room | it is of a person, but not of the one who reads the page |
 | `data-new` | a line at the foot of the feed, a number in the list of chats | new talk. The line is `.new-line`: it tells how much came since the person read the feed, and offers it. The number is `.unread`: the lines that went to the person, at the row of a chat. No message has it |
 | `data-folded` | a message | a long text, cut off with a button to open it |
@@ -68,15 +67,16 @@ States are attributes:
 
 ## A wide page
 
-From `44.0625rem` (705 px) on, a page has room for more than one panel, and it is drawn more quietly than a phone. A phone keeps its bubbles.
+From `44.0625rem` (705 px) on, a page has room for more than one panel, and it is drawn more quietly than a phone. A phone keeps its bubbles, and so does a group room on every width.
 
-- **Lines** stand only between the panels, round the message box and round code. Only the message box has a shadow.
-- **A message** has no frame and no ground. The person's own message has a quiet ground, stands at the right, is at most 75% wide, and shows a face and name at the start of each group in a room. The message of another person looks like that of an agent.
-- **A group in a room** shows the face, name and time at the start, on every width. A later message keeps its own bubble on a phone and shows its time at the right when the minute differs from the time shown last. On a later message, a visible time uses `time.group-time` in place of the sender line. Every message keeps its author and time for screen readers. On a wide page the gap between two messages of a group is larger than a line or paragraph break inside one. In a one-on-one chat, consecutive messages of one author share a face and name, and the person’s own messages have only the time.
+- **Lines** stand only between the panels, round the message box, round code and round the bubbles of a group room. Only the message box has a shadow.
+- **A message of a one-on-one chat** has no frame and no ground. The person's own message has a quiet ground, stands at the right and is at most 75% wide.
+- **A message of a group room** is a bubble as wide as the message box, with the ground `--raised` and the line `--line`. The person's own message has the same width and a light tint of `--accent`, with the face at the left, where the other faces are. In the clubhouse look the own bubble has its sharp corner at the top right and the others at the top left. The message of another person looks like that of an agent.
+- **A group in a room** shows the face and name once, at the start, on every width. Every message shows its time at the right end of its bubble: the first one in the line of the name, and a later one as `time.group-time` in the first line of the text, in a column of its own. Every message keeps its author for screen readers. The gap between two groups is four times the gap inside a group, the same steps on a phone and on a wide page. In a one-on-one chat, consecutive messages of one author share a face and name, and the person’s own messages have only the time.
 - **The text column** is 46.25rem wide, the same in a chat and in a room. Reading text is 0.875rem on a line of 1.3125rem.
 - **The top bar** is 2.5rem high. Its buttons keep their full target.
 
-The shared stylesheets hold these sizes and places, so every look has them. The look brings the colors. A color set of **Settings → Colors** writes its shades on the root element. The default look therefore sets its wide colors on `body`, inside `@media (min-width: 44.0625rem)`: a value there goes before one from the root. So the main color of a set, such as the blue of Charcoal, still marks links, Send and the focus, and the grounds, the lines and the messages are the same with every set. `node tests/test_looks.js` checks the contrast of these colors too.
+The shared stylesheets hold these sizes and places, so every look has them. The look brings the colors. A color set of **Settings → Colors** writes its shades on the root element. The default look therefore sets its wide colors on `body`, inside `@media (min-width: 44.0625rem)`: a value there goes before one from the root. So the main color of a set, such as the blue of Charcoal, still marks links, Send and the focus, and the grounds, the lines and the messages are the same with every set, but for the tint of the own message in a group room. `node tests/test_looks.js` checks the contrast of these colors too.
 
 ## Faces
 

@@ -1,0 +1,19 @@
+Sources of the exchange status in the page module: parlor_room/web/exchange/status.js
+
+One source is named for this file (docs/designs/v05-exchange-room.md, section 6, "Uncertain delivery across a
+reconnect", and section 7, task 26):
+
+- OpenClaw (MIT), ui/src/pages/chat/chat-outbox-retry.ts:17-73 at commit 45efc6cf1bad: a scheduler that keeps one
+  retry timer for each key. Nothing of it is adapted or copied: the design takes no retry from the page, and
+  status.js sets no timer.
+
+The code was written from the design. The "not confirmed" state is the design's own (section 3.10).
+
+The reasons of the link, of the receipts and of the held banner are the
+shared words of parlor_room/exchange/records.py (LINK_WORDS, LINK_REASONS, NOT_TAKEN_REASONS, UNSENT_REASONS
+and HELD_REASONS); the sentences that carry them are the design's own (section 3.10 and the failure rows of
+section 5), and the words of a removal are those of parlor_room/exchange/api.py. tests/test_exchange_status.js
+reads the real tuples from records.py, the removal words from api.py and the fixture from tests/exchange_fakes.py,
+and compares them with the mirrors in status.js.
+
+A later change that takes code from the source adds its copyright lines and its license here.

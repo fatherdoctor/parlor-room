@@ -64,21 +64,29 @@ It runs in `status` and once more right before a key. It presses nothing.
 | # | The check | Where |
 |---|---|---|
 | 1 | The screen fits one menu of the list from its header to the last row of the screen: header, "Requesting permission for:", the thing asked, the question, the numbered rows in the listed order and words, the footer. Every row between header and footer must be one of these. One row that does not fit = nothing | reader |
-| 2 | Nothing is cut: no row of the thing asked ends in `...`, none has `(N lines hidden)` (U+22EF) or `N more lines (f for full diff)` (U+2026) [measured, `02`]; the header is on the screen; each numbered row stands on one screen row; the footer is whole; the pane has 80 columns or more | reader |
+| 2 | Nothing is cut: no row of the thing asked ends in `...`, none has `(N lines hidden)` (U+22EF) or `N more lines (f for full diff)` (U+2026) [measured, `02`]; the header is on the screen; the Allow row and the Deny row each stand on one screen row; the footer is whole; the pane has 80 columns or more | reader |
 | 3 | The number comes from this screen: the row whose words are exactly the Allow row of this menu, or the row that begins with "No, " and is the listed Deny row. The function that presses takes the words of the row with the number, and refuses a row with "always" or "Persist", and every text that is not one digit `1` to `9`. It has no other key | reader, gate |
 | 4 | Fingerprint and one answer: section 5 | gate, relay |
 | 5 | After the number: section 5. Never a second try | gate |
 | 6 | Two equal questions: section 5 | gate, relay |
 | 7 | The route, the role, the switch for writing, the two accounts and the records of the Claude path. The producer has no socket, so no command of the agent can register as one | server, relay |
-| 8 | Menu words count only at column 0, and the question and the numbered rows only below the last full-width rule of the screen. Rows with 3 or more spaces before them are the thing asked and are never compared with menu words [measured, `03`]. The text goes to the page through `visible` (`onboard/claude_permissions.py`: control signs written out, secrets masked) and is drawn as text | reader |
+| 8 | Menu words count only at column 0, and the question and the numbered rows only below the last full-width rule of the screen. Rows with 3 or more spaces before them are the thing asked and never count as rows of the menu [measured, `03`]. The text goes to the page through `visible` (`onboard/claude_permissions.py`: control signs written out, secrets masked) and is drawn as text | reader |
 | 9 | The version of the registered process must have a list. A second account of this host runs 1.6.4, which has none: no buttons | gate, data |
 
 **Limit 1, the bottom.** A menu ends the screen: after the footer comes nothing but the rows that the capture has
 there. A false menu in earlier output has the real box and status row below it, so it does not fit.
 
 **Limit 2, the width.** At 44 columns the labels wrap with no indent and the footer is clipped
-(`ctrl+g edit/exp`) [measured, `01`]. At 120 and 80 nothing wraps. Between 44 and 80 nothing was measured, so the
-floor is 80 and not the wrap alone.
+(`ctrl+g edit/exp`) [measured, `01`]. At 80 the two "always" rows of the command menu wrap too, at 120 only with a
+long start of the command [measured, `01`, A1]. The reader joins such a row and compares its whole words; the Allow
+row and the Deny row must each stand on one screen row. Between 44 and 80 nothing was measured, so the floor is 80
+and not the wrap alone.
+
+**Limit 8, a menu inside the thing asked.** Its rows never count as rows of the menu. The reader goes one step
+further: a thing asked that holds a question or an Allow or Deny row of the list gives nothing.
+
+**Limit 8, a secret over two rows.** `agy` breaks a word that is longer than the row [measured, `02`], and the mask
+reads row by row. A command in which a token may go on in the next row gives nothing.
 
 **Limit 2, long things.** A command of one row is cut from about 1,250 characters, a command of more than 4 rows
 always, a new file from row 29 [measured, `02`]. These stay "Answer in the terminal". The record of the
@@ -121,16 +129,28 @@ gate keeps three things: the number of the episode, the open fingerprint, and "a
    the same fingerprint. Else no number: the answer is `gone`, the page says "Too late: this question closed before
    your answer came. Nothing changed.", and a changed question comes as a new card by the table.
 2. The number of the chosen row, read from this look (limit 3).
-3. One `tmux if-shell -F` with the pane fields, the cursor of this look, the program in front and the tag, which
-   sends the one digit as literal text. "stale" from tmux = no number, `gone`.
-4. From the start of the capture in step 1 to the start of step 3 at most 25 ms may pass; else no number, `gone`.
+3. One `tmux if-shell -F` with the pane fields, the cursor of this look, the program in front, the tag and the menu
+   itself, which sends the one digit as literal text. "stale" from tmux = no number, `gone`.
 
-**Why step 4.** tmux cannot compare the text of the screen in its condition, so a moment stays between the look
-and the number. A menu that was on the screen at the look must leave before another can open, and the shortest gap
-seen is 50.6 ms [measured, `05`]. A number that comes 100 ms before a menu does not answer it and stands in the
-message box [measured, `06`]. So a number inside 25 ms meets the menu of the look, or no menu. This rests on one
-measurement each: A5 measures the gate's own path and a number 10, 30 and 50 ms before a menu. **If A5 shows that
-an early number can answer the next menu, the build stops and the owner decides.**
+**The menu in the condition.** The formats `#{C:text}` and `#{C/r:regex}` search the visible screen and give the row
+number, 0 when the text is not there [tried on tmux 3.5a with `if-shell -F`]. The condition holds the header, each
+row of the thing asked, the question, the row of the number that is pressed, and the footer, each at its own row
+number. A row with characters that cannot be written in a tmux condition without doubt = no buttons for this
+question. A tmux without this search = no buttons.
+
+**What capture A5 showed.** A number 9 ms before a menu appears answers that menu; 41 and 49 ms before, it lands in
+the message box [measured, A5]. Look and number together take 20 to 57 ms on this host, median 27 [measured, A5]. So
+the ceiling of 25 ms between look and number, which stood here, does not hold and is gone. The look of step 1 stays,
+for the fingerprint.
+
+**What is left.** The terminal answers menu 1, and a number of the page is sent while menu 1 still stands on the
+screen. The next menu came 50 ms or more after the first one left [one measurement, `05`]; 41 ms was early enough
+[one measurement, A5].
+
+**Before card 2 is built: trial A8.** Two questions one after the other; the terminal answers the first, and the new
+condition sends a number at 0 to 80 ms after that key, at least 60 runs over the whole range. The second menu may
+never be answered. **One hit = the answer from the page is not built.** Card 2 also needs the owner's yes after he
+has heard of A5.
 
 **After the number (limit 5).** The gate looks every 15 ms for at most 0.6 s (a menu closes 53 to 67 ms after its
 number [measured, `04`]) and gives the first word that fits. No word sends a second number.
@@ -169,11 +189,16 @@ On the version that runs here, with invented names, no "always" or "Persist" row
 | A2 | The mark `>` moved to another row with an arrow, then a number pressed | Limit 3: the number acts whatever row is marked |
 | A3 | A false menu in the content of a new file and in an edit | Limit 8 for the file menus |
 | A4 | The record of the conversation: size and last rows before a menu, while it is open, after Allow, after Deny, between two equal commands | Limit 6; and the whole command of a later card |
-| A5 | 20 runs of look-then-number on this host with their times; a number 10, 30 and 50 ms before a menu | Limit 4, step 4 |
+| A5 | Done: look and number together take 20 to 57 ms, median 27; a number 9 ms before a menu answers it, 41 and 49 ms before it does not | Limit 4: section 5, "What capture A5 showed" |
 | A6 | A one-row command that fills the width, and a command of two rows, at 120 and 80 columns | Limit 2, wrapped rows |
 | A7 | Three looks, 1 s apart, at one open menu | The fingerprint: no row above the menu may move |
+| A8 | Two questions one after the other: the terminal answers the first, and the condition of section 5 sends a number 0 to 80 ms after that key, at least 60 runs over the whole range | Limit 4: the second menu may never be answered. One hit = card 2 is not built |
 
-Build card 1 needs `01` to `03`, A1, A3, A6 and A7. Build card 2 also needs A2, A4 and A5.
+Build card 1 needs `01` to `03`, A1, A3, A6 and A7. Build card 2 also needs A2, A4, A5 and A8, and the owner's yes
+after he has heard of A5.
+
+One change to the copies in `probes/screens/agy-1.5.30-menus/`, made after the capture: in `02-cutoffs.json` the long filler of
+one repeated letter `a` is now the letter `z` at the same length, so that it does not read as a key. No cut-off place or width changed.
 
 ## 7. Build cards
 
@@ -204,7 +229,7 @@ and section 5.
   `docs/security-model.md`, `docs/using-the-page.md`.
 - Tests, with a tmux of invented screens as the tests of the gate have:
   `tests/test_gemini_menu_answer.py`, one table for the limits: Allow and Deny send the number of their row and no
-  other key, for each menu; a screen that changed between card and answer sends nothing; a slow look sends nothing;
+  other key, for each menu; a screen that changed between card and answer, or between look and number, sends nothing;
   a second answer sends nothing; each row of the two tables of section 5; an "always" row is refused by the
   function that presses; an unknown version, the switch off and one account give no request.
   `tests/test_permission_prompt_api.py`: the callers that are refused for Claude are refused for Gemini (view-only,

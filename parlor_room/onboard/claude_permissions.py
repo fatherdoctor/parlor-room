@@ -25,7 +25,7 @@ import time
 
 from parlor_room.local_socket import peer_uid
 from parlor_room.masking import mask_text
-from parlor_room.onboard.member_files import make_once, put, read_private
+from parlor_room.onboard.member_files import locked, make_once, put, read_private
 from parlor_room.onboard.person import NoPerson, need_person
 from parlor_room.permission_relay import MAX_LINE, MAX_NAME, read_content, separated
 from parlor_room.transcript_file import open_transcript
@@ -457,9 +457,11 @@ def run(args):
             need_person()  # An agent may not give itself this.
         record = join.choose_record(args.name, f"permissions {args.action}", own_only=False)
         if args.action == "on":
-            print(turn_on(record))
-        elif args.action == "off":
-            record.path(MARK).unlink(missing_ok=True)  # The settings stay: a session that names them must start.
+            # Join revokes consent under this lock before replacing the site files: no consent comes in between.
+            with locked():
+                print(turn_on(record))
+        elif args.action == "off":  # It waits for no lock: the owner can always take the consent back.
+            record.path(MARK).unlink(missing_ok=True)  # A session that names the settings must still start.
             print(WORDS["off"].format(name=record.name))
         else:
             state = "on" if os.path.lexists(record.path(MARK)) else "off"

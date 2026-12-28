@@ -140,6 +140,17 @@ PERMISSIONS = {
     ("POST", "/api/exchange/settings"): "owner",
 }
 
+# What the exchange room fixes about a touch (docs/designs/v05-exchange-room.md, section 3.12 and C4.2). A table
+# that differs does not start (`check_permissions`), so no later edit of a row or of a route changes it unseen:
+#   "always"  the row names `touch`, and the route has no rule of its own that could let a request pass without;
+#   "rule"    the row names `touch`, and the rule of the route says when: only when the switch is turned on;
+#   "never"   the row names no touch: an owner cuts the partner off at once, with any session that is the owner's.
+EXCHANGE_TOUCH = {
+    ("POST", "/api/exchange/confirm"): "always",
+    ("POST", "/api/exchange/asks"): "rule",
+    ("POST", "/api/exchange/cut"): "never",
+}
+
 
 # Only a server with the opt-in service loads these routes or includes their permission rows.
 REMOTE_PERMISSIONS = {
@@ -185,7 +196,8 @@ def permission_touch(row):
 def check_permissions(table, permissions=PERMISSIONS):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
     a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
-    rows of the three CEREMONIES, by name: no other route can be without a cookie."""
+    rows of the three CEREMONIES, by name: no other route can be without a cookie. The touches of EXCHANGE_TOUCH
+    are held to as well."""
     def no(key, problem):
         return ValueError(f"The route {key[0]} {key[1]} {problem}")
 
@@ -207,6 +219,16 @@ def check_permissions(table, permissions=PERMISSIONS):
             raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
         elif permission_touch(row) and (key[0] != "POST" or key[1] == "/api/logout" or table[key].body != "json"):
             raise no(key, "must use the regular JSON POST dispatcher to require a touch")
+    for key, word in EXCHANGE_TOUCH.items():
+        if key not in permissions or key not in table:
+            continue  # a table without the exchange has nothing to hold to
+        named = permission_touch(permissions[key])
+        if word == "never" and named:
+            raise no(key, "is the cut of the exchange: it never waits for a touch")
+        if word != "never" and not named:
+            raise no(key, "gives something to the partner: its row must name a touch")
+        if word == "always" and table[key].touch is not None:
+            raise no(key, "always needs its touch: the route may have no rule that lets one pass")
 
 
 class Device:

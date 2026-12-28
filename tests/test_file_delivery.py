@@ -297,6 +297,34 @@ class Claude(Case):
         event = session.read()["events"][-1]
         self.assertEqual((event["text"], event["file"]["id"]), (question, record["id"]))
 
+    def test_two_events_with_the_same_words_show_the_bound_file_on_one(self):
+        """A send ends with the event that shows its line, and the file is bound to that message. A second event with
+        the same words is not the send: it shows no record of the file, only the name with the mark that it is not
+        known here, also when both lines stand before the first look, and also after a restart."""
+        fixture, _ = self.gate()
+        session = self.session(fixture)
+        record = self.save()
+        self.store.begin(value(), "rivet", "kite", [record["id"]], "What is in it?")
+        line = files.reference(f"/x/files/{record['id']}/{NAME}", "claude")
+        second = pasted(f"What is in it?\n\n{line}")
+        second["uuid"] = "kite-0002-aaaa"
+        with fixture.transcript.open("a") as out:
+            out.write(json.dumps(pasted(f"What is in it?\n\n{line}")) + "\n")
+            out.write(json.dumps(second) + "\n")
+
+        def shown(events):
+            return [(event["file"].get("name"), event["file"].get("preview"), event["file"].get("unknown", False))
+                    for event in events if "file" in event]
+
+        session.refreshed = 0
+        self.assertEqual(shown(session.read()["events"]), [(NAME, DATA.decode(), False), (NAME, None, True)])
+        # A restart keeps the binding: the bound event still shows the record, the other one nothing.
+        self.store = files.Files(self.root)
+        self.store.start()
+        session.file_store = self.store
+        session.refreshed = 0
+        self.assertEqual(shown(session.read()["events"]), [(NAME, DATA.decode(), False), (NAME, None, True)])
+
     def test_a_question_that_is_too_long(self):
         fixture, _ = self.gate()
         session, record = self.session(fixture), self.save()

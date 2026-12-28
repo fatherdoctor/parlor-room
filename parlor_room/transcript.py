@@ -478,9 +478,16 @@ def claude_queued_text(row, *, raw=False):
     return (prompt if raw else decoded) if claude_operator_text(decoded) else None
 
 
+def claude_enqueued(row):
+    """True for the row that Claude Code writes at Enter while a turn runs: the text waits in its queue until the
+    turn ends. It proves a send, but the turn can still lose it."""
+    return (isinstance(row, dict) and row.get("type") == "queue-operation"
+            and row.get("operation") == "enqueue")
+
+
 def claude_waiting_text(row, *, raw=False):
     """Text that waits in the queue of Claude Code: recorded at Enter, long before the turn that takes it."""
-    if row.get("type") != "queue-operation" or row.get("operation") != "enqueue":
+    if not claude_enqueued(row):
         return None
     content = row.get("content")
     decoded = claude_typed(content)
@@ -763,6 +770,7 @@ class SentMessage:
     message_id: str
     message: str
     sent_at: float
+    # What the gate saw at the send: an enqueue (the text waits in the queue of the provider), not a prompt.
     queued: bool = False
     # Out of the queue and no prompt.
     taken_back: bool = False
@@ -782,7 +790,10 @@ class SentMessage:
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
         return self.taken_back and any(sent.message == self.message for sent in younger)
 
-    def see(self, row, provider, entry):
+    def see(self, row, provider, entry, others):
+        """One row of the transcript, and the ID that the page has for it. `others` are all the messages that this
+        page follows, this one among them: one entry proves one send, so an entry that one of them holds is no proof
+        for this one, also when Claude Code writes the same entry twice."""
         if self.entry is not None or self.over:
             return
         if provider == "claude" and row.get("type") == "queue-operation":
@@ -798,7 +809,8 @@ class SentMessage:
             elif self.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
                 self.taken_back = True
         elif matches_receipt(row, provider, self.message, self.sent_at):
-            self.entry, self.taken_back = entry, False
+            if entry not in {other.entry for other in others}:
+                self.entry, self.taken_back = entry, False
 
 
 def process_start(pid):
@@ -1127,12 +1139,13 @@ class TranscriptAdapter:
                 continue
             if isinstance(row, dict):
                 step = self.format.step(row, start)
-                # One entry shows one message: of two with the same text, the older one that is not taken back.
+                # One entry shows one message: of two with the same text, the older one that is not taken back;
+                # `see` keeps the other from taking the same entry a second time.
                 for index, sent in enumerate(self.followed):
                     if sent.replaced_by(self.followed[index + 1:]):
                         continue
                     before = sent.entry, sent.queued, sent.taken_back
-                    sent.see(row, self.provider, event_id(info, step))
+                    sent.see(row, self.provider, event_id(info, step), self.followed)
                     if before != (sent.entry, sent.queued, sent.taken_back) and row.get("operation") != "popAll":
                         break
 

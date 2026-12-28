@@ -5,6 +5,7 @@ no test opens a database, a member socket or a wake endpoint.
 """
 
 import contextlib
+import dataclasses
 import inspect
 import io
 import json
@@ -25,7 +26,7 @@ from parlor_room.server import Server
 from parlor_room.sessions import Session, Settings
 from parlor_room.site_config import RoomConfig, RoomMember, load_site_config, parse_room
 
-from room_fakes import AGENT_A, AGENT_B, FAKES, OPERATOR, FakeRoom, RoomRecord
+from room_fakes import AGENT_A, AGENT_B, FAKES, NOW, OPERATOR, Fake, FakeRoom, RoomRecord
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "ab" * 32
@@ -48,6 +49,36 @@ WAKE_DECISION_ORDER = ["store.begin", "policy.allows_wake", "policy.reply_allowe
                        "wake_ledger.charge", "members.roster", "rate.charge", "wake.record", "store.commit"]
 # An operator-caused wake has no room cap.
 OPERATOR_WAKE_ORDER = [call for call in WAKE_DECISION_ORDER if call not in ("members.roster", "rate.charge")]
+# A message of the other site's operator that asks one local member. The transaction is that of the inbox.
+EXTERNAL_ORDER = ["store.begin", "store.find_duplicate", "store.append", "fanout.stage", "exchange.asks",
+                  "triggers.open", "store.commit", "wake.consider"]
+# What the order of an external message never has.
+NEVER_EXTERNAL = {"rate.charge", "images.attach", "triggers.consume", "triggers.handoff", "policy.allows_handoff"}
+
+# Invented members of the other site, as the inbox names them from its own roster.
+OUTSIDE_OPERATOR = Principal("out." + "c4" * 6, "operator", "outside")
+OUTSIDE_AGENT = Principal("out." + "d5" * 6, "agent", "outside")
+
+
+@dataclasses.dataclass(frozen=True)
+class SharedRecord(RoomRecord):
+    """A room record with the `exchange` block of a shared room."""
+
+    exchange: object = None
+
+
+class FakeAsks(Fake):
+    """The exchange gate of `external_post`: the local members that an outside operator's message may ask."""
+
+    name = "exchange"
+
+    def __init__(self, room):
+        super().__init__(room)
+        self.answer = ["claude-a"]
+
+    def asks(self, tx, stored, sender, sent):
+        self.called("asks", stored, sender, sent, tx=tx)
+        return self.answer
 
 
 # An invented time for the clock of the pipeline.
@@ -540,6 +571,135 @@ class MemberDeclineTests(unittest.TestCase):
                                                                 reason="declined"))
             self.assertEqual((caught.exception.code, caught.exception.error), (403, "member_auth_refused"))
         self.assertEqual(self.fakes.calls, [])
+
+
+class ExternalPostTests(unittest.TestCase):
+    """`pipeline.external_post`: one message of the other site, inside the transaction of the inbox."""
+
+    def setUp(self):
+        self.fakes = FakeRoom()
+        self.gate = FakeAsks(self.fakes)
+        self.fakes.exchange_asks = self.gate.asks
+        self.fakes.store.configure((
+            SharedRecord("exchange", "North and South", "/nonexistent/exchange.sqlite3",
+                         "/nonexistent/exchange.sock", (), kind="shared", exchange={"site_slug": "north"}),
+            RoomRecord("desk", "Desk", "/nonexistent/desk.sqlite3", "/nonexistent/desk.sock", ())))
+        # Everything that a local order would use is ready, so its absence is the order's and not the room's.
+        self.fakes.policy.handoffs = 5
+        self.fakes.clear()
+
+    def ctx(self, sender=OUTSIDE_OPERATOR, room_id="exchange", body="@north/claude-a please look", **fields):
+        fields.setdefault("sent", NOW - 60)
+        return pipeline.ExternalContext(room_id, sender, "e1" * 16, body, **fields)
+
+    def take(self, ctx):
+        """As the inbox does: the order in its transaction, and the wake signal after its commit."""
+        with self.fakes.store.transaction(ctx.room_id) as tx:
+            stored = pipeline.external_post(self.fakes, tx, ctx)
+        pipeline.external_wake(self.fakes, ctx, stored)
+        return stored
+
+    def test_the_gates_run_in_the_fixed_order(self):
+        ctx = self.ctx(ref_kind="record", ref_id="t-4821a")
+        stored = self.take(ctx)
+        self.assertEqual(self.fakes.calls, EXTERNAL_ORDER)
+        self.assertEqual(self.fakes.store.messages, [(stored, Message(
+            OUTSIDE_OPERATOR.member_id, "operator", ctx.msg_id, ctx.body, ref_kind="record", ref_id="t-4821a"))])
+        log = dict(self.fakes.log)
+        self.assertEqual(log["fanout.stage"], (stored, OUTSIDE_OPERATOR))
+        self.assertEqual(log["exchange.asks"], (stored, OUTSIDE_OPERATOR, ctx.sent))
+        self.assertEqual(log["triggers.open"], ("claude-a", stored.seq, OUTSIDE_OPERATOR.member_id, "external"))
+        self.assertEqual(self.fakes.wake.considered, [("exchange", stored.seq)])
+
+    def test_it_charges_attaches_consumes_and_hands_off_nothing(self):
+        for sender, kind in ((OUTSIDE_OPERATOR, "message"), (OUTSIDE_AGENT, "message"), (OUTSIDE_AGENT, "working")):
+            with self.subTest(sender=sender.role, kind=kind):
+                self.setUp()
+                self.take(self.ctx(sender, kind=kind, body="@claude-a and @everyone, see the image."))
+                self.assertEqual(NEVER_EXTERNAL & set(self.fakes.calls), set())
+                self.assertEqual((self.fakes.rate.charges, self.fakes.images.attached), ({}, []))
+                message = self.fakes.store.messages[0][1]
+                # Information only: no standing, no trigger, and the sender that the inbox named.
+                self.assertEqual((message.sender_id, message.sender_role, message.kind, message.standing,
+                                  message.trigger_id), (sender.member_id, sender.role, kind, None, None))
+
+    def test_a_message_that_may_not_ask_is_text(self):
+        cases = {
+            "an outside agent": {"sender": OUTSIDE_AGENT},
+            "an acknowledgement": {"kind": "working"},
+            "sent too long ago": {"sent": NOW - 16 * 60},
+            "sent ahead of this clock": {"sent": NOW + 16 * 60},
+            "no time": {"sent": None},
+            "a time that is no number": {"sent": True},
+            "a time that compares with nothing": {"sent": float("nan")},
+            "a time beyond every clock": {"sent": 10 ** 400},
+            "no gate": {"gate": None},
+            "a gate that names nobody": {"answer": []},
+            "a gate with an unclear answer": {"answer": "claude-a"},
+            "a gate with no answer": {"answer": None},
+            "a member of the other site": {"answer": [OUTSIDE_AGENT.member_id, None]},
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                if "gate" in case:
+                    del self.fakes.exchange_asks
+                self.gate.answer = case.get("answer", ["claude-a"])
+                fields = {key: value for key, value in case.items() if key in ("sender", "kind", "sent")}
+                stored = self.take(self.ctx(**fields))
+                self.assertNotIn("triggers.open", self.fakes.calls)
+                self.assertEqual(self.fakes.triggers.states, {})
+                # The message is stored and delivered all the same.
+                self.assertEqual((len(self.fakes.store.messages), self.fakes.fanout.staged),
+                                 (1, [(stored.seq, fields.get("sender", OUTSIDE_OPERATOR).member_id)]))
+
+    def test_a_member_is_asked_once_however_often_the_gate_names_it(self):
+        self.gate.answer = ["claude-a", "gemini-b", "claude-a"]
+        self.take(self.ctx())
+        self.assertEqual([args[0] for name, args in self.fakes.log if name == "triggers.open"],
+                         ["claude-a", "gemini-b"])
+        self.assertEqual(set(self.fakes.triggers.sources.values()), {"external"})
+
+    def test_only_a_member_of_the_other_site_enters_and_only_a_room_with_an_exchange(self):
+        cases = {
+            "the local operator": {"sender": OPERATOR},
+            "a local agent": {"sender": AGENT_A},
+            "an outside ID with a local site": {"sender": Principal(OUTSIDE_AGENT.member_id, "agent")},
+            "a local ID with the outside site": {"sender": Principal("claude-a", "agent", "outside")},
+            "the room itself": {"sender": Principal("out.room", "system", "outside")},
+            "a notice": {"kind": "notice"},
+            "a note": {"kind": "note"},
+            "a local room": {"room_id": "desk"},
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                self.setUp()
+                ctx = self.ctx(**case)
+                with self.assertRaises(Refusal) as caught, self.fakes.store.transaction(ctx.room_id) as tx:
+                    pipeline.external_post(self.fakes, tx, ctx)
+                self.assertEqual((caught.exception.code, caught.exception.error), (403, "member_auth_refused"))
+                # Refused before any gate: nothing was read and nothing is left.
+                self.assertEqual(self.fakes.calls, ["store.begin", "store.rollback"])
+                self.assertEqual(self.fakes.store.messages, [])
+
+    def test_a_failure_takes_the_message_its_deliveries_and_its_trigger_back(self):
+        for module, call in (("fanout", "stage"), ("triggers", "open")):
+            with self.subTest(call=f"{module}.{call}"):
+                self.setUp()
+                getattr(self.fakes, module).refuse[call] = Refusal(503, "policy_unavailable")
+                with self.assertRaises(Refusal), self.fakes.store.transaction("exchange") as tx:
+                    pipeline.external_post(self.fakes, tx, self.ctx())
+                self.assertEqual(self.fakes.calls[-2:], [f"{module}.{call}", "store.rollback"])
+                self.assertEqual((self.fakes.store.messages, self.fakes.fanout.staged, self.fakes.triggers.states,
+                                  self.fakes.wake.considered), ([], [], {}, []))
+
+    def test_a_repeat_returns_the_stored_message_and_stops(self):
+        first = self.take(self.ctx())
+        self.fakes.clear()
+        with self.fakes.store.transaction("exchange") as tx:
+            self.assertEqual(pipeline.external_post(self.fakes, tx, self.ctx()), first)
+        self.assertEqual(self.fakes.calls, ["store.begin", "store.find_duplicate", "store.commit"])
+        self.assertEqual((len(self.fakes.store.messages), len(self.fakes.triggers.states)), (1, 1))
 
 
 class WakeTests(unittest.TestCase):

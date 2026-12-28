@@ -87,7 +87,7 @@ for (const width of [500, 900, 1024, 1440, 1920]) {
         const [box] = await edges(page, id === "demo" ? "#composer" : ".room > .composer");
         const [[own], [other]] = await Promise.all(["operator", "agent"].map(role => edges(page, `.message[data-role=${role}] > .body`)));
         assert.deepEqual(other, box, id);
-        if (width === 500) assert.deepEqual(own, box, id);
+        if (width === 500 || id === "desk") assert.deepEqual(own, box, id);
         else assert.ok(own[1] === box[1] && own[1] - own[0] <= (box[1] - box[0]) * .75 + 1, `${id}: ${own} in ${box}`);
         const [[left, right]] = await edges(page, ".message[data-role=agent] .copy > p");
         // The text column of 46.25rem.
@@ -130,7 +130,30 @@ for (const [scheme, wanted] of Object.entries(CALM)) {
               frame: other.borderTopWidth, row: style('.session-button[aria-current="true"]').backgroundColor,
               members: document.querySelector(".room-side") && style(".room-side").backgroundColor };
           }, id === "demo" ? "#composer" : ".room > .composer");
-          assert.deepEqual(found, { ...wanted, box: wanted.line, other: NONE, frame: "0px", members: id === "desk" ? wanted.panel : null }, id);
+          if (id === "demo") {
+            assert.deepEqual(found, { ...wanted, box: wanted.line, other: NONE, frame: "0px", members: null }, id);
+            return;
+          }
+          // A room has bubbles: the gray ground of the look for an agent, and a tint of the main color for the person.
+          const { own, ...rest } = found, { own: gray, ...calm } = wanted;
+          assert.deepEqual(rest, { ...calm, box: wanted.line, other: gray, frame: "1px", members: wanted.panel }, id);
+          assert.ok(![gray, wanted.page, NONE].includes(own), `the own message stands apart: ${own}`);
+          const ratios = await page.evaluate(() => {
+            const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+            const light = value => {
+              pen.fillStyle = value;
+              pen.fillRect(0, 0, 1, 1);
+              const [red, green, blue] = [...pen.getImageData(0, 0, 1, 1).data].map(part =>
+                part / 255 <= .04045 ? part / 255 / 12.92 : ((part / 255 + .055) / 1.055) ** 2.4);
+              return .2126 * red + .7152 * green + .0722 * blue;
+            };
+            return [...document.querySelectorAll(".feed .message > .body")].flatMap(body => [".name", "time", ".copy"].map(part => {
+              const [low, high] = [getComputedStyle(body).backgroundColor, getComputedStyle(body.querySelector(part)).color]
+                .map(light).sort((a, b) => a - b);
+              return (high + .05) / (low + .05);
+            }));
+          });
+          assert.ok(ratios.length === 6 && ratios.every(ratio => ratio >= 4.5), `readable text in each bubble: ${ratios}`);
         }, { id, scheme, color });
       }
     });
@@ -155,19 +178,39 @@ test("a chat shows the times of its messages for the pointer and for the keyboar
   }, { id: "desk" });
 });
 
-test("room groups keep one face and name and show each new minute at both widths", async () => {
+test("a direct room keeps the face at the right on a phone and the narrow own message on a wide page", async () => {
+  const direct = { ...room, room: { ...room.room, form: "direct" }, members: room.members.slice(0, 1) };
+  await withPage(async page => {
+    const [[left, right]] = await edges(page, ".room > .composer");
+    const [[own], [other]] = await Promise.all(["operator", "agent"].map(role => edges(page, `.message[data-role=${role}] > .body`)));
+    assert.deepEqual(other, [left, right]);
+    assert.ok(own[1] === right && own[1] - own[0] <= (right - left) * .75 + 1, `${own} in ${left},${right}`);
+    const grounds = await page.locator(".message > .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
+    assert.deepEqual(grounds, [CALM.light.own, NONE]);
+  }, { id: "desk", data: direct });
+  await withPage(async page => {
+    const own = '.room[data-form="direct"] .message[data-role="operator"]';
+    const [[left, right], [name, nameEnd], [time, timeEnd], [face, faceEnd]] = await Promise.all(
+      [".body", ".name", "time", ".face"].map(async part => (await edges(page, `${own} ${part}`))[0]));
+    assert.ok(left < name && name - left < 30 && name < nameEnd && nameEnd <= time);
+    assert.ok(time < timeEnd && timeEnd < face && face < faceEnd && faceEnd < right);
+  }, { id: "desk", data: direct, width: 390, touch: true });
+});
+
+test("room groups keep one face and name, and each message shows its time at both widths", async () => {
+  // The sender, the seconds, the text, and whether the message starts a group.
   const cases = [
-    ["claude-a", 0, "Short.", true, true],
-    ["claude-a", 10, "First line.\nSecond line.\n\nAnother paragraph.", false, false],
-    ["claude-a", 60, "Short.", false, true],
-    ["claude-a", 420, "Short.", true, true],
-    ["gone-d", 421, "Short.", true, true],
-    ["gone-d", 422, "Short.", false, false],
-    ["gone-e", 423, "Short.", true, true],
-    [null, 424, "Short.", null, null],
-    ["gone-e", 425, "Short.", true, true],
-    ["operator", 426, "Short.", true, true],
-    ["operator", 427, "Short.", false, false],
+    ["claude-a", 0, "Short.", true],
+    ["claude-a", 10, "First line.\nSecond line.\n\nAnother paragraph.", false],
+    ["claude-a", 60, long, false],
+    ["claude-a", 420, "Short.", true],
+    ["gone-d", 421, "Short.", true],
+    ["gone-d", 422, "Short.", false],
+    ["gone-e", 423, "Short.", true],
+    [null, 424, "Short.", null],
+    ["gone-e", 425, "Short.", true],
+    ["operator", 426, "Short.", true],
+    ["operator", 427, long, false],
   ];
   const data = { ...room, messages: cases.map(([sender, offset, text], index) => ({ ...room.messages[1],
     id: `bb${String(index).padStart(30, "0")}`, seq: index + 1, timestamp: at + offset, text,
@@ -184,9 +227,8 @@ test("room groups keep one face and name and show each new minute at both widths
       }), part);
       assert.deepEqual(await shown(".face"), cases.map(row => row[3]), `faces at ${width} px`);
       assert.deepEqual(await shown(".name"), cases.map(row => row[3]), `names at ${width} px`);
-      assert.deepEqual(await shown("time"),
-        cases.map((row, index) => index === 7 ? true : row[4]), `visible times at ${width} px`);
-      const rows = await messages.evaluateAll(nodes => nodes.slice(0, 4).map(row => {
+      assert.deepEqual(await shown("time"), cases.map(() => true), `visible times at ${width} px`);
+      const rows = await messages.evaluateAll(nodes => nodes.map(row => {
         const body = row.querySelector(".body"), copy = body.querySelector(".copy");
         const range = document.createRange();
         const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
@@ -196,21 +238,25 @@ test("room groups keep one face and name and show each new minute at both widths
           for (const rect of range.getClientRects()) if (rect.width && rect.height) lines.push(rect.toJSON());
         }
         return { body: body.getBoundingClientRect().toJSON(), time: body.querySelector("time").getBoundingClientRect().toJSON(),
-          copy: copy.getBoundingClientRect().toJSON(), lines, lineHeight: parseFloat(getComputedStyle(copy).lineHeight),
-          fill: getComputedStyle(body).backgroundColor };
+          copy: copy.getBoundingClientRect().toJSON(), lines, fill: getComputedStyle(body).backgroundColor };
       }));
       const [first, multiline, timed, next] = rows;
-      const inside = timed.body.top - multiline.body.bottom;
-      assert.ok(inside > 0 && inside < next.body.top - timed.body.bottom);
+      const inside = timed.body.top - multiline.body.bottom, between = next.body.top - timed.body.bottom;
+      assert.ok(inside > 0 && Math.abs(inside * 4 - between) <= 1, `${inside} and ${between} at ${width} px`);
       assert.equal(multiline.lines.length, 3);
       assert.equal(first.copy.left, timed.copy.left);
-      assert.ok(timed.time.left >= timed.copy.right && timed.time.right <= timed.body.right);
-      if (touch) {
-        assert.notEqual(timed.fill, "rgba(0, 0, 0, 0)");
-      } else {
-        for (let index = 1; index < multiline.lines.length; index++) {
-          assert.ok(inside > multiline.lines[index].top - multiline.lines[index - 1].top - multiline.lineHeight);
+      for (const [index, [sender, , text, starts]] of cases.entries()) {
+        if (!sender) continue;
+        const { body, time, copy, lines, fill } = rows[index], name = `message ${index} at ${width} px`;
+        assert.notEqual(fill, NONE, name);
+        assert.ok(time.right <= body.right && time.left > body.left + body.width / 2, `${name}: the time is at the right`);
+        if (starts) {
+          assert.ok(time.bottom <= copy.top + 1, `${name}: in the line of the name`);
+          continue;
         }
+        assert.ok(time.top < lines[0].bottom && time.bottom > lines[0].top, `${name}: in the first line`);
+        if (text === long) assert.ok(lines.length > 1, `${name}: a long text`);
+        for (const line of [copy, ...lines]) assert.ok(line.right <= time.left, `${name}: no text under the time`);
       }
     }, { id: "desk", width, touch, data });
   }

@@ -417,7 +417,11 @@ class Setup:
         if not self.serves():
             if self.asks and not self.confirm(WORDS["start"]):
                 return False
-            if self.holders() != {doctor.FREE}:
+            held = self.holders()
+            if held != {doctor.FREE}:
+                if doctor.UNVERIFIED in held:
+                    # A listener that was not verified: no running room is reported, and the person checks the port.
+                    raise join.Stop(doctor.UNCHECKED_PORT.format(port=self.settings.port))
                 raise join.Stop(WORDS["port_held"].format(port=self.settings.port))
             self.start_server()
         self.tell(WORDS["runs"].format(address=self.address() or f"port {self.settings.port}"))
@@ -461,11 +465,12 @@ class Setup:
     @staticmethod
     def start_service(service, text):
         """Write the file and start it. False when the system has no user services or this one cannot start; a file that was
-        made for it is then away again."""
+        made for it is then away again, and a failed update puts the old text back."""
         if not shutil.which("systemctl") or not units.succeeds("systemctl", "--user", "show-environment"):
             return False
         new = not service.exists()
-        if new or service.read_text(encoding="utf-8") != text:
+        before = None if new else service.read_text(encoding="utf-8")
+        if new or before != text:
             service.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(service, text, mode=0o600)
         # `restart` also starts one that does not run, and gives a running one the new file.
@@ -476,7 +481,10 @@ class Setup:
         units.succeeds("systemctl", "--user", "disable", "--now", SERVICE)
         if new:
             service.unlink(missing_ok=True)
-            units.succeeds("systemctl", "--user", "daemon-reload")
+        elif before != text:
+            # The update failed, so the unit goes back to the text it had.
+            write_atomic(service, before, mode=0o600)
+        units.succeeds("systemctl", "--user", "daemon-reload")
         return False
 
     def wait_for_server(self, sentence):

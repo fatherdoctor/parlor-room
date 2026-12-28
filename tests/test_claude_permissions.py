@@ -329,7 +329,9 @@ class CommandTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}, clear=True))
         self.person = self.enterContext(patch.object(permissions, "need_person"))
         self.folder = self.home / ".config" / "parlor-room" / "agents" / "claude-moss"
-        self.folder.mkdir(parents=True, mode=0o700)
+        # As `join` makes them: `parents` gives its mode to the last folder alone.
+        self.folder.parent.mkdir(parents=True, mode=0o700)
+        self.folder.mkdir(mode=0o700)
         self.note("claude")
         put(self.folder / "session.json", {"caller_uid": os.geteuid() + 1})
         link = self.folder / "claude-moss.json"

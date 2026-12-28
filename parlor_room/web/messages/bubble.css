@@ -40,6 +40,8 @@
    of a room marks the message of another person with data-other (room-feed/index.js). */
 @media (min-width: 44.0625rem) {
   .message[data-kind="message"] > .body { padding: 0; border: 0; border-radius: 0; background: none; }
+  /* A group room keeps its bubbles (room-feed/room-feed.css), and so their corners. */
+  .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: .5rem; }
   .message[data-kind="message"][data-role="operator"] > .body { background: none; }
   .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
     justify-self: end;
