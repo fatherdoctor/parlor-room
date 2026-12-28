@@ -73,8 +73,10 @@ export function reportedContext(session, state) {
   return context;
 }
 
-export function permissionLabel(mode) {
-  return typeof mode === "string" && Object.hasOwn(MODES, mode) ? MODES[mode] : mode;
+// The names of Codex itself start with ":". Another one is a user's own, also when it is a word of another agent.
+export function permissionLabel(mode, provider) {
+  if (typeof mode !== "string" || !Object.hasOwn(MODES, mode)) return mode;
+  return provider === "codex" && !mode.startsWith(":") ? mode : MODES[mode];
 }
 
 // `send({ session, field, offer, choice, confirmed })` promises "sent", "busy", "gone" or "refused".
@@ -146,7 +148,7 @@ export function followSettings(session, state) {
   const context = reportedContext(session, state);
   const fields = Object.fromEntries(Object.keys(LABELS).map(field => {
     const raw = typeof context[field] === "string" ? context[field] : null;
-    const value = settingText(field === "permission_mode" ? permissionLabel(raw) : raw);
+    const value = settingText(field === "permission_mode" ? permissionLabel(raw, session.provider) : raw);
     return [field, { offer: offerOf(state, field), value, raw }];
   }));
   const working = Boolean(state?.controls?.active || state?.status === "Working" ||
@@ -280,7 +282,7 @@ export function choose(session, field, offerId, choice, confirmed, event) {
   if (confirmed) {
     if (event.detail > 1 || ui.question?.offer !== offerId || !sameChoice(ui.question.choice, latest)) return;
   } else if (field === "permission_mode" || latest.full_access) {
-    // Also for a narrower permission. The server refuses a wider one without the answer.
+    // Also for a narrower permission. The server refuses each one without the answer.
     slice.update(now => withNotice({ ...now, question: { offer: offerId, choice: latest } }, field, ""));
     return;
   }
@@ -361,7 +363,9 @@ export function SettingValue({ session, field, value }) {
             <button key=${item.id} type="button" aria-current=${item === currentChoice(reported) ? "true" : undefined}
                     aria-disabled=${String(disabled)}
                     aria-describedby=${disabled ? noteId : undefined}
-                    onClick=${event => choose(session, field, offer.id, item, false, event)}>${item.label}</button>`)}
+                    onClick=${event => choose(session, field, offer.id, item, false, event)}>
+              <span>${item.label}</span>${item.wider && html` <small>${widerWords(item, reported)}</small>`}
+            </button>`)}
         </div>`)}
       <p role="status" id=${noteId}>${note}</p>
     </div>`;

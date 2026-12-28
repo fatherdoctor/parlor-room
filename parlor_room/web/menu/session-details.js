@@ -31,7 +31,7 @@ const ICONS = Object.freeze({
 export function contextChips(session, state) {
   if (!session) return [];
   const context = reportedContext(session, state);
-  context.permission_mode = permissionLabel(context.permission_mode);
+  context.permission_mode = permissionLabel(context.permission_mode, session.provider);
   return FIELDS.map(([key, label]) => ({ key, label, value: settingText(context[key]) })).filter(chip => chip.value);
 }
 

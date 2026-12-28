@@ -958,8 +958,8 @@ class CodexAdapter:
 
     def change_setting(self, field, offer, choice, deadline=math.inf, confirmed=False):
         """Change the model or the permissions once: "sent", "busy", "gone" (the offer is old), "refused" or "uncertain".
-        After `deadline`, of the monotonic clock, nothing is sent: the page gave up on the answer. Permissions that can
-        be wider than those of now need `confirmed`."""
+        After `deadline`, of the monotonic clock, nothing is sent: the page gave up on the answer. Each change of the
+        permissions needs `confirmed`."""
         with self._lock:
             if field not in SETTINGS or not self.supports_settings or not self.allow_send:
                 return "refused"
@@ -994,8 +994,9 @@ class CodexAdapter:
                 row = next((row for row in current["choices"] if row["id"] == choice), None)
                 if row is None or time.monotonic() > deadline:
                     return "refused"
-                # The page asks a second time. This check does not rely on that.
-                if row.get("wider") and confirmed is not True:
+                # For a narrower one too: another client can have changed the permissions in a report that is not read yet,
+                # so `wider` is for the page to show and decides nothing here.
+                if field == "permission_mode" and confirmed is not True:
                     return "refused"
             except (ValueError, RuntimeError):
                 return "refused"

@@ -68,6 +68,11 @@ test("the permission modes have words, and an unknown one stays as it is", async
     const chips = contextChips({ id: "s", label: "S", send: true }, { context: { permission_mode: mode } });
     assert.equal(chips.find(chip => chip.key === "permission_mode").value, word);
   }
+  // A user can give a Codex profile each of these names.
+  for (const [mode, word] of [["default", "default"], ["plan", "plan"], [":read-only", "Read only"]]) {
+    const chips = contextChips({ id: "s", label: "S", provider: "codex" }, { context: { permission_mode: mode } });
+    assert.equal(chips.find(chip => chip.key === "permission_mode").value, word);
+  }
 });
 
 test("the line for a phone is short and holds only what the session gives", async () => {
@@ -186,7 +191,7 @@ async function openWithOffers(browser, view, offers) {
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
     if (file !== "/api/sessions") return serveApp(route, file);
-    return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "codex", send: true }] } });
+    return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "claude", send: true }] } });
   });
   await page.goto(origin);
   await page.waitForFunction(() => window.testStream);
@@ -238,6 +243,7 @@ test("on a phone a value with an offer has its choices in Connection details, an
       await details.getByText("Now: example-2").waitFor();
       assert.equal(await value.evaluate(node => node === document.activeElement), true);
       await details.getByRole("button", { name: /^Permissions: / }).click();
+      assert.deepEqual(await details.locator(".live-setting-options small").allTextContents(), ["Can be wider than now."]);
       await details.getByRole("button", { name: "Everything" }).click();
       await details.getByText("Full access:").waitFor();
       await page.keyboard.press("Escape");

@@ -25,7 +25,7 @@ class Socket:
         self.sent = []
         self.pages = {None: {"data": [{"id": "a"}, {"id": "b", "displayName": "Second"}]}}
         self.turns = []
-        self.reject = self.lost = self.began = self.asks = self.reports = None
+        self.reject = self.lost = self.began = self.asks = self.reports = self.unread = None
         self.notices = []
 
     def send(self, message):
@@ -58,6 +58,10 @@ class Socket:
             _, profile = self.reports
             self.reports = None
             return report(profile)
+        if self.unread and self.calls[-1][0] == self.unread[0]:  # A report behind the reply, for the next read.
+            self.notices.append(report(self.unread[1]))
+            self.unread = None
+            return self.reply
         if self.calls[-1][0] == self.lost:
             raise TimeoutError
         if self.calls[-1][0] == self.began:
@@ -289,7 +293,23 @@ class PermissionTests(unittest.TestCase):
             self.assertEqual(list(adapter.snapshot()["setting_offers"]), ["model"])
         self.assertEqual(len(self.ws.writes("permissionProfile/list")), 1)
 
-    def test_wider_needs_the_confirmation(self):
+    def test_a_report_that_nobody_read_yet(self):
+        """Another client made the permissions narrower, and that report waits behind the last reply before the write."""
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed):
+                adapter = self.adapter()
+                adapter.snapshot()
+                self.report(adapter, FULL)
+                offer = self.permissions(adapter)
+                self.assertFalse(offer["choices"][1]["wider"])
+                self.ws.unread = ("thread/turns/list", READ)
+                self.assertEqual(adapter.change_setting("permission_mode", offer["id"], WORK, confirmed=confirmed),
+                                 "sent" if confirmed else "refused")
+                self.assertIsNone(self.ws.unread)
+                self.assertEqual(self.ws.notices, [] if confirmed else [report(READ)])
+                self.assertEqual(self.ws.writes(UPDATE), [{"threadId": "t", "permissions": WORK}] if confirmed else [])
+
+    def test_each_change_needs_the_confirmation(self):
         for now, wider in ((None, {READ, WORK, FULL, OWN}), (READ, {WORK, FULL, OWN}), (WORK, {FULL, OWN}),
                            (FULL, {OWN}), (OWN, {READ, WORK, FULL})):
             for choice in (READ, WORK, FULL, OWN):
@@ -301,7 +321,7 @@ class PermissionTests(unittest.TestCase):
                         offer = self.permissions(adapter)
                         self.assertEqual(adapter.snapshot().get("context", {}).get("permission_mode"), now)
                         self.assertEqual({row["id"] for row in offer["choices"] if row["wider"]}, wider)
-                        allowed = confirmed is True or choice not in wider
+                        allowed = confirmed is True
                         self.assertEqual(adapter.change_setting("permission_mode", offer["id"], choice, confirmed=confirmed),
                                          "sent" if allowed else "refused")
                         self.assertEqual(self.ws.writes(UPDATE), [{"threadId": "t", "permissions": choice}] if allowed else [])
@@ -316,7 +336,7 @@ class PermissionTests(unittest.TestCase):
                 token = self.permissions(adapter)["id"]
                 self.ws.lost, self.ws.reject = lost, reject
                 self.ws.reports = old and (UPDATE, old)  # From before the change, read while the change waits.
-                self.assertEqual(adapter.change_setting("permission_mode", token, READ),
+                self.assertEqual(adapter.change_setting("permission_mode", token, READ, confirmed=True),
                                  "refused" if reject else "uncertain" if lost else "sent")
                 self.assertIsNone(self.ws.reports)
                 self.ws.lost = self.ws.reject = None

@@ -60,7 +60,9 @@ test("live settings from snapshots", async t => {
     settingOffers: { model: offer, permission_mode: { id: "modes", choices: [edits, bypass] } },
   };
   const buttons = () => host.all(node => node.localName === "button");
-  const button = label => buttons().find(node => node.textContent.trim() === label);
+  // A choice can have a small line after its label.
+  const button = label => buttons().find(node => [node.textContent, node.childNodes[0]?.textContent]
+    .some(text => text?.trim() === label));
   const status = () => host.all(node => node.getAttribute("role") === "status")[0]?.textContent;
   async function press(label, detail = 1) {
     const target = button(label);
