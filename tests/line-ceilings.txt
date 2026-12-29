@@ -5,6 +5,3 @@ parlor_room/onboard/attend.py 805
 parlor_room/onboard/join.py 691
 parlor_room/room/catalog.py 625
 parlor_room/room/members.py 721
-tests/exchange_fakes.py 774
-tests/test_exchange_carrier.py 1718
-tests/test_exchange_carrier_git.py 1384
