@@ -305,8 +305,6 @@ class OutsideMentionTests(unittest.TestCase):
         self.assertEqual(self.take(self.site.from_partner("roster", n=2, confirmed=confirmed)), "taken")
         with store.transaction(ROOM) as tx:
             book = exchange_roster.Roster(tx, self.pair)
-            for member in (self.AGENT, self.PERSON):
-                book.decide(member["id"], 1, "confirm")
             for member_id in ("rivet", "moss"):
                 book.asks(member_id, True)
 
@@ -336,7 +334,7 @@ class OutsideMentionTests(unittest.TestCase):
             offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body)
             self.assertEqual(self.take(offer), "taken")
         with store.transaction(ROOM) as tx:
-            first, second = (row["seq"] for row in tx.execute("SELECT seq FROM messages ORDER BY seq"))
+            first, second = (row["seq"] for row in tx.execute("SELECT seq FROM messages WHERE kind!='notice' ORDER BY seq"))
             self.assertEqual(store.get(tx, second)["mentions"], ["rivet"])
         source = records.TRIGGER_SOURCE
         asked = [("rivet", first, 0, source), ("moss", second, 1, source)]

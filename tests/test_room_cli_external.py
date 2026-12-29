@@ -93,10 +93,10 @@ class SharedFeedCase(FanoutCase):
             tx.execute(f"CREATE TABLE exchange_seen ({', '.join(seen.columns)},"
                        f" PRIMARY KEY ({', '.join(seen.primary)}))")
             exchange_roster.ensure_schema(tx)
-            partner_roster = exchange_roster.Roster(tx, self.pair)
+            partner_roster = exchange_roster.Roster(tx, self.pair,
+                                                   max_outside_members=records.BORDER["max_outside_members"].default)
+            partner_roster.hello(fakes.FIXTURE["envelopes"]["hello"])
             partner_roster.receive(fakes.FIXTURE["envelopes"]["roster"])
-            for member in STATED.values():
-                partner_roster.decide(member["id"], member["rev"], "confirm")
 
     def arrive(self, body, role, n, *, pair=None, named=None):
         """One message of South as the inbox stores it: the row, its deliveries and the stamp of the pairing.
@@ -191,7 +191,8 @@ class SharedFeedTests(SharedFeedCase):
             reader = members.Listener(tx.room)
             tx.execute("ALTER TABLE reply_triggers ADD COLUMN asked_seq INTEGER")
             tx.execute("ALTER TABLE reply_triggers ADD COLUMN root_seq INTEGER")
-        answer, _ = reader.read(pipeline.real_gates(), Principal("claude-a", "agent"), {"limit": 1})
+        answer, _ = reader.read(pipeline.real_gates(), Principal("claude-a", "agent"),
+                                {"after": page_item - 1, "limit": 1})
         self.assertEqual([item["seq"] for item in answer["items"]], [page_item])
         self.assertTrue(answer["more"])
         self.assertEqual(answer["person_new"], [local])
