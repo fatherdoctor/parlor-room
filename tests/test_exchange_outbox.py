@@ -170,7 +170,8 @@ class OutboxCase(unittest.TestCase):
         for row in rows:
             with self.subTest(n=row["n"]):
                 self.assertEqual(self.south.inbox.take(ROOM, self.north.site, *(row[name] for name in
-                                                                                records.OUT_FILE_FIELDS)), "taken")
+                                                                                records.OUT_FILE_FIELDS),
+                                                       pair=self.south.pair), "taken")
 
 
 class RestartTests(OutboxCase):
@@ -266,7 +267,7 @@ class ConfirmTests(OutboxCase):
         self.assertEqual(start_epoch(), (2, 1))                 # the restart resumes, with the same one hello
         self.assertEqual((self.export(), self.number("hello", **self.hello(), confirmed=True)), ([], None))
         self.assertEqual(self.rows(), stored)
-        self.north.keys.switch(0)
+        self.north.keys.switch(self.north.pair, 2, 0, settled=0)
         self.assertEqual(self.export(), [(2, 2), (2, 3)])
         hello, *chat = self.payloads()[1:]
         self.assertEqual((hello["type"], hello["confirmed"], hello["prev_last"]), ("hello", True, 1))
