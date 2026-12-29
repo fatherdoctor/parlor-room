@@ -25,7 +25,7 @@ from ..audit import audit
 from ..config_store import ConfigError, read_config, save_config, validated, write_atomic
 from ..first_setup import DEFAULT_PORT, apply_site, hosts_line, new_config, prepare_access_folder, run_setup
 from ..registry import MAX_SESSIONS, at_terminal, suggestion, unique_label
-from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, parse_site, valid_time_zone
+from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, handle_from, parse_site, valid_time_zone
 from . import attend, browser_place, doctor, find, join, member_files, start_agent, units
 from .paths import config_folder, link_folder, own_folder, socket_folder
 from .person import NoPerson, need_person
@@ -510,7 +510,7 @@ class Setup:
             used = {record.name.casefold() for record in member_files.records() if own is None or record.id != own.id}
             others = {other.name.casefold() for other in found if other.pid != agent.pid and other.pid not in linked}
             agent = replace(agent, name=unique_label(agent.name, used | others))
-            name = self.ask_agent(agent, used) if self.asks else agent.name
+            name = self.ask_agent(agent, used, None if own is None else own.id) if self.asks else agent.name
             if name is None:
                 continue
             try:
@@ -534,11 +534,12 @@ class Setup:
         if any(process.program and process.uid not in (None, os.geteuid()) for process in find.read_processes("/proc").values()):
             self.tell(WORDS["other_account"])
 
-    def ask_agent(self, agent, used):
+    def ask_agent(self, agent, used, identifier=None):
         """The name for the page, or None for a no. The name of `agent` is free; another one is made free of `used`. The @
-        name in the question comes from this name, with the program and folder as a fallback."""
+        name in the question comes from this name, with the agent ID (`Join.new_record`) as a fallback."""
         base = find.suggested_name(agent.folder, agent.program)
-        handle = suggestion(agent.name, f"{agent.program} {base}")
+        fallback = identifier or f"{agent.program}-{handle_from(base) or 'agent'}"
+        handle = suggestion(agent.name, fallback)
         question = WORDS["agent"].format(title=find.PROGRAMS[agent.program], folder=join.shown_folder(agent.folder),
                                          name=agent.name, handle=f", @{handle}" if handle else "")
         while True:
