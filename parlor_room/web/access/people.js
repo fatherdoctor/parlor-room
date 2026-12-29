@@ -14,7 +14,7 @@ import { LinkOnce } from "./link-once.js";
 
 const WAIT_MS = 20000;
 const ROLES = [
-  ["owner", "Owner", "All that an operator may do. Also accounts, roles, mail grants, any device, settings and room members."],
+  ["owner", "Owner", "All that an operator may do. Also manages people, mailboxes, devices, and settings."],
   ["operator", "Operator", "All that a viewer may read. Also sends to sessions, stops a turn, answers prompts and posts to the room."],
   ["viewer", "Viewer", "Reads sessions, history, room posts and granted mail. Sends nothing."],
 ];
@@ -57,57 +57,25 @@ function linkRefusal(error) {
   return error.status === undefined ? "No answer came. Try again." : "Could not make a link. Try again.";
 }
 
-// The command for the terminal. In passkey mode it stands second, behind the link that the page makes itself.
-function NewLink({ account, title }) {
-  const [open, setOpen] = useState(false);
-  const [note, setNote] = useState("");
-  const code = useRef(null);
-  const command = `parlor-room enroll-device CONFIG ${window.location.origin} --account ${account.id}`;
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setNote("Copied.");
-    } catch {
-      // A page on plain HTTP has no clipboard, and a browser can refuse it.
-      if (code.current) window.getSelection().selectAllChildren(code.current);
-      setNote("The command is selected. Copy it from here.");
-    }
-  }
-
-  function toggle() {
-    setOpen(!open);
-    setNote("");
-  }
-
-  return html`
-    <div class="account-link">
-      <button type="button" class="secondary" aria-expanded=${String(open)} onClick=${toggle}>${title}</button>
-      ${!open ? null : !account.enabled ? html`
-        <p class="dialog-note">${OFF}</p>
-      ` : html`
-        <p class="dialog-note">Run this in the terminal of the computer of Parlor Room, with the path of your configuration
-          in place of CONFIG. It prints a link that works once. Give it to this person privately.</p>
-        <code ref=${code}>${command}</code>
-        <button type="button" class="secondary" onClick=${copy}>Copy the command</button>
-      `}
-      <p class="dialog-note" role="status">${note}</p>
-    </div>
-  `;
-}
-
 const OFF = "Turn access on first. There is no link for an account that is off.";
 
-// The ways to a new sign-in link for one account.
+// The page of the guide that holds the command of the terminal for one link.
+const SIGN_IN = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md";
+
+// The ways to a new sign-in link for one account. With passkeys the page makes the link itself, and the terminal has
+// no part in it. With links the terminal is the only way, so the command leaves and one plain sentence stays that
+// points to the page of the guide which has it, keeping the account ID the owner needs.
 function Links({ account, passkeys, round }) {
-  if (!passkeys) return html`<${NewLink} account=${account} title="New link" />`;
   if (!account.enabled) return html`<div class="account-link"><p class="dialog-note">${OFF}</p></div>`;
+  // The one sentence stands in one line of its own, so the page holds it as one piece of text and no break of the
+  // source stands inside it. The break goes between the words of a tag, which is no text.
+  if (!passkeys) return html`<div class="account-link"><p class="dialog-note">Make the sign-in link on the host computer (account ID: ${account.id}). <a
+    href=${SIGN_IN} target="_blank" rel="noopener noreferrer">How to make a sign-in link</a></p></div>`;
   return html`
     <${LinkOnce} key=${round} className="account-link" label="Make a sign-in link" path="/api/accounts/link"
                  body=${{ account: account.id }} words=${`make a sign-in link for ${nameOf(account)}`} ready="The link is ready."
                  hint="Works once, for ten minutes. Give it to this person privately."
                  over="The time of the link is over. Make a sign-in link again for a new one." refused=${linkRefusal} />
-    <${NewLink} account=${account} title="Use the terminal" />
   `;
 }
 
@@ -360,8 +328,9 @@ export function PeopleSetting() {
     event.preventDefault();
     const label = name.trim();
     if (!label || draft) return;
-    const added = `Added as a viewer. ${passkeys ? "Make a sign-in link" : "New link"} in the new row ${
-      passkeys ? "makes their link." : "has the command for a link."}`;
+    const added = `Added as a viewer. ${passkeys
+      ? "Make a sign-in link in the new row."
+      : "Make the sign-in link on the computer that runs Parlor Room."}`;
     if (await send(null, "/api/accounts", { label }, `add ${label}`, added)) setName("");
   }
 

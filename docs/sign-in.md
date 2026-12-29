@@ -55,10 +55,15 @@ For an enabled account, press **Make a sign-in link** when passkeys are on. Give
 to make a passkey. For links from **People** or **Add a device**, finish within ten minutes, keep the browser that
 made the link signed in, and keep the passkey that approved the link.
 
-With passkeys on, **Use the terminal** shows the `parlor-room enroll-device` command for a passkey link. With
-passkeys off, **New link** shows the command for an ordinary sign-in link. Replace `CONFIG` in the displayed
-command with your configuration path and run it at the host terminal. The displayed `--account ID` selects the
-recipient. When writing the command yourself, include that option if more than one account is enabled.
+**People** holds no command for a link. With passkeys on, the row of an enabled person has **Make a sign-in link**. With
+passkeys off, the terminal is the only way, so the row gives the account ID and says to make the link on the host
+computer, where you run
+
+    parlor-room enroll-device CONFIG ORIGIN --account ID
+
+Put the path of your configuration in place of `CONFIG` and the address of the site in place of `ORIGIN`. The command
+prints one link that works once: with passkeys on it makes a passkey, and with passkeys off it signs the person in
+with an ordinary link. `--account ID` names the person who signs in; include it when more than one account is enabled.
 
 ## When Parlor Room asks for a touch
 
