@@ -505,8 +505,10 @@ test("the head follows the room key of the snapshot", async () => {
     await page.locator(".room .message").first().waitFor();
     assert.equal(await page.locator(".room-title").textContent(), "Desk", "a local room has only its name in the head");
     assert.equal(await page.getByText("count as typed").count(), 0, "the sentence is behind the word in the menu");
-    await openKind(page, "Local room");
+    await openKind(page, "About this room");
     await page.locator("dialog[open]").getByText("Your messages here count as typed in each agent's terminal.").waitFor();
+    // Only the menu item changed: the dialog behind it still says the kind.
+    assert.equal(await page.locator("dialog[open] dd").first().textContent(), "Local room");
     await page.keyboard.press("Escape");
     await page.locator("dialog[open]").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
@@ -559,7 +561,7 @@ test("a direct room has its member's label, its kind, and needs no handle", asyn
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
     await rowOf(page, direct.id).getByRole("img", { name: "Connected", exact: true }).waitFor();
     assert.match(await page.locator(`#mobile-session-list [data-session="${direct.id}"]`).textContent(), /^\s*Planner\s*Connected/);
-    await openKind(page, "Local chat");
+    await openKind(page, "About this chat");
     await page.keyboard.press("Escape");
     await emit({ ...directSnapshot, room: { ...directSnapshot.room, kind: "shared" } });
     await page.locator(".room-kind", { hasText: "Shared chat" }).waitFor();

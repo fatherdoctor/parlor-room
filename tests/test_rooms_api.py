@@ -176,7 +176,9 @@ class LifeTests(RoutesCase):
         self.assertEqual((sessions["pebble"]["list_name"], sessions["pebble"]["profile"]),
                          ("Pebble", {"name": None, "look": None, "face": None}))
         self.assertEqual((sessions["pebble"]["handle"], sessions["pebble"]["state"]), (None, "not_linked"))
-        self.assertIn("parlor-room link", sessions["pebble"]["line"])
+        # The list holds eligible agents and ones without room access: the line of the last is a plain sentence, and the
+        # page links it to the guide (tests/test_rooms_page.js).
+        self.assertEqual(sessions["pebble"]["line"], "Room access is off for this agent.")
 
     def test_the_list_shows_both_names_and_the_real_face(self):
         # An agent in no room keeps its site-wide chat name in the chat choices, under `room_name`.

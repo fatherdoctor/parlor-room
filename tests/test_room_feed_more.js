@@ -148,25 +148,41 @@ test("nothing scrolls the page sideways at 320 px or at twice the text size", as
   }, { viewport: { width: 320, height: 640 } });
 });
 
-for (const width of [360, 412]) {
-  test(`at ${width} px the faces of four agents all stand beside the title`, async () => {
+// On a phone two faces stand beside the title and the button "+N" takes the rest, so a name of twelve characters
+// stands whole; a wide page keeps every face, also of a room with more than four agents.
+for (const [width, height, total, rest, name] of [[360, 740, 4, "+2", "House"], [390, 844, 4, "+2", "Studio Rooms"],
+  [390, 844, 3, "+1", "Studio Rooms"], [412, 740, 3, "+1", "Studio Rooms"]]) {
+  test(`at ${width} x ${height} px two faces stand beside "${name}" and the button says ${rest}`, async () => {
     await withRoom(async ({ page, emit }) => {
-      await emit(snapshotOf(span(1, 3), { room: { ...fixture.room, label: "House" }, members: agents(4) }));
+      await emit(snapshotOf(span(1, 3), { room: { ...fixture.room, label: name }, members: agents(total) }));
       await waitForSeq(page, 3);
       await lookLoaded(page);
       const targets = await page.locator(".face-row button").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
       const title = await page.locator(".room-title h1").evaluate(node => ({ ...node.getBoundingClientRect().toJSON(),
         cut: node.scrollWidth > node.clientWidth || node.offsetHeight > 1.5 * parseFloat(getComputedStyle(node).lineHeight) }));
-      assert.equal(targets.length, 4);
-      assert.equal(await page.locator(".open-members").count(), 0);
+      assert.equal(targets.length, 3, "two faces and the button");
+      assert.equal(await page.locator(".open-members").textContent(), rest);
       assert.equal(title.cut, false, "the name is whole and has one line");
       for (const [index, box] of targets.entries()) {
         assert.ok(box.width >= 40 && box.height >= 44 && box.left >= (index ? targets[index - 1].right : title.right), JSON.stringify(targets));
         assert.equal(box.top, targets[0].top, "one row");
       }
-      assert.ok(targets[3].right <= (await boxOf(page, "#open-menu")).left, "clear of the three dots");
+      assert.ok(targets[2].right <= (await boxOf(page, "#open-menu")).left, "clear of the three dots");
       assert.ok((await boxOf(page, ".room-head")).height <= 56);
-    }, { viewport: { width, height: 740 }, touch: true });
+    }, { viewport: { width, height }, touch: true });
+  });
+}
+
+for (const width of [1180, 2560]) {
+  test(`at ${width} px the wide page keeps every face of a room of six`, async () => {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf(span(1, 3), { members: agents(6) }));
+      await waitForSeq(page, 3);
+      await lookLoaded(page);
+      assert.equal(await page.locator(".face-row .face").evaluateAll(nodes => nodes.length), 6, "the head holds them all");
+      assert.equal(await page.locator(".open-members").count(), 0);
+      assert.equal(await page.locator(".room-side .member[data-color]:not([data-role])").count(), 6, "the list beside the feed has them all");
+    }, { viewport: { width, height: 800 } });
   });
 }
 
@@ -206,7 +222,7 @@ test("a member has one face and one color in every place, and no two members sha
     assert.ok(side.every(words => !/blank|slate|undefined/.test(words)), side.join());
     assert.deepEqual(await facesIn(".feed"), side);
     assert.deepEqual(await facesIn(".face-row"), side);
-    for (const [width, count, rest] of [[412, 3, "+2"], [360, 3, "+2"], [340, 2, "+3"]]) {
+    for (const [width, count, rest] of [[412, 2, "+3"], [360, 2, "+3"], [340, 2, "+3"]]) {
       await page.setViewportSize({ width, height: 740 });
       await page.waitForFunction(text => document.querySelector(".open-members")?.textContent === text, rest);
       assert.deepEqual(await facesIn(".face-row"), side.slice(0, count));
@@ -219,6 +235,10 @@ test("a member has one face and one color in every place, and no two members sha
       }
       assert.ok(targets[0].left >= (await boxOf(page, ".room-title")).right, "beside the title");
     }
+    // Back on a wide page the head listens for the width: the button goes, and every face stands beside the title again.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForFunction(() => !document.querySelector(".open-members"));
+    assert.deepEqual(await facesIn(".face-row"), side);
   });
 });
 
@@ -234,21 +254,21 @@ test("in the head of a phone the busy faces come first, and none moves while the
       .map(node => node.dataset.color).join(), expected.join());
     const signs = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.busy ?? ""));
     await show([]);
-    await waitFor(["teal", "amber", "blue"]);
+    await waitFor(["teal", "amber"]);
     await show([1, 4]);
-    await waitFor(["amber", "green", "teal"]);
-    assert.deepEqual(await signs(), ["true", "true", ""]);
-    assert.equal(await row.locator(".open-members").textContent(), "+2");
+    await waitFor(["amber", "green"]);
+    assert.deepEqual(await signs(), ["true", "true"]);
+    assert.equal(await row.locator(".open-members").textContent(), "+3");
 
     for (const [hold, release] of [[() => button.focus(), () => page.evaluate(() => document.activeElement.blur())], [() => row.hover(), () => page.mouse.move(5, 600)]]) {
       await hold();
       await show([3]);
       await page.waitForFunction(() => !document.querySelector(".face-row .face[data-busy]"));
-      assert.deepEqual(await colors(), ["amber", "green", "teal"], "nothing jumps");
+      assert.deepEqual(await colors(), ["amber", "green"], "nothing jumps");
       await release();
-      await waitFor(["rose", "teal", "amber"]);
+      await waitFor(["rose", "teal"]);
       await show([1, 4]);
-      await waitFor(["amber", "green", "teal"]);
+      await waitFor(["amber", "green"]);
     }
 
     // The sign stays clear of the middle of the face.
@@ -391,4 +411,20 @@ test("the message box shows the keyboard focus, and code has a ground of its own
     assert.notEqual(pre, bubble);
     assert.equal(code, "rgba(0, 0, 0, 0)", "the text does not cover the ground of the box");
   });
+});
+
+test("the line about a room that takes no messages gives head words, and never a code", async () => {
+  for (const [reason, wanted] of [
+    ["outside_active_window", "This room takes no messages now: Outside active hours."],
+    ["read_only", "This room takes no messages now: It is read only."],
+    [null, "This room takes no messages now."],
+    ["a_code_no_word_knows", "This room takes no messages now."],
+  ]) {
+    await withRoom(async ({ page, emit }) => {
+      await emit({ ...fixture, policy: { ...fixture.policy, may_send: false, send_reason: reason } });
+      await waitForSeq(page, 415);
+      await page.locator(".room .composer textarea").fill("Hello");
+      assert.equal(await page.locator(".send-line").textContent(), wanted, String(reason));
+    });
+  }
 });

@@ -139,7 +139,7 @@ for (const width of WIDTHS) {
   test(`at ${width} px a name and one tick make a room, and the page opens it`, async () => {
     const agents = [rivet, agent("kite", "Kite", "no_wake", "Reads only when its owner asks."),
       agent("scout", "Scout", "not_running", "Its session is not running."),
-      agent("juniper", "Juniper", "not_linked", "Not linked. Its owner runs `parlor-room link … --room` once."),
+      agent("juniper", "Juniper", "not_linked", "Room access is off for this agent."),
       { ...agent("pebble", "Pebble"), kind: "runner" }];
     await withPage(async ({ page, server, dialog, button, showList }) => {
       await showList();
@@ -149,6 +149,9 @@ for (const width of WIDTHS) {
       assert.deepEqual(await dialog.locator("[data-agent]").evaluateAll(rows => rows.map(node =>
         [node.dataset.agent, node.querySelectorAll("input").length])), [["rivet", 1], ["kite", 1], ["scout", 1], ["juniper", 0]]);
       for (const { id, line } of agents.slice(1, 4)) assert.ok((await row(id).textContent()).includes(line), id);
+      // The row of an agent without room access links its sentence to the guide; the rows of the eligible agents do not.
+      assert.match(await row("juniper").getByRole("link").getAttribute("href"), /^https:\/\/.+\/docs\/linking-agents\.md$/);
+      for (const id of ["rivet", "kite", "scout"]) assert.equal(await row(id).getByRole("link").count(), 0, id);
       const color = id => row(id).locator(".agent-line").evaluate(node => getComputedStyle(node).color);
       assert.equal(await color("kite"), await color("scout"));
       assert.notEqual(await color("kite"), await color("juniper"));
@@ -171,15 +174,21 @@ for (const width of WIDTHS) {
   });
 }
 
-test("with no linked agent the list is one line with a link to the docs", async () => {
-  for (const agents of [[], [agent("juniper", "Juniper", "not_linked", "Not linked.")]]) {
+test("with no agent that can join the list is one line with a link to the docs", async () => {
+  for (const agents of [[], [agent("juniper", "Juniper", "not_linked", "Room access is off for this agent.")]]) {
     await withPage(async ({ dialog, button }) => {
       await button.click();
-      await dialog.getByText("No agent is linked yet").waitFor();
+      await dialog.getByText("No agents can join rooms yet").waitFor();
       assert.match(await dialog.getByRole("link").getAttribute("href"), /^https:\/\/.+\/docs\/linking-agents\.md$/);
       assert.equal(await dialog.getByRole("checkbox").count(), 0);
     }, { agents });
   }
+  // An eligible agent keeps the list of agents, and the line stands nowhere.
+  await withPage(async ({ dialog, button }) => {
+    await button.click();
+    await dialog.locator('[data-agent="rivet"]').waitFor();
+    assert.equal(await dialog.getByText("No agents can join rooms yet").count(), 0);
+  });
 });
 
 test("the agent list shows the formal name, and the chat name beside the @ name when they differ", async () => {
