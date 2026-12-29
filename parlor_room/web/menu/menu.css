@@ -23,6 +23,7 @@
   color: inherit;
   font-weight: 500;
 }
+.app-menu button + #open-details { border-block-start: 1px solid var(--line); border-start-start-radius: 0; border-start-end-radius: 0; }
 .app-menu button:hover { background: var(--raised); }
 
 .connection-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4rem .9rem; margin-block: .75rem; }

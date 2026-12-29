@@ -4,7 +4,7 @@ const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
 
 const pageHtml = `<!doctype html><link rel="stylesheet" href="/settings/settings.css">
-<button id="open-menu">More</button><div id="app-menu"><button id="open-settings" aria-controls="settings-dialog">Settings</button></div>
+<button id="open-menu">More</button><button id="rail-settings" aria-controls="settings-dialog">Settings</button>
 <dialog id="text-size-dialog"></dialog><dialog id="theme-dialog"></dialog>
 <script type="module">
 import { provide } from '/core/slots.js';
@@ -18,7 +18,6 @@ provide('settings', {id:'first', component:First});
 provide('settings', {id:'second', component:Second});
 mountDisplayDialogs(); mountSettings();
 window.poll = () => setMe({...me(getState())});
-document.querySelector('#app-menu').addEventListener('click', () => document.querySelector('#app-menu').hidden = true);
 </script>`;
 
 test("settings sections keep their content through selection and updates", async () => {
@@ -30,7 +29,7 @@ test("settings sections keep their content through selection and updates", async
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     const dialog = page.locator('#settings-dialog');
     await page.getByRole('button', { name: 'First section' }).waitFor();
     assert.equal(await dialog.evaluate(node => node.matches(':modal')), true);
@@ -66,7 +65,7 @@ test("settings sections keep their content through selection and updates", async
     assert.equal(await dialog.evaluate(node => node.open), true);
     await page.keyboard.press('Escape');
     assert.equal(await dialog.evaluate(node => node.open), false);
-    await page.waitForFunction(() => document.activeElement.id === 'open-menu');
+    await page.waitForFunction(() => document.activeElement.id === 'rail-settings');
   } finally { await browser.close(); }
 });
 
@@ -87,7 +86,7 @@ test("sign out confirmation keeps one question and restores focus on wide and ph
         return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: devicesPageHtml }) : serveApp(route, pathname);
       });
       await page.goto('http://localhost/');
-      await page.locator('#open-settings').click();
+      await page.locator('#rail-settings').click();
       if (width > 700) await page.getByRole('button', { name: 'Devices', exact: true }).click();
       const here = page.locator('#settings-dialog .dv').first();
       const opener = here.getByRole('button', { name: 'Sign out', exact: true });
@@ -124,7 +123,7 @@ test("repeated sign out presses send only one request while it is pending", asyn
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: devicesPageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     await page.getByRole('button', { name: 'Devices', exact: true }).click();
     const here = page.locator('#settings-dialog .dv').first();
     await here.getByRole('button', { name: 'Sign out', exact: true }).click();
@@ -148,7 +147,7 @@ test("settings preserves slot content when the viewport crosses the breakpoint",
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     await page.getByLabel('Draft').fill('still here');
     await page.getByLabel('Draft').evaluate(node => window.draftNode = node);
     assert.equal(await page.locator('.settings-nav').count(), 0);
@@ -191,7 +190,7 @@ function First()`);
         return path === '/' ? route.fulfill({ contentType: 'text/html', body: html }) : serveApp(route, path);
       });
       await page.goto('http://localhost/');
-      await page.locator('#open-settings').click();
+      await page.locator('#rail-settings').click();
       if (width > 700) await page.getByRole('button', { name: 'Devices', exact: true }).click();
       const add = page.getByRole('button', { name: 'Add a device', exact: true });
       await add.click();
@@ -259,7 +258,7 @@ test("wide settings text scales and color labels fit", async () => {
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     const body = page.getByText('Body text');
     const label = page.locator('.color-name');
     assert.equal(await body.evaluate(node => getComputedStyle(node).fontSize), '14px');
@@ -269,5 +268,49 @@ test("wide settings text scales and color labels fit", async () => {
       const text = node.getBoundingClientRect(), row = node.parentElement.getBoundingClientRect();
       return getComputedStyle(node).whiteSpace === 'nowrap' && text.right <= row.right && text.left >= row.left;
     }), true);
+  } finally { await browser.close(); }
+});
+
+test("the chat list opens Settings and each dialog returns focus to its button", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  const sessions = Array.from({ length: 40 }, (_, i) => ({ id: `demo-${i}`, label: `Chat ${i}`, provider: "codex" }));
+  try {
+    for (const [width, hash] of [[1180, ""], [390, ""], [390, "#s=demo-0"], [1180, "#s=demo-0"]]) {
+      const page = await browser.newPage({ viewport: { width, height: 740 }, hasTouch: width === 390 });
+      await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
+      await page.route("http://localhost/**", route => {
+        const file = new URL(route.request().url()).pathname;
+        if (file === "/api/sessions") return route.fulfill({ json: { site: {}, sessions } });
+        return serveApp(route, file);
+      });
+      await page.goto(`http://localhost/${hash}`);
+      await page.locator("#session-list [data-session]").first().waitFor({ state: "attached" });
+      if (!hash) await page.locator(".workspace[data-fresh]").waitFor();
+      await page.locator("#open-menu").click();
+      await page.locator("#open-details").waitFor();
+      assert.equal(await page.getByRole("menuitem", { name: /^(Settings|Text size|Theme|Mail)$/ }).count(), 0);
+      await page.keyboard.press("Escape");
+
+      const drawer = width === 390 && hash;
+      if (drawer) await page.locator("#open-sessions").click();
+      const list = page.locator(drawer ? "#session-drawer" : "#session-rail");
+      const gear = list.getByRole("button", { name: "Settings", exact: true });
+      const before = await gear.boundingBox();
+      await list.locator("[data-session]").last().scrollIntoViewIfNeeded();
+      assert.deepEqual(await gear.boundingBox(), before);
+      if (width === 390) assert.ok(before.height >= 44);
+      await gear.click();
+      const focused = node => node === document.activeElement;
+      for (const id of ["text-size", "theme"]) {
+        const button = page.locator(`#open-${id}`);
+        await button.click();
+        await page.locator(`#${id}-dialog[open]`).waitFor();
+        await page.keyboard.press("Escape");
+        assert.ok(await button.evaluate(focused));
+      }
+      await page.keyboard.press("Escape");
+      assert.ok(await gear.evaluate(focused));
+      await page.close();
+    }
   } finally { await browser.close(); }
 });

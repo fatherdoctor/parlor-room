@@ -22,6 +22,7 @@ const key = "parlor-room-text-size";
   assert.equal(chooser.getAttribute("aria-labelledby"), "text-size-title");
   assert.equal(phonePage.node("text-size-title").textContent, "Text size");
 
+  phonePage.press("rail-settings");
   phonePage.press("open-text-size");
   assert.equal(phonePage.node("text-size-dialog").open, true);
   assert.equal(phonePage.node("theme-dialog").open, false);

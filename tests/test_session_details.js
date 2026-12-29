@@ -641,9 +641,8 @@ const startMenu = () => startedMenu ??= (async () => {
   ]);
   createSlice("chats", { demo: { connection: "connected", status: "Connected", canSend: true, context: { model: "m1" } } });
   const activeId = createSlice("activeId", null);
-  // The settings module starts before the menu and listens on two of its buttons.
-  const themePresses = [];
-  doc.getElementById("open-theme").addEventListener("click", event => themePresses.push(event));
+  const detailPresses = [];
+  doc.getElementById("open-details").addEventListener("click", event => detailPresses.push(event));
   (await page("menu/index.js")).init();
   const panel = doc.getElementById("app-menu");
   const toggle = doc.getElementById("open-menu");
@@ -651,16 +650,16 @@ const startMenu = () => startedMenu ??= (async () => {
     toggle.fire("click");
     await until(() => !panel.hidden);
   };
-  return { doc, panel, toggle, open, activeId, themePresses };
+  return { doc, panel, toggle, open, activeId, detailPresses };
 })();
 
 test("the menu opens on its first entry and closes on a choice, an outside click and Escape", async () => {
-  const { doc, panel, toggle, open, themePresses } = await startMenu();
+  const { doc, panel, toggle, open, detailPresses } = await startMenu();
   const closed = () => until(() => panel.hidden && toggle.getAttribute("aria-expanded") === "false");
   assert.equal(panel.hidden, true);
   await open();
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(doc.activeElement?.getAttribute("id"), "open-text-size");
+  assert.equal(doc.activeElement?.getAttribute("id"), "open-details");
   toggle.fire("click");
   await closed();
 
@@ -668,8 +667,8 @@ test("the menu opens on its first entry and closes on a choice, an outside click
   panel.fire("click");
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(panel.hidden, false, "a click beside the entries keeps the menu open");
-  doc.getElementById("open-theme").fire("click");
-  assert.equal(themePresses.length, 1, "a listener added before the menu started still hears its button");
+  doc.getElementById("open-details").fire("click");
+  assert.equal(detailPresses.length, 1, "a listener added before the menu started still hears its button");
   await closed();
 
   await open();
@@ -767,7 +766,7 @@ test("a slot entry renders in the menu: menu:all always, menu:session and menu:r
   provide("menu:all", { id: "demo-all", component: entry("Everywhere") });
   provide("menu:session", { id: "demo-session", order: 30, component: entry("Session entry") });
   provide("menu:room", { id: "demo-room", order: 30, component: entry("Room entry") });
-  const own = ["Text size", "Theme", "Connection details"];
+  const own = ["Connection details"];
   const labels = () => panel.all().filter(node => node.localName === "button").map(node => node.textContent);
 
   activeId.update(() => "demo");

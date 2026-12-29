@@ -100,7 +100,7 @@ const WAYS = [
     await page.getByRole("button", { name: "Approve" }).click();
   }],
   ["a quick link", [], async ({ page }) => {
-    await page.evaluate(() => document.getElementById("open-settings").click());
+    await page.locator("#rail-settings").click();
     await page.locator("#settings-dialog").getByRole("button", { name: "Quick links", exact: true }).click();
     await page.getByLabel("Link name").fill("Handbook");
     await page.getByLabel("Link address").fill("https://example.com/");

@@ -6,6 +6,7 @@ import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { useStore } from "../core/store.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { LookSetting } from "../looks.js";
 import { usePerson } from "./person.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
 
@@ -103,20 +104,21 @@ function Settings() {
     <div class="settings-main">
       ${wide && html`<form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>`}
       <div class="settings-sections" ref=${container}>
-        ${entries.map(Entry => html`<section key=${Entry} class="settings-section"><${Entry} /></section>`)}
+        ${entries.map(Entry => html`<section key=${Entry} class="settings-section">
+          <${Entry} />
+          ${Entry === LookSetting && html`
+            <h3 class="display-title">Look</h3>
+            <div class="display-buttons">
+              <button type="button" class="secondary" id="open-text-size" aria-haspopup="dialog" aria-controls="text-size-dialog">Text size</button>
+              <button type="button" class="secondary" id="open-theme" aria-haspopup="dialog" aria-controls="theme-dialog">Theme</button>
+            </div>
+          `}
+        </section>`)}
       </div>
       <form method="dialog" class="settings-close">
         <button type="submit" class="secondary" autofocus>Done</button>
       </form>
     </div>
-  `;
-}
-
-// The entry of the More menu that opens Settings. settings.css hides it while no section draws anything.
-export function SettingsMenuItem() {
-  return html`
-    <button type="button" id="open-settings" role="menuitem" aria-haspopup="dialog"
-            aria-controls="settings-dialog">Settings</button>
   `;
 }
 
@@ -136,31 +138,21 @@ function RailPerson() {
   `;
 }
 
-// The listener is on the document because the menu module draws the buttons and may draw them again.
+// Focus explicitly for browsers where a tap leaves focus elsewhere. showModal restores it on close.
 function openDialog(event) {
-  const gear = event.target.closest("#rail-settings");
-  if (gear) {
-    // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
-    gear.focus();
-    // The entry of the menu opens the dialog, because other modules read their lists again when it is pressed.
-    element("open-settings").click();
-    element("settings-dialog").dataset.menuOpener = "false";
+  const opener = event.target.closest("#rail-settings, #open-text-size, #open-theme");
+  if (!opener) return;
+  opener.focus();
+  const dialog = element(opener.getAttribute("aria-controls"));
+  if (dialog.id === "settings-dialog") {
+    dialog.showModal();
+    document.dispatchEvent(new Event("settings-open"));
     return;
   }
-  const opener = event.target.closest("#open-text-size, #open-theme, #open-settings");
-  if (opener) {
-    const dialog = element(opener.getAttribute("aria-controls"));
-    if (dialog.id === "settings-dialog") dialog.dataset.menuOpener = String(Boolean(opener.closest("#app-menu")));
-    if (dialog.id !== "settings-dialog") {
-      const more = element("open-menu");
-      const anchor = opener.getBoundingClientRect().width ? opener : more;
-      dialog.classList.add("desktop-panel");
-      dialog.showModal();
-      anchorDialog(dialog, anchor);
-      if (wideScreen()) dialog.addEventListener("close", () => more?.focus(), { once: true });
-      if (wideScreen()) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
-    } else dialog.showModal();
-  }
+  dialog.classList.add("desktop-panel");
+  dialog.showModal();
+  anchorDialog(dialog, opener);
+  if (wideScreen()) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
 }
 
 // The two dialog elements are in index.html; what they hold is drawn here, in place of the markup they came with.
@@ -178,10 +170,6 @@ export function mountSettings() {
   const dialog = document.createElement("dialog");
   dialog.id = "settings-dialog";
   dialog.setAttribute("class", "settings-dialog desktop-window");
-  dialog.addEventListener("close", () => {
-    if (dialog.dataset.menuOpener === "true") element("open-menu")?.focus();
-    delete dialog.dataset.menuOpener;
-  });
   dialog.setAttribute("aria-labelledby", "settings-title");
   document.body.append(dialog);
   render(html`<${Settings} />`, dialog);

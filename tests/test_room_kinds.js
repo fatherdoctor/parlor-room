@@ -397,8 +397,7 @@ for (const viewport of VIEWS) {
         await page.keyboard.press("Tab");
         assert.equal(await focused(), "demo", "the next Tab is in the list");
 
-        await page.locator("#open-menu").click();
-        await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+        await page.locator("#rail-settings").click();
         const settings = page.locator("#settings-dialog[open]");
         await settings.waitFor();
         await settings.evaluate(dialog => {

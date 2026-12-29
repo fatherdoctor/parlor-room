@@ -44,7 +44,7 @@ test("from the first passkey and naming step to a lost device and a new person",
       return page;
     };
     const settings = async page => {
-      await page.evaluate(() => document.getElementById("open-settings").click());
+      await page.locator("#rail-settings").click();
       return page.locator("#settings-dialog");
     };
     const first = await device(link, { pick: "Laptop" });

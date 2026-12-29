@@ -442,7 +442,8 @@ function laterTests() {
         const phone = width < 700;
         server.hidden = [{ id: "claude-moss", label: "Moss" }];
         await page.locator("#session-list, #mobile-session-list").getByText("Rivet").first().waitFor({ state: "attached" });
-        await page.evaluate(() => document.getElementById("open-settings").click());
+        if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+        await page.locator("#rail-settings").click();
         const dialog = page.locator("#settings-dialog");
         if (!phone) await dialog.getByRole("button", { name: "Agents", exact: true }).click();
         await dialog.getByRole("button", { name: "Show", exact: true }).waitFor();
