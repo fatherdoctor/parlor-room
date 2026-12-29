@@ -21,7 +21,7 @@ from . import access_history
 from .access_history import ROLES, _identifier, _label, _number, _touch
 from .access_more import (
     HOME_SCREEN_DEVICES, MAX_BROWSER_TEXT, Principal, _BROWSER, _HOME_SCREEN, _MOBILE, _PLATFORM, _PRODUCTS,
-    _active, _chosen, _find, _held, _named, _principal, public_id, seen_from,
+    _chosen, _held, seen_from,
 )
 from .access_parts import (
     DEVICE_FIELDS, KEY_FIELDS, LINK_FIELDS, MAX_ACCOUNTS, MAX_DEVICES, MAX_PASSKEYS, MODES, PASSKEY_FIELDS,
@@ -35,6 +35,40 @@ COOKIE = "parlor_room_operator"
 MAX_MADE = 64  # The browser words that wait for the proof of a new passkey, at most.
 PRIVATE_ERROR = "The access folder must belong to this account and not be writable by others"
 RECOVERY = "Run parlor-room key to replace the old or damaged access file"
+
+
+def _named(row):
+    """The readable name and the kind of the device that a row was made on, or two times None."""
+    return SEEN.get(row.get("seen"), (None, None))
+
+
+def _active(record, kind, now):
+    """The rows that still count. A link lives by the rules of `challenges.link_ended`; a device also ends with the
+    passkey that made it."""
+    if kind == "invitations":
+        return [row for row in record[kind] if link_ended(row, record, now) is None]
+    accounts = {row["id"]: row for row in record["accounts"] if row["enabled"]}
+    passkeys = {row["id"]: row["account"] for row in record["passkeys"]}
+    return [row for row in record[kind]
+            if row["account"] in accounts and row["revision"] == accounts[row["account"]]["revision"]
+            and row["issued"] <= now < row["expires"]
+            and (row["passkey"] is None or passkeys.get(row["passkey"]) == row["account"])]
+
+
+def public_id(ident):
+    """The short public ID of a passkey. The whole credential ID stays in the access file."""
+    return digest(ident)[:12]
+
+
+def _find(rows, value):
+    return next((row for row in rows if hmac.compare_digest(row["digest"], value)), None)
+
+
+def _principal(record, device):
+    """The person of this live device row, from the same record."""
+    person = next(row for row in record["accounts"] if row["id"] == device["account"])
+    return Principal(device["id"], person["id"], person["role"], person["revision"], tuple(person["mail"]),
+                     record["sign_in"]["mode"])
 
 
 class Access:
