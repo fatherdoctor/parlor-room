@@ -153,6 +153,9 @@ test("the banner shows one plain sentence for each refusal of the exchange API",
     ...Object.entries(WORDS).map(([word, sentence]) => [`the word ${word}`, word, 409, sentence]),
     ["a write of a person who is not an owner", "exchange_not_owner", 403,
       "Only an owner may do this. Nothing was changed."],
+    ["a message from another site", "not_own_message", 422, "Nothing was changed: this is not your message."],
+    ["an unavailable exchange", "exchange_unavailable", 503,
+      "Nothing was changed: the exchange is unavailable. Try again later."],
     // A word this page holds no sentence of keeps the line of the request: the answer carries no text of its own.
     ["a word the map holds no sentence of", "unknown_word", 404, "Parlor Room request failed"],
   ];

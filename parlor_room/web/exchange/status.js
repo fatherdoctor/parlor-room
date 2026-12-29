@@ -99,7 +99,6 @@ export function purgeLine(count, partner = PARTNER) {
 // refusal with its code and no text of its own). core/api.js copies the text of the answer only on a 422, so a
 // refusal of another code would else show one text for every one of them. The sentences are the ones
 // exchange/people.js gives the same codes; `exchange_not_owner` is the 403 that people.js says by its number.
-// `exchange_unavailable` is no refusal of one act but of the whole exchange, and keeps the line of the request.
 const REFUSED = {
   exchange_state: "Nothing was changed: this is not open any more. It was changed, or it was confirmed here already.",
   exchange_cut: "Nothing was changed: the pairing is cut off.",
@@ -109,6 +108,8 @@ const REFUSED = {
   stale_revision: "Changed meanwhile. Look at it again before you decide.",
   no_exchange: "Nothing was changed: the exchange of this room is not running.",
   exchange_not_owner: "Only an owner may do this. Nothing was changed.",
+  not_own_message: "Nothing was changed: this is not your message.",
+  exchange_unavailable: "Nothing was changed: the exchange is unavailable. Try again later.",
 };
 
 // The words of a failed write: the sentence of its code when there is one, else the line of the request, which is
