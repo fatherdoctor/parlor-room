@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.exchange import carrier_socket, keys, outbox, records
+from parlor_room.exchange import carrier_socket, keys, outbox, records, roster
 from parlor_room.room import images, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
@@ -304,6 +304,41 @@ class ContentTests(OutboxCase):
         self.assertEqual(self.export(), [(1, 1)])
         with self.tx() as tx, self.assertRaises(ValueError):
             outbox.export(tx, {**self.north.keys.record(), "room": "desk"}, self.check)
+
+    def test_the_wait_of_the_first_day_never_comes_back(self):
+        def decided(*confirmed):
+            """The statement of the partner that confirms these members of North at their first revision."""
+            with self.tx() as tx:
+                roster.Roster(tx, self.north.pair).receive({
+                    "members": [], "takes": None,
+                    "confirmed": [{"id": self.crossing(member_id), "rev": 2} for member_id in confirmed]})
+
+        def state_all(rev):
+            for member_id in MEMBERS:
+                self.member(member_id, name="Juniper", rev=rev, confirmed_rev=None, state="proposed")
+
+        # A pass sees the confirmation and the next statement drops it, or the names change before any pass.
+        for pair, pass_between in ((SECOND_PAIR, True), ("11ee" * 4, False)):
+            with self.subTest(pass_between=pass_between):
+                self.north, self.south = fakes.two_sites()
+                self.north.pair = self.south.pair = pair
+                self.confirm()
+                self.partner()
+                state_all(2)
+                decided(OPERATOR)
+                if pass_between:
+                    self.assertEqual(self.export(), [])
+                state_all(3)
+                if pass_between:
+                    decided()
+                passed_over = [self.post(sender=member_id) for member_id in MEMBERS]
+                self.assertEqual(self.export(), [])
+                self.assertEqual(self.outbound(), {
+                    str(seq): {"state": "not_sent", "why": "not_confirmed", "name": "Juniper"} for seq in passed_over})
+                self.member(OPERATOR, name="Juniper", rev=3, confirmed_rev=3)
+                self.post("After the new confirmation.")
+                self.assertEqual(self.export(), [(1, 1)])
+                self.assertEqual([payload["body"] for payload in self.payloads()], ["After the new confirmation."])
 
     def test_an_envelope_holds_its_fields_and_nothing_else_of_the_room(self):
         self.pair_up()

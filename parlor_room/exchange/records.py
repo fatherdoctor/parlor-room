@@ -141,7 +141,8 @@ TABLES = {
     "exchange_deleted": Table("retention", ("pair", "origin", "epoch", "n", "seq", "by", "at"),
                               ("pair", "origin", "epoch", "n")),
 }
-CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume")
+MEMBER_CONFIRMED = "member_confirmed"   # 1 once the partner confirmed a member of this site; never taken back
+CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume", MEMBER_CONFIRMED)
 SETTINGS_REVISION = "revision"          # the one row of `exchange_settings` that is no border number
 OUTBOX_STATES = ("queued", "published", "taken", "not_taken", "unconfirmed")
 NOT_CONFIRMED = "not_confirmed"
