@@ -535,7 +535,8 @@ class Setup:
             self.tell(WORDS["other_account"])
 
     def ask_agent(self, agent, used):
-        """The name for the page, or None for a no. The name of `agent` is free; another one is made free of `used`."""
+        """The name for the page, or None for a no. The name of `agent` is free; another one is made free of `used`. The @
+        name in the question is the one that this name gives; a name that gives none shows none."""
         handle = suggestion(agent.name)
         question = WORDS["agent"].format(title=find.PROGRAMS[agent.program], folder=join.shown_folder(agent.folder),
                                          name=agent.name, handle=f", @{handle}" if handle else "")

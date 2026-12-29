@@ -67,9 +67,14 @@ def is_taken(settings, held, look, handle, agent_id):
 
 
 def proposed(settings, held, look, tap, label):
-    """The handle that the card shows before an answer: the first free one from the link's suggestion, else from the
-    label, with a number when another agent has it. None: the person must type one."""
-    wanted = suggestion(tap.suggested, label)
+    """The handle that the card shows before an answer: the handle of the link as it is -- one that a person gave with
+    --handle keeps its "-" -- else the one that the screen name folds to (`default_handle`), with the first free number
+    when another agent of the site has it. None: the person must type one."""
+    try:
+        wanted = chosen_handle(tap.suggested) if tap.suggested else None
+    except ValueError:
+        wanted = None  # The link carries no handle, or one that a room would refuse: then the label gives the default.
+    wanted = wanted or suggestion(label)
     if wanted is None:
         return None
 

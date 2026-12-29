@@ -25,6 +25,9 @@ const REFUSED = {
 
 // The words that the server keeps for itself (RESERVED_HANDLES in site_config.py).
 const RESERVED = ["everyone", "all", "operator", "you", "room", "notice"];
+// The longest @ name that the room takes (MAX_CHOSEN_HANDLE in site_config.py). The regular expression below holds the
+// same limit as its {0,18}, as CHOSEN_HANDLE does beside MAX_CHOSEN_HANDLE on the server.
+const MAX_HANDLE = 20;
 export const isAllowed = handle => /^[a-z0-9][a-z0-9-]{0,18}[a-z0-9]$/.test(handle) && !RESERVED.includes(handle);
 
 // The old handles that a member still has for itself: { handle, until }, with the time in seconds.
@@ -37,14 +40,15 @@ const day = until => dayWords.format(until * 1000);
 // What is typed or pasted in the field, without the "@" that already stands before it.
 const typedHandle = value => value.toLowerCase().replace(/^[\s@]+/, "");
 
-// The server's rule for a handle from a name: lower case, no accents, and a "-" for all other characters.
+// The server's rule for the default @ name of an agent (default_handle in site_config.py): lower case, no accents, and
+// every character that is not a letter or a digit removed, so "Juniper Vale" gives "junipervale". A name longer than a
+// chosen handle is cut at the end.
 const handleFrom = words => words.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "")
-  .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  .replace(/[^a-z0-9]/g, "").slice(0, MAX_HANDLE);
 
-// The short form of a chat name, or null: the first word, or the whole name when that word is too short or taken.
+// The @ name that the whole name gives, or null when the server would refuse it: too short, a reserved word, or held.
 function offerFor(name, present, taken) {
-  const first = handleFrom(name.trim().split(/\s+/)[0]);
-  const offer = first.length < 2 || taken.includes(first) ? handleFrom(name) : first;
+  const offer = handleFrom(name.trim());
   return isAllowed(offer) && offer !== present && !taken.includes(offer) ? offer : null;
 }
 
