@@ -1,8 +1,8 @@
 // Settings, "Devices": one colored box per device, how passkeys and sign-ins combine, and the code to scan above
 // the link of a new device. Signing out and where the focus goes after it, and the phone + desktop browser checks,
-// are in tests/test_access_devices_more.js, so that each of the two files stays at most 600 working lines. Started
-// itself, this file runs the checks of both: 6 here and 4 there. Nothing below needs a browser. All people and
-// devices are invented.
+// are in tests/test_access_devices_more.js, so that each of the two files stays at most 600 working lines. Each
+// file runs only its own checks: 6 here and 4 there. Nothing below needs a browser. All people and devices are
+// invented.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -377,7 +377,4 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
     delete globalThis.window;
   }
 });
-
-// The other checks of this section, so that starting this file runs all of them.
-require("./test_access_devices_more.js");
 }

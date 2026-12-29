@@ -1,10 +1,10 @@
 // Settings, "Devices": signing out a box and where the focus goes after it, and the phone + desktop browser checks
 // at 360 px and 1280 px. These four checks are apart from tests/test_access_devices.js so that each of the two files
 // stays at most 600 working lines. This file takes its helpers (start, device, passkey, person, everybody) from that
-// file, which starts no test of its own when this file is started. Started itself, that file loads this one too, so
-// it runs the checks of both. The browser checks need Playwright and
-// Chromium (CHROMIUM_PATH for a system browser) and are skipped without them; the other three need no browser. All
-// people and devices are invented.
+// file, which starts no test of its own when this file is started. That file does not load this one, so that
+// no check runs twice: start both files to run all ten. The browser check needs Playwright and Chromium
+// (CHROMIUM_PATH for a system browser) and is skipped without them; the other three need no browser. All people and
+// devices are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { settle } = require("./test_device_prefs.js");
