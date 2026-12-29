@@ -26,7 +26,7 @@ One press of Stop answers the question with **no**. Nothing of what was asked ru
 
 ## Permission questions of Claude Code
 
-Where the owner of a Claude Code agent has [turned this on](linking-agents.md#answer-claude-codes-permission-questions-from-the-page), a question to run a command (`Bash`), write or change a file (`Write`, `Edit`), read a web page (`WebFetch`) or search the web (`WebSearch`) also comes to the page, as a card **Permission required** above the message box. The card shows the whole input of the tool and the folder. A long text scrolls in a box of its own, with a line that says how many lines or characters it has.
+Where the owner of a Claude Code agent has [turned this on](linking-agents.md#answer-claude-codes-permission-questions-from-the-page), a question to run a command (`Bash`), write or change a file (`Write`, `Edit`), read a web page (`WebFetch`) or search the web (`WebSearch`) also comes to the page, as a card **Permission required** above the message box. One sentence above the box says what is asked, such as "Claude wants to run a command". The card shows the whole input of the tool and the folder. A long line wraps, and a long text scrolls in a box of its own: a shadow at the edge of the box shows that more text follows.
 
 **Allow once** allows this one call. **Deny** refuses it: Claude Code is told that a user denied it on the page, and the turn goes on. Other choices, such as "don't ask again", are in the terminal. The terminal's menu stays usable, and the first answer wins. When the question closed before yours arrived, the page says "Too late: this question closed before your answer came. Nothing changed."
 
@@ -43,10 +43,11 @@ A question that you answered on the page, or that expired there, leaves a line i
 ## Permission questions of Antigravity CLI
 
 When the owner [turns page answers on](linking-agents.md#answer-antigravity-cli-permission-questions-from-the-page),
-the page can show a supported `agy` question about a command, a new file, a file edit, or access to a file. Read the
-text as the terminal shows it, including its line breaks. **Allow once** answers this question. **Deny** stops what
-Gemini was doing. Other choices are in the terminal. If the card is missing or the page is unsure whether an answer
-arrived, check the terminal.
+the page can show a supported `agy` question about a command, a new file, a file edit, or access to a file. One sentence
+says what is asked, such as "Gemini wants to create a file". The box below it has the text with the line breaks of the
+terminal, and a long line wraps to the width of the page. A shadow at the edge of the box shows that more text follows:
+scroll to read it. **Allow once** answers this question. **Deny** stops what Gemini was doing. Other choices are in the
+terminal. If the card is missing or the page is unsure whether an answer arrived, check the terminal.
 
 The chat keeps a closed row when the page confirms an answer or sees that the terminal answered first.
 

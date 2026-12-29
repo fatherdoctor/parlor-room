@@ -11,7 +11,7 @@ const sessions = [["claude", "Rivet"], ["codex", "Moss"]].map(([provider, label]
   id: provider, label, provider, kind: "session", send: true, approvals: true,
 }));
 const legacy = (id, word) => ({ id, summary: `Command: echo ${word}` });
-const terminal = (id, word) => ({ id, summary: "Claude Code asks to run a command.",
+const terminal = (id, word) => ({ id, summary: "Claude wants to run a command",
   parts: [{ name: "Command", text: `echo ${word}` }],
   choices: [{ id: "allow", label: "Allow once" }, { id: "deny", label: "Deny" }] });
 

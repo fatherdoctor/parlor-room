@@ -51,15 +51,15 @@ MAX_FILE_REPLY = 16 * 1024
 TURN_DURATION = object()
 # The permission requests that the page can show, by tool: the sentence of the card and the name of its main part.
 PERMISSION_TOOLS = {
-    "Bash": ("Claude Code asks to run a command.", "Command"),
-    "Write": ("Claude Code asks to write a file.", "File"),
-    "Edit": ("Claude Code asks to change a file.", "File"),
-    "WebFetch": ("Claude Code asks to read a web page.", "Address"),
-    "WebSearch": ("Claude Code asks to search the web.", "Search for"),
-    "agy Command": ("Gemini asks to run a command.", "Command"),
-    "agy Create file": ("Gemini asks to create a file.", "File"),
-    "agy Pending edit": ("Gemini asks to change a file.", "File"),
-    "agy File access": ("Gemini asks to access a file.", "File"),
+    "Bash": ("Claude wants to run a command", "Command"),
+    "Write": ("Claude wants to write a file", "File"),
+    "Edit": ("Claude wants to change a file", "File"),
+    "WebFetch": ("Claude wants to read a web page", "Address"),
+    "WebSearch": ("Claude wants to search the web", "Search for"),
+    "agy Command": ("Gemini wants to run a command", "Command"),
+    "agy Create file": ("Gemini wants to create a file", "File"),
+    "agy Pending edit": ("Gemini wants to change a file", "File"),
+    "agy File access": ("Gemini wants to access a file", "File"),
 }
 PERMISSION_CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}]
 GEMINI_PERMISSION_CHOICES = [PERMISSION_CHOICES[0], {**PERMISSION_CHOICES[1],

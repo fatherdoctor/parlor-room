@@ -103,52 +103,36 @@ function holdEnd() {
 // A longer text of a part, or one with line breaks, gets a box of its own.
 const LINE_LENGTH = 80;
 
-// How much a box holds, for the line that says it scrolls. Lines are those of the text, not the rows that the width
-// makes.
-function textSize(text) {
-  const lines = text.replace(/\n$/, "").split("\n").length;
-  if (lines === 1 && text.length > LINE_LENGTH) return `${[...text].length.toLocaleString("en-US")} characters`;
-  return lines === 1 ? "1 line" : `${lines.toLocaleString("en-US")} lines`;
-}
-
-// The last line of a shortened text, which says how much there was (claude_permissions.py).
-const SHORTENED = /\n\[shortened: (\d+ lines?), (\d+ characters) in all\]$/;
-
-function partBox({ name, text }, cut) {
+function partBox({ name, text }) {
   const part = document.createElement("div");
   part.className = "approval-part";
-  const whole = cut && text.match(SHORTENED);
-  const more = textElement("p", whole ? `${whole[whole[1] === "1 line" ? 2 : 1]}. Scroll to read the part that is here.`
-    : `${textSize(text)}. Scroll to read all of it.`, "approval-more");
-  more.hidden = true;
   const box = textElement("pre", text, "approval-text");
   // Only the size on the screen says whether the text fits: it changes with the window, the keyboard and the text size.
   new ResizeObserver(() => {
     // A card that is not shown has no size, and says nothing about its text.
     if (!box.clientHeight) return;
-    const scrolls = box.scrollHeight > box.clientHeight + 1 || box.scrollWidth > box.clientWidth + 1;
-    const toEnd = holdEnd();
-    more.hidden = !scrolls;
-    toEnd();
+    const scrolls = box.scrollHeight > box.clientHeight + 1;
     // The keyboard stops at a box only while there is something to scroll.
     for (const [attribute, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", name]]) {
       if (scrolls) box.setAttribute(attribute, value);
       else box.removeAttribute(attribute);
     }
   }).observe(box);
-  part.append(textElement("p", name, "approval-name"), more, box);
+  part.append(textElement("p", name, "approval-name"), box);
   return part;
 }
 
 // What the tool will do, for the card and for the line that stays when it is answered (answered.js).
 export function partNodes(parts, cut) {
   return parts.map((part, index) => index === 0 || part.text.includes("\n") || part.text.length > LINE_LENGTH
-    ? partBox(part, cut) : textElement("p", `${part.name}: ${part.text}`, "approval-detail"));
+    ? partBox(part) : textElement("p", `${part.name}: ${part.text}`, "approval-detail"));
 }
 
 // The buttons of a permission request stay in sight while its card scrolls, and the one that allows is the main one.
 function permissionNodes(sessionId, id, question) {
-  const nodes = partNodes(question.parts, question.cut);
+  // The sentence about what is asked stands in the place of the name of the main part.
+  const [main, ...others] = question.parts;
+  const nodes = partNodes([{ ...main, name: question.summary }, ...others], question.cut);
   if (question.cut) {
     // Before the parts, so that it is read first.
     nodes.unshift(textElement("p",
@@ -159,11 +143,10 @@ function permissionNodes(sessionId, id, question) {
   for (const choice of question.choices) {
     const button = textElement("button", choice.label, choice.id === "allow" ? "" : "secondary");
     button.type = "button";
+    if (choice.scope.trim()) button.setAttribute("aria-description", choice.scope);
     takePresses(button, () => decide(sessionId, id, choice.id));
-    actions.append(choice.scope.trim() ? scopedChoice(button, choice.scope) : button);
+    actions.append(button);
   }
-  // In the row of the buttons, so that nothing hides it.
-  actions.append(textElement("p", "Other choices are in the terminal.", "approval-other"));
   return [...nodes, actions];
 }
 
@@ -198,8 +181,9 @@ function makeTerminalCard(session, id, question) {
   card.className = `approval terminal-question${question.parts ? " permission-request" : ""}`;
   card.dataset.id = id;
   if (session.provider === "gemini" && question.parts) card.classList.add("gemini-permission");
-  card.append(textElement("strong", "Permission required"), textElement("p", question.summary, "copy"),
-    ...(question.parts ? permissionNodes(session.id, id, question) : [choiceList(session.id, id, question)]));
+  card.append(textElement("strong", "Permission required"),
+    ...(question.parts ? permissionNodes(session.id, id, question)
+      : [textElement("p", question.summary, "copy"), choiceList(session.id, id, question)]));
   return card;
 }
 

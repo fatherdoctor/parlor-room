@@ -52,7 +52,7 @@ function lineNode(item) {
   caret.setAttribute("aria-hidden", "true");
   const words = textElement("span", `: ${item.short}`, "answered-line");
   const applied = item.word === "allowed" || item.word === "denied";
-  const answer = applied && (item.by || item.summary.startsWith("Gemini asks "))
+  const answer = applied && (item.by || item.summary.startsWith("Gemini wants "))
     ? `${WORDS[item.word]} on the page${typeof item.by === "string" && item.by ? ` (${item.by})` : ""}`
     : WORDS[item.word];
   words.prepend(textElement("span", answer, "answered-word"));
