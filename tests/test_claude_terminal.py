@@ -1,6 +1,7 @@
-"""The synthetic Claude terminal fixture and shared gate setup for tests/test_claude_terminal_more.py and other
-Claude terminal tests. Its test methods moved to tests/test_claude_terminal_more.py so each file stays at 600
-working lines or fewer.
+"""The synthetic Claude terminal fixture, shared gate setup, and core Claude gate tests.
+
+Additional Claude gate tests live in tests/test_claude_terminal_more.py so each file stays at 600 working lines
+or fewer.
 """
 
 import json
@@ -11,12 +12,14 @@ import socket
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.claude_terminal import ClaudeGate
-from parlor_room.terminal_gate import FIELDS
+from parlor_room.terminal_gate import AgentEnded, DeliveryUnconfirmed, FIELDS
 from parlor_room.transcript import process_start
 
 
@@ -231,8 +234,7 @@ class FakeTerminal:
         raise AssertionError(f"unexpected tmux command {command}")
 
 
-@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
-class ClaudeGateTests(unittest.TestCase):
+class ClaudeGateFixture:
     def setUp(self):
         self.enterContext(patch("parlor_room.terminal_owner.foreground_in_pane", return_value=True))
         directory = tempfile.TemporaryDirectory(prefix="parlor-room-claude-test-")
@@ -287,3 +289,269 @@ class ClaudeGateTests(unittest.TestCase):
         self.terminal.record("the current prompt", uuid)
         self.terminal.status_line = "Working"
         return uuid
+
+    def rows(self):
+        return [json.loads(line) for line in self.transcript.read_text().splitlines()]
+
+
+@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
+class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
+    def test_registration_needs_claude_and_valid_stop_config(self):
+        with self.assertRaises(ValueError):
+            ClaudeGate(self.config(provider="gemini"))
+        bad_stop = self.config()
+        bad_stop["automatic"]["stop"] = {"interrupt_prefixes": [""]}
+        with self.assertRaises(ValueError):
+            ClaudeGate(bad_stop)
+        quiet = ClaudeGate(self.config(queues=False, stop=False))
+        self.assertEqual(quiet.controls(), {"send": True, "queue": False, "stop": False, "edit": False,
+                                            "delete": False, "run": False, "steer": False})
+
+    def test_one_literal_send_with_receipt(self):
+        self.assertTrue(self.send("check ; literal $value"))
+        self.assertEqual(self.terminal.pasted, ["check ; literal $value"])
+        self.assertEqual([row["message"]["content"] for row in self.rows()], ["check ; literal $value"])
+        self.assertNotIn("queued", self.gate.status())
+
+    # A text of several lines
+
+    SEVERAL = (
+        ("two lines", "one\ntwo"),
+        ("forty lines", "\n".join(f"line {number}" for number in range(40))),
+        ("a blank line in the middle", "one\n\ntwo"),
+        ("spaces at the end of a line", "one  \ntwo \nthree"),
+        ("a tab", "one\ttwo"),
+        ("command signs on later lines", "one\n/help\n!ls\n# note\n@file"),
+        ("a blank first line", "\none\ntwo"),
+    )
+    MARKS = '<pasted_content id="{0}">\n{1}\n</pasted_content id="{0}">'
+
+    def fresh(self):
+        self.terminal = FakeTerminal(os.getpid(), self.tag, self.transcript)
+        self.gate = self.make_gate()
+        self.transcript.write_text("")
+
+    def test_a_text_of_several_lines_is_one_paste_one_enter_and_one_record(self):
+        for name, text in (*self.SEVERAL, ("CR LF from the page", "one\r\ntwo\r\n")):
+            with self.subTest(name):
+                self.fresh()
+                typed = text.replace("\r\n", "\n").replace("\t", "    ")
+                self.assertTrue(self.send(text))
+                self.assertEqual((self.terminal.pasted, self.terminal.entered), ([typed], [typed]))
+                self.assertEqual([row["message"]["content"] for row in self.rows()], [typed])
+
+    def test_no_text_holds_escape_or_the_end_mark_of_a_paste(self):
+        end_mark = "[201~"
+        for text in (f"one\n\x1b{end_mark}two", f"one\x1b{end_mark}", f"one\n\u009b{end_mark[1:]}two", "one\rtwo",
+                     "one\n\x03two"):
+            with self.subTest(text=ascii(text)):
+                self.assertFalse(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()), ([], [], []))
+
+    def test_the_receipt_of_several_lines_is_the_record_of_that_text(self):
+        text = "one  \n\n\ttwo three\nfour"
+        long = "\n".join(f"line {number}  " for number in range(40))
+        marks = self.MARKS
+        for name, sent, recorded, matches in (
+                # The paste of "one\ntwo" has the same record, so it does not prove the text with the marks.
+                ("the paste of the text inside the marks", marks.format("a1", "one\ntwo"), lambda typed: typed, False),
+                ("a text with marks of its own, in the marks of its paste", marks.format("a1", "one\ntwo"),
+                 lambda typed: marks.format("b2", typed), True),
+                ("the paste of a text with marks of its own", "one\ntwo",
+                 lambda typed: marks.format("b2", marks.format("a1", typed)), False),
+                ("as it was typed", text, lambda typed: typed, True),
+                # Other blanks can be another message, so these are not sure.
+                ("the ends of the lines cut", text,
+                 lambda typed: "\n".join(line.rstrip(" ") for line in typed.split("\n")), False),
+                ("spaces are recorded as a tab", text, lambda typed: typed.replace("    ", "\t"), False),
+                ("another indent", "one\n    two", lambda typed: "one\n  two", False),
+                ("a carriage return for each line feed", text, lambda typed: typed.replace("\n", "\r"), True),
+                ("a long text that the box showed as pasted text", long, lambda typed: marks.format("a1", typed), True),
+                ("a line is missing", text, lambda typed: typed.replace("\nfour", ""), False),
+                ("the blank line is missing", text, lambda typed: typed.replace("\n\n", "\n"), False),
+                ("only the first line", text, lambda typed: typed.split("\n")[0], False),
+                ("another text", text, lambda typed: typed.replace("four", "five"), False)):
+            with self.subTest(name):
+                self.fresh()
+                write = self.terminal.record
+                self.terminal.record = lambda typed, uuid=None: write(recorded(typed), uuid)
+                self.gate.send_seconds = 0.5
+                if matches:
+                    self.assertTrue(self.send(sent))
+                else:
+                    # It is typed, and nobody knows: never "sent".
+                    with self.assertRaises(DeliveryUnconfirmed):
+                        self.send(sent)
+                self.assertEqual(self.terminal.entered, [sent.replace("\t", "    ")])
+
+    def test_several_lines_sent_during_a_turn_are_confirmed_by_the_queue_in_the_record(self):
+        self.start_turn()
+        text = "one\n\ntwo  \n/three"
+
+        def queue(typed, uuid=None):
+            row = {"type": "queue-operation", "operation": "enqueue", "timestamp": datetime.now(timezone.utc).isoformat(),
+                   "content": self.MARKS.format("a1", typed)}
+            with self.transcript.open("a", encoding="utf-8") as out:
+                out.write(json.dumps(row) + "\n")
+
+        self.terminal.record = queue
+        self.assertTrue(self.send(text))
+        self.assertEqual((self.terminal.pasted, self.terminal.entered), ([text], [text]))
+
+    def test_several_lines_get_no_enter_when_the_program_ends_after_the_paste(self):
+        self.terminal.after_paste = lambda: setattr(self.terminal, "program", "vim")
+        with redirect_stderr(StringIO()), self.assertRaises(AgentEnded):
+            self.send("one\ntwo")
+        self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()), (["one\ntwo"], [], []))
+
+    def test_a_send_names_the_file_that_is_there(self):
+        # The rule for a file that exists is the one of before: its own device and inode, and no other word.
+        other = self.root / "other.jsonl"
+        other.touch()
+        info = other.stat()
+        for named in ("new", f"{info.st_dev}:{info.st_ino}", "", None):
+            with self.subTest(named=named):
+                self.assertFalse(self.gate.send({"type": "send", "text": "Hello, Rivet", "transcript": named,
+                                                 "owner_generation": self.gate.generation}, os.geteuid()))
+        self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
+        self.assertTrue(self.send("Hello, Rivet"))
+        # A file that is gone is not a new conversation for a page that showed the old one.
+        gone = self.identity()
+        self.transcript.unlink()
+        self.assertFalse(self.gate.send({"type": "send", "text": "Hello, Moss", "transcript": gone,
+                                         "owner_generation": self.gate.generation}, os.geteuid()))
+        self.assertEqual(self.terminal.pasted, ["Hello, Rivet"])
+
+    def test_busy_spinner_and_markers_allow_send(self):
+        turn = self.start_turn()
+        for label, setup in (
+            ("status_word", lambda t: setattr(t, "status_line", "Working")),
+            ("spinner_below", lambda t: setattr(t, "status_line", "⠋ Thinking...")),
+            ("spinner_above", lambda t: (setattr(t, "status_line", "Ready"), setattr(t, "above_line", "✳ Churning…"))),
+            ("interrupt_hint", lambda t: setattr(t, "status_line", "esc to interrupt")),
+            ("compacting", lambda t: setattr(t, "status_line", "Compacting conversation")),
+        ):
+            with self.subTest(label=label):
+                self.terminal.above_line = None
+                self.terminal.status_line = "Ready"
+                setup(self.terminal)
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"], status["turn"]), ("busy", "busy", turn))
+                self.assertTrue(status["ready"])
+        self.assertTrue(self.send("during work"))
+        self.assertEqual(self.terminal.pasted, ["during work"])
+
+    def test_moving_screen_does_not_change_the_paste_guard(self):
+        original = self.gate.call
+
+        def move(command, *args, **kwargs):
+            self.terminal.draft += "x"
+            self.assertNotEqual(command, "capture-pane")
+            if command == "if-shell":
+                self.assertNotIn("cursor", args[3])
+                self.assertNotIn("history_size", args[3])
+                self.assertIn("pane_pid", args[3])
+            return original(command, *args, **kwargs)
+
+        with patch.object(self.gate, "call", side_effect=move):
+            self.assertTrue(self.send("moving"))
+        self.assertEqual(self.terminal.pasted, ["moving"])
+
+    def test_changed_width_and_background_counts_allow_idle_send(self):
+        for width, footer in (
+            (40, "? for shortcuts · 1 task(s)"),
+            (120, "? for shortcuts                2 background tasks"),
+            (200, "auto · 4 task(s) · /tasks"),
+        ):
+            with self.subTest(width=width, footer=footer):
+                self.terminal.width = width
+                self.terminal.status_line = footer
+                status = self.gate.status()
+                self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+                self.assertTrue(status["ready"])
+        self.assertTrue(self.send("idle after resize"))
+        self.assertEqual(self.terminal.pasted, ["idle after resize"])
+
+    def test_a_dim_suggestion_in_the_empty_composer_is_idle(self):
+        self.terminal.suggestion = 'Try "fix typecheck errors"'
+        self.assertIn(b"\x1b[2mTry", self.terminal.call("capture-pane", "-e", "-p", "-t", "%1"))
+        self.assertIn(b'> Try "fix', self.terminal.call("capture-pane", "-p", "-t", "%1"))
+        status = self.gate.status()
+        self.assertEqual((status["reason"], status["phase"]), ("ready", "idle"))
+        self.terminal.status_line = "\x1b[2mWorking…\x1b[0m"
+        self.assertEqual(self.gate.status()["reason"], "busy")
+        self.terminal.status_line, self.terminal.draft = "Ready", "half a line"
+        self.assertEqual(self.gate.status()["reason"], "draft")
+
+    def test_dead_pane_refuses_send(self):
+        self.terminal.dead = True
+        status = self.gate.status()
+        self.assertEqual(status["reason"], "unavailable")
+        self.assertFalse(status["available"])
+        self.assertFalse(self.send("dead pane"))
+        self.assertEqual(self.terminal.pasted, [])
+
+    def test_text_and_image_prompt_replaces_old_turn(self):
+        for image_first in (False, True):
+            with self.subTest(image_first=image_first):
+                self.start_turn()
+                content = [{"type": "text", "text": "describe this picture"},
+                           {"type": "image", "source": {"type": "base64",
+                            "media_type": "image/png", "data": "synthetic"}}]
+                if image_first:
+                    content.reverse()
+                new_turn = "turn-0002-bbbb"
+                self.terminal.record(content, new_turn)
+                self.assertEqual(self.gate.status()["turn"], new_turn)
+
+    def test_image_only_prompt_replaces_old_turn(self):
+        self.start_turn()
+        self.terminal.record([{"type": "image"}], "turn-0002-bbbb")
+        self.assertEqual(self.gate.status()["turn"], "turn-0002-bbbb")
+
+    def test_provider_records_do_not_replace_operator_turn(self):
+        turn = self.start_turn()
+        records = [
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "content": "result"}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": "<system-reminder>notice"}]}},
+            {"type": "user", "isMeta": True, "message": {"role": "user", "content": [
+                {"type": "text", "text": "hidden"}, {"type": "image"}]}},
+        ]
+        for row in records:
+            with self.subTest(row=row):
+                with self.transcript.open("a") as out:
+                    out.write(json.dumps({"uuid": "turn-0002-bbbb", **row}) + "\n")
+                self.assertEqual(self.gate.status()["turn"], turn)
+
+    def test_multimodal_prompt_without_valid_id_clears_old_turn(self):
+        self.start_turn()
+        self.terminal.record([{"type": "text", "text": "describe"},
+                              {"type": "image"}], "invalid id!")
+        self.assertIsNone(self.gate.status()["turn"])
+
+    def test_interrupt_record_clears_current_turn(self):
+        self.start_turn()
+        self.terminal.record(INTERRUPT)
+        self.assertIsNone(self.gate.status()["turn"])
+
+    def test_screen_content_does_not_block_send(self):
+        cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
+                 ("dialog", lambda t: setattr(t, "dialog", True)),
+                 ("busy", lambda t: setattr(t, "status_line", "Compacting conversation")),
+                 ("unknown", lambda t: setattr(t, "status_line", "\ufffd")))
+        for reason, change in cases:
+            with self.subTest(reason):
+                self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Ready"
+                change(self.terminal)
+                self.assertEqual(self.gate.status()["reason"], reason)
+                self.assertTrue(self.send(reason))
+        self.terminal.draft, self.terminal.dialog, self.terminal.status_line = "", False, "Ready"
+        self.terminal.stale = True
+        self.assertFalse(self.send("changed at the last check"))
+        self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
+
+
+if __name__ == "__main__":
+    unittest.main()
