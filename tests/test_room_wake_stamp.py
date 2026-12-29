@@ -82,14 +82,19 @@ class RuleTests(StampCase):
                     self.assertEqual(self.path.read_text(encoding="ascii"), f"1797724800.0 {letter}\n")
                     self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
 
-    def test_ten_seconds_between_two_wakes_of_any_cause(self):
-        for before in "oa":
-            for kind in ("live", "runner"):
-                with self.subTest(before=before, kind=kind):
-                    self.put((-4, before))
-                    self.assert_floor_then_free(6, cause="operator", kind=kind)
-        self.put((-4, "o"))
-        self.assert_floor_then_free(6, cause="auto", kind="runner")
+    def test_after_a_wake_of_any_cause_a_person_waits_2_seconds_and_an_automatic_wake_10(self):
+        for before, cause, kind, wait in (("o", "operator", "live", 1), ("o", "operator", "runner", 1),
+                                          ("a", "operator", "live", 1), ("a", "operator", "runner", 1),
+                                          ("o", "auto", "live", 9), ("o", "auto", "runner", 9),
+                                          ("a", "auto", "live", 9)):
+            with self.subTest(before=before, cause=cause, kind=kind):
+                self.put((-1, before))
+                self.assert_floor_then_free(wait, cause=cause, kind=kind)
+
+    def test_3_seconds_after_a_wake_by_a_person_only_a_person_wakes(self):
+        self.put((-3, "o"))
+        self.assertEqual(self.take("auto"), floor(7))
+        self.assertIs(self.take("operator").allowed, True)
 
     def test_two_automatic_wakes_of_a_live_session_in_300_seconds(self):
         self.put((-200, "a"), (-150, "o"))
@@ -156,7 +161,7 @@ class RuleTests(StampCase):
     def test_two_endpoints_that_name_one_file_share_the_numbers(self):
         limits = Limits(operator_per_hour=2)
         self.assertIs(self.take(limits=limits).allowed, True)
-        self.assertEqual(self.take(at=5, limits=limits), floor(5))
+        self.assertEqual(self.take(at=1, limits=limits), floor(1))
         self.assertIs(take(self.path, "operator", "live", limits, NOW + 10).allowed, True)
         self.assertEqual(self.take(at=20, limits=limits), floor(3580))
 
@@ -224,12 +229,12 @@ class GiveBackTests(StampCase):
 class ClockTests(StampCase):
     def test_a_clock_set_back_waits_one_window(self):
         self.put((-100, "o"), (0, "o"))
-        self.assertEqual(self.take(at=-3600), floor(10))
+        self.assertEqual(self.take(at=-3600), floor(2))
         # Written back by the refused look. Else the next look would wait again.
         self.assertEqual(self.lines(), [(-3600, "o"), (-3600, "o")])
-        self.assertEqual(self.take(at=-3595), floor(5))
-        self.assertIs(self.take(at=-3590).allowed, True)
-        self.assertEqual(self.lines(), [(-3600, "o"), (-3600, "o"), (-3590, "o")])
+        self.assertEqual(self.take(at=-3599), floor(1))
+        self.assertIs(self.take(at=-3598).allowed, True)
+        self.assertEqual(self.lines(), [(-3600, "o"), (-3600, "o"), (-3598, "o")])
 
     def test_a_clock_set_back_holds_automatic_wakes_for_their_window(self):
         self.put((-100, "a"), (0, "a"))
@@ -239,7 +244,7 @@ class ClockTests(StampCase):
 
     def test_only_the_lines_ahead_of_the_clock_change(self):
         self.put((-500, "a"), (50, "o"))
-        self.assertEqual(self.take(), floor(10))
+        self.assertEqual(self.take(), floor(2))
         self.assertEqual(self.lines(), [(-500, "a"), (0, "o")])
 
     def test_a_time_that_cannot_be_written_back_is_unavailable(self):
@@ -374,7 +379,7 @@ class LockTests(StampCase):
         held = self.hold()
         answers = []
         with patch.object(wake_stamp, "LOCK_WAIT", 30):
-            waiting = threading.Thread(target=lambda: answers.append(self.take(at=4)))
+            waiting = threading.Thread(target=lambda: answers.append(self.take(at=1)))
             waiting.start()
             waiting.join(0.2)
             self.assertEqual((answers, self.path.exists()), ([], False))
@@ -382,7 +387,7 @@ class LockTests(StampCase):
             self.put((0, "o"))
             fcntl.flock(held, fcntl.LOCK_UN)
             waiting.join(30)
-        self.assertEqual(answers, [floor(6)])
+        self.assertEqual(answers, [floor(1)])
 
     def test_a_lock_that_stays_held_is_unavailable(self):
         self.put((-900, "o"))
@@ -425,7 +430,7 @@ class LockTests(StampCase):
         # That process is gone; its two lines, 20 seconds apart, are not.
         self.assertEqual(self.lines(), [(0, "a"), (20, "a")])
         self.assertEqual(self.take("auto", at=40), floor(260))
-        self.assertEqual(self.take("operator", at=25), floor(5))
+        self.assertEqual(self.take("operator", at=21), floor(1))
 
 
 class ModuleTests(unittest.TestCase):

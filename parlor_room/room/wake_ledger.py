@@ -28,9 +28,12 @@ from .pipeline import Decision
 # The clock of the wait for the lock. The time of a wake is always the `now` of the caller. Tests replace it.
 MONOTONIC = time.monotonic
 
-# The wake rules of one member, in seconds. They are not settings (design, section 7). The floor holds after a wake
-# of any cause. The automatic rule is (wakes, window) by the member's kind, and counts automatic wakes only.
+# The wake rules of one member, in seconds. They are not settings (design, section 7). A floor holds after a wake of
+# any cause, and the cause of the new wake says which one: a person who writes again waits less, but three lines in a
+# row do not start three turns. The automatic rule is (wakes, window) by the member's kind, and counts automatic
+# wakes only.
 FLOOR = 10
+OPERATOR_FLOOR = 2
 AUTO_LIMITS = {"live": (2, 300), "runner": (1, 20)}
 KEPT = 3600
 
@@ -124,7 +127,8 @@ class Ledger:
     def wait(lines, member_id, cause, kind, now):
         """Seconds until the rules allow a wake of this member; 0 when they allow it now."""
         own = [line for line in lines if line["member"] == member_id]
-        ends = [line["at"] + FLOOR for line in own]
+        floor = OPERATOR_FLOOR if cause == "operator" else FLOOR
+        ends = [line["at"] + floor for line in own]
         if cause != "operator":
             limit, window = AUTO_LIMITS[kind]
             automatic = sorted(line["at"] for line in own if line.get("cause") != "operator")

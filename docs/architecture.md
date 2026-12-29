@@ -942,7 +942,8 @@ The owner's review and a first adversarial review changed the design again on th
 each point "(12-21b)". Where a point of section 10.3 and this section differ, this section holds.
 
 1. **The cause of a wake.** The wake request is `{"type": "wake", "id": ..., "cause": "operator" or "auto"}`. A
-   wake that an operator message causes has a floor of 10 seconds for the member and no room cap. Two wakes in
+   wake that an operator message causes has a floor of 2 seconds for the member (10 seconds until 2026-12-29) and
+   no room cap. Every other wake has a floor of 10 seconds, also after a wake by the operator. Two wakes in
    300 seconds (a runner: one start in 20 seconds) and the room cap of point 8 hold for automatic wakes only.
    The owner's side holds the same split in `room/wake_stamp.py`, and honors `operator` only for a member whose
    own file pins `local`. The wake ledger has a written file form and `charge` takes the cause. (Design
