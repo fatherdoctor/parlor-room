@@ -3,8 +3,8 @@
 The rules are those of the room design: section 6.1 (the rows and `ack`) and section 4.2 (a feed item and the read
 cursor). The helpers are methods, because every function of a room module is part of its interface.
 
-The feed reads `reply_triggers` (`trigger_id`, `member_id`, `trigger_seq`, `source`, `state`), for which section 4.7
-has no call. This file only reads it, and it counts as empty while its module does not create it.
+The feed reads `reply_triggers` (`trigger_id`, `member_id`, `trigger_seq`, `source`, `asked_seq`, `state`), for which
+section 4.7 has no call. This file only reads it, and it counts as empty while its module does not create it.
 """
 
 import json
@@ -12,7 +12,7 @@ from collections.abc import Mapping
 
 from ..exchange import records as exchange_records
 from ..site_config import OPERATOR_ID
-from . import images, in_order, members, mentions, mutes, store, triggers
+from . import images, in_order, members, mentions, mutes, policy, store, triggers
 from .pipeline import Delivery, outside_id
 
 
@@ -330,9 +330,14 @@ def feed(tx, member_id, after_seq, limit):
     limit = max(1, min(limit, MAX_ITEMS))
     after = Cursor.acked_through(tx, member_id) if after_seq is None else after_seq
     # From the table and not from `triggers.pending`: that call is for the wake controller, whose work ends at an
-    # acknowledgement, while the member may still reply.
+    # acknowledgement, while the member may still reply. The ask reads as the post counts it, under the same
+    # `policy.Room.SOURCE`: a handoff that an operator mention joined is the operator's ask. A table of section 6
+    # that does not hold `asked_seq` has no such trigger to read, and gives the raw source.
+    source = "source"
+    if any(row["name"] == "asked_seq" for row in tx.execute("PRAGMA table_info(reply_triggers)")):
+        source = policy.Room.SOURCE
     asks = {row["trigger_seq"]: row for row in Tables.rows(
-        tx, "reply_triggers", "SELECT trigger_id, trigger_seq, source FROM reply_triggers"
+        tx, "reply_triggers", f"SELECT trigger_id, trigger_seq, {source} FROM reply_triggers"
         " WHERE member_id = ? AND state = 'open'", (member_id,))}
     visible = "SELECT seq, mentioned FROM deliveries WHERE member_id = ? AND state <> 'suppressed' AND "
     asked = [row for seq in sorted(asks) for row in tx.execute(visible + "seq = ?", (member_id, seq))]
