@@ -71,7 +71,11 @@ export function sessionStatus(state, label) {
   if (state.connection === "connecting") return ["connecting", "Connecting…"];
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
   if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
-  if (state.status === "Terminal status is slow.") return ["connecting", state.status];
+  // The words of parlor_room/sessions.py and of parlor_room/transcript.py for a read that did not come in time. The
+  // conversation stays on the page, so the dot is not green.
+  if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
+    return ["connecting", state.status];
+  }
   // The words of parlor_room/link_health.py for a session that is away. The longer one starts with the session's name, so
   // it is read first: a name can hold any word.
   if (state.status?.includes("did not come back")) return ["offline", state.status];
