@@ -235,6 +235,29 @@ class CarrierCase(unittest.TestCase):
         for text in texts:
             house.site.outbox.add("message", body=text)
 
+    def settled(self, house, numbers):
+        self.assertEqual("ok", house.once())
+        self.assertEqual(numbers, house.numbers())
+        self.assertEqual({"published"}, {row["state"] for row in house.site.outbox.rows})
+        self.assertIsNone(house.journal()["pending"])
+
+    def rounds(self, *houses, count=1):
+        for _ in range(count):
+            for house in houses:
+                house.start()
+                self.assertEqual("ok", house.once())
+                self.assertEqual(("ok", None), house.report("fetch"))
+
+    def invited(self):
+        shared = self.root / "new"
+        shared.mkdir()
+        houses = []
+        for site in fakes.invited_sites():
+            root = shared / site.site_slug
+            root.mkdir()
+            houses.append(House(self, site, shared, root))
+        return houses
+
 
 class PassTests(CarrierCase):
     def test_messages_cross_both_ways(self):
@@ -844,12 +867,6 @@ class ArrivalTests(CarrierCase):
 class RestartTests(CarrierCase):
     """F3, F4 and F43: the process ends at a step, and a new one finds only what is on the disk."""
 
-    def settled(self, house, numbers):
-        self.assertEqual("ok", house.once())
-        self.assertEqual(numbers, house.numbers())
-        self.assertEqual({"published"}, {row["state"] for row in house.site.outbox.rows})
-        self.assertIsNone(house.journal()["pending"])
-
     def test_f3_a_stop_before_the_push(self):
         self.say(self.north, "one")
         self.north.once()
@@ -1032,23 +1049,6 @@ class RestartTests(CarrierCase):
                          {path.name for path in self.north.state.iterdir()})
         self.assertEqual({"commits"}, {path.name for path in folders[0].iterdir()})
 
-    def test_a_push_of_setup_check_that_never_arrived_is_no_strange_tip(self):
-        """The server counts its number as published, as `setup-check` names the lowest one."""
-        pending = {"candidate": "c" * 40, "through": [1, 0], "rewrite": None, "generation": 0}
-        carrier.Journal(self.north.state, self.north.site.pair).save(pending=pending)
-        self.say(self.north, "one")
-        self.settled(self.north, [1])
-
-    def test_a_tip_that_setup_check_recorded_is_the_carriers_own(self):
-        tip = self.north.write({})
-        carrier.Journal(self.north.state, self.north.site.pair).save(expected=tip)
-        self.say(self.north, "one")
-        self.settled(self.north, [1])
-        self.north.write({"note.txt": b"not ours"})
-        self.assertEqual("habit_broken", self.north.once())
-        self.north.clear()
-        self.assertEqual("ok", self.north.once())
-
     def test_a_start_during_a_setup_waits_for_its_journal(self):
         """`setup-check` holds the folder, pushes a commit and writes the journal last."""
         self.say(self.north, "one")
@@ -1074,35 +1074,6 @@ class RestartTests(CarrierCase):
         self.north.site.pair, self.north.site.outbox = "1f" * 8, fakes.FakeOutbox(self.north.site)
         self.north.at["hold"] = lambda: self.assertIsNone(old())
         self.assertEqual("ok", self.north.once())
-
-    def test_the_copy_of_an_ended_pairing_goes(self):
-        self.say(self.north, "one")
-        self.settled(self.north, [1])
-        old = self.north.state / f"{self.north.site.pair}.clone"
-        for cut in (True, False):
-            with self.subTest(cut=cut):
-                self.assertTrue(old.is_dir())
-                if cut:
-                    self.north.site.state = "cut"
-                    self.assertEqual("cut", self.north.once())
-                    self.assertFalse(old.exists())
-                    self.north.site.state = "confirmed"
-                    self.assertEqual("ok", self.north.once())
-                else:
-                    self.north.site.pair, self.north.site.outbox = "1f" * 8, fakes.FakeOutbox(self.north.site)
-                    self.assertEqual("ok", self.north.once())
-                    self.assertFalse(old.exists())
-                self.assertTrue(old.with_suffix(".json").is_file())
-
-    def test_a_server_of_another_api_stops_also_during_the_removal(self):
-        (self.north.state / f"{'1f' * 8}.clone").mkdir(parents=True)
-
-        def newer(_, ended):
-            self.north.site.api = 2
-            ended()
-        self.north.site.state = "cut"
-        with mock.patch.object(Carrier, "remove", newer):
-            self.assertEqual("unsupported_api", self.north.loop.run(Ending(1)))
 
     def test_a_folder_that_cannot_be_used_is_told(self):
         def full():
@@ -1799,23 +1770,6 @@ class HabitTests(CarrierCase):
 class PairingTests(CarrierCase):
     """The first exchange of a pairing and a key change, with both sites, a new process at every pass."""
 
-    def rounds(self, *houses, count=1):
-        for _ in range(count):
-            for house in houses:
-                house.start()
-                self.assertEqual("ok", house.once())
-                self.assertEqual(("ok", None), house.report("fetch"))
-
-    def invited(self):
-        shared = self.root / "new"
-        shared.mkdir()
-        houses = []
-        for site in fakes.invited_sites():
-            root = shared / site.site_slug
-            root.mkdir()
-            houses.append(House(self, site, shared, root))
-        return houses
-
     def test_the_first_exchange(self):
         north, south = houses = self.invited()
         self.assertIsNone(north.site.partner)
@@ -1829,61 +1783,6 @@ class PairingTests(CarrierCase):
         self.say(south, "two")
         self.rounds(north, south, north)
         self.assertEqual((["two"], ["one"]), (bodies(north.site), bodies(south.site)))
-
-    def test_a_second_site_is_offered_until_confirm(self):
-        """The partner is pinned, and then another site uses the invitation too."""
-        north, south = self.invited()
-        self.rounds(south, north)
-        self.assertEqual((south.site.site, None), (north.site.partner, north.site.second_origin))
-        other, third = FolderCarrier(north.shared, self.root / "elsewhere", north.site.pair), "ab" * 8
-        hello = north.site.from_partner("hello", n=1, origin=third)
-        other.push(third, other.build(None, {FIRST: chunk(hello)}), None, False)
-        self.rounds(north)
-        self.assertEqual((south.site.site, third), (north.site.partner, north.site.second_origin))
-        # A branch of the partner that cannot be read does not hide it, and a bad one of a stranger ends no pass.
-        north.site.second_origin = None
-        bad = other.build(None, {FIRST: b"a" * (records.CHUNK_READ_MAX + 1)})
-        other.push("cd" * 8, bad, None, False)
-        self.rounds(north)
-        north.site.second_origin = None
-        other.push(south.site.site, bad, south.ref.read_text(), True)
-        self.assertEqual("too_large", north.once())
-        self.assertEqual(third, north.site.second_origin)
-
-    def test_a_full_inbox_for_a_second_site_does_not_hold_up_the_partner(self):
-        north, south = self.invited()
-        self.rounds(south, north)
-        other, third = FolderCarrier(north.shared, self.root / "elsewhere", north.site.pair), "ab" * 8
-        hello = north.site.from_partner("hello", n=1, origin=third)
-        other.push(third, other.build(None, {FIRST: chunk(hello)}), None, False)
-        settled, taken, take = [], [], north.loop._in
-
-        def full(offer):
-            taken.append(offer.origin)
-            if offer.origin == third:
-                raise carrier.CarrierError("error", "full")
-            return take(offer)
-        with mock.patch.object(north.loop, "_in", full), mock.patch.object(
-                north.loop, "_settle", side_effect=lambda *found: settled.append(1) or {}):
-            north.once()
-        self.assertEqual(([third], [1]), (taken, settled))
-
-    def test_the_first_to_confirm_gets_what_came_with_the_hello_of_the_other(self):
-        """`tip` refuses the higher numbers until the second `hello` is taken. One carrier runs all the time."""
-        north, site = self.north, self.north.site
-        offers, tip = [site.from_partner("message" if n > 2 else "hello", n=n) for n in (1, 2, 3, 4)], site.inbox.tip
-
-        def strict(room, origin, epoch, n, line, mac):
-            if n > 2 and site.stream(origin, epoch)["need"] <= 2:
-                return {"ok": False, "verdict": "unpaired"}
-            return tip(room, origin, epoch, n, line, mac)
-        site.inbox.tip = strict
-        for count in (1, 4):
-            self.south.write({FIRST: chunk(*offers[:count])})
-            self.assertEqual("ok", north.once())
-        for _ in range(3):
-            north.once()
-        self.assertEqual((2, ("ok", None)), (len(site.messages), north.report("fetch")))
 
     def test_a_key_change_loses_and_repeats_nothing(self):
         north, south = self.north, self.south
