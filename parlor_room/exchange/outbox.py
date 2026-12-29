@@ -66,6 +66,8 @@ SCHEMA = (
         why TEXT,
         made_at INTEGER NOT NULL,
         published_at INTEGER,
+        gone_line BLOB,
+        gone_mac TEXT,
         PRIMARY KEY (pair, epoch, n))""",
     # A message has one number in a pairing, whatever the code above it does.
     "CREATE UNIQUE INDEX IF NOT EXISTS exchange_outbox_once ON exchange_outbox (pair, seq) WHERE seq IS NOT NULL",
@@ -80,6 +82,9 @@ SCHEMA = (
         why TEXT NOT NULL,
         name TEXT,
         PRIMARY KEY (pair, seq))""",
+    """CREATE TABLE IF NOT EXISTS exchange_local_removals (
+        seq INTEGER PRIMARY KEY,
+        why TEXT)""",
     "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('exchange_outbox', 1)",
 )
 
@@ -100,6 +105,16 @@ def ensure_schema(tx):
         tx.execute(statement)
     if "name" not in {row["name"] for row in tx.execute("PRAGMA table_info(exchange_unsent)")}:
         tx.execute("ALTER TABLE exchange_unsent ADD COLUMN name TEXT")
+    columns = {row["name"] for row in tx.execute("PRAGMA table_info(exchange_outbox)")}
+    if "gone_line" not in columns:
+        tx.execute("ALTER TABLE exchange_outbox ADD COLUMN gone_line BLOB")
+        tx.execute("ALTER TABLE exchange_outbox ADD COLUMN gone_mac TEXT")
+        # Older clean-ups left only the export cursor as evidence for dropped message numbers.
+        tx.execute("INSERT INTO exchange_cursor (pair, key, value)"
+                   " SELECT pair, 'legacy_exported_through', value FROM exchange_cursor AS exported"
+                   " WHERE key = 'exported_through' AND EXISTS (SELECT 1 FROM exchange_cursor AS oldest"
+                   " WHERE oldest.pair = exported.pair AND oldest.key = 'oldest'"
+                   " AND (json_extract(oldest.value, '$.epoch') > 1 OR json_extract(oldest.value, '$.n') > 1))")
 
 
 # --- What must stay here ---
@@ -220,10 +235,12 @@ def _append(tx, pairing, kind, fields, *, seq=None, sent=None):
         last = tx.execute("SELECT COALESCE(MAX(n), 0) FROM exchange_outbox WHERE pair = ? AND epoch = ?",
                           (pair, place.epoch - 1)).fetchone()[0]
         fields = {**fields, "prev_last": last}
-    line, mac = _envelope(pairing, place, kind, fields, tx.now if sent is None else sent)
-    tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, made_at)"
-               " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
-               (pair, place.epoch, place.n, kind, seq, line, mac, int(tx.now)))
+    sent = tx.now if sent is None else sent
+    line, mac = _envelope(pairing, place, kind, fields, sent)
+    gone_line, gone_mac = _envelope(pairing, place, "gone", {}, sent) if kind == "message" else (None, None)
+    tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, made_at, gone_line, gone_mac)"
+               " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+               (pair, place.epoch, place.n, kind, seq, line, mac, int(tx.now), gone_line, gone_mac))
     _write(tx, pair, next_n=place.n + 1)
     return place
 
@@ -315,7 +332,8 @@ def export(tx, pairing, check):
     through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return []
-    rows = tx.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (through,)).fetchall()
+    rows = tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
+                      " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)).fetchall()
     if not rows:
         return []
     holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
@@ -426,14 +444,31 @@ def remove(tx, pairing, place):
     """Put a `gone` envelope in the place of an own message and ask for a rewrite; return False when no message is
     there (any more). The number stays, so no gap appears. It takes no new number, so it also works after a cut."""
     _check_room(tx, pairing)
-    pair, place = pairing["pair"], records.Position(*place)
-    if tx.execute("SELECT 1 FROM exchange_outbox WHERE pair = ? AND epoch = ? AND n = ? AND type = 'message'",
-                  (pair, *place)).fetchone() is None:
+    pair = pairing["pair"]
+    if not _remove(tx, pair, records.Position(*place), lambda epoch, line: _seal(pairing, epoch, line)):
         return False
-    line, mac = _envelope(pairing, place, "gone", {}, tx.now)
+    raise_by_one(tx, pair, "rewrite")
+    return True
+
+
+def _remove(tx, pair, place, seal):
+    row = tx.execute("SELECT line, gone_line, gone_mac FROM exchange_outbox"
+                     " WHERE pair = ? AND epoch = ? AND n = ? AND type = 'message'", (pair, *place)).fetchone()
+    if row is None:
+        return False
+    line, mac = row["gone_line"], row["gone_mac"]
+    if line is None:
+        # Older rows can be replaced only while their epoch's seal is still available.
+        original = json.loads(row["line"])
+        header = {name: original[name] for name in records.ENVELOPE_FIELDS}
+        header["type"] = "gone"
+        line = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        try:
+            mac = seal(place.epoch, line)
+        except ValueError:
+            return False
     tx.execute("UPDATE exchange_outbox SET type = 'gone', line = ?, mac = ? WHERE pair = ? AND epoch = ? AND n = ?",
                (line, mac, pair, *place))
-    raise_by_one(tx, pair, "rewrite")
     return True
 
 
@@ -531,7 +566,11 @@ def mark_published(room, through, rewrite, *, pair):
 
 def local_outbound(tx, pair, pairing=None):
     """Rows for lines that stayed local or are waiting for the first confirmations."""
-    for row in tx.execute("SELECT seq, why, name FROM exchange_unsent WHERE pair = ?", (pair,)):
+    for row in tx.execute("SELECT seq, why FROM exchange_local_removals JOIN messages USING (seq)"
+                          " WHERE why IS NOT NULL"):
+        yield {**row, "state": "removed"}
+    for row in tx.execute("SELECT seq, why, name FROM exchange_unsent WHERE pair = ? AND seq NOT IN"
+                          " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL)", (pair,)):
         yield {**row, "state": records.NOT_SENT}
     if pairing is None or pairing["state"] != "confirmed":
         return
@@ -540,7 +579,8 @@ def local_outbound(tx, pair, pairing=None):
         return
     _, waiting = _stated(tx, pair)
     if waiting and not roster.Roster(tx, pair).ever_confirmed():
-        for row in tx.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (through,)):
+        for row in tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
+                              " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)):
             member = _waiting_member(tx, pairing, waiting, row)
             if member is not None:
                 yield {"seq": row["seq"], "state": records.WAITING,

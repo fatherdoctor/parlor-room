@@ -54,11 +54,13 @@ class RecordsTests(unittest.TestCase):
         self.assertLess(max(records.OUT_PAGE_BYTES, records.MAX_BASE64_LINE) + 1024, records.SOCKET_LINE_MAX)
 
     def test_every_table_has_an_owner_among_the_modules_and_a_row_in_the_fixture(self):
-        self.assertEqual(set(FIXTURE["rows"]), set(records.TABLES))
+        rows = {**FIXTURE["rows"], "exchange_local_removals": {"seq": 1, "why": "not_sent"}}
+        rows["exchange_outbox"] = {**rows["exchange_outbox"], "gone_line": None, "gone_mac": None}
+        self.assertEqual(set(rows), set(records.TABLES))
         for name, table in records.TABLES.items():
             with self.subTest(table=name):
                 self.assertIn(table.owner, exchange.MODULES)
-                row = FIXTURE["rows"][name]
+                row = rows[name]
                 if name == "exchange_unsent":
                     # The original fixture has a reason that needs no chat name.
                     row = {**row, "name": None}

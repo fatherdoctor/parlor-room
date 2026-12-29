@@ -292,10 +292,11 @@ def snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slu
     `reports` the `status` reports of the carrier (oldest first), `removed` the rows of `exchange_deleted`
     that carry a local sequence, and `crossings` maps the sequence of one taken message of the partner to the
     position of this site's stream that its `seen` named.
-    `unsent` are the lines that stayed local or are waiting for the first confirmations.
+    `unsent` are the lines that stayed local, were removed locally, or are waiting for the first confirmations.
 
     A room with no exchange block has no such key at all, and the caller leaves it out (section 3.12).
     """
+    removed_seqs = dict.fromkeys(row["seq"] for row in removed if row["seq"] is not None)
     held = next((stream for stream in streams if stream["state"] == "held"), None)
     word, reason = link(reports, now, state=state, held=held)
     return {
@@ -312,8 +313,8 @@ def snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slu
                                            "n": held["held_n"], "why": held["held_why"]},
         "external": _external(seen, rows, crossings),
         "outbound": {str(row["seq"]): outbound(row) for row in rows
-                     if row["seq"] is not None and row["type"] != "gone"}
+                     if row["seq"] is not None and row["seq"] not in removed_seqs and row["type"] != "gone"}
         | {str(row["seq"]): outbound({"state": records.NOT_SENT, **row}) for row in unsent},
         "not_taken_here": dict(counts or {}),
-        "removed": [row["seq"] for row in removed if row["seq"] is not None],
+        "removed": list(removed_seqs),
     }
