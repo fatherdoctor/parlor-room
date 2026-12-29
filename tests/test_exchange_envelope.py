@@ -9,6 +9,7 @@ import hmac
 import unittest
 
 from parlor_room.exchange import envelope, records
+from parlor_room.site_config import LOOKS, MAX_CHAT_NAME, RUNNER_PROVIDERS
 
 import exchange_fakes as fakes
 from exchange_fakes import FIXTURE, ROOM
@@ -176,8 +177,7 @@ class ShapeTests(EnvelopeCase):
                  ("a higher version", NAMES, {"v": records.CONTRACT_VERSION + 1}, "newer_format"),
                  ("no version", NAMES, {"v": None}, "shape"),
                  ("a number that is no whole number", NAMES, {"n": 1.0}, "shape"),
-                 ("a body over the limit", ("message",), {"body": "a" * (records.MAX_BODY + 1)}, "shape"),
-                 ("a member too many", ("roster",), {"members": [member] * (records.ROOM_MEMBERS + 1)}, "shape")]
+                 ("a body over the limit", ("message",), {"body": "a" * (records.MAX_BODY + 1)}, "shape")]
         for case, names, changes, verdict in cases:
             for name in names:
                 with self.subTest(case, envelope=name):
@@ -195,6 +195,25 @@ class ShapeTests(EnvelopeCase):
                     else:
                         with self.assertRaises(ValueError):
                             envelope.build(send, payload)
+
+    def test_roster_people_limit(self):
+        # Use the widest fields emitted for a local agent, including four-byte chat name characters.
+        revision = 2**63 - 1
+        members = [
+            dict(id=f"{index:012x}", rev=revision, role="agent", handle=f"scout-{index:018d}",
+                 name="🌿" * MAX_CHAT_NAME, look=max(LOOKS, key=len), kind="runner",
+                 provider=max(RUNNER_PROVIDERS, key=len), model=None)
+            for index in range(33)
+        ]
+        confirmed = [dict(id=f"{index + 33:012x}", rev=revision) for index in range(32)]
+        for count, verdict in ((8, None), (32, None), (33, "shape")):
+            with self.subTest(count=count):
+                offer = self.north.from_partner("roster", members=members[:count], confirmed=confirmed[:count])
+                self.assertLess(len(offer.line), records.ROSTER_BYTES)
+                reading = self.answer(offer)
+                self.assertEqual(reading.verdict, verdict)
+                if verdict is None:
+                    self.assertEqual(envelope.build(self.send, reading.payload), offer)
 
     def test_sealed_lines_that_this_reader_refuses_beyond_the_stand_in(self):
         north = self.north

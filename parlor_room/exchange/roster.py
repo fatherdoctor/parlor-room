@@ -219,7 +219,7 @@ class Roster:
         existing = self.members()
         agent_count = sum(m["role"] == AGENT for m in members)
         outside = sum(r["role"] == AGENT and r["state"] == CONFIRMED for r in existing if r["site"] == OUTSIDE)
-        if (len(members) > records.ROOM_MEMBERS or agent_count >= records.ROOM_MEMBERS
+        if (len(members) > records.ROSTER_PEOPLE or agent_count >= records.ROOM_MEMBERS
                 or outside + agent_count > records.ROOM_MEMBERS):
             _refuse("no_free_place")
         current = {r["member_id"]: r for r in existing if r["site"] == LOCAL}
@@ -279,7 +279,7 @@ class Roster:
             return
         proposals = payload["members"]
         ids = {m["id"] for m in proposals}
-        if (len(ids) != len(proposals) or len(ids) > records.ROOM_MEMBERS
+        if (len(ids) != len(proposals) or len(ids) > records.ROSTER_PEOPLE
                 or sum(m["role"] == AGENT for m in proposals) >= records.ROOM_MEMBERS
                 or any(not records.CROSSING_ID.fullmatch(i) for i in ids)
                 or any(m["role"] not in records.MEMBER_ROLES for m in proposals)):
