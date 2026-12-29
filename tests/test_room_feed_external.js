@@ -40,7 +40,7 @@ proposal = next(row for row in FIXTURE["envelopes"]["roster"]["members"]
 assert site.roster.confirmed(proposal["id"])
 for ref in refs:
     offer = site.from_partner(sender=proposal["id"], body=body, ref=ref)
-    assert site.inbox.take(site.room, *offer) == "taken"
+    assert site.inbox.take(site.room, *offer, pair=site.pair) == "taken"
 
 class Page(Handler):
     def log_message(self, *args):
