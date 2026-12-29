@@ -74,9 +74,10 @@ function joinNames(items) {
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-// Combines the person's sign-ins and passkeys into one box per device. A sign-in joins its passkey's box, unless the
-// two kinds are both known and differ: a sign-in of another kind then gets a box of its own that names the passkey.
-// Link-mode or unlinked sign-ins stay separate.
+// Combines the person's sign-ins and passkeys into one box per device. A sign-in joins its passkey's box, unless its
+// own known kind differs from a known kind of the passkey: it then gets a box of its own that names the passkey. A
+// passkey of no known kind holds its sign-ins only while all of them are of one kind. Link-mode or unlinked sign-ins
+// stay separate.
 function buildOwnBoxes(devices, passkeys, mode, open) {
   const sortHere = list => [...list].sort((a, b) => Number(isHere(b)) - Number(isHere(a)));
   if (mode !== "passkey") {
@@ -96,12 +97,14 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
   const activePasskeys = passkeys.filter(({ id }) => !open[id]);
   const byId = new Map(activePasskeys.map(item => [item.id, item]));
   const inBox = new Map(activePasskeys.map(item => [item.id, []]));  // passkey ID -> the sign-ins of its own box
+  const heldKinds = new Map(activePasskeys.map(item => [item.id, new Set()]));  // passkey ID -> kinds of its sign-ins
   const crossKind = new Map();
   const unlinked = [];
+  const held = [];
 
   for (const device of devices) {
     // A sign-in of a link names no passkey, and then no passkey marks `this`. An answer that names no passkey for the
-    // sign-in in use, while a passkey marks `this`, lets that passkey stand in for it.
+    // sign-in in use, while a passkey marks `this`, lets that passkey stand in for it, and its kind counts for it.
     const passkey = typeof device.passkey === "string"
       ? (byId.get(device.passkey) ?? null)
       : (isHere(device) ? (activePasskeys.find(item => item.this) ?? null) : null);
@@ -109,11 +112,18 @@ function buildOwnBoxes(devices, passkeys, mode, open) {
       unlinked.push(device);
       continue;
     }
+    held.push([device, passkey]);
+    heldKinds.get(passkey.id).add(normalizeKind(device.kind));
+  }
+
+  // A sign-in of no known kind always stays in the box of the passkey, as one from before the kinds did. A sign-in of
+  // a known kind stays there while the passkey holds that kind, or while the passkey is of no known kind and all of
+  // its sign-ins are of one kind. Else it stands in a box of its own, of its own kind, that names the passkey.
+  const oneKind = id => heldKinds.get(id).size === 1;
+  for (const [device, passkey] of held) {
     const kind = normalizeKind(device.kind);
     const theirs = normalizeKind(passkey.kind);
-    // A box of its own needs two kinds that are both known and differ. An unknown kind on either side joins the box
-    // of the passkey, as a sign-in or a passkey from before the kinds did.
-    if (kind === null || theirs === null || kind === theirs) {
+    if (kind === null || kind === theirs || (theirs === null && oneKind(passkey.id))) {
       inBox.get(passkey.id).push(device);
     } else {
       const bucket = `${passkey.id}\0${kind}`;
@@ -296,7 +306,8 @@ const AddDevice = () => withCode(LinkOnce({
   over: "The time of the link is over. Add a device again for a new one.", refused: linkRefusal,
 }));
 
-// One device box: tile, bold name, state line, buttons, and any open question or lost-device clean-up list inside it.
+// One device box: tile, bold name, state line, a small line under it (the passkey the box signs in with, or the
+// command that removes the only passkey), buttons, and any open question or lost-device clean-up list inside it.
 function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRenamed, onRemoved, onLost, onFound, onClose }) {
   const [asking, setAsking] = useState(null); // "sign-out", "rename" or "remove"
   const [text, setText] = useState("");
@@ -470,6 +481,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
           ${stateWords(box)}
         </div>
         ${box.viaPasskey ? html`<div class="st-via">Signs in with the passkey of ${passkeyName(box.viaPasskey)}</div>` : null}
+        ${soleNote ? html`<div class="st-via">Last passkey. Remove with <code>parlor-room key</code> command</div>` : null}
       </div>
       ${!asking && !listed ? html`
         <div class="act" key="openers">
@@ -481,7 +493,6 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
             <button type="button" class="bt red" ref=${removeBtn} data-ask="remove" aria-describedby=${words}
                     onClick=${() => ask("remove")}>Remove</button>
           ` : null}
-          ${soleNote ? html`<span class="dv-sole">Removed with <code>parlor-room key</code></span>` : null}
         </div>
       ` : null}
       ${listed ? html`
