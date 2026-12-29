@@ -542,9 +542,10 @@ class Loop:
             self._report("push")
         elif pending:
             # The server hears of a push only after the remote took it. A rewrite may carry nothing new, so its number
-            # tells. When it heard of this one and the branch is where it was before, somebody put it back.
-            if (need["rewrite"] is None if pending["rewrite"] is not None
-                    else tuple(pending["through"]) <= need["out_after"]):
+            # tells. When it heard of this one and the branch is where it was before, somebody put it back. A push of
+            # `setup-check` ends at number 0 and carries nothing that the server could have heard of: `_push` drops it.
+            if pending["through"][1] and (need["rewrite"] is None if pending["rewrite"] is not None
+                                          else tuple(pending["through"]) <= need["out_after"]):
                 raise CarrierError("habit_broken", "own_branch")
             self.checked = True
 

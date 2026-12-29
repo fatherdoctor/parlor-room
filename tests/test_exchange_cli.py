@@ -144,6 +144,28 @@ class SetupTests(git.GitCase):
                 carrier.configured(path).setup_check()
         self.assertFalse(self.git("for-each-ref", where="remote"))
 
+    def test_a_pass_goes_on_after_a_setup_push_that_did_not_arrive(self):
+        self.addCleanup(store.configure, ())
+        north, local, path = self.site("north", "Moss")
+        store.configure(north.rooms)
+        self.enterContext(carrier_socket.running(north))
+        local.invite()
+        ssh = self.home / "ssh"
+        works = ssh.read_text()
+        for case in ("no branch yet", "a published branch"):
+            with self.subTest(case=case):
+                before = self.git("for-each-ref", where="remote")
+                ssh.write_text(works.replace("exec git receive-pack", "exit 1; exec git receive-pack"))
+                self.assertEqual(carrier.configured(path).setup_check()["push"]["result"], "no_remote")
+                self.assertEqual(self.git("for-each-ref", where="remote"), before)
+                ssh.write_text(works)
+                loop = carrier.configured(path)
+                self.assertEqual(loop.once(), "ok")
+                self.assertEqual((loop.journal.pending, loop.journal.stopped), (None, None))
+                loop.carrier.close()
+                need = carrier.ask(north.rooms[0].exchange.carrier_socket, {"type": "need"})
+                self.assertEqual(need["out_after"], {"epoch": 1, "n": 1})
+
     def test_setup_as_carrier_reports_access_and_cleanup(self):
         self.addCleanup(store.configure, ())
         north, local, path = self.site("north", "Moss")
