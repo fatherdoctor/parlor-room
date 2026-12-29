@@ -511,6 +511,38 @@ class RetentionCase(unittest.TestCase):
                 # `rewrite` rose, and the checkpoint stands one above the epoch's own highest row.
                 self.assertEqual(self.cursor(tx, "rewrite"), 1)
 
+    def test_the_clean_up_reads_the_highest_through_of_each_epoch(self):
+        """Section 3.10, task J4: the inbox keeps the highest `through` of each epoch of a receipt of the
+        partner in `exchange_cursor` under a key of its own, and `clean_up` settles a row by that number: the
+        row leaves the branch with its state still `unconfirmed`, and a row above every `through` stays."""
+        # (name, the receipts of the partner in order as (epoch, n), the highest kept for each epoch,
+        #  the rows as (n, age in days), the dropped numbers)
+        cases = [
+            ("no receipt of the partner has come", [], {},
+             [(1, 15), (2, 15)], []),
+            ("a receipt that does not name the oldest lines settles them too", [(1, 2)], {1: 2},
+             [(1, 15), (2, 15), (3, 15)], [1, 2]),
+            ("a receipt of a lower number leaves the highest alone", [(1, 3), (1, 2)], {1: 3},
+             [(1, 15), (2, 15), (3, 15), (4, 15)], [1, 2, 3]),
+            ("the same receipt twice changes nothing", [(1, 2), (1, 2)], {1: 2},
+             [(1, 15), (2, 15), (3, 15)], [1, 2]),
+            ("a receipt of another epoch keeps its own highest beside the first", [(1, 2), (2, 1)], {1: 2, 2: 1},
+             [(1, 15), (2, 15), (3, 15)], [1, 2]),
+        ]
+        for name, receipts, held, rows, dropped in cases:
+            with self.subTest(name), store.transaction(ROOM) as tx:
+                tx.execute("DELETE FROM exchange_outbox WHERE pair = ?", (self.north.pair,))
+                tx.execute("DELETE FROM exchange_cursor WHERE pair = ?", (self.north.pair,))
+                for epoch, n in receipts:
+                    retention.remember_through(tx, self.north.pair, records.Position(epoch, n))
+                self.assertEqual(retention.throughs(tx, self.north.pair), held, name)
+                for n, age in rows:
+                    self.numbered(tx, n, None, state="unconfirmed", made_at=int(NOW) - age * DAY)
+                self.assertEqual(retention.clean_up(tx, self.north.pair, site=self.north.site, epoch=1,
+                                                    seal=self.seal), len(dropped), name)
+                left = [(row["n"], row["state"]) for row in self.outbox_rows(tx) if row["type"] == "message"]
+                self.assertEqual(left, [(n, "unconfirmed") for n, _ in rows if n not in dropped], name)
+
     def test_the_clean_up_keeps_an_epochs_newest_envelope_until_a_later_receipt(self):
         """Section 3.10: the clean-up keeps the newest envelope of an epoch until a receipt from a later
         epoch has come, also while a key change is confirmed on one side only."""

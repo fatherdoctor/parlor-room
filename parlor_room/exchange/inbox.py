@@ -340,6 +340,9 @@ class _Session:
             for row in receipts.apply(rows, data):
                 tx.execute("UPDATE exchange_outbox SET state=?,why=? WHERE pair=? AND epoch=? AND n=?",
                            (row["state"], row["why"], self.pair, row["epoch"], row["n"]))
+            # The partner settled every line up to `through`, also a line this receipt does not name; the state
+            # of such a line stays, and `clean_up` reads it (`retention.remember_through`).
+            retention.remember_through(tx, self.pair, records.Position(**data["through"]))
         elif kind == "tombstone":
             try:
                 retention.tombstone(tx, self.pair, self.origin, records.Position(**data["target"]),

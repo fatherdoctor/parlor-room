@@ -42,8 +42,11 @@ from . import outbox, records
 # room by South"); the room never erases.
 REMOVED = "Removed from the room"
 
-# The states a receipt has settled: only an own envelope with one of these is older than 14 days and eligible
-# for the clean-up (section 3.10). An unconfirmed envelope stays, so a partner that is away loses no chat.
+# The states a receipt settles by name. An own envelope older than 14 days is eligible for the
+# clean-up (section 3.10) when the partner settled it: by name, with one of these states, or by its
+# number, at or below the `through` of one receipt, also a line that receipt does not name. Such a
+# line keeps its state `unconfirmed`, and the page keeps "Not confirmed". A line above every
+# `through` stays, so a partner that is away loses no chat.
 CONFIRMED = ("taken", "not_taken")
 
 # The row of `exchange_settings` that holds the number of days an owner keeps external text
@@ -54,6 +57,9 @@ KEEP_DAYS_SETTING = "keep_external_days"
 # branch still holds after a rewrite, the rewrite counter itself, and the next free number with its epoch.
 CURSOR_OLDEST, CURSOR_REWRITE = "oldest", "rewrite"
 CURSOR_NEXT, CURSOR_EPOCH = "next_n", "epoch"
+# The key of `exchange_cursor` where the inbox keeps the highest `through` of each epoch of a receipt of the
+# partner. `records.CURSOR_NAMES` names no such key: this one is of its own, and only the inbox writes it.
+CURSOR_THROUGH = "receipt_through"
 
 
 def removed_by(label):
@@ -201,13 +207,33 @@ def prune_external(tx, pair):
     return pruned
 
 
+def remember_through(tx, pair, position):
+    """Keep the highest `through` of one epoch of a receipt of the partner, as the inbox calls it when it takes
+    one (`inbox._Session.control`). `receipts.apply` settles the lines such a receipt names; every other line up
+    to its `through` is settled as well and keeps its state. `throughs` is what `clean_up` reads."""
+    held = throughs(tx, pair)
+    if position.n <= held.get(position.epoch, 0):
+        return
+    held[position.epoch] = position.n
+    _set_cursor(tx, pair, CURSOR_THROUGH,
+                json.dumps({str(epoch): number for epoch, number in held.items()}))
+
+
+def throughs(tx, pair):
+    """The highest `through` of each epoch that the receipts of the partner have settled here, as
+    {epoch: number}; empty when no receipt has come."""
+    value = _cursor(tx, pair, CURSOR_THROUGH)
+    return {} if value is None else {int(epoch): int(number) for epoch, number in json.loads(value).items()}
+
+
 def clean_up(tx, pair, *, site, epoch, seal):
     """The 14-day clean-up (sections 3.10 and 5.4): drop a contiguous prefix of envelopes older than
-    `records.CLEANUP_DAYS` days that the partner confirmed (a receipt settled them: `taken` or `not_taken`).
-    An unconfirmed envelope stays, and so does every envelope after the first one that stays, so a partner
-    that is away does not lose unread chat. Two further envelopes always stay, stopping the prefix before
-    each: the newest published row (so `out_after` never falls to 0 before the checkpoint is published), and
-    the newest envelope of an epoch until a receipt from a later epoch has come (also while a key change is
+    `records.CLEANUP_DAYS` days that the partner settled: a receipt took it (`taken` or `not_taken`), or its
+    number is at or below the `through` of one receipt of the partner, also when that receipt does not name it.
+    An envelope the partner has not settled stays, and so does every envelope after the first one that stays,
+    so a partner that is away does not lose unread chat. Two further envelopes always stay, stopping the prefix
+    before each: the newest published row (so `out_after` never falls to 0 before the checkpoint is published),
+    and the newest envelope of an epoch until a receipt from a later epoch has come (also while a key change is
     confirmed on one side only, so the partner still has an envelope it can verify as proof).
 
     When eligible envelopes exist, number a `checkpoint` at the next free number of `epoch` naming the
@@ -226,10 +252,12 @@ def clean_up(tx, pair, *, site, epoch, seal):
     # Keep the newest envelope of an epoch until a receipt from a later epoch has come.
     epoch_newest = {row["epoch"]: row["n"] for row in rows}
     confirmed_epoch = max((row["epoch"] for row in rows if row["state"] in CONFIRMED), default=0)
+    settled_through = throughs(tx, pair)
     dropped = 0
     for row in rows:
         place = records.Position(row["epoch"], row["n"])
-        if (row["state"] not in CONFIRMED or row["made_at"] >= cutoff or place == newest_published
+        settled = row["state"] in CONFIRMED or row["n"] <= settled_through.get(row["epoch"], 0)
+        if (not settled or row["made_at"] >= cutoff or place == newest_published
                 or (row["n"] == epoch_newest[row["epoch"]] and confirmed_epoch <= row["epoch"])):
             break
         # Keep the fact that this message had a number after its envelope is gone.
