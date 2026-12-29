@@ -238,12 +238,15 @@ class Running:
             outbox.export(tx, row, outbox.SecretCheck(files=self.exchange.secret_files, digests=digests))
         _receipts(tx, row)
         # The clean-up has its own time: it rewrites the branch, so it runs once a day also without a daily receipt.
+        # The pruning of the partner's text keeps the same time (section 5.4): it runs once a day, whether or not
+        # the clean-up dropped an envelope, and before the time of the day is saved.
         name = "exchange_clean_up:" + pair
         if _due(tx, name):
             if retention.clean_up(tx, pair, site=row["site"], epoch=row["epoch"], seal=seal(row)):
                 if (not outbox.number(tx, row, "hello", self._hello(row, True))
                         or not outbox.number(tx, row, "roster", statement)):
                     raise ValueError("exchange_unavailable")
+            retention.prune_external(tx, pair)
             _save(tx, name, tx.now)
 
     def need(self):
