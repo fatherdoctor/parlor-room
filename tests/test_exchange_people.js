@@ -132,7 +132,7 @@ test("new digits need a new comparison, and digits that cannot be read cannot be
     assert.equal(await button("Confirm").isDisabled(), true);
 
     const sixGroups = Array(6).fill("00001").join(" ");
-    for (const digits of [sixGroups, "00001 00002", "004822", "004 82", "004 822 1", "004 82x", ""]) {
+    for (const digits of [sixGroups, "00001 00002", "004822", "004 82", "004 822 1", "004 82x", "", [OTHER_DIGITS]]) {
       // A good number stands before each bad one, so the box that goes is the one of this case.
       site.status.pending_confirm = pendingOf("pair", { digits: OTHER_DIGITS });
       await reopen();
@@ -140,7 +140,7 @@ test("new digits need a new comparison, and digits that cannot be read cannot be
       site.status.pending_confirm = pendingOf("pair", { digits });
       await reopen();
       await part.getByLabel(BOX).waitFor({ state: "detached" });
-      assert.equal(await button("Confirm").count(), 0, digits);
+      assert.equal(await button("Confirm").count(), 0, JSON.stringify(digits));
     }
   }, () => {
     site.status.pending_confirm = pendingOf("pair", { digits: OTHER_DIGITS, revision: REVISION + 1 });

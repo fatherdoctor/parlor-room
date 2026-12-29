@@ -50,7 +50,7 @@ const openOne = pending => JSON.stringify([pending.pair, pending.epoch, pending.
 function Pairing({ pending, given, busy, onConfirm }) {
   const [compared, setCompared] = useState(false);
   const rekey = pending.kind === "rekey";
-  const readable = SIX_DIGITS.test(pending.digits);
+  const readable = typeof pending.digits === "string" && SIX_DIGITS.test(pending.digits);
   return html`
     <div class="account-question" data-pairing=${pending.kind}>
       <h4>${rekey ? "Confirm the key change" : "Confirm the pairing"}</h4>
