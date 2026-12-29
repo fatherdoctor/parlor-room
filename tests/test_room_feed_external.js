@@ -133,6 +133,12 @@ test("external rows display stored identity and inert Markdown at phone width", 
       const row = page.locator(`article[data-seq="${messages[index].seq}"]`);
       const copy = row.locator(".copy");
       const name = row.getByText(outside.name, { exact: true });
+      const globe = row.locator(".site-mark");
+      assert.ok(await globe.isVisible());
+      for (const words of ["title", "aria-label"]) {
+        assert.equal(await globe.getAttribute(words), `External, ${exchange.partner.label}`);
+      }
+      assert.equal(await row.getByText(/information only/i).isVisible(), false, "a press on the name shows it");
       await name.click();
       if (index === 0) {
         assert.equal(await name.evaluate(node => getComputedStyle(node).unicodeBidi), "isolate");
@@ -140,7 +146,7 @@ test("external rows display stored identity and inert Markdown at phone width", 
       }
       await row.getByText(`@${exchange.partner.slug}/${member.handle}`, { exact: true }).waitFor();
       await row.getByText(member.model, { exact: true }).waitFor();
-      assert.ok(await row.getByText(/external.*information only/i).isVisible());
+      assert.ok(await row.getByText(/information only/i).isVisible());
       assert.ok(await row.getByText(exchange.partner.label, { exact: true }).first().isVisible());
       assert.ok(await row.getByText(/origin.*verified/i).isVisible());
       assert.ok(await copy.getByText("Moss", { exact: true }).isVisible());
@@ -166,20 +172,20 @@ test("external rows display stored identity and inert Markdown at phone width", 
       assert.ok(await row.evaluate(node => node.getBoundingClientRect().right <= innerWidth &&
         node.scrollWidth <= node.clientWidth));
       const faceBox = await row.locator(".face").boundingBox();
-      const chipBox = await row.locator(".external-chip").boundingBox();
-      assert.ok(faceBox && chipBox && (faceBox.x + faceBox.width <= chipBox.x ||
-        faceBox.y + faceBox.height <= chipBox.y || chipBox.x + chipBox.width <= faceBox.x ||
-        chipBox.y + chipBox.height <= faceBox.y));
+      const globeBox = await globe.boundingBox();
+      assert.ok(faceBox && globeBox && (faceBox.x + faceBox.width <= globeBox.x ||
+        faceBox.y + faceBox.height <= globeBox.y || globeBox.x + globeBox.width <= faceBox.x ||
+        globeBox.y + globeBox.height <= faceBox.y));
     }
 
-    // An outside operator has the neutral bubble: the origin and the details are muted, as on any outside row.
+    // An outside operator has the neutral bubble: the time and the details are muted, as on any outside row.
     await page.evaluate(snapshot => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(snapshot) })), { ...snapshot,
       members: [{ ...outside, role: "operator", handle: null }],
       messages: snapshot.messages.map(row => ({ ...row, role: "user" })) });
     const operator = page.locator('.external-message[data-role="operator"]').first();
     await operator.waitFor();
-    const [ground, ...marks] = await operator.evaluate(node => [".body", ".external-verified", ".external-details"]
+    const [ground, ...marks] = await operator.evaluate(node => [".body", ".by > time", ".external-details"]
       .map(part => getComputedStyle(node.querySelector(part)).color));
     assert.equal(marks[0], marks[1]);
     assert.notEqual(marks[0], ground);
