@@ -167,7 +167,7 @@ class CardTests(PromptCase):
             with self.subTest(tool):
                 item = entry(tool, main, "an invented value", Folder="/srv/sample")
                 self.assertEqual(self.shown(item)["pending"], [{
-                    "id": item["id"], "summary": f"Claude Code asks to {words}.", "choices": item["choices"],
+                    "id": item["id"], "summary": f"Claude wants to {words}", "choices": item["choices"],
                     "parts": [{"name": main, "text": "an invented value"}, {"name": "Folder", "text": "/srv/sample"}]}])
         cut = entry(cut=True)
         card, = self.shown(cut)["pending"]
@@ -246,7 +246,7 @@ class DecisionTests(PromptCase):
                 self.assertEqual(self.gate.count("permission_answer"), before + 1)
                 line = self.shown()["answered"][-1]
                 self.assertLessEqual(abs(line.pop("at") - time.time()), 5)
-                self.assertEqual(line, {"id": item["id"], "word": word, "summary": "Claude Code asks to run a command.",
+                self.assertEqual(line, {"id": item["id"], "word": word, "summary": "Claude wants to run a command",
                                         "short": "ls\u2026", "parts": [{"name": "Command", "text": "\nls\nrm invented"}]})
 
     def test_the_short_line_of_a_long_command_and_the_mark_of_a_cut_one(self):
@@ -440,13 +440,15 @@ class GeminiTests(PromptCase):
 
     def test_gemini_cards_and_closed_rows(self):
         self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
-        for kind, outcome in (("command", "allowed"), ("create_file", "denied"),
-                              ("edit_file", "terminal"), ("file_access", "terminal")):
+        for kind, words, outcome in (("command", "run a command", "allowed"),
+                                     ("create_file", "create a file", "denied"),
+                                     ("edit_file", "change a file", "terminal"),
+                                     ("file_access", "access a file", "terminal")):
             with self.subTest(kind=kind):
                 item = self.question(kind)
                 identifier = item["id"]
                 pending, = self.shown(item)["pending"]
-                self.assertEqual(pending["id"], identifier)
+                self.assertEqual((pending["id"], pending["summary"]), (identifier, f"Gemini wants to {words}"))
                 self.assertEqual(pending["choices"], MENU_CHOICES)
                 self.assertEqual(pending["parts"][0]["text"], "echo '<b>Moss</b>'")
                 before = self.gate.count("permission_answer")
@@ -497,7 +499,7 @@ class GeminiTests(PromptCase):
                 self.assertEqual(self.decide(item["id"])[0], 409)
                 self.assertEqual(self.shown().get("answered", []), [])
 
-    def test_the_helper_attaches_the_producer_and_the_card_names_the_width(self):
+    def test_the_helper_attaches_the_producer_and_the_card_has_the_command_alone(self):
         folder, own = self.transcript.parent, os.geteuid()
         helper = SimpleNamespace(program="agy", folder=folder, permissions=None)
         gate = SimpleNamespace(caller_uid=own, uid=own)
@@ -515,9 +517,7 @@ class GeminiTests(PromptCase):
                 look = looks["menus"]["command"][str(columns)]
                 menu = read_menu(look["rows"], look["columns"], load_menus("1.5.30", SCREENS))
                 card, = self.shown({"id": secrets.token_hex(16), **gate.menu_answers.content(menu)})["pending"]
-                self.assertEqual(card["parts"], [
-                    {"name": "Command", "text": "   touch alpha.txt"},
-                    {"name": "Terminal", "text": f"As the terminal shows it at {columns} columns."}])
+                self.assertEqual(card["parts"], [{"name": "Command", "text": "   touch alpha.txt"}])
 
     def test_every_menu_of_antigravity_refuses_a_send(self):
         # `dialog` is the word at which the gate takes no message, also at a width that gives no card.

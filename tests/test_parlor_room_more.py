@@ -480,7 +480,7 @@ class TranscriptTests(unittest.TestCase):
         session.adapter.snapshot.side_effect = Session.unavailable
         self.assertNotIn("delivery_id", session.read())
         # This session shows no approvals, so its read carries no open question and no line of one that was answered.
-        request = {"id": "b" * 32, "summary": "Claude Code asks to run a command.", "choices": [{"id": "deny"}]}
+        request = {"id": "b" * 32, "summary": "Claude wants to run a command", "choices": [{"id": "deny"}]}
         session.adapter.snapshot.side_effect = lambda: {**Session.unavailable(), "pending": [request],
                                                         "answered": [request]}
         shown = session.read()

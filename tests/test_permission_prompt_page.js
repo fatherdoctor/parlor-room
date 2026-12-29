@@ -14,14 +14,14 @@ const sessions = ["claude", "gemini", "codex"].map(provider => ({
 const context = ["Run this command in /srv/demo:", "", "  for name in one two; do", "    echo \"$name\"", "  done", "",
   "<img src=x onerror=\"window.ran = true\"> **bold** [link](https://example.com)",
   ...Array.from({ length: 40 }, (_, index) => `line ${index + 1} of the script`), "the last line"].join("\n");
-const ASKS = "Claude Code asks to run a command.";
+const ASKS = "Claude wants to run a command";
 const allow = { id: "allow", label: "Allow once" };
 const deny = { id: "deny", label: "Deny" };
 const request = (parts, more) => ({ id: "question-1", summary: ASKS, parts, choices: [allow, deny], ...more });
 const command = text => ({ name: "Command", text });
 const questions = {
   claude: request([command(context), { name: "Description", text: "Print <b>names</b>" }]),
-  gemini: request([command(context)], { id: "question-2", summary: "Gemini asks to run a command.",
+  gemini: request([command(context)], { id: "question-2", summary: "Gemini wants to run a command",
     choices: [allow, { ...deny, scope: "Gemini stops what it was doing." }] }),
   codex: { id: "legacy-1", summary: context },
 };
@@ -92,8 +92,10 @@ for (const [provider, labels, pressed, decision] of [
     if (question.choices) assert.equal(await copy.innerText(), context, "rendered context keeps line breaks and indentation");
     assert.deepEqual(await copy.evaluate(node => [node.children.length, node.scrollHeight <= node.clientHeight + 1, window.ran]),
       [0, !question.parts, undefined], "inert text that nothing cuts");
-    assert.deepEqual(await page.locator(".approval-scope").allTextContents(),
-      (question.choices ?? []).flatMap(choice => choice.scope ?? []));
+    // What a choice does is there for a screen reader, and takes no room below the buttons.
+    assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-description"))),
+      labels.map((_, index) => question.choices?.[index].scope ?? null));
+    assert.equal(await cards.evaluate(card => card.lastElementChild.textContent), labels.join(""));
     assert.equal(await notice.isVisible(), false, "the card is enough");
 
     // Nothing that is typed in the composer answers the question.
@@ -280,8 +282,10 @@ for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
   });
 }
 
-const more = page => page.locator("#approvals .approval-more");
 const box = page => page.locator("#approvals .approval-text");
+// The boxes at which the keyboard stops: those with something to scroll.
+const scrolling = page => page.locator('#approvals .approval-text[tabindex="0"]');
+const cardFits = page => page.locator("#approvals").evaluate(node => node.scrollHeight <= node.clientHeight + 1);
 
 test("the first part and each long one have a box, the others a line, and all of it is inert", async () => {
   const { page, emit, cards } = await open("claude");
@@ -289,14 +293,12 @@ test("the first part and each long one have a box, the others a line, and all of
   const parts = [command("ls"), { name: "Short", text: "a".repeat(80) }, { name: "Long", text: "b".repeat(81) },
     { name: "Two", text: `${markup}\n  indented` }, { name: "Note", text: markup }, { name: "Empty", text: "" }];
   await emit([request(parts)]);
-  assert.deepEqual(await cards.locator(".approval-name").allTextContents(), ["Command", "Long", "Two"]);
+  assert.deepEqual(await cards.locator(".approval-name").allTextContents(), [ASKS, "Long", "Two"]);
   assert.deepEqual(await box(page).allTextContents(), ["ls", "b".repeat(81), `${markup}\n  indented`]);
   assert.deepEqual(await cards.locator(".approval-detail").allTextContents(),
     [`Short: ${"a".repeat(80)}`, `Note: ${markup}`, "Empty: "]);
   assert.deepEqual(await cards.evaluate(card => [card.querySelectorAll("img").length, window.ran]), [0, undefined]);
-  assert.equal(await cards.locator(".approval-other").textContent(), "Other choices are in the terminal.");
-  // Nothing to scroll: no line, and the keyboard passes the box.
-  assert.equal(await more(page).filter({ visible: true }).count(), 0);
+  // Nothing to scroll: the keyboard passes the box.
   assert.equal(await box(page).first().getAttribute("tabindex"), null);
   await page.close();
 });
@@ -309,15 +311,16 @@ for (const [view, viewport, options] of [
   ["desktop", { width: 2560, height: 1440 }],
 ]) {
   test(`${view}: a long command scrolls in its box, and both buttons are in sight without scrolling`, async () => {
-    for (const [name, text, size] of [["script", script, "60 lines"], ["line", longLine, "1,766 characters"]]) {
+    const details = [{ name: "Description", text: "Print the steps" }, { name: "Folder", text: "/srv/demo" }];
+    for (const [name, text, others] of [["script", script, details], ["line", longLine, details],
+      ["script-alone", script, []], ["line-alone", longLine, []]]) {
       const { page, emit, buttons } = await open("claude", viewport, options);
-      await emit([request([command(text), { name: "Description", text: "Print the steps" },
-        { name: "Folder", text: "/srv/demo" }])]);
+      await emit([request([command(text), ...others])]);
       // The wide page has room for the whole long line; everywhere else the box is too low for its text.
-      const scrolls = !(view === "desktop" && name === "line");
-      if (scrolls) await more(page).waitFor();
+      const scrolls = !(view === "desktop" && text === longLine);
+      if (scrolls) await scrolling(page).waitFor();
       assert.equal(await box(page).evaluate(node => node.scrollHeight > node.clientHeight + 1), scrolls, name);
-      assert.equal(await more(page).isVisible(), scrolls, name);
+      assert.equal(await scrolling(page).count(), scrolls ? 1 : 0, name);
       if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/request-${view}-${name}.png` });
       const strip = await page.locator("#approvals").boundingBox();
       for (const button of await buttons.all()) {
@@ -326,18 +329,20 @@ for (const [view, viewport, options] of [
         assert.ok(place.height >= 44, "a finger can hit it");
       }
       assert.equal(await page.locator("#approvals").evaluate(node => node.scrollTop), 0);
-      // The whole card is in sight, not only its buttons.
-      assert.ok(await page.locator("#approvals").evaluate(node => node.scrollHeight <= node.clientHeight + 1), name);
-      assert.ok((await box(page).boundingBox()).height <= viewport.height * .31, "about 30% at most");
+      const place = await box(page).boundingBox();
+      const foot = await page.locator("#approvals .approval-foot").boundingBox();
+      assert.ok(place.y >= strip.y && place.y + place.height <= foot.y + 1, `${name}: the box ends above the buttons`);
+      // With one part the whole card is in sight. The short lines below a full box may need a scroll of the strip.
+      if (!others.length) assert.ok(await cardFits(page), name);
+      assert.ok(strip.height <= viewport.height * .5 + 1, "half of what is visible at most");
       assert.deepEqual(await page.evaluate(() => ["html", "#approvals", ".approval-text"].map(selector => {
         const node = document.querySelector(selector);
         return node.scrollWidth <= node.clientWidth;
       })), [true, true, true], "no sideways scroll");
       if (scrolls) {
-        assert.equal(await more(page).textContent(), `${size}. Scroll to read all of it.`);
         const attributes = ["tabindex", "role", "aria-label"];
         assert.deepEqual(await box(page).evaluate((node, names) => names.map(at => node.getAttribute(at)), attributes),
-          ["0", "region", "Command"]);
+          ["0", "region", ASKS]);
         await box(page).focus();
         await page.keyboard.press("End");
         await page.waitForFunction(() => {
@@ -345,21 +350,58 @@ for (const [view, viewport, options] of [
           return node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
         });
       }
+      if (others.length) {
+        await page.locator("#approvals").evaluate(node => { node.scrollTop = node.scrollHeight; });
+        const last = await page.locator("#approvals .approval-detail").last().boundingBox();
+        const buttonsAt = await page.locator("#approvals .approval-foot").boundingBox();
+        assert.ok(last.y >= strip.y && last.y + last.height <= buttonsAt.y + 1, `${name}: the last line can be read`);
+      }
       await page.close();
     }
   });
 }
 
-test("the line about scrolling comes and goes with the size of the window", async () => {
+for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]]) {
+  test(`${view}: a long command of Gemini wraps in its box, and the whole of it is there`, async () => {
+    const { page, emit, buttons } = await open("gemini", viewport);
+    const text = [`   ${longLine}`, `   ${"unbroken".repeat(40)}`, "     indented", "   the end"].join("\n");
+    await emit([{ ...questions.gemini, parts: [command(text)] }]);
+    await scrolling(page).waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gemini-${view}.png` });
+    assert.equal(await box(page).textContent(), text);
+    const seen = await box(page).evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const place = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      return {
+        fits: node.scrollWidth <= node.clientWidth,
+        inside: [...range.getClientRects()].every(row => row.left >= place.left - 1 && row.right <= place.right + 1),
+        rows: (node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom))
+          / parseFloat(style.lineHeight),
+      };
+    });
+    assert.deepEqual([seen.fits, seen.inside], [true, true], "no sideways overflow");
+    assert.ok(await cardFits(page), "the card itself does not scroll");
+    if (view === "phone") {
+      assert.ok(seen.rows >= 14, `${seen.rows} rows`);
+      const [allowAt, denyAt] = [await buttons.first().boundingBox(), await buttons.last().boundingBox()];
+      assert.ok(Math.abs(allowAt.width - denyAt.width) <= 1, "two buttons of the same width");
+      assert.ok(Math.abs(allowAt.y - denyAt.y) <= 1 && denyAt.x >= allowAt.x + allowAt.width, "in one row");
+    }
+    await page.close();
+  });
+}
+
+test("the keyboard stops at the box only while the size of the window makes it scroll", async () => {
   const { page, emit } = await open("claude", { width: 390, height: 844 });
   await emit([request([command(script.split("\n").slice(0, 18).join("\n"))])]);
-  await more(page).waitFor();
-  assert.match(await more(page).textContent(), /^18 lines\./);
+  await scrolling(page).waitFor();
   await page.setViewportSize({ width: 2560, height: 1440 });
-  await more(page).waitFor({ state: "hidden" });
-  assert.equal(await box(page).getAttribute("tabindex"), null);
+  await scrolling(page).waitFor({ state: "detached" });
+  assert.equal(await box(page).getAttribute("role"), null);
   await page.setViewportSize({ width: 390, height: 500 });
-  await more(page).waitFor();
+  await scrolling(page).waitFor();
   await page.close();
 });
 
@@ -371,7 +413,7 @@ test("a card leaves the end of the chat in sight, and moves nobody who reads fur
   const left = () => history.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight);
   await emit([], { events: long });
   await emit([request([command(script)])], { events: long });
-  await more(page).waitFor();
+  await scrolling(page).waitFor();
   assert.ok(await left() < 4, "the last message is over the card");
   await emit([], { events: long });
   await history.evaluate(node => { node.scrollTop = 40; });
@@ -387,10 +429,12 @@ test("a request that is not all there can only be denied", async () => {
   assert.equal(await cards.locator(".approval-cut").textContent(),
     "Not all of it can be shown here, so it cannot be allowed here. Read it in the terminal.");
   assert.equal(await notice.isVisible(), false);
-  // The number of lines is that of the whole text, and the page does not say that all of it is here.
-  await emit([request([command(`${script}\n[shortened: 420 lines, 21000 characters in all]`)], { cut: true, choices: [deny] })]);
-  await more(page).waitFor();
-  assert.equal(await more(page).textContent(), "420 lines. Scroll to read the part that is here.");
+  // The last line of the text says how much there was, and the sentence at the top takes its room from the box.
+  const shortened = `${script}\n[shortened: 420 lines, 21000 characters in all]`;
+  await emit([request([command(shortened)], { cut: true, choices: [deny] })]);
+  await scrolling(page).waitFor();
+  assert.equal(await box(page).textContent(), shortened);
+  assert.ok(await cards.locator(".approval-cut").isVisible() && await cardFits(page));
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/request-phone-cut.png` });
   await emit([request([command(script)], { cut: true })]);
   assert.equal(await cards.count(), 0, "a cut request that offers to allow is not whole");
@@ -402,8 +446,7 @@ test("an unchanged card keeps its scroll places, and a changed part builds new b
   const { page, emit, buttons } = await open("claude", { width: 390, height: 844 });
   const question = request([command(script), { name: "Old text", text: script }]);
   await emit([question]);
-  // The lines about scrolling come with the first measure, and the browser moves the scroll place by their height.
-  await more(page).nth(1).waitFor();
+  await scrolling(page).nth(1).waitFor();
   const places = () => page.evaluate(() => ["#approvals", ".approval-text"]
     .map(selector => document.querySelector(selector).scrollTop));
   await page.evaluate(() => {
@@ -503,11 +546,13 @@ test("Gemini shows a page answer and a terminal answer as closed rows", async ()
   const markup = '<img src=x onerror="window.ran = true">';
   await emit([], { events: talk, answered: [
     line("first", "denied", 110, { summary, by: "Moss" }),
+    line("unnamed", "allowed", 115, { summary }),
     line("next", "terminal", 120, { summary, short: markup }),
   ] });
   assert.match(await heads(page).first().textContent(), /Denied on the page.*Moss/);
+  assert.match(await heads(page).nth(1).textContent(), /^Allowed once on the page:/);
   assert.match(await heads(page).last().textContent(), /Answered in the terminal/);
-  assert.deepEqual(await answers(page).evaluateAll(rows => rows.map(row => row.open)), [false, false]);
+  assert.deepEqual(await answers(page).evaluateAll(rows => rows.map(row => row.open)), [false, false, false]);
   await heads(page).last().click();
   assert.equal(await answers(page).last().locator("summary img").count(), 0);
   assert.ok((await heads(page).last().textContent()).includes(markup));

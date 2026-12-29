@@ -217,7 +217,7 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 - the `owner_process`, when given, is a live process of the owner with those start ticks;
 - `send` is on only when the grant allows it, with a live `input_socket` of the owner. The room sets the gate's
   owner UID from the grant, never from the file;
-- `approvals` is true or false, and true only with `send` on for a Claude Code session;
+- `approvals` is true or false, and true only with `send` on for a Claude Code or a Gemini session;
 - a Codex registration names only an owner `read_socket`; a raw app-server socket and approvals are never linked;
 - the ID is new: a configured session, or an earlier file in sorted order, keeps an ID that repeats.
 
