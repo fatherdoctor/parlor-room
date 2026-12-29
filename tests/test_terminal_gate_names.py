@@ -1,0 +1,30 @@
+import unittest
+
+from parlor_room import terminal_gate, terminal_gate_more, terminal_gate_parts, terminal_readiness
+
+
+# Names that terminal_gate.py no longer uses itself, by the module that defines or gives them.
+KEPT = (
+    (terminal_gate_parts, ("FORMAT_SIGNS", "MAX_CONDITION", "NEVER_PRESSED", "NUMBER_ROW", "PATTERN_SIGNS",
+                           "SIZE_FORMAT", "VIM_BADGES", "owner_sweeps", "rows_condition")),
+    (terminal_readiness, ("classify_terminal", "on_empty_prompt", "on_question")),
+)
+MOVED_METHODS = ("screen_hints", "classify_screen", "at_question", "stop_word", "guarded_key", "pane_size",
+                 "menu_condition", "menu_stands", "press_number")
+
+
+class TerminalGateNamesTests(unittest.TestCase):
+    def test_the_gate_module_still_gives_each_name_it_gave_before_the_split(self):
+        for source, names in KEPT:
+            for name in names:
+                with self.subTest(name):
+                    self.assertIs(getattr(terminal_gate, name), getattr(source, name))
+
+    def test_the_gate_still_has_each_method_that_moved(self):
+        for name in MOVED_METHODS:
+            with self.subTest(name):
+                self.assertIs(getattr(terminal_gate.Gate, name), getattr(terminal_gate_more.GateScreen, name))
+
+
+if __name__ == "__main__":
+    unittest.main()
