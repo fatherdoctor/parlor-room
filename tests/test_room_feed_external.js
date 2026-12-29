@@ -168,7 +168,7 @@ test("external rows display stored identity and inert Markdown at phone width", 
         chipBox.y + chipBox.height <= faceBox.y));
     }
 
-    // The origin and details use the text color of the outside operator's bubble.
+    // An outside operator has the neutral bubble: the origin and the details are muted, as on any outside row.
     await page.evaluate(snapshot => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(snapshot) })), { ...snapshot,
       members: [{ ...outside, role: "operator", handle: null }],
@@ -177,7 +177,8 @@ test("external rows display stored identity and inert Markdown at phone width", 
     await operator.waitFor();
     const [ground, ...marks] = await operator.evaluate(node => [".body", ".external-verified", ".external-details"]
       .map(part => getComputedStyle(node.querySelector(part)).color));
-    assert.deepEqual(marks, [ground, ground]);
+    assert.equal(marks[0], marks[1]);
+    assert.notEqual(marks[0], ground);
 
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
