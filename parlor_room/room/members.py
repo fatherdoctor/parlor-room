@@ -674,13 +674,11 @@ class Listener:
             feed = gates.fanout.feed(tx, caller.member_id, fields.get("after"), fields.get("limit", 20))
             if member is None or not isinstance(feed, dict) or any(key not in feed for key in FEED_KEYS):
                 raise Refusal(503, "policy_unavailable")
-            # The budget answers the ask that was made. Of the asks the feed makes, the operator's is "mention" and
-            # an agent's are "handoff" and "external": the handoff budget answers when every ask is an agent's or
-            # when there is no ask at all, and the mention budget when the list holds the operator's. The post
-            # counts the same two kinds (`policy.Budget.kind` reads the trigger's source, `None` for no trigger).
+            # The budget answers the ask that was made. Only "mention" uses the operator budget; every other ask
+            # ("handoff", "external", or none at all) uses the handoff budget, matching `policy.Budget.kind`.
             asks = {item.get("ask") for item in feed["triggers"] if isinstance(item, dict)}
             decision = gates.policy.reply_allowed(
-                tx, caller.member_id, "handoff" if asks <= {"handoff", "external"} else "mention")
+                tx, caller.member_id, "mention" if "mention" in asks else "handoff")
             allowed = isinstance(decision, Decision) and decision.allowed is True
             reason, earliest = None, None
             if not allowed:
