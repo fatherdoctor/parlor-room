@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, records, roster, running
+from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, records, running
 from parlor_room.room import catalog, members, service, store
 from parlor_room.room.pipeline import Message
 from parlor_room.sessions import Settings
@@ -212,8 +212,6 @@ class RunningTests(unittest.TestCase):
             self.send("roster", confirmed=[], takes=None,
                       members=[dict(id=crossing, rev=1, role="operator", handle=None, name="Kite", look=None,
                                     kind=None, provider=None, model=None)])
-            with store.transaction(self.room) as tx:
-                roster.Roster(tx, row["pair"]).decide(crossing, 1, "confirm")
             site.need()
             self.assertEqual(self.lines()[-1]["confirmed"], [dict(id=crossing, rev=1)])
             for shown in (False, True):

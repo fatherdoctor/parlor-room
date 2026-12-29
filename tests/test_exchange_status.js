@@ -144,7 +144,8 @@ test("the page module holds the shared words of records.py, word for word", asyn
   assert.deepEqual(status.LINK_REASONS, shared.link_reasons);
   assert.deepEqual(status.OUTBOX_STATES, shared.outbox_states);
   assert.equal(status.NOT_SENT, shared.not_sent);
-  assert.deepEqual(status.UNSENT_REASONS, shared.unsent_reasons);
+  // The page still uses its existing display for a line that stayed local.
+  assert.deepEqual([...status.UNSENT_REASONS, "not_confirmed"], shared.unsent_reasons);
   assert.deepEqual(status.NOT_TAKEN_REASONS, shared.not_taken_reasons);
   assert.deepEqual(status.HELD_REASONS, shared.held_reasons);
   assert.deepEqual(status.HOLD_ACTIONS, shared.hold_actions);

@@ -139,16 +139,12 @@ class BorderTests(unittest.TestCase):
             sample = statement["members"][0]
             statement["members"] = [dict(sample, id=secrets.token_hex(6), handle=name.lower(), name=name)
                                     for name in ("Rivet", "Moss", "Kite", "Scout", "Pebble")]
+            people.hello(json.loads(room.site.from_partner("hello").line))
             people.receive(statement)
+            blocked = people.outside_blocks(people.members())
             for index, member in enumerate(statement["members"], 1):
-                if index <= limit:
-                    people.decide(member["id"], member["rev"], "confirm")
-                    self.assertTrue(people.confirmed(member["id"]))
-                else:
-                    with self.assertRaises(Refusal) as caught:
-                        people.decide(member["id"], member["rev"], "confirm")
-                    self.assertEqual(caught.exception.error, "no_free_place")
-                    self.assertFalse(people.confirmed(member["id"]))
+                self.assertEqual(people.confirmed(member["id"]), index <= limit)
+                self.assertEqual(blocked.get(member["id"]), None if index <= limit else "no_free_place")
 
     def boundary(self, label, limit, refusal):
         for delta in (-1, 0, 1):

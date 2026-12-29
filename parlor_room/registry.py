@@ -24,7 +24,7 @@ from pathlib import Path
 from .audit import audit
 from .registry_parts import (MAX_FILE, absolute, check_handle, default_id, family_name, folder_tag, owned_by,
                              read_file, safe_folder, suggestion, unique_label)
-from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle, handle_from,
+from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle,
                           session_id)
 from .transcript import TRANSCRIPT_FORMATS, new_place, process_start
 
@@ -460,8 +460,10 @@ def at_terminal():
 
 
 def ask_handle(label, identifier):
-    """The handle that the person at the terminal says yes to, or None. The label can come from the agent, so nothing is
-    taken from it without that yes: Enter, the end of the input and a script all mean no."""
+    """The handle that the person at the terminal says yes to, or None: the @ name that the screen name folds to
+    (`default_handle`), else the one that the ID folds to. The name can come from the agent, so nothing is taken from it
+    without that yes: Enter, the end of the input and a script all mean no. A name that the person types is taken as it
+    is, with its "-" too."""
     if not at_terminal():
         return None
     suggested = suggestion(label, identifier)

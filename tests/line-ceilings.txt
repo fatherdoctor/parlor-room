@@ -1,11 +1,10 @@
 # The files that were over 600 counted lines when the rule came, each with its count (tests/test_line_ceilings.py).
 # A number only goes down. A file at 600 or less, or gone, leaves the list. Do not add a file: split it.
 guard/selftest.py 634
-parlor_room/exchange/carrier.py 631
 parlor_room/onboard/attend.py 805
 parlor_room/onboard/join.py 691
 parlor_room/room/catalog.py 625
 parlor_room/room/members.py 721
 tests/exchange_fakes.py 774
-tests/test_exchange_carrier.py 1725
-tests/test_exchange_carrier_git.py 1400
+tests/test_exchange_carrier.py 1718
+tests/test_exchange_carrier_git.py 1384

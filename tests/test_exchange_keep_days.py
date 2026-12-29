@@ -2,7 +2,7 @@
 pass (docs/designs/v05-exchange-room.md, sections 5.4 and 8.2).
 
 The two real sites of `test_exchange_join.py`, and the pairing that file builds: North and South pair, both
-owners confirm, and each site admits the members of the other. South then stores one line of its operator and
+owners confirm, and each site has then admitted the members of the other. South then stores one line of its operator and
 the two sites carry it, so North holds the text of the partner. Every row of the table lets a number of days
 of ordinary talk go by, runs what the server runs in the room each hour (`store.prune`), and asks whether
 North still holds the line the row names.
@@ -34,7 +34,7 @@ class KeepDaysTests(JoinTests):
     test_two_sites_pair_talk_ask_change_keys_and_cut = None
 
     def pair(self):
-        """The two sites pair, both owners confirm, and each site admits the members of the other."""
+        """The two sites pair and both owners confirm; each site then admits the members of the other."""
         self.start()
         self.invite()
         self.accept()
@@ -42,8 +42,6 @@ class KeepDaysTests(JoinTests):
         for name in ("north", "south"):
             self.confirm(name)
             self.settle()
-        self.admit()
-        self.settle()
 
     def write(self, name, text):
         """One line of the operator of this site, straight into the store of its room."""

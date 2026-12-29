@@ -1,4 +1,4 @@
-"""The room lists the confirmed agents of the other site, and only local agents that the partner confirmed can act.
+"""The room lists the admitted agents of the other site, and only local agents that the partner confirmed can act.
 
 The store and the exchange roster are the real modules, on a database and a key file in a temporary folder. The pairing
 and the statements of the partner come from the fakes. All sites, members and values are invented."""
@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from exchange_fakes import FIXTURE, two_sites
 
-from parlor_room.exchange import records, roster
+from parlor_room.exchange import border, records, roster
 from parlor_room.room import members, store
 from parlor_room.room.pipeline import Refusal
 from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
@@ -43,6 +43,8 @@ class OutsideMembers(unittest.TestCase):
         self.write_pairing()
         store.configure((self.room,))
         self.addCleanup(store.configure, ())
+        # Both sites confirmed the pairing: before that no statement of the partner is taken.
+        self.book(lambda book: book.hello(FIXTURE["envelopes"]["hello"]))
         self.propose("Rivet")
 
     def write_pairing(self):
@@ -70,8 +72,12 @@ class OutsideMembers(unittest.TestCase):
     def partner_states(self, rev, name):
         self.book(lambda book: book.receive({**STATEMENT, "members": [{**AGENT, "rev": rev, "name": name}, OPERATOR]}))
 
-    def decide(self, member, rev, decision):
-        self.book(lambda book: book.decide(member["id"], rev, decision))
+    def places(self, number):
+        """The owner's number of places for outside agents."""
+        with store.transaction(self.room.id) as tx:
+            border.ensure_schema(tx)
+            tx.execute("INSERT OR REPLACE INTO exchange_settings (key, value) VALUES ('max_outside_members', ?)",
+                       (number,))
 
     def listed(self):
         with store.transaction(self.room.id) as tx:
@@ -93,34 +99,41 @@ class OutsideMembers(unittest.TestCase):
                 with store.transaction(self.room.id) as tx:
                     self.assertIs(members.active(tx, LOCAL), active)
 
-    def test_an_outside_agent_is_in_the_roster_only_while_it_is_confirmed_here(self):
-        self.partner_states(1, "Juniper")
-        # The operator of the other site is confirmed too, and is no agent of the room.
-        self.decide(OPERATOR, 1, "confirm")
+    def assert_listed(self, present):
+        listed = self.listed()
+        self.assertEqual(set(listed), {LOCAL, OUTSIDE} if present else {LOCAL})
+        with store.transaction(self.room.id) as tx:
+            self.assertIs(members.active(tx, OUTSIDE), False)
+            sites = {row["id"]: (row["site"], row["session"]) for row in members.summary(tx)}
+        if present:
+            outside = listed[OUTSIDE]
+            self.assertEqual((outside.site, outside.handle), ("outside", AGENT["handle"]))
+            self.assertEqual((outside.session, outside.token_sha256, outside.wake_socket), (None, None, None))
+            self.assertEqual(sites[OUTSIDE], ("outside", None))
+
+    def test_an_outside_agent_is_in_the_roster_only_while_it_is_admitted_here(self):
         for name, step, present in (
-                ("proposed", lambda: None, False),
-                ("confirmed", lambda: self.decide(AGENT, 1, "confirm"), True),
-                ("renamed", lambda: self.partner_states(2, "Kite"), False),
-                ("the new revision confirmed", lambda: self.decide(AGENT, 2, "confirm"), True),
-                ("removed", lambda: self.decide(AGENT, 2, "remove"), False),
-                ("confirmed again", lambda: self.decide(AGENT, 2, "confirm"), True),
+                ("no free place", lambda: (self.places(0), self.partner_states(1, "Juniper")), False),
+                ("a place is free", lambda: (self.places(1), self.partner_states(1, "Juniper")), True),
+                ("renamed", lambda: self.partner_states(2, "Kite"), True),
                 ("cut", self.cut, False)):
             with self.subTest(name):
                 step()
-                listed = self.listed()
-                self.assertEqual(set(listed), {LOCAL, OUTSIDE} if present else {LOCAL})
-                with store.transaction(self.room.id) as tx:
-                    self.assertIs(members.active(tx, OUTSIDE), False)
-                    sites = {row["id"]: (row["site"], row["session"]) for row in members.summary(tx)}
-                if present:
-                    outside = listed[OUTSIDE]
-                    self.assertEqual((outside.site, outside.handle), ("outside", AGENT["handle"]))
-                    self.assertEqual((outside.session, outside.token_sha256, outside.wake_socket), (None, None, None))
-                    self.assertEqual(sites[OUTSIDE], ("outside", None))
+                self.assert_listed(present)
+        # The operator of the other site is admitted too, and is no agent of the room.
+        self.assertTrue(self.book(lambda book: book.confirmed(OPERATOR["id"])))
+
+    def test_an_outside_agent_that_left_their_roster_stays_out(self):
+        for name, step, present in (
+                ("admitted", lambda: self.partner_states(1, "Juniper"), True),
+                ("the same revision with another name", lambda: self.partner_states(1, "Kite"), False),
+                ("a higher revision after that", lambda: self.partner_states(2, "Kite"), False)):
+            with self.subTest(name):
+                step()
+                self.assert_listed(present)
 
     def test_an_outside_agent_is_never_a_caller_of_the_member_socket(self):
         self.partner_states(1, "Juniper")
-        self.decide(AGENT, 1, "confirm")
         outside = self.listed()[OUTSIDE]
         server, client = socket.socketpair()
         with server, client, patch.object(members, "peer_identity", return_value=(1235, self.local.uid)):

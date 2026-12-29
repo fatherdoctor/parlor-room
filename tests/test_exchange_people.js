@@ -25,7 +25,7 @@ const proposed = { ...outside, crossing_id: "5d2e9a41c07c", member_id: "out.5d2e
 const local = { ...outside, site: "local", crossing_id: "3b7a0e94d1c5", member_id: "rivet", name: "Rivet",
   provider: "codex", model: "example-model" };
 const operator = { ...outside, crossing_id: "81f3c6d07a2e", member_id: "out.81f3c6d07a2e", role: "operator", handle: null,
-  name: "South desk", look: null, kind: null, provider: null, model: null };
+  name: "Kite", look: null, kind: null, provider: null, model: null };
 
 const pendingOf = (kind, changes = {}) => ({ pair, epoch: kind === "rekey" ? 2 : 1, digits: DIGITS, partner_label: "South",
   partner_slug: "south", revision: REVISION, kind, distrust: false, ...changes });
@@ -191,54 +191,25 @@ test("the cut asks first, goes once at a double press, says its refusal, and lea
   });
 });
 
-test("each member has its address, its state and the real agent, and a name is text", async () => {
-  const hostile = { ...proposed, name: MARKUP };
-  const clash = { ...proposed, crossing_id: "5d2e9a41c07d", handle: outside.handle, name: "Pebble" };
-  await withPeople(siteOf({ members: [outside, hostile, clash, operator, local] }), async ({ part, row }) => {
-    const cases = [
-      [outside, ["Juniper", "claude · claude-sonnet-5-6 · live (their word)"], "@south/review · Confirmed"],
-      [hostile, [MARKUP, "(their word)"], "@south/draft · Not confirmed"],
-      [clash, ["Pebble"], "@south/review · Taken here"],
-      [operator, ["South desk"], "Operator · Confirmed"],
-      // Both sites may have the same short handle.
-      [local, ["Rivet", "codex · example-model · live"], "@north/review · Confirmed"],
-    ];
-    for (const [member, parts, facts] of cases) {
+test("partner rows show member roles and blocked members have a reason", async () => {
+  const hostile = { ...proposed, name: MARKUP, no_free_place: true };
+  const clash = { ...proposed, crossing_id: "5d2e9a41c07d", handle: outside.handle, name: "Pebble", taken_here: true };
+  await withPeople(siteOf({ members: [outside, hostile, clash, operator, local] }), async ({ part, row, sends }) => {
+    for (const [member, role, reason] of [[outside, /Agent.*claude/, null], [hostile, /Agent/, /No free place/],
+      [clash, /Agent/, /Taken here/], [operator, /Person/, null]]) {
       await row(member).waitFor();
-      const words = await row(member).textContent();
-      for (const part of parts) assert.ok(words.includes(part), `${part}: ${words}`);
-      assert.equal(await row(member).locator(".account-facts").textContent(), facts);
+      assert.match(await row(member).locator(".account-facts").textContent(), role);
+      assert.ok((await row(member).textContent()).includes(member.name));
+      assert.equal(await row(member).getByRole("button").count(), 0);
+      if (reason) assert.match(await row(member).textContent(), reason);
+      else assert.doesNotMatch(await row(member).textContent(), /Taken here|No free place/);
     }
-    assert.ok(!(await row(local).textContent()).includes("their word"), "this site knows its own agents");
+    assert.match(await row(local).locator(".account-facts").textContent(), /@north\/review/);
+    assert.match(await row(local).textContent(), /codex.*example-model/);
+    assert.deepEqual(sends, []);
     assert.equal(await part.locator("img").count(), 0);
-    assert.equal(await part.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
+    assert.equal(await part.evaluate(node => node.scrollWidth <= node.clientWidth), true);
   });
-});
-
-test("a decision names the revision of the proposal, and a refusal is words in its row", async () => {
-  const cases = [
-    ["Confirm", proposed, "confirm", "Confirmed"],
-    ["Refuse", proposed, "refuse", "Refused"],
-    ["Remove", outside, "remove", "Removed"],
-    ["Confirm", proposed, "confirm", "Taken here", { status: 409, json: { error: "handle_taken" } }],
-    ["Confirm", proposed, "confirm", "No free place", { status: 409, json: { error: "no_free_place" } }],
-  ];
-  for (const [press, member, decision, words, refused] of cases) {
-    const site = siteOf({ members: [member] });
-    await withPeople(site, async ({ sends, row }) => {
-      await row(member).getByRole("button", { name: press, exact: true }).dblclick();
-      await row(member).locator("[role=status]").filter({ hasText: words }).waitFor();
-      assert.deepEqual(sends, [["handle",
-        { room, crossing_id: member.crossing_id, rev: member.rev, decision, revision: REVISION }]], words);
-      if (words === "Taken here") assert.match(await row(member).locator(".account-facts").textContent(), /Taken here/);
-    }, () => {
-      if (!refused) {
-        const state = decision === "confirm" ? "confirmed" : "refused";
-        site.members.outside = [{ ...member, state, confirmed_rev: state === "confirmed" ? member.rev : null }];
-      }
-      return refused;
-    });
-  }
 });
 
 test("the line about asks stands once for three agents, and each switch names it", async () => {
@@ -246,7 +217,7 @@ test("the line about asks stands once for three agents, and each switch names it
   const pebble = { ...local, crossing_id: "3b7a0e94d1c7", member_id: "pebble", handle: "pebble", name: "Pebble" };
   await withPeople(siteOf({ members: [outside, local, scout, pebble] }), async ({ part, row }) => {
     await row(pebble).waitFor();
-    const switches = part.getByRole("switch", { name: "South may ask this agent", exact: true });
+    const switches = part.getByRole("switch", { name: /Everyone of .* may ask/ });
     assert.equal(await switches.count(), 3);
     assert.equal(await part.getByText("works on your account").count(), 1);
     assert.doesNotMatch(await part.textContent(), /Warning:/);
