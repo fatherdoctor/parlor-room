@@ -255,7 +255,8 @@ test("another chat while a file is read, and a new generation of the conversatio
     await emit(snapshot());
     assert.equal(await review(page).locator("pre").textContent(), NOTES);
 
-    await emit(snapshot({ generation: "gen-2" }));
+    // Other messages: this is another conversation, not the same one after a restart.
+    await emit(snapshot({ generation: "gen-2", events: [{ ...first, id: "after-gen-2" }] }));
     await press(page);
     await pause(200);
     assert.equal(count("upload"), 0, "the first press only keeps the draft");
