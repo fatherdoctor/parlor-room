@@ -13,7 +13,6 @@ import tempfile
 import unittest
 import weakref
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import exchange_fakes as fakes
