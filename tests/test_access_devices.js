@@ -1,14 +1,15 @@
 // Settings, "Devices": one colored box per device, how passkeys and sign-ins combine, and the code to scan above
 // the link of a new device. Signing out and where the focus goes after it, and the phone + desktop browser checks,
 // are in tests/test_access_devices_more.js, so that each of the two files stays at most 600 working lines. Each
-// file runs only its own checks: 6 here and 4 there. Nothing below needs a browser. All people and devices are
-// invented.
+// file runs only its own checks: 9 here and 4 there. Nothing below needs a browser. All people and devices are
+// invented. A check of a day gives the page a clock of its own with `today`, so that its days do not depend on the day
+// of the machine. The check of the words of a day reads the day of the machine, and gives none.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
 const { FakeNode, fakeDocument, memoryStorage, settle } = require("./test_device_prefs.js");
-const { web } = require("./web_source.js");
+const { css, web } = require("./web_source.js");
 
 // Preact can look for these once, when it is imported, so they are here before any page module.
 globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
@@ -27,9 +28,24 @@ const everybody = {
     device("moss-two", { account: "moss", name: "iPad", kind: "tablet" }), device("scout-one", { account: "scout", name: "Mac", kind: "computer" })],
 };
 
+// A clock of its own for a check of a day: `at` stands in place of the clock of the machine while the page is drawn,
+// and the clock of the machine comes back when the page ends. The clock of the machine is kept here, so that a check
+// that ends early leaves no other clock in its place.
+const MACHINE = Date;
+
+function giveClock(at) {
+  // One instant for the whole check, so that `new Date()` and `Date.now()` say the same day.
+  const time = at.valueOf();
+  globalThis.Date = class extends MACHINE {
+    constructor(...parts) { super(...(parts.length ? parts : [time])); }
+    static now() { return time; }
+  };
+  return () => { globalThis.Date = MACHINE; };
+}
+
 // The section in a document of its own, after the person opened Settings. `answers` holds the status of each sign-out.
-// `more` is added to the person, and `link` is the answer to "Add a device".
-async function start(role, { devices = own(), answers = [], list = everybody, more = {}, link } = {}) {
+// `more` is added to the person, `link` is the answer to "Add a device", and `today` is the clock of the page.
+async function start(role, { devices = own(), answers = [], list = everybody, more = {}, link, today } = {}) {
   const doc = fakeDocument([["button", "elsewhere"], ["div", "host"]]);
   doc.createElementNS = (_space, tag) => new FakeNode(tag);
   doc.removeEventListener = (type, callback) => { doc.listeners[type] = doc.listeners[type].filter(item => item !== callback); };
@@ -56,29 +72,38 @@ async function start(role, { devices = own(), answers = [], list = everybody, mo
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
   const { DevicesSetting } = await load("access/devices.js");
-  setMe({ ...person(role, devices), ...more });
-  const host = doc.getElementById("host");
-  render(html`<${DevicesSetting} />`, host);
-  await settle();
-  assert.deepEqual(asked, [], "nothing is asked for before Settings is open");
-  doc.fire("settings-open");
-  await settle();
-  const rows = () => host.all(node => node.localName === "li");
-  const buttons = row => row.all(node => node.localName === "button");
-  return {
-    doc, host, asked, rows, buttons,
-    press: async (row, words) => {
-      const button = buttons(row).find(node => node.textContent === words);
-      assert.ok(button, `no button "${words}"`);
-      button.focus();
-      for (const callback of button.listeners.click) callback.call(button, { type: "click", target: button, detail: 1 });
-      await settle();
-    },
-    end: async () => {
-      render(null, host);
-      await settle();
-    },
-  };
+  const back = today === undefined ? null : giveClock(today);
+  // From here on anything may fail, and the clock of the machine comes back all the same: a check that ends in a
+  // failure must leave no other clock in its place for the next check to read.
+  try {
+    setMe({ ...person(role, devices), ...more });
+    const host = doc.getElementById("host");
+    render(html`<${DevicesSetting} />`, host);
+    await settle();
+    assert.deepEqual(asked, [], "nothing is asked for before Settings is open");
+    doc.fire("settings-open");
+    await settle();
+    const rows = () => host.all(node => node.localName === "li");
+    const buttons = row => row.all(node => node.localName === "button");
+    return {
+      doc, host, asked, rows, buttons,
+      press: async (row, words) => {
+        const button = buttons(row).find(node => node.textContent === words);
+        assert.ok(button, `no button "${words}"`);
+        button.focus();
+        for (const callback of button.listeners.click) callback.call(button, { type: "click", target: button, detail: 1 });
+        await settle();
+      },
+      end: async () => {
+        render(null, host);
+        await settle();
+        back?.();
+      },
+    };
+  } catch (error) {
+    back?.();
+    throw error;
+  }
 }
 
 // The helpers above are shared with tests/test_access_devices_more.js, which takes them from here. The checks below
@@ -143,6 +168,99 @@ test("the last use is a day, and today has its word", async () => {
   assert.ok(second.includes(words(full, new Date(Date.UTC(2020, 11, 20)), "UTC")), second);
   assert.doesNotMatch(third, /used|Invalid|1970/);
   await page.end();
+});
+
+test("the dot is gray at 30 days and green at 29, and a day of another year shows its year", async () => {
+  // The gray of an idle dot is the muted token of both schemes, and the green of a device that is used stays.
+  assert.match(css(), /\.dv \.st \.dot\.idle \{ background: var\(--muted\); \}/);
+  assert.match(css(), /\.dv \.st \.dot \{[^}]*background: var\(--ok\);/);
+  // A day shows its year only when it is not the year of the clock, as dayWords does. Each case gives the clock of the
+  // page, then the last day of the other box. The device in use comes first in every case, holds a day of 2023, and is
+  // always green. The words of a day are the same ones the page reads, read here in UTC as the page reads them.
+  const words = (year, month, number, more = {}) => new Intl.DateTimeFormat(undefined,
+    { day: "numeric", month: "long", ...more, timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, number, 12)));
+  const dot = row => row.all(node => String(node.getAttribute("class") ?? "").split(" ")[0] === "dot")[0];
+  const state = row => row.all(node => node.getAttribute("class") === "st")[0].textContent.trim();
+  const june = new Date(2026, 5, 15, 12);
+  for (const [name, clock, last, mark, text] of [
+    ["29 days", june, "2026-05-17", "dot", `used ${words(2026, 5, 17)}`],
+    ["30 days", june, "2026-05-16", "dot idle", `used ${words(2026, 5, 16)}`],
+    ["a day of another year", june, "2025-11-02", "dot idle", `used ${words(2025, 11, 2, { year: "numeric" })}`],
+    // A day of another year that is one day old keeps its green dot: the year and the days are two different things.
+    ["another year, one day ago", new Date(2026, 0, 1, 12), "2025-12-31", "dot",
+      `used ${words(2025, 12, 31, { year: "numeric" })}`],
+    ["today", june, "2026-06-15", "dot", "used today"],
+    ["no day at all", june, null, "dot", "Signed in"],
+  ]) {
+    const page = await start("viewer", {
+      today: clock,
+      devices: [device("here", { this_device: true, last_used_day: "2023-01-04" }), device("one", { last_used_day: last })],
+    });
+    try {
+      const [inUse, other] = page.rows();
+      assert.equal(dot(inUse).getAttribute("class"), "dot", `${name}: the device in use is green`);
+      assert.equal(dot(other).getAttribute("class"), mark, name);
+      assert.ok(state(other).endsWith(text), `${name}: ${state(other)}`);
+    } finally {
+      // The clock of the machine comes back even when a case fails, and the next check reads it.
+      await page.end();
+    }
+  }
+});
+
+test("the name and its pill are one item of the name line, and Rename is the item after it", async () => {
+  // Two rules of the page give Rename its place: the name item takes the room that is left, and Rename keeps its own
+  // width. Both reach the drawn nodes only while the name and the pill stand together in one item. A pill of its own
+  // would be a third item of the line, and at 320 px the three would not fit, so Rename would drop to a line below.
+  assert.match(css(), /\.dv \.nm > \.nm-name \{ flex: 1 1 0; min-inline-size: 0; \}/);
+  assert.match(css(), /\.dv \.nm > \.bt\.link \{ flex: none; \}/);
+  // The name and the pill stand in one item, so the gap that stood between them comes from this margin.
+  assert.match(css(), /\.dv \.nm > \.nm-name > \.pill \{ margin-inline-start: \.55rem; \}/);
+  const page = await start("viewer", {
+    devices: [device("d-here", { kind: "computer", passkey: "p1", this_device: true })],
+    more: { mode: "passkey", passkeys: [passkey("p1", "Windows PC", { kind: "computer", this: true })] },
+  });
+  const [box] = page.rows();
+  const line = box.all(node => node.getAttribute("class") === "nm")[0];
+  const items = line.childNodes.filter(node => node.nodeType === 1);
+  assert.deepEqual(items.map(node => node.getAttribute("class")), ["nm-name", "bt link"],
+    "the line holds the name item and Rename, and nothing between them");
+  assert.equal(items[0].textContent, "Windows PCYou are here", "the name and its pill stand in the one item");
+  assert.equal(items[1].textContent, "Rename");
+  await page.end();
+});
+
+test("one line stands above the list, and a box of another device's passkey says where to rename it", async () => {
+  const line = "Sign out keeps the passkey. Remove deletes it.";
+  const page = await start("viewer", {
+    devices: [device("d-here", { name: "Windows PC", kind: "computer", passkey: "p1", this_device: true })],
+    more: {
+      mode: "passkey",
+      passkeys: [passkey("p1", "My phone", { kind: "phone", syncs: true, this: true }), passkey("p2", "Laptop", { kind: "computer" })],
+    },
+  });
+  const boxes = page.rows();
+  const lines = page.host.all(node => node.localName === "p" && node.textContent === line);
+  assert.equal(lines.length, 1, "one line, and no line more than once");
+  const [keeps] = lines;
+  assert.equal(keeps.getAttribute("class"), "dialog-note device-keeps", "the line is a note of the section");
+  // `.dialog-note` sets only the space above, so the note of the mode ends with the default end margin of a
+  // paragraph; this line ends 0.6rem above the list.
+  assert.match(css(), /\.device-keeps \{ margin-block: 0 \.6rem; overflow-wrap: anywhere; \}/);
+  assert.ok(page.host.childNodes.indexOf(keeps) < page.host.childNodes.findIndex(node => node.getAttribute("role") === "list"),
+    "the line stands above the list");
+  assert.ok(!boxes.some(box => box.textContent.includes(line)), "and not inside a box");
+  // A box that signs in with the passkey of another device has no Rename and no Remove, and says where to do it.
+  const [via] = boxes;
+  assert.deepEqual(via.all(node => node.getAttribute("class") === "st-via").map(node => node.textContent),
+    ["Signs in with the passkey of My phone. Rename or remove it there."]);
+  assert.deepEqual(page.buttons(via).map(node => node.textContent), ["Sign out"]);
+  await page.end();
+
+  // With no passkey at all there is no Remove and nothing a sign-out keeps, so the line says nothing.
+  const linkMode = await start("viewer", {});
+  assert.ok(!linkMode.host.textContent.includes(line), "no such line in link mode");
+  await linkMode.end();
 });
 
 test("how passkeys and sign-ins combine into one box per device", async () => {
