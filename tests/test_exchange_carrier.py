@@ -948,6 +948,21 @@ class RestartTests(CarrierCase):
         self.assertEqual("ok", self.north.once())
         self.assertEqual("gone", self.north.lines()[0]["type"])
 
+    def test_a_waiting_push_that_ends_before_the_newest_published_one_is_built_again(self):
+        self.say(self.north, *["text"] * 4)
+        self.north.once()
+        self.north.site.outbox.oldest = records.Position(1, 3)
+        self.north.site.outbox.rewrite += 1
+        self.north.crash("force")
+        kept = self.north.journal()
+        kept["pending"]["through"] = [1, 3]
+        (self.north.state / f"{self.north.site.pair}.json").write_text(json.dumps(kept))
+        self.north.start()
+        self.north.steps.clear()
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual((1, 1), (self.north.steps.count("built"), self.north.steps.count("force")))
+        self.assertEqual([3, 4], self.north.numbers())
+
     def test_f43_any_other_tip_stops(self):
         self.say(self.north, "one")
         self.north.once()
@@ -1280,6 +1295,44 @@ class RewriteTests(CarrierCase):
                     self.north.server.answer = answer
                     self.assertEqual("ok", self.north.once())
                     self.assertEqual(list(range(1, 14)), self.north.numbers())
+
+    def test_a_rewrite_that_ends_before_the_newest_published_one_ends_the_pass(self):
+        """Only the first page names a short end. The rows behind it are on the branch, and no push may drop them."""
+        for gone, lost, rows in ((False, True, 2), (True, True, 2), (False, False, 10)):
+            with self.subTest(gone=gone, lost=lost):
+                mock.patch.stopall()        # the budget of the case before
+                self.setUp()
+                if lost:
+                    self.lost(gone, 4)
+                else:
+                    self.say(self.north, *["text"] * 4)
+                    self.north.once()
+                    self.north.site.outbox.rewrite += 1
+                    self.north.steps.clear()
+                self.budget(rows)
+                before = self.north.ref.read_text() if self.north.ref.exists() else None
+                published = self.north.server.requests.count("published")
+                answer = self.north.server.answer
+
+                def short(raw):
+                    request, reply = json.loads(raw), answer(raw)
+                    if request["type"] == "out" and request["after"]["n"] == 0:
+                        reply["through"] = {"epoch": 1, "n": 3}
+                    return reply
+                self.north.server.answer = short
+                self.assertEqual("no_server", self.north.once())
+                self.assertEqual(before, self.north.ref.read_text() if self.north.ref.exists() else None)
+                self.assertFalse({"built", "push", "force"} & set(self.north.steps))
+                self.assertEqual(published, self.north.server.requests.count("published"))
+                self.assertIsNone(self.north.journal()["stopped"])
+                self.north.server.answer = answer
+                self.north.steps.clear()
+                self.assertEqual("ok", self.north.once())
+                self.assertEqual(published + 1, self.north.server.requests.count("published"))
+                self.assertIsNone(self.north.site.need()["rewrite"])
+                self.assertEqual((1, [1, 2, 3, 4]),
+                                 (self.north.steps.count("push" if gone else "force"), self.north.numbers()))
+                self.assertEqual(records.Position(1, 4), self.north.site.outbox.published)
 
     def test_a_page_that_leaves_the_epoch_before_the_end_ends_the_pass(self):
         self.say(self.north, *["text"] * 13)

@@ -693,7 +693,8 @@ class Loop:
             if pending:
                 if not self.checked:
                     return "ok"         # it may have arrived: the next fetch tells
-                if pending["generation"] != need["rewrite"] or not self.carrier.has(pending["candidate"]):
+                if (pending["generation"] != need["rewrite"] or not self.carrier.has(pending["candidate"])
+                        or tuple(pending["through"]) < need["out_after"]):      # it would drop a published one
                     journal.save(pending=None)
                     continue
             else:
@@ -759,6 +760,9 @@ class Loop:
             if all_of_it and more:              # no stop: the fetch goes on, and a clean-up can make it fit
                 self.pushed = now + records.FETCH_QUIET_SECONDS         # so much is not read every five seconds
                 raise CarrierError("too_large", "rewrite")
+        if all_of_it and envelopes[-1][:2] < need["out_after"]:
+            self.pushed = now
+            raise ServerError       # the newest published one is always kept: this end would drop it from the branch
         if envelopes[-1][:2] > need["out_after"]:
             self.busy_until = now + records.FETCH_BUSY_FOR
         self.pushed = now
