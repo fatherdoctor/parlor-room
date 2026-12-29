@@ -16,7 +16,7 @@
 .approval-scope { margin: .1rem 0 0; padding-inline: var(--tap-edge); font-size: .85rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* A permission request: what the tool will do, part by part. A long text scrolls in its own box, which leaves room in
-   the strip for the rest of the card: at most 30% of what is visible, and less where the window is low. */
+   the strip for the rest of the card: half of what is visible, less the head of the card and the buttons below it. */
 .permission-request p { margin: 0; overflow-wrap: anywhere; }
 .permission-request > strong { display: block; margin-bottom: .3rem; }
 .approval-part { min-width: 0; }
@@ -49,6 +49,8 @@
   max-height: max(4rem,
     calc(var(--visible-height, 100dvh) * .5 - 12.8rem));
 }
+/* Short lines below the box take their room from it, so that they are not under the buttons. */
+.permission-request:has(.approval-detail) .approval-text { max-height: max(4rem, calc(var(--visible-height, 100dvh) * .5 - 13.6rem)); }
 .approval-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* A narrow page: two buttons of the same width. */
 @media (max-width: 40rem) {

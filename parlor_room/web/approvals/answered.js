@@ -62,7 +62,7 @@ function lineNode(item) {
   body.className = "answered-body";
   body.append(textElement("p", item.summary, "answered-summary"),
     ...(item.cut ? [textElement("p", "Not all of it is shown here.", "approval-cut")] : []),
-    ...partNodes(item.parts, item.cut),
+    ...partNodes(item.parts),
     ...(NOTES[item.word] ? [textElement("p", NOTES[item.word], "answered-note")] : []));
   node.append(head, body);
   return node;

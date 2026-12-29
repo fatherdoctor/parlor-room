@@ -123,7 +123,7 @@ function partBox({ name, text }) {
 }
 
 // What the tool will do, for the card and for the line that stays when it is answered (answered.js).
-export function partNodes(parts, cut) {
+export function partNodes(parts) {
   return parts.map((part, index) => index === 0 || part.text.includes("\n") || part.text.length > LINE_LENGTH
     ? partBox(part) : textElement("p", `${part.name}: ${part.text}`, "approval-detail"));
 }
@@ -132,7 +132,7 @@ export function partNodes(parts, cut) {
 function permissionNodes(sessionId, id, question) {
   // The sentence about what is asked stands in the place of the name of the main part.
   const [main, ...others] = question.parts;
-  const nodes = partNodes([{ ...main, name: question.summary }, ...others], question.cut);
+  const nodes = partNodes([{ ...main, name: question.summary }, ...others]);
   if (question.cut) {
     // Before the parts, so that it is read first.
     nodes.unshift(textElement("p",
@@ -180,7 +180,6 @@ function makeTerminalCard(session, id, question) {
   const card = document.createElement("article");
   card.className = `approval terminal-question${question.parts ? " permission-request" : ""}`;
   card.dataset.id = id;
-  if (session.provider === "gemini" && question.parts) card.classList.add("gemini-permission");
   card.append(textElement("strong", "Permission required"),
     ...(question.parts ? permissionNodes(session.id, id, question)
       : [textElement("p", question.summary, "copy"), choiceList(session.id, id, question)]));
