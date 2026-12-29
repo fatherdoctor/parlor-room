@@ -868,6 +868,7 @@ module is missing or not built**, while local rooms start unaffected.
 | `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, 14-day confirmed checkpoints; `exchange_deleted` |
 | `carrier_socket.py` | the server side of section 3.5 (`api: 1`, 256 KiB line limit, `tip`, error shape) |
 | `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), habit check, folder carrier for tests |
+| `carrier_chunks.py` | the chunk files of a branch: names, lines and reading them |
 | `carrier_journal.py` | the marks that the carrier keeps on the disk, outside the clone |
 | `carrier_git.py` | every call of the `git` program (including `setup-check`, `--force-with-lease`, pre-push secret check): the only file of the package that starts a process |
 | `api.py`, `api_members.py`, `api_settings.py` | the routes of section 3.12 |
