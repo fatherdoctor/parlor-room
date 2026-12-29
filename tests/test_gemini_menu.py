@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from parlor_room.gemini_menu import fingerprint, load_menus, read_menu
+from parlor_room.terminal_readiness import cells
 
 
 # Named here and not taken from the package: the release check runs the tests against an installed package.
@@ -76,6 +77,10 @@ def four(menu, columns="120"):
     return capture("01-four-menus-widths", "menus", menu, columns)
 
 
+def model_footer(right, columns, left="esc to cancel"):
+    return left + " " * (columns - len(left) - cells(right)) + right
+
+
 class ReaderTests(unittest.TestCase):
     def setUp(self):
         self.listed = load_menus(KNOWN, SCREENS)
@@ -101,6 +106,9 @@ class ReaderTests(unittest.TestCase):
                  "No, "),
                 (four("outside_file", columns), "file_access", file_access, "1", "3", "always allow"),
             ]
+            for (rows, width), *expected in cases[-4:]:
+                for right in ("Gemini Neon · high", "Gemini Hydrogen · high"):
+                    cases.append(((rows[:-1] + [model_footer(right, width)], width), *expected))
             # The false menu of this capture stands in the earlier message, and a real one is open below it.
             cases.append((capture("09-A3-false-menu-files", "cases", f"edit_file_{columns}"), "file_access",
                           f"Read: /var/tmp/demo-home/work/demo-project-code/notes/session1.md\n{REASON}", "1", "3",
@@ -149,7 +157,18 @@ class ReaderTests(unittest.TestCase):
             "fewer rows than the file says": self.changed("create_file", (BETA, [BETA.replace("+1", "+2")])),
             "cut footer": (command[:-1] + [footer[:-4]], wide),
             "missing model in full-width footer": (command[:-1] + ["esc to cancel".ljust(wide)], wide),
-            "changed model in full-width footer": (command[:-1] + [footer.replace("Carbon", "carBon")], wide),
+            "wrong cancel hint": (command[:-1] + [model_footer("Gemini Neon · high", wide, "esc to close")], wide),
+            "one space before model": (command[:-1] + ["esc to cancel Gemini Neon · high"], wide),
+            "second footer row": (command + [footer], wide),
+            **{name: (command[:-1] + [model_footer(right, wide)], wide) for name, right in (
+                ("missing effort", "Gemini Neon"),
+                ("unknown effort", "Gemini Neon · extra"),
+                ("text after effort", "Gemini Neon · high extra"),
+                ("over 60 cells", "界" * 27 + " · high"),
+                ("numbered model", "1. Gemini Neon · high"),
+                ("menu text in model", "Run this command? · high"),
+                ("nonprintable model", "Gemini\tNeon · high"),
+            )},
             "header above the screen": (command[header + 1:], wide),
             "header and rule above the screen": (command[header + 2:], wide),
             "a changed word in the question": self.changed(
