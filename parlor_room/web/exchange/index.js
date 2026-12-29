@@ -1,7 +1,7 @@
 // The exchange room of the page (docs/designs/v05-exchange-room.md, section 7, task 25): the entry in the room's
 // menu, a section of the Settings dialog, and the banner above a shared room. This is the folder of the design's
-// task 25, wired: the menu entry opens the people of the open shared room (exchange/people.js), and the banner holds
-// the status of the link, of a held stream and of the cut (exchange/status.js). A part draws only where the exchange
+// task 25, wired: the menu entry opens the window of the open shared room (exchange/people.js) with its people, the
+// cut and the removal, and the banner says a fault of the link (exchange/status.js). A part draws only where the exchange
 // has a place: the menu entry and the banner only in the shared room that is open, and the section while the site
 // has a shared room, as Settings is of the whole site. A local room draws nothing of the exchange.
 //
@@ -95,9 +95,9 @@ function ExchangeSetting() {
   `;
 }
 
-// The banner above the open room. It follows the open room, so it comes and goes with a switch between rooms. The
-// status of the link, of a held stream and of the cut stands here; until the first snapshot of the room carries its
-// `exchange` key there is no status to show, and the banner says what the room is.
+// The banner above the open room. It follows the open room, so it comes and goes with a switch between rooms. It says
+// what is wrong with the link (exchange/status.js). While the link works, and until the first snapshot of the room
+// carries its `exchange` key, it draws nothing, so the place above the chat stays empty and takes no height.
 function ExchangeBanner() {
   const room = useStore(activeShared);
   const exchange = useStore(state => (room ? state.rooms?.[room.id]?.exchange ?? null : null));
@@ -106,9 +106,7 @@ function ExchangeBanner() {
   useEffect(() => {
     if (room) void loadStatus().then(({ ExchangeStatusBanner }) => setStatus(() => ExchangeStatusBanner));
   }, [room]);
-  if (!room) return null;
-  return Status && exchange ? html`<${Status} />`
-    : html`<p class="exchange-note">This room is shared with another site.</p>`;
+  return room && Status && exchange ? html`<${Status} />` : null;
 }
 
 export function init() {

@@ -90,7 +90,7 @@ async function openPage() {
   return page;
 }
 
-// The person who runs the page here: an owner, so the banner offers its writes and the people list offers its changes.
+// The person who runs the page here: an owner, so the bar offers its repairs and the window offers its changes.
 const owner = { account: "kite", role: "owner", capabilities: ["read", "write", "administer"] };
 
 // The pairing of this site ("north") with the other one ("south"), as the exchange API answers it.
@@ -126,15 +126,15 @@ const reply = (status, body) => ({ ok: status < 400, status, json: async () => b
 // confirmation (api.py).
 const statusReply = () => reply(200, { exchange, revision: 3, pending_confirm: null, carrier: {} });
 
-// One tab with the banner drawn for a shared room, and a fetch that answers each route from `answer`.
-async function banner(answer) {
+// The Exchange window of a shared room, and a fetch that answers each route from `answer`.
+async function openWindow(answer) {
   globalThis.fetch = async (url, options) => answer(url, options);
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
-  const { ExchangeStatus } = await load("exchange/status.js");
+  const { ExchangePeople } = await load("exchange/people.js");
   setMe(owner);
   const host = place();
-  render(html`<${ExchangeStatus} roomId=${ROOM} exchange=${exchange} owner=${true} />`, host);
+  render(html`<${ExchangePeople} room=${ROOM} />`, host);
   await settle();
   return host;
 }
@@ -143,13 +143,13 @@ const button = (host, label) => host.all(node => node.localName === "button" && 
 // The quiet lines of the exchange in a row: the one class the exchange stylesheet gives them.
 const notes = host => host.all(node => node.getAttribute("class") === "exchange-note").map(node => node.textContent);
 
-test("the banner shows one plain sentence for each refusal of the exchange API", async () => {
-  // One table: one refusal code of parlor_room/exchange/api.py, and the sentence the banner shows. The API answers
+test("the end of the window shows one plain sentence for each refusal of the exchange API", async () => {
+  // One table: one refusal code of parlor_room/exchange/api.py, and the sentence beside the button. The API answers
   // each of these with its code and no text of its own, and core/api.js copies the text only on a 422, so without
-  // this map every refusal would show one text. The seven words of exchange/people.js give their sentences and the
-  // banner says the same of the same word, as the card asks, so the table is built from that map: it turns red when
-  // one side moves away from the other, or when the banner loses a sentence of its own. `exchange_not_owner` is no
-  // word of that map: people.js says it by its number, and the banner has its own sentence for it.
+  // this map every refusal would show one text. The seven words of exchange/people.js give their sentences and
+  // exchange/status.js says the same of the same word, so the table is built from that map: it turns red when one
+  // side moves away from the other, or when status.js loses a sentence of its own. `exchange_not_owner` is no word
+  // of that map: people.js says it by its number, and status.js has its own sentence for it.
   const { REFUSED: WORDS } = await load("exchange/people.js");
   const statusOf = { invalid_setting: 422, no_exchange: 404 };
   const refusals = [
@@ -163,19 +163,20 @@ test("the banner shows one plain sentence for each refusal of the exchange API",
     ["a word the map holds no sentence of", "unknown_word", 404, "Parlor Room request failed"],
   ];
   for (const [step, word, status, sentence] of refusals) {
-    const host = await banner(url => {
+    const host = await openWindow(url => {
       const [route] = url.split("?");
       if (route === "/api/exchange/status") return statusReply();
+      if (route === "/api/exchange/members") return reply(200, members);
       if (route === "/api/exchange/purge-external") return reply(status, { error: word });
       return reply(404, { error: "not_found" });
     });
-    const purge = button(host, "Remove external messages");
+    const purge = button(host, "Remove their messages from this room");
     assert.ok(purge, step);
     purge.fire("click");
     await settle();
-    assert.deepEqual(host.all(node => node.getAttribute("role") === "status").map(node => node.textContent),
-      [sentence], step);
-    assert.equal(button(host, "Remove external messages"), purge, `${step}: the button stays`);
+    assert.deepEqual(host.all(node => node.getAttribute("role") === "status").map(node => node.textContent)
+      .filter(Boolean), [sentence], step);
+    assert.equal(button(host, "Remove their messages from this room"), purge, `${step}: the button stays`);
   }
 });
 
@@ -253,7 +254,7 @@ test("the two lines of the exchange stand in the message row", async () => {
   }
 });
 
-test("the banner above the open room holds the status of a shared room, and nothing in a private one", async () => {
+test("the banner above the open room says a fault of the link, and nothing for a link that works or in a private room", async () => {
   const chats = await openChat();
   const asked = [];
   globalThis.fetch = async url => {
@@ -273,19 +274,60 @@ test("the banner above the open room holds the status of a shared room, and noth
   await settle();
   assert.equal(host.firstChild, null, "a private room draws no banner");
 
-  // A shared room whose first snapshot carries no `exchange` key says what the room is, and asks for nothing.
+  // A shared room whose first snapshot carries no `exchange` key draws nothing either, and asks for nothing.
   chats.sessions.update(() => [{ id: ROOM, label: "Annex", kind: "room", form: "group", room_kind: "shared" }]);
   chats.activeId.update(() => ROOM);
   chats.rooms.update(() => ({ [ROOM]: { room: { id: ROOM, kind: "shared" } } }));
   await settle();
-  assert.deepEqual(notes(host), ["This room is shared with another site."], "the room with no status yet");
+  assert.equal(host.firstChild, null, "the room with no status yet");
   assert.deepEqual(asked, [], "and no request of the exchange");
 
-  // The snapshot of the room carries its `exchange` key, and the status of the link stands above it.
-  chats.rooms.update(() => ({ [ROOM]: { room: { id: ROOM, kind: "shared" }, exchange } }));
-  for (let turn = 0; turn < 20 && !host.textContent.includes("Link: current"); turn += 1) await settle();
-  assert.ok(host.all(node => node.localName === "section")[0], "the panel of the status stands above the room");
-  assert.ok(host.textContent.includes("Link: current"), "the link of the pairing is stated");
-  assert.ok(!host.textContent.includes("This room is shared with another site."), "the one line of the room is gone");
-  assert.deepEqual([...new Set(asked)], ["/api/exchange/status"], "the status of that room is read");
+  // The snapshot of the room carries its `exchange` key with a fault, and the bar says it above the room.
+  const show = own => chats.rooms.update(() => ({ [ROOM]: { room: { id: ROOM, kind: "shared" }, exchange: own } }));
+  show({ ...exchange, link: "stopped", link_reason: "habit_broken" });
+  const sentence = "The link to South is stopped.";
+  for (let turn = 0; turn < 20 && !host.textContent.includes(sentence); turn += 1) await settle();
+  assert.ok(host.all(node => node.localName === "section")[0], "the bar stands above the room");
+  assert.ok(host.textContent.includes(sentence), "the fault of the link is stated");
+  await settle();
+  assert.deepEqual([...new Set(asked)], ["/api/exchange/status"], "the status of that room is read for its button");
+
+  // The link works again, and nothing of the bar stays.
+  show(exchange);
+  await settle();
+  assert.equal(host.firstChild, null, "a link that works draws nothing");
+});
+
+test("the banner part follows the open shared room and draws nothing elsewhere", async () => {
+  const chats = await openChat();
+  globalThis.fetch = async () => statusReply();
+  const { setMe } = await load("core/me.js");
+  const { html, render } = await load("vendor/preact-htm.js");
+  const { ExchangeStatusBanner } = await load("exchange/status.js");
+  setMe(owner);
+  const host = place();
+  render(html`<${ExchangeStatusBanner} />`, host);
+  const chat = { id: "rivet", label: "Rivet", kind: "session" };
+  const localRoom = { id: "pebble", label: "Pebble", kind: "room", form: "group", room_kind: "local" };
+  const sharedRoom = { id: "scout", label: "Scout", kind: "room", form: "group", room_kind: "shared" };
+  const slow = { ...exchange, link: "slow" };
+  // One table: the chat that is open and the snapshot of the open room, as the skeleton test of task 25 reads them.
+  const cases = [
+    ["no chat", [], null, null, false],
+    ["a session chat", [chat], "rivet", null, false],
+    ["a local room", [localRoom], "pebble", null, false],
+    ["a shared room without the exchange key", [sharedRoom], "scout", null, false],
+    ["a shared room with a link that works", [sharedRoom], "scout", { scout: { exchange } }, false],
+    ["a shared room with a slow link", [sharedRoom], "scout", { scout: { exchange: slow } }, true],
+    ["the list says shared and the snapshot of the open room says local", [sharedRoom], "scout",
+      { scout: { room: { kind: "local" }, exchange: slow } }, false],
+  ];
+  for (const [step, rows, chosen, snapshot, drawn] of cases) {
+    chats.sessions.update(() => rows);
+    chats.activeId.update(() => chosen);
+    chats.rooms.update(() => snapshot ?? {});
+    await settle();
+    assert.equal(host.firstChild !== null, drawn, step);
+    if (drawn) assert.ok(host.textContent.includes("The link to South is slow."), step);
+  }
 });
