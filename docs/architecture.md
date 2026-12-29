@@ -504,7 +504,7 @@ web/
 ```
 
 The folders `room-controls/` and `room-mute/` of the plan do not exist. The room's controls are in the menu **More**
-(**Rename**, **Agents**, **Answers in order**, **Room limits**, **Unnamed messages**, **Delete room**; `rooms/`) and in
+(**Rename**, **Agents**, **Answers in order**, **Room limits**, **Messages without @**, **Delete room**; `rooms/`) and in
 the menu at an agent's face (**Nudge**, **Mute**, **Remove from room**; `room-feed/`). There is no Participants screen,
 Mute dialog, mute banner or Active mutes list.
 

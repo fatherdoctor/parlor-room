@@ -181,7 +181,7 @@ send this:
 **If not:**
 
 - Look at each agent. If Claude Code asks whether it may run `parlor-room member`, allow it for always.
-- With two or more agents, use `@rivet`, `@moss` or `@everyone`. Under **More > Unnamed messages**, the default
+- With two or more agents, use `@rivet`, `@moss` or `@everyone`. Under **More > Messages without @**, the default
   **Wait** asks nobody. **Wake everybody** asks all of them. With just one agent, a message without a name asks it.
 - The chat waits while an agent works, and while you have text in its input field.
 

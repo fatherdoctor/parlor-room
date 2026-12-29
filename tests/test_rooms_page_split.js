@@ -23,6 +23,9 @@ for (const width of WIDTHS) {
       await choose("Answers in order");
       assert.deepEqual([await box.isChecked(), await namesOf(dialog)], [false, ["Rivet", "Moss", "Kite"]]);
       assert.equal(await hasFocus(box), true);
+      const rule = await dialog.locator("form > p").first().textContent();
+      assert.match(rule, /@everyone uses this order\./);
+      assert.match(rule, /Specific\s+@names reply as written\./);
       const around = await dialog.boundingBox();
       for (const item of await dialog.getByRole("button").all()) {
         const { x, width: wide, height } = await item.boundingBox();
@@ -134,7 +137,7 @@ test("a server without the order has no entry for it", async () => {
     await emit(withPolicy({ in_order: undefined }));
     await dots.click();
     await entries.first().waitFor();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Room limits", "Unnamed messages", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Room limits", "Messages without @", "Delete room"]);
   }, { rooms: [trio] });
 });
 
@@ -143,19 +146,19 @@ for (const width of WIDTHS) {
     await withPage(async ({ page, server, emit, dialog, choose }) => {
       const wait = dialog.getByRole("radio", { name: /^Wait/ }), wake = dialog.getByRole("radio", { name: /^Wake everybody/ });
       await emit(withPolicy({}));
-      await choose("Unnamed messages");
+      await choose("Messages without @");
       assert.equal(await wait.isChecked(), true);
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
       await wake.check();
       await dialog.getByRole("button", { name: "Cancel" }).click();
       await dialog.waitFor({ state: "detached" });
-      await choose("Unnamed messages");
+      await choose("Messages without @");
       await wake.check();
       await dialog.getByRole("button", { name: "Save" }).click();
       await dialog.waitFor({ state: "detached" });
       assert.deepEqual(server.posts, [["/api/room/without-name", { room: garden.id, revision: 7, without_name: "wake_everybody" }]]);
       await emit(withPolicy({ revision: 8, without_name: "wake_everybody" }));
-      await choose("Unnamed messages");
+      await choose("Messages without @");
       assert.equal(await wake.isChecked(), true);
     }, { width, rooms: [trio] });
   });
@@ -164,7 +167,7 @@ for (const width of WIDTHS) {
 test("a stale choice shows the room as it is, and a server without the setting has no entry", async () => {
   await withPage(async ({ server, emit, dialog, dots, entries, choose }) => {
     await emit(withPolicy({}));
-    await choose("Unnamed messages");
+    await choose("Messages without @");
     await dialog.getByRole("radio", { name: /^Wake everybody/ }).check();
     await emit(withPolicy({ revision: 8 }));
     await dialog.getByRole("button", { name: "Save" }).click();
@@ -206,9 +209,9 @@ for (const width of WIDTHS) {
     }, { width, rooms: [trio] });
   });
 
-  test(`at ${width} px the asks between agents go alone, and nothing is sent when nothing changed`, async () => {
+  test(`at ${width} px the requests between agents go alone, and nothing is sent when nothing changed`, async () => {
     await withPage(async ({ page, server, emit, dialog, choose }) => {
-      const pick = dialog.locator(".room-limits select"), save = () => dialog.getByRole("button", { name: "Save" }).click();
+      const pick = dialog.getByRole("combobox", { name: "Requests between agents" }), save = () => dialog.getByRole("button", { name: "Save" }).click();
       const close = () => dialog.waitFor({ state: "detached" });
       await emit(withPolicy({}));
       await choose("Room limits");
@@ -265,7 +268,7 @@ test("a server that says nothing of the limits has no entry for them", async () 
     await emit(withPolicy({ active: undefined }));
     await dots.click();
     await entries.first().waitFor();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Unnamed messages", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Messages without @", "Delete room"]);
   }, { rooms: [trio] });
 });
 
@@ -326,10 +329,15 @@ test("stored active hours keep their zone, and the switch off sends null", async
 });
 
 test("the active hours words follow the order policy", async () => {
+  // The words say what holds outside the hours, so they are the same inside them (`active`) and outside.
   for (const [policy, words] of [
-    [{ in_order: true, reply_wait: 180 }, /one agent waits for the hours for 60 minutes.*passed over after 3 minutes/],
-    [{ in_order: true, reply_wait: 60 }, /passed over after 1 minute and is not woken/],
-    [{ in_order: false }, /Its ask waits for the hours for 60 minutes at most and then ends\./],
+    [{ in_order: true, reply_wait: 180, active: true }, /one agent expire after 60 minutes.*several agents, each is skipped after 3 minutes/],
+    [{ in_order: true, reply_wait: 180, active: false }, /one agent expire after 60 minutes.*several agents, each is skipped after 3 minutes/],
+    [{ in_order: true, reply_wait: 60 }, /skipped after 1 minute without/],
+    [{ in_order: true, reply_wait: 90 }, /skipped after 90 seconds without/],
+    [{ in_order: true, preset: "scheduled" }, /Requests expire after 60 minutes unless active hours start\./],
+    [{ in_order: false, active: true }, /Requests expire after 60 minutes unless active hours start\./],
+    [{ in_order: false, active: false }, /Requests expire after 60 minutes unless active hours start\./],
   ]) {
     await withPage(async ({ emit, dialog, choose }) => {
       await emit(withPolicy(policy));
@@ -337,11 +345,13 @@ test("the active hours words follow the order policy", async () => {
       // Wait for the dialog: count() does not auto-wait, and an empty dialog would pass the guard below for the wrong reason.
       await dialog.waitFor();
       // The fixture policy has no window, so the words stay away until the Active hours switch is on.
-      assert.equal(await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).count(), 0);
+      const hours = dialog.locator(".room-limits p").filter({ hasText: "outside active hours" });
+      assert.equal(await hours.count(), 0);
       await dialog.getByRole("switch", { name: "Active hours" }).click();
-      const line = await dialog.locator(".room-limits p").filter({ hasText: "Outside these hours" }).textContent();
+      const line = await hours.textContent();
+      assert.match(line, /Messages save right away\. Agents cannot answer outside active hours\./);
       assert.match(line, words);
-      if (policy.in_order !== true) assert.doesNotMatch(line, /passed over after/);
+      if (policy.in_order !== true || policy.preset === "scheduled") assert.doesNotMatch(line, /skipped after/);
     }, { rooms: [trio] });
   }
 });

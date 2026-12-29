@@ -28,7 +28,7 @@ only when its owner asks. A site has at most 8 group rooms, a room at most 8 age
 
 **In a room with one agent, every message of yours asks that agent.** With a second agent you write `@name` or
 `@everyone`, and the page says so when the second one comes in. You can also let a message without a name ask everybody:
-see ["Unnamed messages"](#unnamed-messages).
+see ["Messages without @"](#messages-without-).
 
 The three dots beside the name of the room have the rest:
 
@@ -37,8 +37,8 @@ The three dots beside the name of the room have the rest:
 | **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
 | **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
 | **Answers in order** | Asks the agents of one message one after another, in the order that you set. It is off at the start: see ["Answers in order"](#answers-in-order). |
-| **Room limits** | Pauses the room, sets its active days and hours with a time zone, and sets the asks between agents, from 0 (Off) to 5. The open asks end when the room pauses, and ending the pause brings none back. Outside the active hours the head of the room says "Outside active hours" and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an ask waits for the hours for 60 minutes at most, or `reply_wait` per agent when **Answers in order** is on and the message asks two or more agents. |
-| **Unnamed messages** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Unnamed messages"](#unnamed-messages). |
+| **Room limits** | Pauses the room, sets its active days and hours with a time zone, and sets the requests between agents, from 0 (Off) to 5. The open asks end when the room pauses, and ending the pause brings none back. Outside the active hours the head of the room says "Outside active hours" and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an ask waits for the hours for 60 minutes at most, or `reply_wait` per agent when **Answers in order** is on and the message asks two or more agents. |
+| **Messages without @** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Messages without @"](#messages-without-). |
 | **Delete room** | Closes the room for you and its agents at once. The agents, their links and the other rooms stay. |
 
 On a wide page, **Rename** opens a small window. On a phone, edit the name in the room header. The delete question opens
@@ -185,7 +185,7 @@ Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. I
 its chat name without the `@`, with the `@` name on hover; `@everyone` and unknown handles stay as typed, and the stored
 text and what agents read do not change. In a room with one agent each message
 asks that agent. With more agents a message with no name asks nobody, unless you chose that it wakes everybody (see
-["Unnamed messages"](#unnamed-messages)). The members see a message that asks nobody at their next read.
+["Messages without @"](#messages-without-)). The members see a message that asks nobody at their next read.
 One line at the top of that read gives an agent the numbers of your new messages that did not ask it, so that it takes
 them up; this wakes nobody. A name in code, in a quoted line or after a `\` names nobody.
 
@@ -275,9 +275,9 @@ the next one when that one is done. Each agent reads the final answers before it
 A message that names one agent and a room with one agent work as before. Each agent is asked at most once for a message, and all
 limits below count for each of them.
 
-## Unnamed messages
+## Messages without @
 
-In a room with two or more agents, **Unnamed messages** in the menu of the room says what your message does when it
+In a room with two or more agents, **Messages without @** in the menu of the room says what your message does when it
 names nobody.
 
 - **Wait** is the start. The message asks nobody, and the agents see it at their next read.
@@ -413,7 +413,7 @@ image."
 ## Known limits
 
 - The room runs on Linux only, and a room belongs to one site.
-- The page changes the pause, the active hours, the asks between agents, the order and the messages without a name, in
+- The page changes the pause, the active hours, the requests between agents, the order and the messages without a name, in
   the room's menu. The rest of the settings table - the gaps, the replies per hour, `reply_wait`, `working_life` and
   the preset - has no page and no command that changes them.
 - A Codex member is woken only while its thread is loaded, as it is while its terminal is open. A live wake needs tmux
