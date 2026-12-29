@@ -27,6 +27,8 @@ from .messages import MAX_JSON
 from .room.pipeline import Refusal
 from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
+from .server_parts import (HISTORY_SCANS, HISTORY_WINDOW_SECONDS, STREAMS_PER_ACCOUNT, AccountStreams,
+                           HistoryLimits, _limits, _limits_guard, limits_of)
 from .sessions_api import named_session
 
 
@@ -48,12 +50,7 @@ UPLOAD_PIECE = 64 * 1024
 UPLOADS_AT_ONCE = 2
 # Below the shared limit of 16, so one address cannot take every slot.
 PER_CLIENT_CONNECTIONS = 12
-# The scans of earlier messages one session allows in a window, for all devices together.
 HISTORY = "/api/history"
-HISTORY_SCANS = 4
-HISTORY_WINDOW_SECONDS = 2
-# The streams of one account, out of the eight of the site, for all its devices and all listeners together.
-STREAMS_PER_ACCOUNT = 3
 # The actor of a sign-in that failed: nobody is known yet.
 ANONYMOUS = "anonymous"
 UNAUTHORIZED = {"error": "Open a one-time Parlor Room link"}
@@ -129,62 +126,6 @@ class ClientSlots:
             self.counts[client] -= 1
             if not self.counts[client]:
                 del self.counts[client]
-
-
-class HistoryLimits:
-    """Limit the history scans of each session: one scan reads up to 1 MiB under the lock its stream and sends need."""
-
-    def __init__(self):
-        # Not session.lock: a refusal must not wait for the scan that filled the window.
-        self.lock = threading.Lock()
-        self.scans = {}
-
-    def charge(self, session_id):
-        """Count one scan and return 0, or return the whole seconds to wait when the window is full."""
-        with self.lock:
-            now = time.monotonic()
-            scans = self.scans.setdefault(session_id, deque())
-            while scans and now - scans[0] >= HISTORY_WINDOW_SECONDS:
-                scans.popleft()
-            if len(scans) >= HISTORY_SCANS:
-                return max(1, math.ceil(HISTORY_WINDOW_SECONDS - (now - scans[0])))
-            scans.append(now)
-            return 0
-
-
-class AccountStreams:
-    """Count the open streams of each account, so that one person cannot hold every stream of the site."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.counts = {}
-
-    def acquire(self, account_id):
-        """Count one stream; False when the account has all of its own open."""
-        with self.lock:
-            count = self.counts.get(account_id, 0)
-            if count >= STREAMS_PER_ACCOUNT:
-                return False
-            self.counts[account_id] = count + 1
-            return True
-
-    def release(self, account_id):
-        with self.lock:
-            self.counts[account_id] -= 1
-            if not self.counts[account_id]:
-                del self.counts[account_id]
-
-
-_limits, _limits_guard = WeakKeyDictionary(), threading.Lock()
-
-
-def limits_of(access):
-    """The stream counts of the accounts and the counter of failed sign-ins of this access file. All listeners of a
-    site share them, as they share the list of `pictures.of`: a second address is no second set of tries."""
-    with _limits_guard:
-        if access not in _limits:
-            _limits[access] = SimpleNamespace(account_streams=AccountStreams(), enroll_limit=Limit())
-        return _limits[access]
 
 
 class Server(ThreadingHTTPServer):
