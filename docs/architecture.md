@@ -1054,6 +1054,7 @@ block refuses to start while any exchange module is missing or not built, while 
 | `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, the 14-day confirmed checkpoints; `exchange_deleted` |
 | `carrier_socket.py` | the server side of the carrier socket (section 11.2) |
 | `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), the habit check, the folder carrier for tests |
+| `carrier_journal.py` | the marks that the carrier keeps on the disk, outside the clone |
 | `carrier_git.py` | every call of the `git` program (section 11.3): the only file of the package that starts a process |
 | `api.py`, `api_members.py`, `api_settings.py` | the routes of the design's section 3.12: the three new route modules of section 3.2 |
 | `cli.py` | the five terminal commands and `parlor-room exchange carrier FILE` |
