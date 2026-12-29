@@ -127,7 +127,8 @@ def footer_fits(row, left, columns, listed):
         return False
     right = row[len(left):].lstrip(" ")
     name, separator, effort = right.partition(" · ")
-    return (bool(separator) and effort in EFFORTS and bool(name) and name == name.strip()
+    # Two blanks inside the name mean that another part stands between the hint and the model.
+    return (bool(separator) and effort in EFFORTS and bool(name) and name == name.strip() and "  " not in name
             and "·" not in name and right.isprintable() and cells(right) <= MAX_MODEL_FOOTER_CELLS
             and not NUMBERED_START.match(name) and not any(words in right for words in menu_words(listed)))
 
