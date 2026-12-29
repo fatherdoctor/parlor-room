@@ -308,6 +308,10 @@ class Loop:
                     raise ServerError
 
             try:
+                if not self.journal.known and need["out_after"].n:
+                    # As in `_known`: the probe must not make a new journal over a lost one, also with no branch left.
+                    self._stop(need, "journal_lost")
+                    raise CarrierError("habit_broken", "journal_lost")
                 result = self.carrier.setup_check(need["site"], need["partner"], self.journal,
                                                   need["resume"], check=check)
             except CarrierError as error:

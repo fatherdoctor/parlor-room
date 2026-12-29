@@ -107,6 +107,25 @@ class SetupTests(git.GitCase):
         path.write_text(json.dumps(dict(carrier_socket=block.carrier_socket, state_folder=str(folder / "state"))))
         return settings, keys.Keys(block.pair_file, name, name, label), path
 
+    def test_setup_does_not_replace_a_lost_journal(self):
+        self.addCleanup(store.configure, ())
+        north, local, path = self.site("north", "Moss")
+        store.configure(north.rooms)
+        self.enterContext(carrier_socket.running(north))
+        local.invite()
+        first = carrier.configured(path)
+        self.assertEqual(first.once(), "ok")
+        first.carrier.close()
+        # The journal and the branch are gone, and the server knows that something was published.
+        (path.parent / "state" / f"{local.record()['pair']}.json").unlink()
+        for name in self.git("for-each-ref", "--format=%(refname)", where="remote").decode().split():
+            self.git("update-ref", "-d", name, where="remote")
+        report = carrier.configured(path).setup_check()
+        self.assertEqual((report["fetch"]["result"], report["fetch"]["detail"], report["rewrite_supported"]),
+                         ("habit_broken", "journal_lost", False))
+        self.assertFalse(self.git("for-each-ref", where="remote"))
+        self.assertEqual(carrier.configured(path).once(), "habit_broken")
+
     def test_setup_as_carrier_reports_access_and_cleanup(self):
         self.addCleanup(store.configure, ())
         north, local, path = self.site("north", "Moss")
