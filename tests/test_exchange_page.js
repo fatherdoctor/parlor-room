@@ -44,6 +44,8 @@ class Row extends FakeNode {
 // entry stands in the body of the page, so every test of this file is one tab.
 const doc = fakeDocument([["button", "open-menu"]]);
 doc.createElement = tag => new Row(tag);
+// The globe at the name of a member of the other site is a line picture.
+doc.createElementNS = (_space, tag) => new Row(tag);
 doc.createTextNode = text => new Row(null, text);
 Object.assign(globalThis, {
   document: doc,

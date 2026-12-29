@@ -10,10 +10,10 @@ import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Asks, askWords } from "./asks.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { externalOrigin } from "./external.js";
+import { SiteName, externalOrigin } from "./external.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
-import { MemberMenu, SiteMark, siteWords } from "./member-menu.js";
+import { MemberMenu, siteWords } from "./member-menu.js";
 import { Face, agentsWords, formalName, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
@@ -240,9 +240,10 @@ function MemberList({ members, siteOf, opens, onMember, onPerson }) {
     </div>
     ${members.map(member => {
       const open = opens(member);
-      // The chat name stands alone in the button, so that a screen reader hears only it and its states.
+      // The button has the chat name, its states and the mark of the other site, so that a screen reader hears only these.
       const chat = memberName(member);
-      const name = html`${chat}<span class="visually-hidden">${stateWords(member)}</span>`;
+      const site = siteOf(member);
+      const name = html`<${SiteName} name=${chat} site=${site}><span class="visually-hidden">${stateWords(member)}</span></${SiteName}>`;
       const formal = formalName(member);
       // The second line says the formal name when it differs from the chat name, and the provider words otherwise;
       // a sleeping member keeps its line about the wake either way.
@@ -254,7 +255,7 @@ function MemberList({ members, siteOf, opens, onMember, onPerson }) {
             ${open ? html`<button type="button" class="name" aria-haspopup="menu"
               onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
             ${member.handle && html`<span class="handle">@${member.handle}</span>`}
-            <${SiteMark} site=${siteOf(member)} />
+            ${site && html`<span class="site-label"><bdi>${site}</bdi></span>`}
           </div>
           <small>${formal !== chat ? `${formal}${member.asleep ? ` · ${sleeping.sleepLine}` : ""}`
             : providerWords(sleeping)}</small>
