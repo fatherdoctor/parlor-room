@@ -11,7 +11,9 @@ and a shared folder in the tests. The loop makes one with `make(repository, fold
     fetch(site, known) -> {site ID: tip}    every branch `parlor-exchange/<pair>/<site ID>`, after a finished fetch.
                                         The tip of `site`, the own branch, has to be in `known` (None in it: no
                                         branch yet), as advertised before any transfer and as fetched
-    has(tip) -> bool                    the commit is still in `folder`, the disposable local copy
+                                        `folder` is for these methods alone: the loop keeps its files beside it
+    has(tip) -> bool                    the commit is still in `folder`, the disposable local copy. It raises only
+                                        when `folder` cannot be held: `error` / `busy` or `strange_folder`
     files(tip) -> {path: size}          the regular files of a commit; links and submodules are left out
     read(tip, path) -> bytes            called only for a file whose size is allowed
     build(parent, files) -> tip         a local commit: `files` over the files of `parent`, or only `files`, and
@@ -56,6 +58,9 @@ WINDOW = records.PASS_ENVELOPES + 1      # of a long branch, one pass remembers 
 # messages and receipts both come at the highest rate that an owner can set.
 PUSH_ENVELOPES = 100_000
 PUSH_BYTES = 64 * 1024 * 1024
+# A branch that has to be whole, because it is gone or may lack envelopes, may take so many budgets in one push: no
+# other push can take its place. The clone of the partner holds no more.
+WHOLE_PARTS = records.CLONE_BYTES // PUSH_BYTES
 PASS_BUILDS = 3                 # commits built in one pass while removals change what is staged
 MAX_NUMBER = 10 ** records.CHUNK_NAME_DIGITS - 1
 
@@ -135,9 +140,13 @@ def ask(path, request):
     return answer
 
 
+def _epoch(value):
+    return whole(value, 1) and value <= records.MAX_EPOCH
+
+
 def _position(value):
     if (not isinstance(value, dict) or set(value) != set(records.POSITION_FIELDS)
-            or not whole(value["epoch"], 1) or not whole(value["n"])):
+            or not _epoch(value["epoch"]) or not whole(value["n"])):
         raise ServerError
     return records.Position(value["epoch"], value["n"])
 
@@ -339,7 +348,7 @@ class Loop:
                 or not (need["rewrite"] is None or whole(need["rewrite"])) or not whole(need["resume"])
                 or not isinstance(need["streams"], list)
                 or not all(isinstance(row, dict) and set(row) == set(records.NEED_STREAM_FIELDS)
-                           and whole(row["epoch"], 1) and whole(row["need"], 1)
+                           and _epoch(row["epoch"]) and whole(row["need"], 1)
                            and whole(row["newest_verified"]) and row["state"] in ("open", "held", "closed")
                            and (row["newer"] is None or _position(row["newer"]).epoch == row["epoch"])
                            for row in need["streams"])):
@@ -357,11 +366,11 @@ class Loop:
         return self._ask(verb, origin=offer.origin, epoch=offer.epoch, n=offer.n,
                          line=base64.b64encode(offer.line).decode("ascii"), mac=offer.mac)
 
-    def _out(self, after):
-        """The envelopes of this site after one place, up to the newest one at the start of the first page, and whether
-        the budget of the pass left some of them out. Each number follows the one before, or starts the next epoch:
-        a hole would stay on the branch for good."""
-        envelopes, bound, fresh = [], None, self.rows == PUSH_ENVELOPES     # one always goes, in the first build
+    def _out(self, after, bound=None):
+        """The envelopes of this site after one place, up to the newest one at the start of the first page or up to
+        `bound`. With them that last place when the budget of the pass left some of them out, else None. Each number
+        follows the one before, or starts the next epoch: a hole would stay on the branch for good."""
+        envelopes, fresh = [], self.rows == PUSH_ENVELOPES     # one always goes, in the first build
         while True:
             page = self._ask("out", after=_place(after), limit=records.OUT_LIMIT)
             if set(page) != set(records.OUT_FIELDS) or not isinstance(page["files"], list):
@@ -381,16 +390,18 @@ class Loop:
                         or b"\n" in line or len(line) > records.MAX_LINE):
                     raise ServerError
                 if here > bound:
-                    return envelopes, False
+                    if after < bound:
+                        raise ServerError       # it left the epoch before the end
+                    return envelopes, None
                 self.rows, self.bytes = self.rows - 1, self.bytes - len(line) - len(entry["mac"])
                 if (envelopes or not fresh) and min(self.rows, self.bytes) < 0:
-                    return envelopes, True
+                    return envelopes, bound
                 envelopes.append((*here, line, entry["mac"]))
                 after = here
             if not page["files"] or not page["more"]:
                 if after < bound:
                     raise ServerError       # the end is missing, and a rewrite would drop it from the branch
-                return envelopes, False
+                return envelopes, None
 
     def _status(self):
         try:
@@ -733,15 +744,26 @@ class Loop:
             self.pushed = now
             if not full:
                 raise CarrierError("error", "rewrites")     # an earlier build used it up: the next pass goes on
-            self._no_rewrite(rewrite)
-            raise CarrierError("too_large", "rewrite")
+            if not journal.rebuild and journal.expected is not None:
+                self._no_rewrite(rewrite)
+                raise CarrierError("too_large", "rewrite")
         if not envelopes:
             return None
+        if all_of_it or journal.expected is None:
+            files, parts = chunk_files(envelopes), 1
+            while all_of_it and more and parts < WHOLE_PARTS:
+                parts, self.rows, self.bytes = parts + 1, PUSH_ENVELOPES, PUSH_BYTES
+                envelopes, more = self._out(records.Position(*envelopes[-1][:2]), more)
+                last = next(reversed(files))
+                files.update(chunk_files(envelopes, last, files[last]))
+            if all_of_it and more:              # no stop: the fetch goes on, and a clean-up can make it fit
+                self.pushed = now + records.FETCH_QUIET_SECONDS         # so much is not read every five seconds
+                raise CarrierError("too_large", "rewrite")
         if envelopes[-1][:2] > need["out_after"]:
             self.busy_until = now + records.FETCH_BUSY_FOR
         self.pushed = now
         if all_of_it or journal.expected is None:
-            tip = self.carrier.build(None, chunk_files(envelopes))
+            tip = self.carrier.build(None, files)
         elif self.carrier.has(journal.expected):
             last = Branch(self.carrier, journal.expected, need["site"]).last()
             tip = self.carrier.build(journal.expected, chunk_files(envelopes, *last))

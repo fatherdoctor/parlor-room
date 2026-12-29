@@ -51,6 +51,11 @@ class Carrier(FolderCarrier):
             self.at["transfer"]()
         super()._copy(tip, source, target)
 
+    def has(self, tip):
+        if "has" in self.at:
+            self.at["has"]()
+        return super().has(tip)
+
     def build(self, parent, files):
         tip = super().build(parent, files)
         self._step("built")
@@ -295,7 +300,7 @@ class PassTests(CarrierCase):
         cases = [("need", {"api": api}) for api in (True, None, "1")]
         cases += [("need", {"repository": text}) for text in ("\ud800", "a\0b")]
         cases += [("need", {"streams": [{**stream, **change}]}) for change in (
-            {"state": "other"}, {"newer": 3}, {"newer": {"epoch": 2, "n": 1}}, {"newer": {"epoch": 1}})]
+            {"state": "other"}, {"epoch": records.MAX_EPOCH + 1}, {"newer": 3}, {"newer": {"epoch": 2, "n": 1}}, {"newer": {"epoch": 1}})]
         page = site.outbox.page((1, 0), 50)
         one, two, three = page["files"]
         cases += [("out", {"files": files}) for files in ([], [one], [two, three],
@@ -982,6 +987,35 @@ class RestartTests(CarrierCase):
                     self.assertEqual("habit_broken", self.north.once())
                     self.assertEqual("journal_lost", self.north.journal()["stopped"]["why"])
 
+    def test_a_folder_that_cannot_be_held_is_an_error_of_the_pass(self):
+        """`has` raises then. False means only that the commit is gone, and the next pass fetches it again."""
+        self.say(self.north, "one")
+        self.north.once()
+        for detail in ("busy", "strange_folder"):
+            with self.subTest(detail=detail):
+                self.say(self.north, "next")
+                before = self.north.numbers()
+                self.north.at["has"] = refuse("error", detail)
+                self.assertEqual("error", self.north.once())
+                self.assertEqual(("error", detail), self.north.report("push"))
+                self.north.at.clear()
+                self.assertEqual("ok", self.north.once())
+                self.assertEqual([*before, len(before) + 1], self.north.numbers())
+
+    def test_the_folder_of_the_carrier_holds_no_file_of_the_loop(self):
+        folders, make = [], self.north.make
+
+        def made(repository, folder, pair):
+            folders.append(folder)
+            self.assertFalse(folder.exists())
+            return make(repository, folder, pair)
+        self.north.loop.make = made
+        self.say(self.north, "one")
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual({folders[0].name, f"{self.north.site.pair}.json"},
+                         {path.name for path in self.north.state.iterdir()})
+        self.assertEqual({"commits"}, {path.name for path in folders[0].iterdir()})
+
     def test_a_tip_that_setup_check_recorded_is_the_carriers_own(self):
         tip = self.north.write({})
         carrier.Journal(self.north.state, self.north.site.pair).save(expected=tip)
@@ -1195,22 +1229,114 @@ class RewriteTests(CarrierCase):
         self.assertEqual([3, 4, 5, 6, 7], self.north.numbers())
         self.assertIsNone(self.north.site.need()["rewrite"])
 
-    def test_a_branch_that_is_gone_does_not_come_back_in_part(self):
-        """What was published before would be missing between its first part and the next message."""
-        self.say(self.north, *["text"] * 6)
+    def lost(self, gone, count):
+        """The journal is lost, and with `gone` the branch too. The owner cleared the stop."""
+        self.say(self.north, *["text"] * count)
         self.north.once()
-        self.north.ref.unlink()
+        if gone:
+            self.north.ref.unlink()
         (self.north.state / f"{self.north.site.pair}.json").unlink()
         self.north.start()
         self.assertEqual("habit_broken", self.north.once())
         self.north.clear()
-        self.budget(5)
-        for _ in range(2):
-            self.assertEqual("too_large", self.north.once())
-            self.assertFalse(self.north.ref.exists())
-        self.budget(6)
+        self.north.steps.clear()
+
+    def test_a_branch_that_has_to_be_whole_is_built_in_parts_and_pushed_once(self):
+        for gone, rows, size in ((False, 5, 10 ** 9), (True, 5, 10 ** 9), (False, 100, 1500), (True, 100, 1500)):
+            with self.subTest(gone=gone, rows=rows):
+                self.setUp()
+                self.lost(gone, 13)
+                self.budget(rows, size)
+                self.assertEqual("ok", self.north.once())
+                self.assertEqual(["fetch", "built", "push" if gone else "force", "pushed"], self.north.steps)
+                self.assertEqual((list(range(1, 14)), [FIRST]), (self.north.numbers(), list(self.north.chunks())))
+                self.assertIsNone(self.north.site.need()["rewrite"])
+                self.assertIsNone(self.north.journal()["rebuild"])
+                self.say(self.north, "next")
+                self.assertEqual("ok", self.north.once())
+                self.assertEqual("push", self.north.steps[-2])
+                self.assertEqual(list(range(1, 15)), self.north.numbers())
+
+    def test_a_part_that_names_an_earlier_end_ends_the_pass(self):
+        """The parts together reach the end that the first one named, or the push would drop what is behind."""
+        for gone in (False, True):
+            for end, kept in ((10, 5), (5, 0)):
+                with self.subTest(gone=gone, end=end):
+                    self.setUp()
+                    self.lost(gone, 13)
+                    self.budget(5)
+                    answer = self.north.server.answer
+
+                    def shorter(raw):
+                        request, reply = json.loads(raw), answer(raw)
+                        if request["type"] == "out" and request["after"]["n"] >= 5:
+                            files = [row for row in reply["files"] if row["n"] <= end]
+                            reply = {"files": files, "more": len(files) == 2 and files[-1]["n"] < end,
+                                     "through": {"epoch": 1, "n": end} if kept else None}
+                        return reply
+                    self.north.server.answer = shorter
+                    self.assertEqual("no_server", self.north.once())
+                    self.assertNotIn("built", self.north.steps)
+                    self.north.server.answer = answer
+                    self.assertEqual("ok", self.north.once())
+                    self.assertEqual(list(range(1, 14)), self.north.numbers())
+
+    def test_a_page_that_leaves_the_epoch_before_the_end_ends_the_pass(self):
+        self.say(self.north, *["text"] * 13)
+        answer = self.north.server.answer
+
+        def leaves(raw):
+            reply = answer(raw)
+            if json.loads(raw)["type"] == "out":
+                reply["files"] = [row if row["n"] < 9 else {**row, "epoch": 2, "n": row["n"] - 8}
+                                  for row in reply["files"]]
+            return reply
+        self.north.server.answer = leaves
+        self.assertEqual("no_server", self.north.once())
+        self.assertFalse(self.north.ref.exists())
+        self.north.server.answer = answer
         self.assertEqual("ok", self.north.once())
-        self.assertEqual([1, 2, 3, 4, 5, 6], self.north.numbers())
+        self.assertEqual(list(range(1, 14)), self.north.numbers())
+
+    def test_the_parts_of_a_branch_keep_the_chunk_files_of_one_build(self):
+        self.say(self.north, *["text"] * 120)
+        self.rekey()
+        self.say(self.north, *["text"] * 30)
+        self.north.once()
+        before = self.north.chunks()
+        self.lost(False, 0)
+        self.budget(44)
+        self.assertEqual("ok", self.north.once())
+        self.assertEqual((before, 1), (self.north.chunks(), self.north.steps.count("force")))
+
+    def test_above_the_parts_it_says_too_large_and_does_not_stop(self):
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                self.setUp()
+                self.lost(gone, 13)
+                self.budget(3)
+                before = self.north.ref.read_text() if not gone else None
+                self.say(self.south, "from the partner")
+                self.south.once()
+                self.assertEqual("too_large", self.north.once())
+                self.assertEqual(("too_large", "rewrite"), self.north.report("push"))
+                self.assertEqual("ok", self.north.report("fetch")[0])
+                self.assertEqual(["from the partner"], bodies(self.north.site))
+                self.assertIsNone(self.north.journal()["stopped"])
+                self.assertEqual(before, self.north.ref.read_text() if self.north.ref.exists() else None)
+                self.assertNotIn("built", self.north.steps)
+                # So much is not read on every pass, and the fetches go on.
+                asked = self.north.server.requests.count("out")
+                for _ in range(records.FETCH_QUIET_SECONDS // 20):
+                    self.north.once(20)
+                self.assertEqual(asked, self.north.server.requests.count("out"))
+                self.assertGreater(self.north.steps.count("fetch"), 1)
+                self.assertEqual("too_large", self.north.once())
+                # A clean-up makes it fit.
+                self.north.site.outbox.oldest = records.Position(1, 3)
+                self.north.site.outbox.rewrite += 1
+                self.assertEqual("ok", self.north.once())
+                self.assertEqual(list(range(3, 14)), self.north.numbers())
 
     def test_a_refused_forced_push_keeps_chat_going(self):
         self.removed()

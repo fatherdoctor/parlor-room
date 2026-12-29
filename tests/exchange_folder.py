@@ -67,7 +67,7 @@ class FolderCarrier:
                 return
             if now != expected:
                 raise CarrierError("habit_broken", "own_branch")
-            if not force and self._parent(self.local, tip) != expected:
+            if self._parent(self.local, tip) != (None if force else expected):
                 raise CarrierError("refused", "not_forward")
             self._copy(tip, self.local, self.shared)
             self.branches.mkdir(parents=True, exist_ok=True)
