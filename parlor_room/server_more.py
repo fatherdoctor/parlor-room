@@ -2,9 +2,6 @@
 
 `server.py` joins `SignIn` into its `Handler`, which has the checks, the body and the answers that these steps use."""
 
-from . import server
-
-
 # The actor of a sign-in that failed: nobody is known yet.
 ANONYMOUS = "anonymous"
 
@@ -68,3 +65,7 @@ class SignIn:
         # The new device made no request yet: the record of a success names no actor.
         self.actor = {}
         self.json_response(200, {"ok": True}, token)
+
+
+# At the end: server.py imports the names above, so this module can also be the first of the two to be imported.
+from . import server  # noqa: E402

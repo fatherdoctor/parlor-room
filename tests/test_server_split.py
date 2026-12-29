@@ -1,5 +1,7 @@
 """The split of server.py: each part is within the limit, and the old module still has every name."""
 
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -32,6 +34,15 @@ class ServerSplit(unittest.TestCase):
         for module in (server, server_more):
             with self.subTest(module=module.__name__):
                 self.assertLessEqual(working_lines(module), LIMIT)
+
+    def test_each_part_can_be_imported_first(self):
+        # A new interpreter for each: here both are imported already, which hides a cycle.
+        root = Path(server.__file__).parent.parent
+        for module in (server, server_more):
+            with self.subTest(module=module.__name__):
+                done = subprocess.run([sys.executable, "-B", "-c", f"import {module.__name__}"], cwd=root,
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_old_module_still_has_every_name(self):
         for name in KEPT:
