@@ -65,7 +65,7 @@ class RetentionCase(unittest.TestCase):
         with store.transaction(ROOM) as tx:
             retention.ensure_schema(tx)
             for name in ("exchange_outbox", "exchange_cursor", "exchange_seen", "exchange_streams",
-                         "exchange_settings", "exchange_unsent"):
+                         "exchange_settings", "exchange_unsent", "exchange_local_removals"):
                 create_table(tx, name)
 
     def post(self, tx, body, sender="claude-a", role="agent", standing=None):
@@ -133,10 +133,10 @@ class RetentionCase(unittest.TestCase):
             stored = self.post(tx, "An invented line of North.")
             self.numbered(tx, 2, stored.seq, body="An invented line of North.")
             tx.execute("INSERT INTO exchange_cursor (pair, key, value) VALUES (?, 'next_n', 3)", (self.north.pair,))
-            place = self.delete(tx, stored.seq)
+            partner = self.delete(tx, stored.seq)
             # The tombstone took number 3, so the cursor names 4: no number is given twice (section 5.1, W2).
             self.assertEqual((self.cursor(tx, "epoch"), self.cursor(tx, "next_n")), (1, 4))
-            self.assertEqual(place, records.Position(1, 2))
+            self.assertEqual(partner, "asked")
             # The body is the word of section 5.4, and never "erased".
             self.assertEqual(retention.REMOVED, "Removed from the room")
             self.assertEqual(self.body_of(tx, stored.seq), "Removed from the room")
@@ -167,20 +167,17 @@ class RetentionCase(unittest.TestCase):
                 self.delete(tx, stored.seq)
 
     def test_delete_refuses_what_is_not_of_this_site(self):
-        """Task 12: only an own message that crossed can be removed here (section 5.4): the route answers
-        `422 not_own_message`; a message held at the border never crossed and has nothing to remove there."""
+        """The route refuses missing messages and messages of the partner."""
         with store.transaction(ROOM) as tx:
             outside_seq = self.external(tx, n=20)
             with self.assertRaises(ValueError):
                 self.delete(tx, outside_seq)
             local = self.post(tx, "An invented line that stays local.")
-            with self.assertRaises(ValueError):
-                self.delete(tx, local.seq)
+            self.assertEqual(self.delete(tx, local.seq), "not_sent")
             with self.assertRaises(ValueError):
                 self.delete(tx, 999)
-            # Nothing changed: the bodies are the bodies.
             self.assertEqual(self.body_of(tx, outside_seq), "An invented line from South.")
-            self.assertEqual(self.body_of(tx, local.seq), "An invented line that stays local.")
+            self.assertEqual(self.body_of(tx, local.seq), retention.REMOVED)
 
     def test_delete_tells_never_crossed_from_dropped_by_clean_up(self):
         """Task 12: a message the 14-day clean-up dropped is not told "it never crossed" (section 5.4): the
@@ -189,29 +186,54 @@ class RetentionCase(unittest.TestCase):
         with store.transaction(ROOM) as tx:
             # A queued message: `exported_through` has not reached it, so it never crossed.
             queued = self.post(tx, "An invented line that stays queued.")
-            with self.assertRaises(ValueError) as caught:
-                self.delete(tx, queued.seq)
-            self.assertIn("never crossed", str(caught.exception))
+            self.assertEqual(self.delete(tx, queued.seq), "not_sent")
             # A message that crossed, and whose confirmed envelope the clean-up dropped: the room no longer
             # knows its number, and the reason says so.
             crossed = self.post(tx, "An invented line that crossed.")
             self.numbered(tx, 4, crossed.seq, body="An invented line that crossed.")
+            tx.execute("INSERT INTO exchange_local_removals (seq, why) VALUES (?, NULL)", (crossed.seq,))
             tx.execute("DELETE FROM exchange_outbox WHERE pair = ? AND seq = ?", (self.north.pair, crossed.seq))
-            tx.execute("INSERT OR REPLACE INTO exchange_cursor (pair, key, value) VALUES (?, 'exported_through', ?)",
-                       (self.north.pair, str(crossed.seq)))
-            with self.assertRaises(ValueError) as caught:
-                self.delete(tx, crossed.seq)
-            self.assertIn("clean-up", str(caught.exception))
-            self.assertNotIn("never crossed", str(caught.exception))
+            self.assertEqual(self.delete(tx, crossed.seq), "here_only")
             # A message that stayed local without a number: it never crossed either.
             kept = self.post(tx, "Another invented line that stays local.")
             tx.execute("INSERT INTO exchange_unsent (pair, seq, why) VALUES (?, ?, 'secret')",
                        (self.north.pair, kept.seq))
-            tx.execute("UPDATE exchange_cursor SET value = ? WHERE pair = ? AND key = 'exported_through'",
-                       (str(kept.seq), self.north.pair))
-            with self.assertRaises(ValueError) as caught:
-                self.delete(tx, kept.seq)
-            self.assertIn("never crossed", str(caught.exception))
+            tx.execute("INSERT INTO exchange_cursor (pair, key, value) VALUES (?, 'exported_through', ?)",
+                       (self.north.pair, kept.seq))
+            self.assertEqual(self.delete(tx, kept.seq), "not_sent")
+            for row in (queued, crossed, kept):
+                self.assertEqual(self.body_of(tx, row.seq), retention.REMOVED)
+
+    def test_a_line_that_an_earlier_build_dropped_is_never_called_not_sent(self):
+        earlier = secrets.token_hex(8)
+        for name, pair in (("the pairing of now", self.north.pair), ("an earlier pairing", earlier)):
+            with self.subTest(name), store.transaction(ROOM) as tx:
+                tx.execute("DELETE FROM exchange_cursor")
+                dropped = self.post(tx, "An invented line that crossed.")
+                kept = self.post(tx, "An invented line that stayed local.")
+                tx.execute("INSERT INTO exchange_unsent (pair, seq, why) VALUES (?, ?, 'secret')", (pair, kept.seq))
+                tx.execute("INSERT INTO exchange_cursor (pair, key, value) VALUES (?, 'legacy_exported_through', ?)",
+                           (pair, kept.seq))
+                later = self.post(tx, "An invented line of this build.")
+                self.assertEqual([self.delete(tx, row.seq) for row in (dropped, kept, later)],
+                                 ["here_only", "not_sent", "not_sent"])
+
+    def test_a_row_without_a_twin_or_a_seal_keeps_its_envelope_and_the_partner_is_asked(self):
+        def seal(epoch, line):
+            if epoch == 1:
+                raise ValueError("The seal of this epoch is gone")
+            return "0" * records.MAC_HEX
+
+        with store.transaction(ROOM) as tx:
+            stored = self.post(tx, "An invented line of an earlier build.")
+            self.numbered(tx, 2, stored.seq, body="An invented line of an earlier build.")
+            before = self.outbox_rows(tx, "message")
+            partner = retention.delete(tx, stored.seq, pair=self.north.pair, site=self.north.site, epoch=2, seal=seal)
+            self.assertEqual(partner, "asked")
+            self.assertEqual(self.body_of(tx, stored.seq), retention.REMOVED)
+            self.assertEqual(self.outbox_rows(tx, "message"), before)
+            stone, = self.outbox_rows(tx, "tombstone")
+            self.assertEqual((stone["epoch"], json.loads(stone["line"])["target"]), (2, {"epoch": 1, "n": 2}))
 
     def test_a_message_removed_before_the_partner_took_it(self):
         """Task 12: a `gone` envelope and no gap (section 5.4, F13): the partner settles the number through

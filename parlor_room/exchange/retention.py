@@ -35,7 +35,7 @@ import secrets
 from ..room import fanout, store
 from ..room.pipeline import Message, Principal
 
-from . import records
+from . import outbox, records
 
 
 # The words of section 5.4. A member that already read a removed message keeps its line ("Removed from the
@@ -71,50 +71,56 @@ def ensure_schema(tx):
     tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('retention', 1)")
 
 
-def delete(tx, seq, *, pair, site, epoch, seal):
-    """Remove one's own message here (section 5.4, F36): the body becomes `REMOVED`, the outbox row and its
-    chunk entry become a `gone` envelope at the same number, a `tombstone` is numbered for the partner at the
-    current epoch, and `rewrite` rises so the carrier rebuilds the branch. The message must be of this site
-    and numbered; a `ValueError` when it is not, when it was already removed, when the 14-day clean-up has
-    already dropped its confirmed envelope (the room no longer knows its number), or when it never crossed
-    (a message held at the border, or one that stayed local, has nothing to remove on the other side).
-
-    Returns the `records.Position` of the removed envelope."""
-    message = tx.execute("SELECT sender_id FROM messages WHERE seq = ?", (seq,)).fetchone()
-    if message is None:
-        raise ValueError(f"no message at seq {seq}")
-    if message["sender_id"].startswith(records.OUTSIDE_PREFIX):
+def delete(tx, seq, *, pair, site, epoch, seal, may_send=lambda: True):
+    """Remove a local message and return how far the removal could reach."""
+    message = tx.execute("SELECT sender_id, kind FROM messages WHERE seq = ?", (seq,)).fetchone()
+    if message is None or message["sender_id"].startswith(records.OUTSIDE_PREFIX):
         raise ValueError("the message is not of this site")
+    local = tx.execute("SELECT why FROM exchange_local_removals WHERE seq = ?", (seq,)).fetchone()
+    if ((local is not None and local["why"] is not None)
+            or tx.execute("SELECT 1 FROM exchange_deleted WHERE seq = ?", (seq,)).fetchone() is not None):
+        raise ValueError("the message was already removed")
+
+    tx.execute("UPDATE messages SET body = ? WHERE seq = ?", (REMOVED, seq))
+    # An earlier pairing is never sent again and has no clean-up, so its row must lose the text here. A row without
+    # a twin gets an empty seal: no carrier can ask for it.
+    for old in tx.execute("SELECT pair, epoch, n FROM exchange_outbox WHERE pair != ? AND seq = ?",
+                          (pair, seq)).fetchall():
+        outbox._remove(tx, old["pair"], records.Position(old["epoch"], old["n"]), lambda epoch, line: "")
     row = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ? AND seq = ?", (pair, seq)).fetchone()
     if row is None:
-        if _was_numbered(tx, pair, seq):
-            raise ValueError("the 14-day clean-up dropped the confirmed envelope of this message;"
-                             " its number is no longer known here")
-        raise ValueError("the message was never numbered: it never crossed")
-    if tx.execute("SELECT 1 FROM exchange_deleted WHERE pair = ? AND origin = ? AND epoch = ? AND n = ?",
-                  (pair, site, row["epoch"], row["n"])).fetchone() is not None:
-        raise ValueError("the message was already removed")
-    # The row at the same number becomes a `gone` envelope: the partner settles the number and no gap is
-    # left on its stream (section 5.4, F13).
-    gone_epoch, gone_n = row["epoch"], row["n"]
-    line = _line(site, pair, "gone", gone_epoch, gone_n, int(tx.now))
-    tx.execute("UPDATE exchange_outbox SET type = 'gone', line = ?, mac = ? WHERE pair = ? AND epoch = ? AND n = ?",
-               (line, _seal(seal, gone_epoch, line), pair, gone_epoch, gone_n))
-    tx.execute("INSERT INTO exchange_deleted (pair, origin, epoch, n, seq, by, at)"
-               " VALUES (?, ?, ?, ?, ?, 'local', ?)",
-               (pair, site, gone_epoch, gone_n, seq, int(tx.now)))
-    # The partner is asked to remove its copy (section 5.4): a `tombstone` naming this number, in this epoch
-    # or an earlier one.
+        numbered = (local is not None or _was_numbered(tx, seq, message["kind"])
+                    or tx.execute("SELECT 1 FROM exchange_outbox WHERE seq = ?", (seq,)).fetchone() is not None)
+        partner = "here_only" if numbered else "not_sent"
+    else:
+        target = records.Position(row["epoch"], row["n"])
+        rewritten = outbox._remove(tx, pair, target, seal)
+        if may_send() and _ask_partner(tx, pair, site, epoch, seal, target):
+            tx.execute("INSERT INTO exchange_deleted (pair, origin, epoch, n, seq, by, at)"
+                       " VALUES (?, ?, ?, ?, ?, 'local', ?)", (pair, site, *target, seq, int(tx.now)))
+            _raise_rewrite(tx, pair)
+            return "asked"
+        if rewritten:
+            _raise_rewrite(tx, pair)
+        partner = "here_only"
+
+    tx.execute("INSERT OR REPLACE INTO exchange_local_removals (seq, why) VALUES (?, ?)", (seq, partner))
+    return partner
+
+
+def _ask_partner(tx, pair, site, epoch, seal, target):
     number = _next_number(tx, pair, epoch)
     line = _line(site, pair, "tombstone", epoch, number, int(tx.now),
-                 target=dict(zip(records.POSITION_FIELDS, (gone_epoch, gone_n))))
+                 target=dict(zip(records.POSITION_FIELDS, target)))
+    try:
+        mac = _seal(seal, epoch, line)
+    except ValueError:
+        return False
     tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, why, made_at,"
                " published_at) VALUES (?, ?, ?, 'tombstone', NULL, ?, ?, 'queued', NULL, ?, NULL)",
-               (pair, epoch, number, line, _seal(seal, epoch, line), int(tx.now)))
+               (pair, epoch, number, line, mac, int(tx.now)))
     _move_next(tx, pair, epoch, number)
-    _raise_rewrite(tx, pair)
-    tx.execute("UPDATE messages SET body = ? WHERE seq = ?", (REMOVED, seq))
-    return records.Position(gone_epoch, gone_n)
+    return True
 
 
 def tombstone(tx, pair, origin, target, *, label):
@@ -211,9 +217,10 @@ def clean_up(tx, pair, *, site, epoch, seal):
     module numbers only the `checkpoint` and the caller numbers the other two with it. A number a clean-up
     dropped below a kept row is never given back. Returns the number of envelopes dropped; 0 when none is
     eligible, and then nothing is numbered and no cursor moves."""
+    tx.execute("DELETE FROM exchange_local_removals WHERE seq NOT IN (SELECT seq FROM messages)")
     cutoff = tx.now - records.CLEANUP_DAYS * 86400
     number = _next_number(tx, pair, epoch)    # before the drop: the highest row still stands here
-    rows = tx.execute("SELECT epoch, n, state, made_at, published_at FROM exchange_outbox WHERE pair = ?"
+    rows = tx.execute("SELECT epoch, n, seq, state, made_at, published_at FROM exchange_outbox WHERE pair = ?"
                       " ORDER BY epoch, n", (pair,)).fetchall()
     newest_published = _newest_published(rows)
     # Keep the newest envelope of an epoch until a receipt from a later epoch has come.
@@ -225,6 +232,10 @@ def clean_up(tx, pair, *, site, epoch, seal):
         if (row["state"] not in CONFIRMED or row["made_at"] >= cutoff or place == newest_published
                 or (row["n"] == epoch_newest[row["epoch"]] and confirmed_epoch <= row["epoch"])):
             break
+        # Keep the fact that this message had a number after its envelope is gone.
+        if row["seq"] is not None:
+            tx.execute("INSERT OR IGNORE INTO exchange_local_removals (seq, why)"
+                       " SELECT seq, NULL FROM messages WHERE seq = ?", (row["seq"],))
         tx.execute("DELETE FROM exchange_outbox WHERE pair = ? AND epoch = ? AND n = ?",
                    (pair, row["epoch"], row["n"]))
         dropped += 1
@@ -355,13 +366,11 @@ def _notice(tx, text):
     fanout.stage(tx, stored, Principal("room", "system"))
 
 
-def _was_numbered(tx, pair, seq):
-    """True when this local message was numbered once and its row is gone, so only the 14-day clean-up can
-    have taken it: the `exported_through` cursor of `outbox.py` reached the message, and it is not one that
-    stayed local without a number (`exchange_unsent`, section 3.10)."""
-    through = _cursor(tx, pair, "exported_through")
-    if through is None or seq > int(through):
+def _was_numbered(tx, seq, kind):
+    """Infer whether an older build numbered a message that its clean-up already dropped, in any pairing. That build
+    kept no row for such a message, so a line it may have sent counts as numbered: "not sent" is never a guess."""
+    if (kind not in records.MESSAGE_KINDS
+            or tx.execute("SELECT 1 FROM exchange_unsent WHERE seq = ?", (seq,)).fetchone() is not None):
         return False
-    if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exchange_unsent'").fetchone() is None:
-        return True
-    return tx.execute("SELECT 1 FROM exchange_unsent WHERE pair = ? AND seq = ?", (pair, seq)).fetchone() is None
+    return tx.execute("SELECT 1 FROM exchange_cursor WHERE key = 'legacy_exported_through'"
+                      " AND CAST(value AS INTEGER) >= ?", (seq,)).fetchone() is not None

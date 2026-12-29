@@ -472,7 +472,7 @@ class HoldTests(ApiCase):
 
 
 class DeleteTests(ApiCase):
-    def test_only_an_own_numbered_message_can_be_removed(self):
+    def test_removing_an_own_numbered_message_is_atomic(self):
         self.ready()
         self.take(self.incoming())
         outside = self.messages()[0]["seq"]
@@ -518,18 +518,36 @@ class DeleteTests(ApiCase):
         with self.site._writer() as (tx, record):
             self.site.keys.confirm(record["pair"], record["revision"], prev_last=last, settled=2,
                                    apply=api_members.room_part(tx, self.site))
-        before = self.outgoing(), self.messages(), self.rows("SELECT * FROM exchange_cursor ORDER BY key")
-        self.assertEqual((before[0][-1]["epoch"], before[0][-1]["type"]), (2, "hello"))
-        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "exchange_unavailable")
-        self.assertEqual((self.outgoing(), self.messages(),
-                          self.rows("SELECT * FROM exchange_cursor ORDER BY key")), before)
+        before = self.outgoing()
+        self.assertEqual((before[-1]["epoch"], before[-1]["type"]), (2, "hello"))
+        self.assert_local_removal(row)
+        self.assertEqual([(item["epoch"], item["n"]) for item in self.outgoing()],
+                         [(item["epoch"], item["n"]) for item in before])
 
     def test_delete_after_cut(self):
         self.ready()
         row = self.local()
         self.write(api.cut)
-        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "exchange_cut")
-        self.assertIn(row, self.outgoing())
+        self.assert_local_removal(row)
+
+    def test_delete_after_a_new_pairing(self):
+        self.ready()
+        row = self.local()
+        self.write(api.cut)
+        self.other = keys.Keys(self.site.keys.file.path.parent / "third", ROOM, "west", "Juniper")
+        self.other.accept(self.site.keys.invite())
+        self.ready()
+        self.assertNotEqual(self.site.pair, row["pair"])
+        self.assert_local_removal(row)
+
+    def assert_local_removal(self, row):
+        answer = call(api.delete, {"seq": row["seq"]}, role="operator")
+        self.assertEqual((answer.code, answer.data), (200, {"removed": True, "partner": "here_only"}))
+        self.assertEqual(self.messages()[-1]["body"], retention.REMOVED)
+        self.assertNotIn("tombstone", [item["type"] for item in self.outgoing()])
+        self.assertFalse(any(b"An answer" in item["line"] for item in self.outgoing()))
+        self.assertEqual(self.status()["outbound"][str(row["seq"])], {"state": "removed", "why": "here_only"})
+        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "not_own_message")
 
 
 class RoleAndRevisionTests(ApiCase):

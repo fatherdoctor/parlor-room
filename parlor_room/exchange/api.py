@@ -25,7 +25,7 @@ from .. import routes
 from ..room import store
 from ..room.pipeline import Refusal
 from ..routes import Response, Route
-from . import border, envelope, inbox, keys, outbox, receipts, records, retention
+from . import border, inbox, outbox, receipts, records, retention
 
 
 FAILURES = (*store.DATABASE_ERRORS, Refusal, RecursionError)
@@ -281,10 +281,7 @@ def _stream(tx, record, body):
 # --- POST /api/exchange/delete ---
 
 def delete(request):
-    """The removal of an own message from the room (section 5.4): a `gone` envelope takes the place of its
-    outbox row, a rewrite is asked, and a `tombstone` asks the partner. The partner's side is a request and
-    never an erasure, so the answer says `asked`. Its role is the operator's; `server.py` checks it before
-    this handler, and `delete` is the one write of this file that checks no role (section 3.13)."""
+    """Remove an own message. The server checks the operator role before calling this handler."""
     body = _fields(request)
     site = running(body.get("room"))
     if site is None:
@@ -292,24 +289,14 @@ def delete(request):
     seq = body.get("seq")
     try:
         with site._writer() as (tx, record):
-            if record["state"] == "cut":
-                return _error("exchange_cut")
             if type(seq) is not int or not 0 < seq < 2 ** 63:
                 return _error("not_own_message")
-
-            # A gone can replace a message in an earlier epoch while the tombstone uses today's epoch.
-            def sign(epoch, line):
-                # An open key change froze this epoch: a tombstone in it would pass the bound the partner was told.
-                if not outbox._may_send(tx, record, "tombstone"):
-                    raise Refusal(503, "exchange_unavailable")
-                for row in (record, *record["closed"]):
-                    if row["epoch"] == epoch:
-                        send = keys.send_key(bytes.fromhex(row["secret"]), record["pair"], record["site"], epoch)
-                        return envelope.check_value(send, line)
-                raise Refusal(503, "exchange_unavailable")
-
             try:
-                retention.delete(tx, seq, pair=record["pair"], site=record["site"], epoch=record["epoch"], seal=sign)
+                partner = retention.delete(
+                    tx, seq, pair=record["pair"], site=record["site"], epoch=record["epoch"],
+                    seal=lambda epoch, line: outbox._seal(record, epoch, line),
+                    may_send=lambda: outbox._may_send(tx, record, "tombstone"),
+                )
             except ValueError as error:
                 # Leave the writer with an exception so no partial removal can commit.
                 raise Refusal(records.ERRORS["not_own_message"], "not_own_message") from error
@@ -317,7 +304,7 @@ def delete(request):
         return _error("not_own_message" if refusal.error == "not_own_message" else "exchange_unavailable")
     except FAILURES:
         return _error("exchange_unavailable")
-    return Response(200, {"removed": True, "partner": "asked"})
+    return Response(200, {"removed": True, "partner": partner})
 
 
 ROUTES = {

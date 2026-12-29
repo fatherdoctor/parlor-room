@@ -123,8 +123,9 @@ class Table(NamedTuple):
 
 TABLES = {
     "exchange_outbox": Table("outbox", ("pair", "epoch", "n", "type", "seq", "line", "mac", "state", "why",
-                                        "made_at", "published_at"), ("pair", "epoch", "n")),
+                                        "made_at", "published_at", "gone_line", "gone_mac"), ("pair", "epoch", "n")),
     "exchange_cursor": Table("outbox", ("pair", "key", "value"), ("pair", "key")),
+    "exchange_local_removals": Table("outbox", ("seq", "why"), ("seq",)),
     "exchange_unsent": Table("outbox", ("pair", "seq", "why", "name"), ("pair", "seq")),
     "exchange_partner": Table("roster", ("pair", "confirmed", "release", "formats", "features", "takes"),
                               ("pair",)),
@@ -141,7 +142,8 @@ TABLES = {
     "exchange_deleted": Table("retention", ("pair", "origin", "epoch", "n", "seq", "by", "at"),
                               ("pair", "origin", "epoch", "n")),
 }
-CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume")
+CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume",
+                "legacy_exported_through")
 SETTINGS_REVISION = "revision"          # the one row of `exchange_settings` that is no border number
 OUTBOX_STATES = ("queued", "published", "taken", "not_taken", "unconfirmed")
 NOT_CONFIRMED = "not_confirmed"
