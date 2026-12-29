@@ -191,37 +191,52 @@ class TouchOwnerTests(PasskeySite):
             self.waiting(cookie, number)
         fresh = self.turn(cookie, device)
         # The limit counts the device, not the cookie: a touch turns nothing of what waits.
-        self.assertEqual(self.picture(fresh)[0], 429)
+        self.assertEqual((self.picture(fresh)[0], self.file(fresh)[0]), (429, 429))
 
     def the_sessions_owner(self):
         device, cookie = self.turn_on()
         public = self.ids(cookie)[1]
-        picture_id, _ = self.waiting(cookie)
+        picture_id, file_id = self.waiting(cookie)
         fresh = self.turn(cookie, device)
-        submission = value()
-        self.assertEqual(self.send(fresh, {"pictures": [picture_id]}, submission)[0], 200)
-        # The send keeps the public ID of the device as the owner of the picture and of the submission.
-        pictures_list = pictures.of(self.access)
-        self.assertEqual((self.stored_owner(pictures_list, "pictures", picture_id),
-                          self.stored_owner(pictures_list, "submissions", submission)), (public, public))
+        picture_submission, file_submission = value(), value()
+        self.assertEqual(self.send(fresh, {"pictures": [picture_id]}, picture_submission)[0], 200)
+        self.assertEqual(self.send(fresh, {"file": file_id}, file_submission)[0], 200)
+        # Both send paths keep the public ID of the device as the owner of the upload and of the submission.
+        pictures_list, files_list = pictures.of(self.access), files.of(self.access)
+        self.assertEqual(
+            (self.stored_owner(pictures_list, "pictures", picture_id),
+             self.stored_owner(pictures_list, "submissions", picture_submission),
+             self.stored_owner(files_list, "pictures", file_id),
+             self.stored_owner(files_list, "submissions", file_submission)),
+            (public, public, public, public),
+        )
 
     def two_touches_in_a_row(self):
         device, cookie = self.turn_on()
-        picture_id, _ = self.waiting(cookie)
+        picture_id, file_id = self.waiting(cookie)
         once = self.turn(cookie, device)
         twice = self.turn(once, device)
         self.assertEqual(self.fetch(twice, picture_id)[0], 200)
+        self.assertEqual(self.send(twice, {"pictures": [picture_id]})[0], 200)
+        self.assertEqual(self.send(twice, {"file": file_id})[0], 200)
 
     def no_public_id(self):
         """A device that carries no public ID keeps the digest of its cookie as the owner, as it always did."""
         _, cookie = self.turn_on()
         real = self.access.principal
-        with patch.object(self.access, "principal", lambda token: replace(real(token), device_id=None)):
+
+        def without_public_id(presented):
+            principal = real(presented)
+            return None if principal is None else replace(principal, device_id=None)
+
+        with patch.object(self.access, "principal", without_public_id):
             picture_id, file_id = self.waiting(cookie)
             # Both lists keep the same table name for their rows; the file is in the list of files.
             self.assertEqual(self.stored_owner(pictures.of(self.access), "pictures", picture_id), digest(cookie))
             self.assertEqual(self.stored_owner(files.of(self.access), "pictures", file_id), digest(cookie))
             self.assertEqual(self.fetch(cookie, picture_id)[0], 200)
+            self.assertEqual(self.send(cookie, {"pictures": [picture_id]})[0], 200)
+            self.assertEqual(self.send(cookie, {"file": file_id})[0], 200)
 
 
 # One test per row, so that each row gets a site of its own: what one row waits with is none of the next.

@@ -54,9 +54,11 @@ def upload(request):
         if not session.send_enabled or (tap is not None and not tap.write):
             raise Refusal(409, "write_off")
         # The owner of a waiting upload is the public ID of the device: a touch turns the cookie, and the digest of the
-        # cookie would leave the upload with no owner. A request with no principal has none, and keeps that digest.
+        # cookie would leave the upload with no owner. Fall back to that digest only when `device_id` is None.
+        device_id = getattr(request.device, "device_id", None)
+        owner = request.device.id if device_id is None else device_id
         record = files.of(request.settings.access).save(
-            session.id, request.device.device_id or request.device.id, request.query["client_id"][0], name, data, found)
+            session.id, owner, request.query["client_id"][0], name, data, found)
     answer = {key: record[key] for key in ("id", "name", "kind", "size", "lines", "cut")}
     # The ID only: a name or a preview is content.
     return Response(200, answer, audit={"correlation_id": record["id"]})
