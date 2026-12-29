@@ -181,14 +181,15 @@ test("with links the page holds no command, and one plain sentence points to the
     assert.equal(await moss.getByRole("button", { name: "Make a sign-in link" }).count(), 0, "the page makes no link here");
     assert.equal(await moss.getByRole("button", { name: /^Copy/ }).count(), 0);
     const words = await moss.locator(".account-link").textContent();
-    assert.ok(words.includes("Make the link at the terminal of the host computer."), words);
+    assert.ok(words.includes(`Make the link on the host computer for account ${MOSS}.`), words);
     const link = moss.locator(".account-link a");
     assert.equal(await link.count(), 1);
     assert.equal(await link.textContent(), "How to make a sign-in link");
     // The guide that holds the command is this one, and not the page of the linking of agents, which has no command.
     assert.equal(await link.getAttribute("href"),
       "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md");
-    assert(!/parlor-room|CONFIG/.test(await row(MOSS).textContent()), "no command of the terminal stands in the row");
+    assert(!/parlor-room|CONFIG|--account|enroll-device/.test(await row(MOSS).textContent()),
+      "no command of the terminal stands in the row");
     assert.deepEqual(sends, []);
 
     // An account that is off has no link, and the sentence of the terminal does not stand for it.

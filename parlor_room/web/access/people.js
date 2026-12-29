@@ -64,12 +64,12 @@ const SIGN_IN = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign
 
 // The ways to a new sign-in link for one account. With passkeys the page makes the link itself, and the terminal has
 // no part in it. With links the terminal is the only way, so the command leaves and one plain sentence stays that
-// points to the page of the guide which has it.
+// points to the page of the guide which has it, keeping the account ID the owner needs.
 function Links({ account, passkeys, round }) {
   if (!account.enabled) return html`<div class="account-link"><p class="dialog-note">${OFF}</p></div>`;
   // The one sentence stands in one line of its own, so the page holds it as one piece of text and no break of the
   // source stands inside it. The break goes between the words of a tag, which is no text.
-  if (!passkeys) return html`<div class="account-link"><p class="dialog-note">Make the link at the terminal of the host computer. <a
+  if (!passkeys) return html`<div class="account-link"><p class="dialog-note">Make the link on the host computer for account ${account.id}. <a
     href=${SIGN_IN} target="_blank" rel="noopener noreferrer">How to make a sign-in link</a></p></div>`;
   return html`
     <${LinkOnce} key=${round} className="account-link" label="Make a sign-in link" path="/api/accounts/link"

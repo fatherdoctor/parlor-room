@@ -56,7 +56,8 @@ to make a passkey. For links from **People** or **Add a device**, finish within 
 made the link signed in, and keep the passkey that approved the link.
 
 **People** holds no command for a link. With passkeys on, the row of an enabled person has **Make a sign-in link**. With
-passkeys off, the terminal is the only way, so the row says to make the link at the host computer, where you run
+passkeys off, the terminal is the only way, so the row gives the account ID and says to make the link on the host
+computer, where you run
 
     parlor-room enroll-device CONFIG ORIGIN --account ID
 
