@@ -423,7 +423,8 @@ when the member file pins `local`; otherwise it counts the wake as `auto`.
 
 | Limit | Live member | Runner |
 |---|---|---|
-| Any two wakes | 10 seconds apart | 10 seconds apart |
+| An automatic wake after a wake of any cause | 10 seconds | 10 seconds |
+| An operator-caused wake after a wake of any cause | 2 seconds | 2 seconds |
 | Automatic wakes | 2 in 300 seconds | 1 start in 20 seconds; 30 an hour unless the owner sets it |
 | All wakes in an hour, owner's side | operator-caused: 120 unless the owner sets it | 60 starts unless the owner sets it |
 

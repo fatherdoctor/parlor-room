@@ -65,7 +65,7 @@ class RestartTests(WakeCase):
         with self.assertRaises(Crash):
             self.tick()
         self.answer = ACCEPTED
-        self.now += 2
+        self.now += 1
         second = self.ask()
         self.tick()
         row = self.row(second)
@@ -75,11 +75,11 @@ class RestartTests(WakeCase):
         wake.Controller.stop()
         self.tick()
         self.assertEqual(self.states(), {first: "uncertain", second: "deferred"})
-        self.assertEqual((self.row(second)["reason"], self.row(second)["earliest"]), ("floor", NOW + 10))
-        self.tick(7)
+        self.assertEqual((self.row(second)["reason"], self.row(second)["earliest"]), ("floor", NOW + 2))
+        self.tick(0.5)
         self.assertEqual(len(self.asked), 1)
-        self.tick(1)
-        self.assertEqual((self.times(), self.states()), ([0, 10], {first: "uncertain", second: "sent"}))
+        self.tick(0.5)
+        self.assertEqual((self.times(), self.states()), ([0, 2],{first: "uncertain", second: "sent"}))
         self.assertEqual(self.row(second)["borrowed"], 0)
 
     def test_a_room_stopped_before_the_signal_still_wakes_on_the_next_timer_pass(self):
@@ -177,7 +177,7 @@ class HousekeepingTests(WakeCase):
         self.hand_to()
         self.tick()
         found = self.summary()
-        waits = {"operator_in": 10, "auto_in": 10}
+        waits = {"operator_in": 2, "auto_in": 10}
         nothing = {"operator_in": 0, "auto_in": 0}
         self.assertEqual(found, {
             "allowance": {"room_auto_left": CAP - 1, "members": {
