@@ -91,7 +91,7 @@ async function main() {
   // for an agent that asks and for an agent that was linked by hand: the page cannot tell the last two apart.
   const notes = () => host.all(node => (node.getAttribute("class") ?? "").split(" ").includes("dialog-note"));
   const note = () => notes().at(-1);
-  const said = "Hiding only takes an agent off your list. You can remove it for good on the computer that runs Parlor Room.";
+  const said = "Hiding takes the agent off your list. Remove it on the host computer.";
   for (const [what, found, expected] of [
     ["the words of the note", note().textContent, `${said} How to remove an agent`],
     ["the link that goes with them", note().all(node => node.localName === "a")[0]?.getAttribute("href")?.split("/").pop(),

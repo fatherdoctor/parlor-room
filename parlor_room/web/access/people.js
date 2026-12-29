@@ -69,7 +69,7 @@ function Links({ account, passkeys, round }) {
   if (!account.enabled) return html`<div class="account-link"><p class="dialog-note">${OFF}</p></div>`;
   // The one sentence stands in one line of its own, so the page holds it as one piece of text and no break of the
   // source stands inside it. The break goes between the words of a tag, which is no text.
-  if (!passkeys) return html`<div class="account-link"><p class="dialog-note">To make a sign-in link for ${nameOf(account)}, use the computer that runs Parlor Room (account ID: ${account.id}). <a
+  if (!passkeys) return html`<div class="account-link"><p class="dialog-note">Make the sign-in link on the host computer (account ID: ${account.id}). <a
     href=${SIGN_IN} target="_blank" rel="noopener noreferrer">How to make a sign-in link</a></p></div>`;
   return html`
     <${LinkOnce} key=${round} className="account-link" label="Make a sign-in link" path="/api/accounts/link"

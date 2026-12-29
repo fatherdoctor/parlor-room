@@ -181,7 +181,7 @@ test("with links the page holds no command, and one plain sentence points to the
     assert.equal(await moss.getByRole("button", { name: "Make a sign-in link" }).count(), 0, "the page makes no link here");
     assert.equal(await moss.getByRole("button", { name: /^Copy/ }).count(), 0);
     const words = await moss.locator(".account-link").textContent();
-    assert.ok(words.includes(`To make a sign-in link for Moss, use the computer that runs Parlor Room (account ID: ${MOSS}).`), words);
+    assert.ok(words.includes(`Make the sign-in link on the host computer (account ID: ${MOSS}).`), words);
     const link = moss.locator(".account-link a");
     assert.equal(await link.count(), 1);
     assert.equal(await link.textContent(), "How to make a sign-in link");
@@ -273,7 +273,7 @@ test("a role is changed with the keyboard only, at 360 px, with full targets and
     await page.keyboard.press("ArrowUp");
     await save(MOSS).waitFor();
     // The one sentence of the terminal stands in the row without a press.
-    assert.ok((await row(MOSS).locator(".account-link").textContent()).includes("computer that runs Parlor Room"));
+    assert.ok((await row(MOSS).locator(".account-link").textContent()).includes("on the host computer"));
     assert.equal(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
     for (const target of await row(MOSS).locator("summary, label, button").all()) {
       const box = await target.boundingBox();
