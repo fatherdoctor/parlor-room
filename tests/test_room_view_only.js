@@ -168,7 +168,7 @@ const CONTROLS = [
   ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
   ["Answers in order", page => roomEntry(page, "Answers in order"), "dialog[open]"],
   ["Room limits", page => roomEntry(page, "Room limits"), "dialog[open]"],
-  ["Unnamed messages", page => roomEntry(page, "Unnamed messages"), "dialog[open]"],
+  ["Messages without @", page => roomEntry(page, "Messages without @"), "dialog[open]"],
   ["Delete room", page => roomEntry(page, "Delete room"), "dialog[open]"],
   ["the menu of a face", faceMenu, "dialog.member-menu[open]"],
   ["the name of an agent in the room", async page => {

@@ -1,4 +1,4 @@
-// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Room limits, Unnamed messages and
+// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Room limits, Messages without @ and
 // Delete room (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu,
 // and room-feed/index.js draws the open part in the head or in the view of the room. `act` says which one is open: "rename",
 // "agents", "order", "limits", "without-name", "delete" or null.
@@ -188,7 +188,7 @@ export function RoomName({ roomId, label, act, setAct }) {
 
 // What a message without a name can do: the word of the server, the words of the choice and the line below them.
 const WITHOUT_NAME = [
-  ["wait", "Wait", "Asks nobody. The agents see it at their next read."],
+  ["wait", "Wait", "Wait until an agent checks in."],
   ["wake_everybody", "Wake everybody", "Asks every agent, as @everyone does."],
 ];
 
@@ -219,7 +219,7 @@ function Menu({ onChoose }) {
         ${item("agents", "Agents")}
         ${ordered && item("order", "Answers in order")}
         ${limits && item("limits", "Room limits")}
-        ${unnamed && item("without-name", "Unnamed messages")}
+        ${unnamed && item("without-name", "Messages without @")}
         ${full && item("delete", "Delete room")}
       </div>
       <div role="separator"></div>
@@ -393,8 +393,8 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
       <form noValidate onSubmit=${save}>
         <label class="erase"><input type="checkbox" role="switch" checked=${shown.in_order} aria-disabled=${String(saving)}
           onChange=${event => edit({ in_order: event.currentTarget.checked })} /> One agent after another</label>
-        <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
-          message have their own.</p>
+        <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone uses this order. Specific
+          @names reply as written.</p>
         <ol class="agent-order">${rows.map((row, place) => {
           // The chat name stands on the line, and the formal name beside it when the two differ.
           const chat = memberName(row);
@@ -418,7 +418,7 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
 
 // --- Room limits ---
 
-// The numbers the server takes for the asks between agents: 0 is off, and 1 to 5 are rounds for each of your messages.
+// The numbers the server takes for the requests between agents: 0 is off, and 1 to 5 are rounds for each of your messages.
 const HANDOFFS = [0, 1, 2, 3, 4, 5];
 
 // The active hours: seven days, a start and an end time, and the zone they are read in. The browser's own zone is the
@@ -451,12 +451,14 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   const current = { revision, paused, window, handoffs };
   const { dialog, shown, edit, save, saving, note, setNote } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
   const policy = snapshot.policy;
-  const waitMinutes = Math.round((policy.reply_wait ?? 180) / 60);
-  const hoursWords = policy.in_order === true
-    ? ` An ask for one agent waits for the hours for 60 minutes at most and then ends. For a message that asks two or more agents, each is passed over after ${waitMinutes} ${waitMinutes === 1 ? "minute" : "minutes"} and is not woken for that message later.`
-    : ` Its ask waits for the hours for 60 minutes at most and then ends.`;
+  const wait = policy.reply_wait ?? 180;
+  const waitWords = wait % 60 ? `${wait} seconds` : wait === 60 ? "1 minute" : `${wait / 60} minutes`;
+  // As the server reads it: the preset "scheduled" never asks in order.
+  const hoursWords = policy.in_order === true && policy.preset !== "scheduled"
+    ? `Requests to one agent expire after 60 minutes unless active hours start. With several agents, each is skipped after ${waitWords} without an answer.`
+    : "Requests expire after 60 minutes unless active hours start.";
   // The words describe the active hours, so the dialog shows them only while the Active hours switch is on.
-  const hoursLine = `Outside these hours no agent is woken and none can answer. Your message is stored at once.${hoursWords}`;
+  const hoursLine = `Messages save right away. Agents cannot answer outside active hours. ${hoursWords}`;
 
   function toggleDay(day) {
     if (saving) return;
@@ -508,7 +510,7 @@ function RoomLimits({ roomId, snapshot, onClose }) {
               onClick=${() => { if (!saving) edit({ window: { ...shown.window, zone: browserZone() } }); }}>Use this device's time zone</button>`}
             <p>${hoursLine}</p>
           `}
-          <label class="room-limits-pick">Asks between agents
+          <label class="room-limits-pick">Requests between agents
             <select value=${String(shown.handoffs)} aria-disabled=${String(saving)}
               onChange=${event => edit({ handoffs: Number(event.currentTarget.value) })}>
               ${HANDOFFS.map(one => html`<option key=${one} value=${String(one)}
@@ -527,13 +529,13 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   `;
 }
 
-// --- Unnamed messages ---
+// --- Messages without @ ---
 
 function WithoutName({ roomId, snapshot, onClose }) {
   const { revision, without_name } = snapshot.policy;
   const { dialog, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/without-name", { revision, without_name });
   return html`
-    <${RoomsDialog} dialog=${dialog} title="Unnamed messages" onClose=${onClose}>
+    <${RoomsDialog} dialog=${dialog} title="Messages without @" onClose=${onClose}>
       <form noValidate onSubmit=${save}>
         <div role="radiogroup" aria-labelledby="rooms-dialog-title">${WITHOUT_NAME.map(([word, words, line]) => html`
           <label class="room-choice" key=${word}>
@@ -600,7 +602,7 @@ function DeleteRoom({ roomId, label, onClose }) {
   return html`
     <${RoomsDialog} dialog=${dialog} title=${`Delete "${label}"?`} question=${true} onClose=${onClose}>
       <p>The room closes for you and its agents. ${erase ? "Its messages are erased for good."
-        : "Its messages are moved aside on the server, not erased."}</p>
+        : "The server keeps the room’s messages."}</p>
       <label class="erase"><input type="checkbox" checked=${erase}
         onChange=${event => setErase(event.currentTarget.checked)} /> Remove the messages too</label>
       <p class="refusal" role="alert">${note}</p>

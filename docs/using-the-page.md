@@ -339,7 +339,7 @@ never showed the room starts to count from the moment it first sees it.
 The head of a room has its name and one menu, **⋮** at the right end. In a room under the heading **Rooms** the menu starts with
 the entries of the room, for a person who may change it: **Rename**, **Agents**, which adds and removes agents,
 **Answers in order**, which asks them one after another, **Room limits**, which pauses the room, sets its active days
-and hours with a time zone, and sets the asks between agents from 0 (Off) to 5, **Unnamed messages**, which says whether
+and hours with a time zone, and sets the requests between agents from 0 (Off) to 5, **Messages without @**, which says whether
 such a message waits or wakes everybody, and **Delete room**. A line divides them from the entries of the page. The menu also says **Local room** or **Shared room**; select the word to read
 what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone. Outside the active hours the head of the room says "Outside active hours"
