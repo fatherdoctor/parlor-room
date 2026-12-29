@@ -8,8 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import test_exchange_join as join
-from parlor_room.exchange import api, records
-from parlor_room.room import store
+from parlor_room.exchange import api, api_settings, records
+from parlor_room.room import members, store
 from parlor_room.room.pipeline import Message
 
 
@@ -94,6 +94,10 @@ class CheckHoldsTests(join.JoinTests):
         earlier = self.append("north", EARLIER)
         self.settle()
         self.assertIn(EARLIER, self.bodies("south"))
+        settings = self.call("north", api_settings.read_route)
+        answer = self.call("north", api_settings.write_route, change={"keep_external_days": 1},
+                           revision=settings.data["revision"])
+        self.assertEqual(answer.code, 200, answer.data)
         before = self.settled()
 
         waiting = [self.append("north", text) for text in LINES]
@@ -101,6 +105,9 @@ class CheckHoldsTests(join.JoinTests):
         away = folder / "away"
         if missing:
             (folder / missing).rename(away)
+        site = self.sites["north"]
+        with store.transaction(site.room.id) as tx:
+            members.set_profile(tx, site.agent, "Scout", None, None)
         of_south = self.append("south", OF_SOUTH)
         answer = self.call("north", api.delete, role="operator", seq=earlier)
         self.assertEqual((answer.code, answer.data), (200, {"removed": True, "partner": "asked"}))
@@ -112,6 +119,14 @@ class CheckHoldsTests(join.JoinTests):
         self.assertIn(OF_SOUTH, self.bodies("north"))
         self.assertEqual(self.page("south")["exchange"]["outbound"][str(of_south)], {"state": "taken"})
         self.assertNotIn(EARLIER, self.bodies("south"))
+        # So does the list of people. Without the access record its last statement stays, and nobody is withdrawn.
+        self.assertEqual([(row["name"], row["active"]) for row in self.members("south")["outside"]
+                          if row["role"] == "agent"],
+                         [("Rivet" if missing == "access.json" else "Scout", True)])
+        # The daily part runs too: the text of the partner that is older than the days North keeps leaves its room.
+        self.ahead += records.RECEIPT_DAILY_SECONDS
+        self.settle()
+        self.assertNotIn(OF_SOUTH, self.bodies("north"))
 
         if missing:
             self.assertEqual(self.crossed_lines(), [])
