@@ -3,6 +3,7 @@
 import { request } from "../core/api.js";
 import { anchorDialog } from "../lib/anchored-dialog.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { SiteName } from "./external.js";
 import { Face, formalName, memberName, providerWords, stateWords } from "./members.js";
 import { loadRenameStyle } from "./rename.js";
 
@@ -27,14 +28,19 @@ export async function changeMember(action, roomId, memberId, extra) {
   }
 }
 
+// What says that a member belongs to the other site where no mark stands: the words for a title and a screen reader.
+// `site` is the label of that site, or null for a local member. The mark itself is SiteMark of external.js.
+export const siteWords = site => site ? `, External, ${site}` : "";
+
 export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
 
 // `opener` is the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
 // `rename` is null when the server cannot rename. With no entry left, the menu only says who the member is. The formal
 // name stands in the menu whenever it differs from the chat name, also for a member the list has not named yet.
-// `refused` is the word of its endpoint when it could not wake the member.
-export function MemberMenu({ roomId, member, opener, offers, refused: word, openChat, listName, rename, onClose }) {
+// `refused` is the word of its endpoint when it could not wake the member. `site` is the label of the other site for a
+// member that belongs to it, and null for a local one.
+export function MemberMenu({ roomId, member, site, opener, offers, refused: word, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
   // While the question stands, the side of its Remove: "start" or "end".
   const [asking, setAsking] = useState(null);
@@ -123,13 +129,14 @@ export function MemberMenu({ roomId, member, opener, offers, refused: word, open
   // A press beside the menu lands on the dialog itself.
   return html`
     <dialog class=${`member-menu ${asking ? "member-question desktop-window desktop-question" : "desktop-panel"}`}
-      ref=${dialog} aria-label=${name} onClose=${onClose} onKeyDown=${press} onClick=${closeFromBackdrop}>
+      ref=${dialog} aria-label=${`${name}${siteWords(site)}`} onClose=${onClose} onKeyDown=${press} onClick=${closeFromBackdrop}>
       <div class="menu-body">
         <div class="member" data-color=${member.color}>
           <${Face} member=${member} state />
-          <span class="name">${name}<span class="visually-hidden">${stateWords(member)}</span>
+          <span class="name"><${SiteName} name=${name} site=${site}><span class="visually-hidden">${stateWords(member)}</span></${SiteName}>
             ${formal && formal !== name && html` <small class="list-name" title="The name in the chat list">${formal}</small>`}</span>
           <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}</small>
+          ${site && html`<small class="site-label"><bdi>${site}</bdi></small>`}
         </div>
         ${asking ? html`
           <p>Remove ${name} from this room? Its session goes on.</p>

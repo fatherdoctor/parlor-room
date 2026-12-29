@@ -92,14 +92,14 @@ class StateTests(unittest.TestCase):
         receipts.published(north.outbox.rows, records.Position(1, 1), north.now)
         kept = (made["line"], made["mac"], made["n"], made["published_at"])
         offered = [fakes.offered(offer) for offer in north.outbox.offers()]
-        page = north.outbox.page(records.Position(1, 0), records.OUT_LIMIT)
+        page = north.outbox.page(ROOM, records.Position(1, 0), records.OUT_LIMIT, pair=north.pair)
         north.now += records.UNCONFIRMED_SECONDS
         self.assertEqual(states(receipts.unconfirmed(north.outbox.rows, north.now)), ["unconfirmed"])
         # Nothing is sent because of it: no new number, no new bytes, and nothing new for the carrier.
         self.assertEqual((made["line"], made["mac"], made["n"], made["published_at"]), kept)
         self.assertEqual([fakes.offered(offer) for offer in north.outbox.offers()], offered)
         self.assertEqual(north.outbox.published, records.Position(1, 0))
-        self.assertEqual(north.outbox.page(records.Position(1, 0), records.OUT_LIMIT), page)
+        self.assertEqual(north.outbox.page(ROOM, records.Position(1, 0), records.OUT_LIMIT, pair=north.pair), page)
         self.assertEqual(len(north.outbox.rows), 1)
         self.assertIsNone(receipts.receipt(north.seen.values(), None, north.now))
 
@@ -136,7 +136,7 @@ class ReceiptOutTests(unittest.TestCase):
     def test_a_statement_makes_no_receipt(self):
         north = self.north
         for name in ("hello", "roster", "receipt"):
-            self.assertEqual(north.inbox.take(ROOM, *north.from_partner(name)), "taken")
+            self.assertEqual(north.inbox.take(ROOM, *north.from_partner(name), pair=north.pair), "taken")
         self.assertIsNone(receipts.receipt(north.seen.values(), None, north.now))
         self.assertIsNone(receipts.receipt(north.seen.values(), None, north.now, daily=True))
         # The daily pass reports a statement after a day, but never a receipt alone.
@@ -146,7 +146,7 @@ class ReceiptOutTests(unittest.TestCase):
         alone = [row for row in north.seen.values() if row["type"] == "receipt"]
         self.assertIsNone(receipts.receipt(alone, None, later, daily=True))
         # A message beside the statements does make one.
-        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message"), pair=north.pair), "taken")
         made = receipts.receipt(north.seen.values(), None, north.now)
         self.assertEqual(set(made), set(records.TYPE_FIELDS["receipt"][0]))
         self.assertEqual(made["through"], {"epoch": 1, "n": 4})
@@ -158,7 +158,7 @@ class ReceiptOutTests(unittest.TestCase):
         for _ in range(2):
             south.outbox.add("message")
         for offer in south.outbox.offers():
-            self.assertEqual(north.inbox.take(ROOM, *offer), "taken")
+            self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), "taken")
         at = north.now
         first = receipts.start_pass(north.seen.values(), None, at)
         self.assertIsNotNone(first)
@@ -171,7 +171,7 @@ class ReceiptOutTests(unittest.TestCase):
         self.assertEqual(receipts.start_pass(north.seen.values(), None, at).fields, first.fields)
         # At most one in 30 seconds.
         south.outbox.add("message")
-        self.assertEqual(north.inbox.take(ROOM, *south.outbox.offers()[-1]), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *south.outbox.offers()[-1], pair=north.pair), "taken")
         self.assertIsNone(receipts.start_pass(north.seen.values(), first.record, at + 10))
         later = receipts.start_pass(north.seen.values(), first.record, at + 30)
         self.assertEqual(later.fields["through"], {"epoch": 1, "n": 3})
@@ -191,11 +191,11 @@ class ReceiptOutTests(unittest.TestCase):
         receipts.published(south.outbox.rows, records.Position(1, 3), south.now)
         # North takes the first two of South's envelopes; the receipt that says so is lost on the way.
         for offer in south.outbox.offers()[:2]:
-            self.assertEqual(north.inbox.take(ROOM, *offer), "taken")
+            self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), "taken")
         lost = receipts.start_pass(north.seen.values(), None, north.now)
         self.assertEqual(lost.fields["through"], {"epoch": 1, "n": 2})
         # The third arrives later, and the next receipt covers the same numbers again.
-        self.assertEqual(north.inbox.take(ROOM, *south.outbox.offers()[2]), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *south.outbox.offers()[2], pair=north.pair), "taken")
         north.now += records.RECEIPT_EVERY_SECONDS
         later = receipts.start_pass(north.seen.values(), lost.record, north.now)
         self.assertEqual(later.fields["through"], {"epoch": 1, "n": 3})
@@ -215,7 +215,7 @@ class ReceiptOutTests(unittest.TestCase):
             south.outbox.add("message")
         north.border.refuse[FIXTURE["envelopes"]["message"]["sender"]] = "rate"
         for offer in south.outbox.offers():
-            self.assertEqual(north.inbox.take(ROOM, *offer), "rate")
+            self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), "rate")
         made = receipts.receipt(north.seen.values(), None, north.now)
         self.assertEqual(made["through"], {"epoch": 1, "n": 60})
         self.assertEqual(made["listed_from"], {"epoch": 1, "n": 11})
@@ -244,9 +244,9 @@ class ReceiptOutTests(unittest.TestCase):
                 north, south = fakes.two_sites()
                 south.outbox.add("message")                    # (1, 1): the last message of the old epoch
                 south.keys.accept(north.keys.rekey())
-                south.keys.confirm()                           # the one hello of the new epoch at (2, 1)
+                fakes.confirm(south)                           # the one hello of the new epoch at (2, 1)
                 south.outbox.add("message")                    # it waits for the new epoch
-                south.keys.switch(1)                           # the old epoch ends at its last number
+                south.keys.switch(south.pair, 2, 1, settled=0)  # the old epoch ends at its last number
                 self.assertEqual([(row["epoch"], row["n"], row["type"]) for row in south.outbox.rows],
                                  [(1, 1, "message"), (2, 1, "hello"), (2, 2, "message")])
                 receipts.published(south.outbox.rows, records.Position(2, 2), south.now)
@@ -361,7 +361,7 @@ class SnapshotTests(unittest.TestCase):
         north.next_seq = 418
         seen_place = records.Position(1, 1)
         offer = north.from_partner("message", n=97, seen=fakes.position(seen_place))
-        self.assertEqual(north.inbox.take(ROOM, *offer), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), "taken")
         reports = [{name: {"at": expected[field], "result": "ok", "detail": None}
                     for name, field in (("fetch", "last_in"), ("push", "last_out"))}]
         reports[0]["rewrite_supported"] = True

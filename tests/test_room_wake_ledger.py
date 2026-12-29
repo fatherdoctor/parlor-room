@@ -79,7 +79,7 @@ class RuleTests(LedgerCase):
         self.assertEqual(self.lock.stat().st_mode & 0o777, 0o600)
         self.assertEqual(sorted(self.folder.iterdir()), [self.path, self.lock])
 
-    def test_ten_seconds_hold_after_a_wake_of_any_cause(self):
+    def test_after_a_wake_of_any_cause_a_person_waits_2_seconds_and_an_automatic_wake_10(self):
         for kind in ("live", "runner"):
             for first in ("operator", "auto"):
                 for second in ("operator", "auto"):
@@ -87,10 +87,15 @@ class RuleTests(LedgerCase):
                         self.path.unlink(missing_ok=True)
                         self.assertEqual(self.charge(0, first, kind=kind), YES)
                         # A runner's automatic start after an automatic one waits for its own, longer rule.
-                        end = 20 if (kind, first, second) == ("runner", "auto", "auto") else 10
-                        self.assertEqual(self.charge(4, second, kind=kind), floor(end - 4))
+                        end = 2 if second == "operator" else 20 if (kind, first) == ("runner", "auto") else 10
+                        self.assertEqual(self.charge(1, second, kind=kind), floor(end - 1))
                         self.assertEqual(self.charge(end - 0.5, second, kind=kind), floor(0.5))
                         self.assertEqual(self.charge(end, second, kind=kind), YES)
+
+    def test_3_seconds_after_a_wake_by_a_person_only_a_person_wakes(self):
+        self.charge(0, "operator")
+        self.assertEqual(self.charge(3, "auto"), floor(7))
+        self.assertEqual(self.charge(3, "operator"), YES)
 
     def test_a_live_member_has_two_automatic_wakes_in_300_seconds(self):
         self.assertEqual(self.charge(0), YES)
@@ -172,20 +177,20 @@ class RuleTests(LedgerCase):
         self.charge(0)
         self.charge(155)
         before = self.path.read_bytes()
-        self.assertEqual((self.next(160), self.next(160, "operator")), (140, 5))
+        self.assertEqual((self.next(156), self.next(156, "operator")), (144, 1))
         self.assertEqual((self.next(300), self.next(300, "operator")), (0, 0))
         self.assertEqual(self.next(160, member="gemini-b"), 0)
         self.assertEqual(self.path.read_bytes(), before)
         self.charge(0, member="planner-b", kind="runner")
         self.assertEqual(self.next(5, member="planner-b", kind="runner"), 15)
-        self.assertEqual(self.next(5, "operator", "planner-b", "runner"), 5)
+        self.assertEqual(self.next(1, "operator", "planner-b", "runner"), 1)
 
 
 class SharedFileTests(LedgerCase):
     def test_a_line_of_another_source_counts_and_stays(self):
         other = self.line(0, note="kept")
         self.put(other)
-        self.assertEqual(self.charge(4, "operator"), floor(6))
+        self.assertEqual(self.charge(1, "operator"), floor(1))
         self.assertEqual(self.charge(10), YES)
         self.assertEqual(self.charge(20), floor(280))
         self.assertEqual(self.lines()[0], other)
@@ -204,7 +209,7 @@ class SharedFileTests(LedgerCase):
 
     def test_the_order_of_the_lines_does_not_matter(self):
         self.put(self.line(100, action="f1" * 16), self.line(0, action="f2" * 16))
-        self.assertEqual(self.charge(105, "operator"), floor(5))
+        self.assertEqual(self.charge(101, "operator"), floor(1))
         self.assertEqual(self.charge(150), floor(150))
 
     def test_a_line_older_than_an_hour_is_dropped(self):
@@ -246,13 +251,13 @@ class SharedFileTests(LedgerCase):
 class ClockTests(LedgerCase):
     HOUR = 3600
 
-    def test_a_clock_set_back_delays_an_operator_wake_by_ten_seconds(self):
+    def test_a_clock_set_back_delays_an_operator_wake_by_two_seconds(self):
         self.charge(self.HOUR, "operator")
-        self.assertEqual(self.charge(0, "operator"), floor(10))
+        self.assertEqual(self.charge(0, "operator"), floor(2))
         # The refusal wrote the time back: from there the line ages.
         self.assertEqual(self.lines()[0]["at"], NOW)
-        self.assertEqual(self.charge(6, "operator"), floor(4))
-        self.assertEqual(self.charge(10, "operator"), YES)
+        self.assertEqual(self.charge(1, "operator"), floor(1))
+        self.assertEqual(self.charge(2, "operator"), YES)
 
     def test_a_clock_set_back_delays_an_automatic_wake_by_one_window(self):
         for kind, times, window in (("live", (0, 100), 300), ("runner", (0,), 20)):
@@ -266,9 +271,9 @@ class ClockTests(LedgerCase):
 
     def test_the_read_of_the_allowance_writes_the_time_back_too(self):
         self.charge(self.HOUR, "operator")
-        self.assertEqual(self.next(0, "operator"), 10)
+        self.assertEqual(self.next(0, "operator"), 2)
         self.assertEqual(self.lines()[0]["at"], NOW)
-        self.assertEqual(self.next(10, "operator"), 0)
+        self.assertEqual(self.next(2, "operator"), 0)
 
     def test_a_late_line_of_another_member_is_written_back_too(self):
         self.put(self.line(self.HOUR, member="gemini-b"))
@@ -464,7 +469,7 @@ class PipelineTests(LedgerCase):
         self.fakes.wake.answer = WakeAnswer("accepted")
         self.assertEqual(self.attempt(2), YES)
         self.assertEqual([line["source"] for line in self.lines()], ["room:desk"])
-        self.assertEqual(self.attempt(3, "operator"), floor(10))
+        self.assertEqual(self.attempt(3, "operator"), floor(2))
         self.assertEqual(self.fakes.wake.asked, [action(1), action(2)])
 
     def test_an_unavailable_ledger_asks_nobody(self):

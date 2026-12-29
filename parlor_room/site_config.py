@@ -169,10 +169,19 @@ def chat_name_key(name):
 
 
 def handle_from(label):
-    """The handle that a label suggests: small letters, no accents, and a "-" for everything else. It can be empty, too
-    short or a reserved word, so `chosen_handle` checks it."""
+    """The word that a tmux window, a session or an agent ID takes from a label: small letters, no accents, and a "-" for
+    every other character. The default @ name of an agent follows another rule: `default_handle`."""
     plain = "".join(char for char in unicodedata.normalize("NFKD", label.lower()) if not unicodedata.combining(char))
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:MAX_CHOSEN_HANDLE].rstrip("-")
+
+
+def default_handle(name):
+    """The @ name that the screen name of an agent suggests: small letters, no accents, and every character that is not a
+    letter or a digit removed, so "Juniper Vale" gives "junipervale" and "Dr. Moss-Hill 2" gives "drmosshill2". It is cut
+    at the end to the limit of a chosen handle. Return None when the result is too short or reserved."""
+    plain = unicodedata.normalize("NFKD", name).lower()
+    handle = re.sub(r"[^a-z0-9]", "", plain)[:MAX_CHOSEN_HANDLE]
+    return handle if CHOSEN_HANDLE.fullmatch(handle) and handle not in RESERVED_HANDLES else None
 
 
 def chosen_handle(value):
@@ -186,11 +195,11 @@ def chosen_handle(value):
 
 
 def numbered_handle(handle, is_taken):
-    """The handle with the first number from 2 behind it that is not taken ("helper-2")."""
+    """The handle with the first free number from 2 directly behind it, and no "-" ("junipervale2")."""
     base, number = handle.strip("-") or "agent", 2
     while True:
-        end = f"-{number}"
-        found = base[:MAX_CHOSEN_HANDLE - len(end)].rstrip("-") + end
+        end = str(number)
+        found = base[:MAX_CHOSEN_HANDLE - len(end)] + end
         if not is_taken(found):
             return found
         number += 1
@@ -326,6 +335,14 @@ def parse_exchange(raw):
     if type(raw["carrier_uid"]) is not int or raw["carrier_uid"] <= 0:
         raise ValueError("The exchange carrier_uid is one unprivileged UID")
     name = room_text(raw["operator_name"], "The exchange operator_name", records.MAX_LABEL)
+    # The roster of an exchange room folds a chat name the same way (`_clash` in `exchange/roster.py`), but that
+    # module reads `chat_name_key` from here, so the same folding stands here: `chat_name_key` of the name,
+    # stripped, against `RESERVED_HANDLES`, and the empty key such a name can fold to, which `_clash` also refuses.
+    key = chat_name_key(name).strip()
+    if not key:
+        raise ValueError("The exchange operator_name is not only @ and spaces")
+    if key in RESERVED_HANDLES:
+        raise ValueError("The exchange operator_name cannot be Operator, You, Room, All, Everyone or Notice")
     return RoomExchange(slug, repository, pair_file, carrier_socket, raw["carrier_uid"], name,
                         exchange_secret_files(raw))
 

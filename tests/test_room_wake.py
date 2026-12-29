@@ -288,20 +288,30 @@ class AttemptTests(WakeCase):
         self.tick()
         self.assertEqual(self.asked[0]["sending"], [trigger_id])
 
-    def test_a_second_mention_is_sent_10_seconds_after_the_first_wake(self):
+    def test_a_second_mention_after_1_second_is_sent_2_seconds_after_the_first_wake(self):
         self.ask()
         self.tick()
         self.read()
-        self.now += 4
+        self.now += 1
         second = self.ask()
         self.tick()
         row = self.row(second)
         self.assertEqual((len(self.asked), row["state"], row["reason"], row["earliest"]),
-                         (1, "deferred", "floor", NOW + 10))
-        self.tick(5)
+                         (1, "deferred", "floor", NOW + 2))
+        self.tick(0.5)
         self.assertEqual(len(self.asked), 1)
-        self.tick(1)
-        self.assertEqual((self.times(), self.causes()), ([0, 10], ["operator", "operator"]))
+        self.tick(0.5)
+        self.assertEqual((self.times(), self.causes()), ([0, 2], ["operator", "operator"]))
+        self.assertEqual(self.row(second)["state"], "sent")
+
+    def test_a_second_mention_after_3_seconds_is_sent_at_once(self):
+        self.ask()
+        self.tick()
+        self.read()
+        self.now += 3
+        second = self.ask()
+        self.tick()
+        self.assertEqual((self.times(), self.causes()), ([0, 3], ["operator", "operator"]))
         self.assertEqual(self.row(second)["state"], "sent")
 
     def test_an_operator_caused_wake_leaves_the_room_cap_untouched(self):
@@ -439,14 +449,14 @@ class AttemptTests(WakeCase):
 
 class LimitTests(WakeCase):
     def test_the_members_wake_limit_holds_across_two_wake_sources(self):
-        self.ledger_add("claude-a", after=-4)
+        self.ledger_add("claude-a", after=-1)
         trigger_id = self.ask()
         self.tick()
         row = self.row(trigger_id)
         self.assertEqual((self.asked, row["state"], row["reason"], row["earliest"]),
-                         ([], "deferred", "floor", NOW + 6))
-        self.tick(6)
-        self.assertEqual(self.times(), [6])
+                         ([], "deferred", "floor", NOW + 1))
+        self.tick(1)
+        self.assertEqual(self.times(), [1])
         self.assertEqual([line["source"] for line in self.ledger_lines()], ["mailbox", "room:desk"])
 
     def test_a_handoff_waits_for_the_300_second_rule_and_an_operator_mention_does_not(self):
@@ -483,13 +493,13 @@ class LimitTests(WakeCase):
         self.ask()
         self.tick()
         self.read()
-        self.now += 3
+        self.now += 1
         second = self.ask(room="den")
         self.tick(room="den")
         row = self.row(second, "den")
-        self.assertEqual((len(self.asked), row["reason"], row["earliest"]), (1, "floor", NOW + 10))
-        self.tick(7, room="den")
-        self.assertEqual(self.times(), [0, 10])
+        self.assertEqual((len(self.asked), row["reason"], row["earliest"]), (1, "floor", NOW + 2))
+        self.tick(1, room="den")
+        self.assertEqual(self.times(), [0, 2])
         # The cap of one room is full; an automatic wake in the other room goes.
         self.fill_cap("desk")
         self.now += 60
@@ -503,9 +513,9 @@ class LimitTests(WakeCase):
         trigger_id = self.ask()
         self.tick()
         row = self.row(trigger_id)
-        self.assertEqual((self.asked, row["reason"], row["earliest"]), ([], "floor", NOW + 10))
-        self.tick(10)
-        self.assertEqual(self.times(), [10])
+        self.assertEqual((self.asked, row["reason"], row["earliest"]), ([], "floor", NOW + 2))
+        self.tick(2)
+        self.assertEqual(self.times(), [2])
 
     def test_a_clock_that_was_set_back_delays_the_repeat_by_one_window_and_no_more(self):
         trigger_id = self.ask()

@@ -295,7 +295,7 @@ These numbers are fixed:
 | --- | --- |
 | Your messages | 5 in 60 seconds for each account, over all of its devices, and 8,000 characters each |
 | Requests of one member | 30 in 60 seconds |
-| Two wakes of one member | at least 10 seconds apart |
+| Two wakes of one member | an automatic wake comes at least 10 seconds after the wake before it, and a wake for your own message at least 2 seconds |
 | Automatic wakes of a live member | 2 in 5 minutes |
 | Automatic wakes of a runner | 1 in 20 seconds |
 | Automatic wakes in one room | 6 and one more for each member, in 10 minutes |

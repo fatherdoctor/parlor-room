@@ -5,6 +5,7 @@ One table per promise, with the like cases together. Every site, member and text
 value is made at run time, and the only socket is a Unix socket in a temporary folder.
 """
 
+import inspect
 import json
 import os
 import tempfile
@@ -191,17 +192,64 @@ class ContractTests(SocketCase):
         north.outbox.add("message")
         # What South seals, North takes: the two fakes hold one pairing.
         hello = self.south.outbox.add("hello")
-        self.assertEqual(north.inbox.take(ROOM, self.south.site, 1, 1, hello["line"], hello["mac"]), "taken")
-        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "taken")
+        self.assertEqual(north.inbox.take(ROOM, self.south.site, 1, 1, hello["line"], hello["mac"],
+                                          pair=north.pair), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message"), pair=north.pair), "taken")
         north.retention.remove(1)
         self.assert_shape("outbox", rows["exchange_outbox"], north.outbox.rows[0])
         self.assert_shape("seen", rows["exchange_seen"], north.seen[(north.partner, 1, 2)])
         self.assert_shape("stream", rows["exchange_streams"], north.stream(north.partner, 1))
         self.assert_shape("member", rows["exchange_members"], north.roster.rows[0])
         self.assert_shape("deleted", rows["exchange_deleted"], north.retention.rows[0])
-        self.assert_shape("snapshot", FIXTURE["snapshot"], north.receipts.snapshot())
+        partner = {"site": north.partner, "slug": north.partner_slug, "label": north.partner_label}
+        snapshot = north.receipts.snapshot(north.seen.values(), north.streams.values(), north.outbox.rows,
+                                           north.border.counts, north.reports, north.now, pair=north.pair,
+                                           state=north.state, site_slug=north.site_slug, partner=partner,
+                                           removed=north.retention.rows)
+        self.assert_shape("snapshot", FIXTURE["snapshot"], snapshot)
         self.assertEqual(set(north.keys.record()), set(records.PAIR_FILE_FIELDS))
         self.assertEqual(set(north.border.settings), set(records.BORDER))
+
+    def test_each_stand_in_takes_the_same_parameters_as_the_real_module(self):
+        stand_ins = (
+            (fakes.FakeKeys, "keys", "Keys"),
+            (fakes.FakeBorder, "border", None),
+            (fakes.FakeRoster, "roster", "Roster"),
+            (fakes.FakeInbox, "inbox", None),
+            (fakes.FakeOutbox, "outbox", None),
+            (fakes.FakeRetention, "retention", None),
+            (fakes.FakeReceipts, "receipts", None),
+            (fakes.StandInServer, "carrier_socket", "CarrierSocket"),
+        )
+        # Every stand-in class for a module of the family is checked here.
+        self.assertEqual({cls for cls, _, _ in stand_ins if cls.__name__.startswith("Fake")},
+                         {cls for name, cls in inspect.getmembers(fakes, inspect.isclass)
+                          if name.startswith("Fake") and cls is not fakes.FakeSite})
+        checked = 0
+        for stand_in, module_name, class_name in stand_ins:
+            try:
+                real = exchange.module(module_name)
+            except exchange.NotBuilt:
+                continue
+            if class_name is not None:
+                real = getattr(real, class_name)
+            for call, fake in inspect.getmembers(stand_in, inspect.isfunction):
+                if call.startswith("_"):
+                    continue
+                target = getattr(real, call, None)
+                if not (inspect.isfunction(target) or inspect.ismethod(target)):
+                    continue
+                checked += 1
+                with self.subTest(stand_in=stand_in.__name__, call=call):
+                    fake_params = list(inspect.signature(fake).parameters.values())
+                    if not isinstance(inspect.getattr_static(stand_in, call), staticmethod):
+                        fake_params = fake_params[1:]
+                    real_params = list(inspect.signature(target).parameters.values())
+                    if (class_name is not None and inspect.isfunction(target)
+                            and not isinstance(inspect.getattr_static(real, call), staticmethod)):
+                        real_params = real_params[1:]
+                    self.assertEqual(fake_params, real_params)
+        self.assertGreater(checked, 0)
 
 
 class SocketLimitTests(SocketCase):
@@ -449,7 +497,7 @@ class StandInTests(SocketCase):
             with self.subTest(name):
                 north = self.new_site()
                 offer = make(north)
-                self.assertEqual(north.inbox.take(ROOM, *offer), verdict)
+                self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), verdict)
                 stream = north.stream(north.partner, 1)
                 self.assertEqual((stream["state"], stream["need"], len(north.messages)), (state, need, stored))
                 # No text of a message that was not taken stays anywhere.
@@ -517,7 +565,7 @@ class StandInTests(SocketCase):
                 self.assertEqual(self.offer(offer), verdict)
                 self.assertEqual((north.partner, north.streams), (None, {}))
                 with self.assertRaises(ValueError):
-                    north.keys.confirm()
+                    fakes.confirm(north)
 
         north = invited()
         self.assertEqual(self.offer(self.south.outbox.offers()[0]), "taken")
@@ -528,12 +576,12 @@ class StandInTests(SocketCase):
         self.assertEqual(self.offer(north.from_partner("hello", origin="7" * 16)), "origin")
         self.assertEqual((north.partner, north.second_origin), (self.south.site, "7" * 16))
         self.assertEqual(self.offer(north.from_partner("message")), "unpaired")
-        north.keys.confirm()
+        fakes.confirm(north)
         self.assertEqual(self.ask({"type": "need"})["state"], "confirmed")
         self.assertEqual(self.offer(north.from_partner("message")), "taken")
         # The other site takes what the Confirm numbered.
         for hello in north.outbox.offers():
-            self.assertEqual(self.south.inbox.take(ROOM, *hello), "taken")
+            self.assertEqual(self.south.inbox.take(ROOM, *hello, pair=self.south.pair), "taken")
 
     def test_both_sites_exchange_hellos_before_the_first_message(self):
         north, south = fakes.invited_sites()
@@ -564,7 +612,7 @@ class StandInTests(SocketCase):
                 self.assertEqual(read_out(site, path, 1), [])
             cross(0, "hello", False)
             for site, _, path, _ in directions:
-                site.keys.confirm()
+                fakes.confirm(site)
                 for name in ("roster", "message"):
                     site.outbox.add(name)
                 self.assertEqual(read_out(site, path, 2), [])
@@ -581,12 +629,12 @@ class StandInTests(SocketCase):
         south.outbox.add("message")
         south.keys.accept(north.keys.rekey())
         self.assertEqual(set(north.keys.record()["next"]), set(records.PAIR_FILE_NEXT_FIELDS))
-        south.keys.confirm()
+        fakes.confirm(south)
         self.assertIsNone(south.outbox.add("message"))      # it waits for the new epoch
         last, hello = south.outbox.offers()
         self.assertEqual((hello.epoch, hello.n), (2, 1))
         self.assertEqual(self.offer(hello), "unpaired")     # not before the Confirm here
-        north.keys.confirm()
+        fakes.confirm(north)
         self.assertEqual([(row["epoch"], row["need"]) for row in self.ask({"type": "need"})["streams"]],
                          [(1, 1), (2, 1)])
         # The pending epoch takes the confirmed `hello` and nothing else.
@@ -600,7 +648,7 @@ class StandInTests(SocketCase):
         self.assertEqual(self.offer(last), "duplicate")
         self.assertEqual(set(north.keys.record()["closed"][0]), set(records.PAIR_FILE_CLOSED_FIELDS))
         # South switches in its turn, and the message that waited gets the next number.
-        self.assertEqual(south.inbox.take(ROOM, *north.outbox.offers()[0]), "taken")
+        self.assertEqual(south.inbox.take(ROOM, *north.outbox.offers()[0], pair=south.pair), "taken")
         waited = south.outbox.offers()[-1]
         self.assertEqual((waited.epoch, waited.n, self.offer(waited)), (2, 2, "taken"))
 
@@ -608,8 +656,8 @@ class StandInTests(SocketCase):
         north, south = self.north, self.south
         south.outbox.add("message")
         south.keys.accept(north.keys.rekey(distrust=True))
-        south.keys.confirm()
-        north.keys.confirm()
+        fakes.confirm(south)
+        fakes.confirm(north)
         last, hello = south.outbox.offers()
         self.assertEqual([self.offer(offer) for offer in (last, hello, last)], ["distrusted", "taken", "distrusted"])
         self.assertEqual(self.offer(north.from_partner("message")), "taken")
@@ -618,17 +666,17 @@ class StandInTests(SocketCase):
     def test_the_same_number_twice(self):
         north = self.north
         first = north.from_partner("message")
-        self.assertEqual(north.inbox.take(ROOM, *first), "taken")
-        self.assertEqual(north.inbox.take(ROOM, *first), "duplicate")
+        self.assertEqual(north.inbox.take(ROOM, *first, pair=north.pair), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *first, pair=north.pair), "duplicate")
         gone = north.from_partner("gone", n=1)
-        self.assertEqual(north.inbox.take(ROOM, *gone), "duplicate")
+        self.assertEqual(north.inbox.take(ROOM, *gone, pair=north.pair), "duplicate")
         other = north.from_partner("message", n=1, body="Another invented line.")
-        self.assertEqual(north.inbox.take(ROOM, *other), "fork")
+        self.assertEqual(north.inbox.take(ROOM, *other, pair=north.pair), "fork")
         stream = north.stream(north.partner, 1)
         self.assertEqual((stream["state"], stream["held_why"], len(north.messages)), ("held", "fork", 1))
-        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "held")
-        north.inbox.again(north.partner, 1)
-        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message")), "taken")
+        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message"), pair=north.pair), "held")
+        north.inbox.again(ROOM, north.partner, 1, pair=north.pair, held_n=1)
+        self.assertEqual(north.inbox.take(ROOM, *north.from_partner("message"), pair=north.pair), "taken")
 
 
 if __name__ == "__main__":

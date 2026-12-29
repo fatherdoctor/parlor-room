@@ -56,7 +56,7 @@ class InboxTests(unittest.TestCase):
                        f"PRIMARY KEY ({','.join(table.primary)}))")
 
     def allow(self, tx, payload):
-        return self.site.border.allow(payload["sender"])
+        return self.site.border.allow(tx, payload)
 
     def take(self, offer):
         return inbox.take(ROOM, *offer, pair=self.pair)
