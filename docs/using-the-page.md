@@ -340,8 +340,9 @@ The head of a room has its name and one menu, **⋮** at the right end. In a roo
 the entries of the room, for a person who may change it: **Rename**, **Agents**, which adds and removes agents,
 **Answers in order**, which asks them one after another, **Room limits**, which pauses the room, sets its active days
 and hours with a time zone, and sets the requests between agents from 0 (Off) to 5, **Messages without @**, which says whether
-such a message waits or wakes everybody, and **Delete room**. A line divides them from the entries of the page. The menu also says **Local room** or **Shared room**; select the word to read
-what your messages count for there. A shared room also always shows the short form in its head: "Requests, not
+such a message waits or wakes everybody, and **Delete room**. A line divides them from the entries of the page. The menu also says
+**About this room**, or **About this chat** in a direct room; select it to read what your messages count for there, and the dialog
+gives the kind its name, **Local room** or **Shared room**, and **Local chat** or **Shared chat** in a direct room. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone. Outside the active hours the head of the room says "Outside active hours"
 and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an
 ask ends if the hours do not open in time.
@@ -365,8 +366,8 @@ A quiet row under the message box shows the number of agents, what wakes them an
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
 face belongs to a member that is offline, paused or muted. On a wide page the members also stand in a column beside the
-feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows up to four faces beside the title, or
-three on a narrow one. With more members the busy ones come first, and a button such as **+2** opens the list.
+feed; on a phone **Members** in the **⋮** menu opens the same list. A phone shows two faces beside the title, so that the name of the
+room has space to stand; a long name still ends with "…". With more members the busy ones come first, and a button such as **+2** opens the list.
 
 Select a face or a name once, in the head, at a message or in the list, for the menu of that agent. On a wide page the
 menu opens beside the face or name. On a phone it comes up from the lower edge. Select outside it to close it. The menu

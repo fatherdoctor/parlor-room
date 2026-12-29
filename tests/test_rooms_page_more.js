@@ -323,7 +323,8 @@ test("the room's entries go with the right while the menu is open, and a direct 
 test("on a phone Rename has room beside four agents", async () => {
   await withPage(async ({ page, choose, emit }) => {
     await emit(snapshotOf({ ...garden, agents: ["rivet", "moss", "kite", "scout"] }));
-    await page.locator(".face-row button").nth(3).waitFor();
+    // On a phone the head holds two faces and the "+2" button beside the name of the room.
+    await page.locator(".face-row button").nth(2).waitFor();
     await choose("Rename");
     const [form, cancel, save] = await page.locator(".name-edit, .name-edit button").evaluateAll(nodes => nodes.map(node => {
       const { left, right } = node.getBoundingClientRect();

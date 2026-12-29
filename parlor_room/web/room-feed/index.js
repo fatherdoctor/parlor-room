@@ -30,11 +30,19 @@ const CONNECTIONS = {
   stalled: "No recent updates. Waiting for connection…",
 };
 
+// The words of a reason the room gives for taking no messages now. Only a reason the page knows gets words of its own;
+// the code of another reason never stands on the page, and null keeps the plain sentence.
+const SEND_STOPPED = Object.freeze({
+  outside_active_window: "Outside active hours",
+  read_only: "It is read only",
+});
+
 function blockedReason(snapshot, draft, posts) {
   if (snapshot.connection !== "connected") return CONNECTIONS[snapshot.connection] ?? CONNECTIONS.connecting;
   if (snapshot.policy?.may_send === false) {
     const { send_reason: reason } = snapshot.policy;
-    return `This room takes no messages now${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
+    const words = Object.hasOwn(SEND_STOPPED, reason ?? "") ? SEND_STOPPED[reason] : null;
+    return `This room takes no messages now${words ? `: ${words}` : ""}.`;
   }
   // The limit is the device's own, so another text does not lift it.
   if (posts.some(post => post.until > Date.now())) return "Too many messages. Wait a moment.";
@@ -201,7 +209,7 @@ export function roomUnder({ writes, roomId, snapshot, members, mention, needed =
 // --- The view ---
 
 // What the operator's words count for in this room. Only the `room` key of the snapshot decides it. The three-dot menu
-// has the word, which opens the details with the whole sentence. A shared room also has its short form in the head, always
+// has an entry that opens the details with the whole sentence. A shared room also has its short form in the head, always
 // in sight; a local room has only its name there.
 // A one-to-one chat is no room for the reader, so its head says "chat".
 const kindTitle = (words, direct) => direct ? words.title.replace(/room$/, "chat") : words.title;
@@ -280,19 +288,18 @@ function RoomDialog({ title, onClose, children }) {
   `;
 }
 
-// The faces in the head: each one is a button that opens the menu of its member at once. A phone has room for a few full
-// targets beside the title: four, or three below 352 px. With more members the last place is the button "+2", which
-// opens the list.
-const NARROW = "(max-width: 21.99rem)";
+// The faces in the head: each one is a button that opens the menu of its member at once. A phone has room for two full
+// faces beside the title, so the name of the room stands whole; with more members the rest stand behind the button
+// "+N", which opens the list. A wide page shows every face.
 const PHONE = "(max-width: 49.99rem)";
-const places = () => (matchMedia(NARROW).matches ? 3 : matchMedia(PHONE).matches ? 4 : Infinity);
+const places = () => (matchMedia(PHONE).matches ? 2 : Infinity);
 function usePlaces() {
   const [count, setCount] = useState(places);
   useEffect(() => {
     const read = () => setCount(places());
-    const queries = [NARROW, PHONE].map(query => matchMedia(query));
-    for (const query of queries) query.addEventListener("change", read);
-    return () => { for (const query of queries) query.removeEventListener("change", read); };
+    const query = matchMedia(PHONE);
+    query.addEventListener("change", read);
+    return () => query.removeEventListener("change", read);
   }, []);
   return count;
 }
@@ -340,7 +347,8 @@ function HeadFaces({ members, siteOf, opens, onMember, onList }) {
   const [ordered, holds] = useBusyFirst(members);
   const count = usePlaces();
   const cut = members.length > count;
-  const shown = cut ? ordered.slice(0, count - 1) : members;
+  // Two faces stand beside the title on a phone, and the button "+N" takes the rest; a wide page keeps every face.
+  const shown = cut ? ordered.slice(0, count) : members;
   const rest = members.length - shown.length;
   return html`
     <div class="face-row" role="group" aria-label="Members" ...${holds}>
@@ -374,8 +382,8 @@ const MENU_WORDS = ["nudge", "mute", "remove"];
 // The member's own chat, when the list has it.
 const chatOf = member => member?.session ? getState().sessions.find(({ id }) => id === member.session) ?? null : null;
 
-// What the operator's words count for in this room: a word in the page's menu, the sentence behind it. The menu draws the
-// entry each time it opens, so it holds no hook.
+// What the operator's words count for in this room: the entry opens the explanation, so it says "About this room",
+// or "About this chat" in a direct room. The menu draws the entry each time it opens, so it holds no hook.
 function KindEntry() {
   const entry = activeRoom(getState());
   const snapshot = getState().rooms?.[entry?.id];
@@ -385,10 +393,10 @@ function KindEntry() {
     // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();
     setRoomUi("details", entry.id, true);
-  }}>${kindTitle(words, isDirect(entry, snapshot))}</button>`;
+  }}>${isDirect(entry, snapshot) ? "About this chat" : "About this room"}</button>`;
 }
 
-// The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+2".
+// The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+N".
 function MembersEntry() {
   const entry = activeRoom(getState());
   if (!entry || !matchMedia(PHONE).matches) return null;
