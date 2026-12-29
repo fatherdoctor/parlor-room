@@ -102,6 +102,7 @@ class Roster:
         # The hello flag and the partner's decisions are independent. A statement must never
         # write a local member row, even when the partner confirms a real local proposal.
         self._decisions = "exchange_confirmed:" + pair
+        self._ever_confirmed = "exchange_ever_confirmed:" + pair
         self._label = "exchange_partner_label:" + pair
 
     def hello(self, payload):
@@ -300,10 +301,16 @@ class Roster:
                     if (r["crossing_id"], r["rev"]) in offered}
         self.tx.execute("INSERT OR REPLACE INTO room_meta (key, value) VALUES (?, ?)",
                         (self._decisions, json.dumps(accepted)))
+        if accepted:
+            self.tx.execute("INSERT OR REPLACE INTO room_meta (key, value) VALUES (?, '1')", (self._ever_confirmed,))
         takes = payload["takes"]
         self.tx.execute("""INSERT INTO exchange_partner (pair, takes) VALUES (?, ?)
             ON CONFLICT(pair) DO UPDATE SET takes=excluded.takes""",
                         (self.pair, None if takes is None else json.dumps(takes)))
+
+    def ever_confirmed(self):
+        """Whether the partner ever confirmed a member of this site in this pairing; never taken back."""
+        return self.tx.execute("SELECT 1 FROM room_meta WHERE key=?", (self._ever_confirmed,)).fetchone() is not None
 
     def _capacity(self):
         from . import api_settings

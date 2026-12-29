@@ -115,6 +115,13 @@ class OutboxCase(unittest.TestCase):
         self.north.state = "confirmed"
         return stored
 
+    def decided(self, *confirmed):
+        """The statement of the partner that confirms these members of North at their first revision."""
+        with self.tx() as tx:
+            roster.Roster(tx, self.north.pair).receive({
+                "members": [], "takes": None,
+                "confirmed": [{"id": self.crossing(member_id), "rev": 2} for member_id in confirmed]})
+
     def pair_up(self):
         self.confirm()
         self.partner()
@@ -287,6 +294,7 @@ class ContentTests(OutboxCase):
         self.post("A notice.", AGENT, kind="notice")
         self.post("From nobody on the roster.", "session-kite")
         self.assertEqual((self.export(), self.outbound()), ([], {}))
+        self.decided(OPERATOR)
         for changes in ({"confirmed_rev": 1}, {"confirmed_rev": None}, {"state": "proposed"}, {"state": "withdrawn"},
                         {"site": "outside"}, {"pair": SECOND_PAIR}):
             with self.subTest(member=changes):
@@ -300,37 +308,32 @@ class ContentTests(OutboxCase):
                             or changes.get("state") == "proposed" else None)
                 self.assertEqual(self.outbound().get(str(seq)), expected)
         self.member(AGENT)
+        self.decided(AGENT)
         self.post(sender=AGENT)
         self.assertEqual(self.export(), [(1, 1)])
         with self.tx() as tx, self.assertRaises(ValueError):
             outbox.export(tx, {**self.north.keys.record(), "room": "desk"}, self.check)
 
     def test_the_wait_of_the_first_day_never_comes_back(self):
-        def decided(*confirmed):
-            """The statement of the partner that confirms these members of North at their first revision."""
-            with self.tx() as tx:
-                roster.Roster(tx, self.north.pair).receive({
-                    "members": [], "takes": None,
-                    "confirmed": [{"id": self.crossing(member_id), "rev": 2} for member_id in confirmed]})
-
         def state_all(rev):
             for member_id in MEMBERS:
                 self.member(member_id, name="Juniper", rev=rev, confirmed_rev=None, state="proposed")
 
-        # A pass sees the confirmation and the next statement drops it, or the names change before any pass.
-        for pair, pass_between in ((SECOND_PAIR, True), ("11ee" * 4, False)):
-            with self.subTest(pass_between=pass_between):
+        # The next statement of the partner drops the confirmation, or the names change; a pass came before, or none.
+        for pair, pass_between, dropped in (
+                (SECOND_PAIR, True, True), ("11ee" * 4, False, False), ("22dd" * 4, False, True)):
+            with self.subTest(pass_between=pass_between, dropped=dropped):
                 self.north, self.south = fakes.two_sites()
                 self.north.pair = self.south.pair = pair
                 self.confirm()
                 self.partner()
                 state_all(2)
-                decided(OPERATOR)
+                self.decided(OPERATOR)
                 if pass_between:
                     self.assertEqual(self.export(), [])
                 state_all(3)
-                if pass_between:
-                    decided()
+                if dropped:
+                    self.decided()
                 passed_over = [self.post(sender=member_id) for member_id in MEMBERS]
                 self.assertEqual(self.export(), [])
                 self.assertEqual(self.outbound(), {

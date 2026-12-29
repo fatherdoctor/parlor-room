@@ -27,7 +27,7 @@ stands beside the table and not in it.
 A writer waits while the partner has not confirmed its statement of now. Until the partner confirms the first member
 of this site in a pairing, `export` stops before the first line of such a writer, and the lines keep their order.
 From then on, also when no member is confirmed at its newest statement, such a line is passed over for good with the
-reason `not_confirmed`, and the lines of the others go on. `member_confirmed` of the cursor keeps that moment.
+reason `not_confirmed`, and the lines of the others go on. The roster keeps that moment.
 
 The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
 one transaction, so a stop at any point leaves all of them or none.
@@ -312,27 +312,23 @@ def export(tx, pairing, check):
     if not _may_send(tx, pairing, "message"):
         return []
     pair = pairing["pair"]
-    cursor = _cursor(tx, pair)
-    through = cursor.get("exported_through")
+    through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return []
-    stated, waiting = _stated(tx, pair)
-    has_confirmed = _has_confirmed(tx, pair, stated)
-    # Kept also when no line is there: the next statement of the partner may leave no trace of it.
-    if has_confirmed and not cursor.get(records.MEMBER_CONFIRMED):
-        _write(tx, pair, **{records.MEMBER_CONFIRMED: 1})
     rows = tx.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (through,)).fetchall()
     if not rows:
         return []
     holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
     formats, features = json.loads(partner["formats"]), json.loads(partner["features"])
+    stated, waiting = _stated(tx, pair)
+    ever_confirmed = roster.Roster(tx, pair).ever_confirmed()
     places = []
     for row in rows:
         sender = _crossing_id(tx, pairing, stated, row)
         if sender is None:
             member = _waiting_member(tx, pairing, waiting, row)
             if member is not None:
-                if not has_confirmed:
+                if not ever_confirmed:
                     break
                 tx.execute("INSERT INTO exchange_unsent (pair, seq, why, name) VALUES (?, ?, ?, ?)",
                            (pair, row["seq"], records.NOT_CONFIRMED, member["name"]))
@@ -366,20 +362,6 @@ def _stated(tx, pair):
         elif member["state"] in (roster.PROPOSED, roster.CONFIRMED):
             waiting[member["role"], member["member_id"]] = member
     return (agents, operators), waiting
-
-
-def _has_confirmed(tx, pair, stated):
-    """Whether the partner ever confirmed a member of this site in this pairing, at whatever revision."""
-    if any(stated) or _cursor(tx, pair).get(records.MEMBER_CONFIRMED):
-        return True
-    # A member that changed its name before the next pass: the last decisions of the partner still hold its old one.
-    decisions = tx.execute("SELECT value FROM room_meta WHERE key = ?",
-                           (roster.Roster(tx, pair)._decisions,)).fetchone()
-    if decisions is not None and json.loads(decisions["value"]):
-        return True
-    # A pairing from before the cursor kept this: only the line of a confirmed member ever got a number.
-    return tx.execute("SELECT 1 FROM exchange_outbox WHERE pair = ? AND seq IS NOT NULL LIMIT 1",
-                      (pair,)).fetchone() is not None
 
 
 def _local_chat(tx, row):
@@ -556,8 +538,8 @@ def local_outbound(tx, pair, pairing=None):
     through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return
-    stated, waiting = _stated(tx, pair)
-    if waiting and not _has_confirmed(tx, pair, stated):
+    _, waiting = _stated(tx, pair)
+    if waiting and not roster.Roster(tx, pair).ever_confirmed():
         for row in tx.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (through,)):
             member = _waiting_member(tx, pairing, waiting, row)
             if member is not None:
