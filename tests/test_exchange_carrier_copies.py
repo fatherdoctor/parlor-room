@@ -1,49 +1,17 @@
-"""What a carrier removes from its own computer: the clone of an ended pairing, and text that a rewrite took out."""
+"""What a carrier removes from its own computer: the clone of an ended pairing, and text that a rewrite took out.
+
+Only on the installed `git`. The tests with the folder carrier stand in `test_exchange_carrier_invited.py`."""
 
 import io
 import os
 import unittest
-from unittest import mock
 from unittest.mock import patch
 
-import exchange_fakes as fakes
 from parlor_room.exchange import carrier_journal
-from test_exchange_carrier import Carrier, CarrierCase, Ending
 from test_exchange_carrier_git import ANY, FIRST, LINE, NORTH, PAIR, SOUTH, URL, GitCase, LoopCase
 
 if os.name != "nt":
     from parlor_room.exchange.carrier_git import CarrierError, GitCarrier
-
-
-class EndedTests(CarrierCase):
-    def test_the_copy_of_an_ended_pairing_goes(self):
-        self.say(self.north, "one")
-        self.settled(self.north, [1])
-        old = self.north.state / f"{self.north.site.pair}.clone"
-        for cut in (True, False):
-            with self.subTest(cut=cut):
-                self.assertTrue(old.is_dir())
-                if cut:
-                    self.north.site.state = "cut"
-                    self.assertEqual("cut", self.north.once())
-                    self.assertFalse(old.exists())
-                    self.north.site.state = "confirmed"
-                    self.assertEqual("ok", self.north.once())
-                else:
-                    self.north.site.pair, self.north.site.outbox = "1f" * 8, fakes.FakeOutbox(self.north.site)
-                    self.assertEqual("ok", self.north.once())
-                    self.assertFalse(old.exists())
-                self.assertTrue(old.with_suffix(".json").is_file())
-
-    def test_a_server_of_another_api_stops_also_during_the_removal(self):
-        (self.north.state / f"{'1f' * 8}.clone").mkdir(parents=True)
-
-        def newer(_, ended):
-            self.north.site.api = 2
-            ended()
-        self.north.site.state = "cut"
-        with mock.patch.object(Carrier, "remove", newer):
-            self.assertEqual("unsupported_api", self.north.loop.run(Ending(1)))
 
 
 class RewrittenTests(GitCase):

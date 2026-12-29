@@ -1,11 +1,12 @@
-"""The carrier between the invitation and the first messages: who is offered, and what waits."""
+"""The carrier at the two ends of a pairing: who is offered before Confirm and what waits, and what goes after a cut."""
 
 import unittest
 from unittest import mock
 
+import exchange_fakes as fakes
 from exchange_folder import FolderCarrier
 from parlor_room.exchange import carrier, records
-from test_exchange_carrier import FIRST, CarrierCase, chunk
+from test_exchange_carrier import FIRST, Carrier, CarrierCase, Ending, chunk
 
 
 class InvitedTests(CarrierCase):
@@ -80,6 +81,37 @@ class InvitedTests(CarrierCase):
         self.assertEqual("habit_broken", self.north.once())
         self.north.clear()
         self.assertEqual("ok", self.north.once())
+
+
+class EndedTests(CarrierCase):
+    def test_the_copy_of_an_ended_pairing_goes(self):
+        self.say(self.north, "one")
+        self.settled(self.north, [1])
+        old = self.north.state / f"{self.north.site.pair}.clone"
+        for cut in (True, False):
+            with self.subTest(cut=cut):
+                self.assertTrue(old.is_dir())
+                if cut:
+                    self.north.site.state = "cut"
+                    self.assertEqual("cut", self.north.once())
+                    self.assertFalse(old.exists())
+                    self.north.site.state = "confirmed"
+                    self.assertEqual("ok", self.north.once())
+                else:
+                    self.north.site.pair, self.north.site.outbox = "1f" * 8, fakes.FakeOutbox(self.north.site)
+                    self.assertEqual("ok", self.north.once())
+                    self.assertFalse(old.exists())
+                self.assertTrue(old.with_suffix(".json").is_file())
+
+    def test_a_server_of_another_api_stops_also_during_the_removal(self):
+        (self.north.state / f"{'1f' * 8}.clone").mkdir(parents=True)
+
+        def newer(_, ended):
+            self.north.site.api = 2
+            ended()
+        self.north.site.state = "cut"
+        with mock.patch.object(Carrier, "remove", newer):
+            self.assertEqual("unsupported_api", self.north.loop.run(Ending(1)))
 
 
 if __name__ == "__main__":
