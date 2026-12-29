@@ -256,7 +256,7 @@ class Loop:
         self.settled = False                    # the evidence of each epoch is confirmed for the fetched branch
         self.tipped, self.about = {}, None      # what `tip` said of a line, and the state it was said in
         self.unsaved = False                    # a stop that the journal could not take yet
-        self.queue = []                         # while nobody is pinned: the other branches, the next one first
+        self.queue = []                         # until Confirm: the other branches, the next one first
         self.checked = False                    # a pending push was compared with the remote and may go again
         self.reports = {name: {"at": 0, "result": "ok", "detail": "not_yet"} for name in ("fetch", "push")}
         try:
@@ -278,6 +278,8 @@ class Loop:
                 try:
                     old = self.make(need["repository"], folder, folder.stem)
                     old.remove(lambda: ended(folder, self._need()))
+                except UnsupportedApi:
+                    raise
                 except Exception as error:
                     self._tell("cannot remove an old copy", error)
 
@@ -510,11 +512,10 @@ class Loop:
                 branch = Branch(self.carrier, tips[site], site)
                 epoch = min(branch.epochs, default=1)
                 offer = next((branch.offer(epoch, line) for line in branch.lines(epoch)), None)
+                if offer and offer.n == 1:
+                    self._in(offer)
             except CarrierError as error:
-                trouble = error         # one bad branch does not hide the partner
-                continue
-            if offer and offer.n == 1:
-                self._in(offer)
+                trouble = error         # one bad branch, or a full inbox, does not hold up the partner
         if trouble and need["partner"] is None:
             raise trouble
 

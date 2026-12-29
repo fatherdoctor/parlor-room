@@ -1,8 +1,8 @@
 """The git carrier: every call of the `git` program (docs/designs/v05-exchange-room.md, section 3.10). It is the
 only file of the package that starts a process.
 
-`GitCarrier` has the methods that the loop of `carrier.py` calls: `fetch`, `has`, `files`, `read`, `build` and
-`push`. A tip is a commit ID. A method that fails raises `CarrierError` with a word of `records.CARRIER_RESULTS`
+`GitCarrier` has the methods that the loop of `carrier.py` calls: `fetch`, `has`, `files`, `read`, `build`,
+`push` and `remove`. A tip is a commit ID. A method that fails raises `CarrierError` with a word of `records.CARRIER_RESULTS`
 and a short machine word or None: never a path, an address or words of git. The loop decides about passes, chunks
 and numbers, and keeps the journal; `setup_check` uses the same journal.
 

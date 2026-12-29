@@ -1093,6 +1093,16 @@ class RestartTests(CarrierCase):
                     self.assertFalse(old.exists())
                 self.assertTrue(old.with_suffix(".json").is_file())
 
+    def test_a_server_of_another_api_stops_also_during_the_removal(self):
+        (self.north.state / f"{'1f' * 8}.clone").mkdir(parents=True)
+
+        def newer(_, ended):
+            self.north.site.api = 2
+            ended()
+        self.north.site.state = "cut"
+        with mock.patch.object(Carrier, "remove", newer):
+            self.assertEqual("unsupported_api", self.north.loop.run(Ending(1)))
+
     def test_a_folder_that_cannot_be_used_is_told(self):
         def full():
             raise OSError("no space")
@@ -1838,6 +1848,24 @@ class PairingTests(CarrierCase):
         other.push(south.site.site, bad, south.ref.read_text(), True)
         self.assertEqual("too_large", north.once())
         self.assertEqual(third, north.site.second_origin)
+
+    def test_a_full_inbox_for_a_second_site_does_not_hold_up_the_partner(self):
+        north, south = self.invited()
+        self.rounds(south, north)
+        other, third = FolderCarrier(north.shared, self.root / "elsewhere", north.site.pair), "ab" * 8
+        hello = north.site.from_partner("hello", n=1, origin=third)
+        other.push(third, other.build(None, {FIRST: chunk(hello)}), None, False)
+        settled, taken, take = [], [], north.loop._in
+
+        def full(offer):
+            taken.append(offer.origin)
+            if offer.origin == third:
+                raise carrier.CarrierError("error", "full")
+            return take(offer)
+        with mock.patch.object(north.loop, "_in", full), mock.patch.object(
+                north.loop, "_settle", side_effect=lambda *found: settled.append(1) or {}):
+            north.once()
+        self.assertEqual(([third], [1]), (taken, settled))
 
     def test_the_first_to_confirm_gets_what_came_with_the_hello_of_the_other(self):
         """`tip` refuses the higher numbers until the second `hello` is taken. One carrier runs all the time."""
