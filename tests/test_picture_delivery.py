@@ -395,7 +395,7 @@ class Delivery(DeliveryRig):
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_sign_that_appears_after_the_wait_is_removed(self):
         gate, box = self.gate(draft="Kite")
-        with patch("parlor_room.claude_terminal.SIGN_WAIT", 0):
+        with patch("parlor_room.claude_terminal_parts.SIGN_WAIT", 0):
             self.assertEqual(self.send(gate, batch())["state"], "unsent")
         self.assertEqual((box.entered, box.draft, box.aside), ([], "Kite", ""))
 
@@ -411,7 +411,8 @@ class Delivery(DeliveryRig):
                 clock = SleepClock()
                 box = RedrawingBox(gate, "Kite", looks, timeout, dialog, clock)
                 gate.call = box.call
-                with (patch("parlor_room.claude_terminal.SIGN_WAIT", 0.15),
+                with (patch("parlor_room.claude_terminal_parts.SIGN_WAIT", 0.15),
+                      patch("parlor_room.claude_terminal_parts.time", clock),
                       patch("parlor_room.claude_terminal.time", clock), patch("parlor_room.terminal_gate.time", clock)):
                     answer = self.send(gate, batch(), "")
                 self.assertEqual((answer["state"], box.keys, box.off), (state, keys.split(), False))

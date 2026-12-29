@@ -23,8 +23,14 @@ from unittest.mock import patch
 from parlor_room import approvals_api, sessions, sessions_api
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
+from parlor_room.gemini_menu import load_menus, read_menu
+from parlor_room.gemini_terminal import MENU_CHOICES, MENU_PARTS
+from parlor_room.onboard import attend
 from parlor_room.transcript import MAX_ANSWERED_TEXT
+from test_agent_tokens import SOCKETS, TapCase, value_of
 
+# Named here and not taken from the package: the release check runs the tests against an installed package.
+SCREENS = Path(__file__).resolve().parent.parent / "probes" / "screens"
 ORIGIN = "http://parlor-room.test"
 OWNER = "b" * 32
 BROKEN = "broken"  # a reply that is no JSON line
@@ -66,6 +72,8 @@ class Gate(socketserver.ThreadingUnixStreamServer):
         if request["type"] == "permission_list":
             return self.listing or {"accepted": True, "owner_generation": self.generation,
                                     "permissions": self.entries, "closed": self.closed}
+        if self.answer == "no relay":
+            return {"accepted": False, "reason": "unavailable"}
         if self.answer in (BROKEN, HANG_UP):
             return self.answer
         return {"accepted": self.answer == "applied", "result": self.answer}
@@ -125,13 +133,13 @@ class PromptCase(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def decide(self, identifier, decision="allow", cookie=None):
+    def decide(self, identifier, decision="allow", cookie=None, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=8)
         try:
             connection.request("POST", "/api/decision",
                                json.dumps({"session": "demo", "id": identifier, "decision": decision}),
                                {"Host": "parlor-room.test", "Origin": ORIGIN, "Content-Type": "application/json",
-                                "Cookie": self.cookie if cookie is None else cookie})
+                                "Cookie": self.cookie if cookie is None else cookie, **(headers or {})})
             response = connection.getresponse()
             return response.status, json.loads(response.read())
         finally:
@@ -425,10 +433,154 @@ class CodexTests(PromptCase):
 class GeminiTests(PromptCase):
     provider = "gemini"
 
-    def test_gemini_shows_nothing(self):
-        snapshot = self.shown(entry())
-        self.assertEqual((snapshot["pending"], self.gate.count("permission_list")), ([], 0))
-        self.assertEqual(self.decide(secrets.token_hex(16))[0], 409)
+    def question(self, kind="command"):
+        tool, main = MENU_PARTS[kind]
+        item = entry(tool, main, text="echo '<b>Moss</b>'")
+        return {**item, "choices": MENU_CHOICES}
+
+    def test_gemini_cards_and_closed_rows(self):
+        self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
+        for kind, outcome in (("command", "allowed"), ("create_file", "denied"),
+                              ("edit_file", "terminal"), ("file_access", "terminal")):
+            with self.subTest(kind=kind):
+                item = self.question(kind)
+                identifier = item["id"]
+                pending, = self.shown(item)["pending"]
+                self.assertEqual(pending["id"], identifier)
+                self.assertEqual(pending["choices"], MENU_CHOICES)
+                self.assertEqual(pending["parts"][0]["text"], "echo '<b>Moss</b>'")
+                before = self.gate.count("permission_answer")
+                if outcome == "terminal":
+                    self.gate.closed[identifier] = "gone"
+                else:
+                    self.assertEqual(self.decide(identifier, "allow" if outcome == "allowed" else "deny")[0], 200)
+                    self.assertEqual(self.decide(identifier), (503, {"error": "unsure"}))
+                    before += 1
+                self.assertEqual(self.gate.count("permission_answer"), before)
+                snapshot = self.shown()
+                self.assertEqual(snapshot["pending"], [])
+                self.assertIn((identifier, outcome), self.words(snapshot))
+                row = next(line for line in snapshot["answered"] if line["id"] == identifier)
+                self.assertEqual(row.get("by"), None if outcome == "terminal" else "Moss")
+
+    def test_delayed_answer_names_only_the_person_who_reserved_it(self):
+        self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
+        other = {"id": "kite", "label": "Kite", "role": "operator", "enabled": True, "mail": [], "revision": 1}
+        self.access.change(lambda record: record["accounts"].append(other))
+        other_cookie = "parlor_room_operator=" + self.access.redeem(self.access.issue(account="kite"))
+        for reply, closed, status, outcome, author in (
+            ("uncertain", "applied", 503, "allowed", "Moss"),
+            ("uncertain", "gone", 503, "terminal", None),
+            ("gone", "gone", 409, "terminal", None),
+        ):
+            with self.subTest(reply=reply, closed=closed):
+                item = self.question()
+                identifier = item["id"]
+                self.shown(item)
+                self.gate.answer = reply
+                before = self.gate.count("permission_answer")
+                self.assertEqual(self.decide(identifier)[0], status)
+                if reply == "uncertain":
+                    self.assertEqual(self.decide(identifier, "deny", cookie=other_cookie)[0], 503)
+                self.assertEqual(self.gate.count("permission_answer"), before + 1)
+                self.gate.closed[identifier] = closed
+                row = next(line for line in self.shown()["answered"] if line["id"] == identifier)
+                self.assertEqual((row["word"], row.get("by")), (outcome, author))
+
+    def test_definitive_gate_refusal_leaves_no_author(self):
+        self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
+        for reply in ("refused", "no relay"):
+            with self.subTest(reply=reply):
+                item = self.question()
+                self.shown(item)
+                self.gate.answer = reply
+                self.assertEqual(self.decide(item["id"])[0], 409)
+                self.assertEqual(self.shown().get("answered", []), [])
+
+    def test_the_helper_attaches_the_producer_and_the_card_names_the_width(self):
+        folder, own = self.transcript.parent, os.geteuid()
+        helper = SimpleNamespace(program="agy", folder=folder, permissions=None)
+        gate = SimpleNamespace(caller_uid=own, uid=own)
+        attend.Helper.open_permissions(helper, gate)
+        self.assertEqual((helper.permissions, hasattr(gate, "menu_answers")), (None, False), "one account")
+        gate.caller_uid = own + 1
+        attend.Helper.open_permissions(helper, gate)
+        self.assertIs(helper.permissions, gate.permissions)
+        self.assertFalse(gate.permissions.is_wanted())
+        (folder / attend.PERMISSIONS_MARK).touch()
+        self.assertTrue(gate.permissions.is_wanted())
+        looks = json.loads((SCREENS / "agy-1.5.30-menus" / "01-four-menus-widths.json").read_text(encoding="utf-8"))
+        for columns in (120, 80):
+            with self.subTest(columns=columns):
+                look = looks["menus"]["command"][str(columns)]
+                menu = read_menu(look["rows"], look["columns"], load_menus("1.5.30", SCREENS))
+                card, = self.shown({"id": secrets.token_hex(16), **gate.menu_answers.content(menu)})["pending"]
+                self.assertEqual(card["parts"], [
+                    {"name": "Command", "text": "   touch alpha.txt"},
+                    {"name": "Terminal", "text": f"As the terminal shows it at {columns} columns."}])
+
+    def test_every_menu_of_antigravity_refuses_a_send(self):
+        # `dialog` is the word at which the gate takes no message, also at a width that gives no card.
+        looks = json.loads((SCREENS / "agy-1.5.30-menus" / "01-four-menus-widths.json").read_text(encoding="utf-8"))
+        gate = attend.GeminiSend.__new__(attend.GeminiSend)
+        gate.automatic, gate.helper = {}, SimpleNamespace(program="agy")
+        for kind, widths in looks["menus"].items():
+            for columns, look in widths.items():
+                with self.subTest(kind=kind, columns=columns):
+                    self.assertEqual(gate.classify_screen(look["rows"], *look["cursor"]), "dialog")
+        idle = ["Command", "─" * 80, "> ", "─" * 80, "? for shortcuts"]
+        self.assertNotEqual(gate.classify_screen(idle, 2, 2), "dialog")
+
+    def test_callers_without_browser_write_access_are_refused(self):
+        item = self.question()
+        self.shown(item)
+        viewer = {"id": "moss", "label": "Moss", "role": "viewer", "enabled": True, "mail": [], "revision": 1}
+        self.access.change(lambda record: record["accounts"].append(viewer))
+        view_cookie = "parlor_room_operator=" + self.access.redeem(self.access.issue(account="moss"))
+        elsewhere = type(self.access)(self.access.path.with_name("other-access.json"))
+        other_cookie = "parlor_room_operator=" + elsewhere.redeem(elsewhere.issue())
+        for caller, cookie, headers, write, status in (
+            ("viewer", view_cookie, {}, True, 403),
+            ("another site", other_cookie, {}, True, 401),
+            ("writing off", None, {}, False, 409),
+        ):
+            with self.subTest(caller=caller), patch.object(approvals_api, "under_tap",
+                                                           return_value=SimpleNamespace(write=write)):
+                self.assertEqual(self.decide(item["id"], cookie=cookie, headers=headers)[0], status)
+        self.assertEqual(self.gate.count("permission_answer"), 0)
+
+
+@unittest.skipUnless(SOCKETS, "needs Unix peer credentials and a non-root account")
+class GeminiAgentRefusalTests(TapCase):
+    def test_registered_agent_and_room_member_cannot_answer(self):
+        self.gate.close()
+        endpoint = self.room.root / "gate.sock"
+        endpoint.unlink()
+        gate = Gate(endpoint)
+        self.addCleanup(gate.stop)
+        self.link("rivet", provider="gemini", approvals=True,
+                  asks={"program": "agy", "folder": "~/work/rivet", "wake": True})
+        self.allow("rivet")
+        self.link("moss", send=False, owner_process=self.session("moss"))
+        self.allow("moss", write=False)
+        session = self.settings.sessions["rivet"]
+        item = entry(*MENU_PARTS["command"])
+        gate.entries = [{**item, "choices": MENU_CHOICES}]
+        self.assertEqual([card["id"] for card in json.loads(session.snapshot())["pending"]], [item["id"]])
+
+        self.assertEqual(self.powers("rivet"), ("allowed", True, True))
+        body = {"session": "rivet", "id": item["id"], "decision": "allow"}
+        self.assertEqual(self.call("/api/decision", body, device="")[0], 401)
+        self.rooms.create("Garden", ["moss"])
+        self.assertEqual(self.inside("moss", "read", value_of("moss"))["you"]["id"], "moss")
+        for member in ("rivet", "moss"):
+            with self.subTest(member=member):
+                fields = {"session": "rivet", "decision": "allow", "permission": item["id"]}
+                reply = (self.ask("decision", value_of(member), **fields) if member == "rivet"
+                         else self.inside(member, "decision", value_of(member), **fields))
+                self.assertEqual(reply["code"], 422)
+                self.assertTrue(any(row.get("member_id") == member for row in self.records("member_request")))
+        self.assertEqual(gate.count("permission_answer"), 0)
 
 
 if __name__ == "__main__":

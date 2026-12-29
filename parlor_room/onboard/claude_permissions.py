@@ -1,6 +1,6 @@
-"""`parlor-room permissions`: answer the permission menu of one Claude Code agent from the page, and the hook for it.
+"""`parlor-room permissions`: answer permission questions from the page, and run the Claude Code hook.
 
-`on` writes a settings file with one `PermissionRequest` hook for the session that a user starts with it. The hook is
+For Antigravity CLI, `on` writes the consent mark. For Claude Code, it also writes a settings file with one `PermissionRequest` hook for the session that a user starts with it. The hook is
 this file, run as a script. Claude Code keeps its menu usable while the hook runs. The hook shows the call to the
 permission relay of the agent's helper, and prints a decision only for an answer that came from there. Every other way
 out prints nothing, so the terminal goes on asking: nothing is allowed by a time limit or a fault.
@@ -32,13 +32,14 @@ from parlor_room.transcript_file import open_transcript
 
 
 WORDS = {
-    "program": "{name} is not Claude Code, and only its permission menu can be answered from the page.",
+    "program": "{name} needs Claude Code or Antigravity CLI to answer permission questions from the page.",
     "not_linked": "{name} is not linked to the page. Run: parlor-room join (in its terminal)",
     "same_account": "The page and the agent need two accounts, else a command of the agent could give the answer.",
     "on": "Permissions are on for {name}. To use them, end this one session and start it again in the same pane with:\n"
           "  claude --continue --settings {path}\n"
           "Other sessions and your settings stay as they are.\n"
           'The page offers "Allow once" and "Deny"; everything else stays in the terminal.',
+    "on_agy": "Permissions are on for {name}. The page offers Allow once and Deny for supported menus.",
     "off": "Permissions are off for {name}. Its terminal asks as before.",
     "status_on": "Permissions are on for {name}.",
     "status_off": "Permissions are off for {name}.",
@@ -424,7 +425,7 @@ def hook(folder, source, out):
 # The command.
 
 def add_arguments(commands):
-    parser = commands.add_parser("permissions", help="answer the permission menu of one Claude Code agent on the page")
+    parser = commands.add_parser("permissions", help="answer permission questions of one linked agent on the page")
     parser.add_argument("action", choices=("on", "off", "status"))
     parser.add_argument("name", metavar="NAME", nargs="?", help="which agent, when more than one is linked")
 
@@ -435,13 +436,16 @@ def hook_command(folder):
 
 
 def turn_on(record):
-    if record.program != "claude":
+    if record.program not in ("claude", "agy"):
         raise ValueError(WORDS["program"].format(name=record.name))
     session = record.read("session.json")
     if not session or not record.read("helper.json"):
         raise ValueError(WORDS["not_linked"].format(name=record.name))
     if not separated(session.get("caller_uid"), os.geteuid()):
         raise ValueError(WORDS["same_account"])
+    if record.program == "agy":
+        make_once(record.path(MARK), "on\n")
+        return WORDS["on_agy"].format(name=record.name)
     path = record.path(SETTINGS)
     put(path, {"hooks": {"PermissionRequest": [{"matcher": "|".join(TOOLS), "hooks": [
         {"type": "command", "command": hook_command(record.folder), "timeout": TIMEOUT}]}]}})

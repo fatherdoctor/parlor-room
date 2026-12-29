@@ -11,11 +11,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import registry
 from parlor_room.main import main
-from parlor_room.onboard import powers
+from parlor_room.onboard import attend, powers
 from parlor_room.registry import Grant, link, parse_grants, unlink, verify
 from parlor_room.sessions import Settings
 from parlor_room.transcript import process_start
@@ -573,7 +574,7 @@ class HostileRegistrationTests(unittest.TestCase):
         own(self.room.root / "gate.sock")
         self.refused(self.room.row(send=True, input_socket=str(self.room.root / "gate.sock")))
 
-    def test_approvals_need_sends_and_a_claude_session(self):
+    def test_approvals_need_sends_and_a_claude_or_gemini_session(self):
         gate = socket.socket(socket.AF_UNIX)
         self.addCleanup(gate.close)
         gate.bind(str(self.room.root / "gate.sock"))
@@ -587,15 +588,20 @@ class HostileRegistrationTests(unittest.TestCase):
                  ("off with no sends", {"approvals": False}, "absent"),
                  ("no sends", {"approvals": True}, None),
                  ("sends off", {"send": False, "approvals": True}, None),
-                 ("another provider", {**sends, "provider": "gemini", "approvals": True}, None),
+                 ("Gemini with sends", {**sends, "provider": "gemini", "approvals": True}, True),
+                 ("Gemini without sends", {"provider": "gemini", "send": False, "approvals": True}, None),
+                 ("another provider", {"provider": "codex", "send": True,
+                                       "read_socket": sends["input_socket"], "approvals": True}, None),
                  *((f"the word {value!r}", {**sends, "approvals": value}, None) for value in (1, 0, "yes", None, []))]
         for name, changes, expected in cases:
             with self.subTest(name):
+                row = ({"id": "helper", **changes} if changes.get("provider") == "codex"
+                       else self.room.row(**changes))
                 if expected is None:
                     with self.assertRaises(ValueError):
-                        verify(grant, self.room.row(**changes))
+                        verify(grant, row)
                 else:
-                    self.assertEqual(verify(grant, self.room.row(**changes)).get("approvals", "absent"), expected)
+                    self.assertEqual(verify(grant, row).get("approvals", "absent"), expected)
         # A change of it is a new session.
         self.room.grant["send"] = True
         settings = self.room.settings()
@@ -605,6 +611,26 @@ class HostileRegistrationTests(unittest.TestCase):
         second = current(settings)["helper"]
         self.assertIsNot(second, first)
         self.assertIs(current(settings)["helper"], second)
+
+    def test_renewed_gemini_link_registers_with_approvals(self):
+        gate = socket.socket(socket.AF_UNIX)
+        self.addCleanup(gate.close)
+        endpoint = self.room.root / "gate.sock"
+        gate.bind(str(endpoint))
+        own(endpoint)
+        self.room.grant["send"] = True
+        target = self.room.write("helper.json", self.room.row(provider="gemini", send=True,
+                                                            input_socket=str(endpoint)))
+        helper = attend.Helper.__new__(attend.Helper)
+        helper.id, helper.program = "helper", "agy"
+        helper.folder, helper.told, helper.permissions = self.room.root, {"link": str(target)}, None
+        attend.Helper.open_permissions(helper, SimpleNamespace(uid=OWNER, caller_uid=OWNER + 1))
+        (helper.folder / attend.PERMISSIONS_MARK).touch()
+        self.assertTrue(helper.renew_link())
+        own(target)
+        row = verify(Grant(self.room.grant), json.loads(target.read_text()))
+        self.assertTrue(row["approvals"])
+        self.assertTrue(current(self.room.settings())["helper"].approvals_enabled)
 
     def test_codex_takes_only_an_owner_read_socket(self):
         self.room.grant["providers"] = ["codex"]
