@@ -1,9 +1,8 @@
 """The posts of one runner turn: steps 6 and 7 of `runner.Runner`, moved whole out of `runner.py`.
 
 `runner.py` joins `Posts` into its `Runner`, which holds the journal, the configuration, the member command and
-`acknowledge` that these steps use. The four names that a test replaces on `runner.py` (`audit`, `CLOCK`,
-`MONOTONIC` and `SLEEP`) are taken from that module at call time, so a replacement reaches this code as it reached
-it before the move."""
+`acknowledge` that these steps use. Names used by the moved methods are taken from `runner.py` at call time, so
+replacements there reach this code."""
 
 import os
 
@@ -45,8 +44,8 @@ class Posts:
 
     def deliver(self, member, jobs, since, settled):
         """Send each job until the room stored or refused it, for at most 12 hours after `since`."""
-        deadline = runner.MONOTONIC() + POST_LIFE - max(0, runner.CLOCK() - since)
-        due = {trigger: (0.0, POST_WAITS[0]) for trigger in jobs}
+        deadline = runner.MONOTONIC() + runner.POST_LIFE - max(0, runner.CLOCK() - since)
+        due = {trigger: (0.0, runner.POST_WAITS[0]) for trigger in jobs}
         while due:
             trigger = min(due, key=lambda name: due[name][0])
             at, pause = due[trigger]
@@ -61,12 +60,12 @@ class Posts:
             wait = self.send(member, trigger, jobs[trigger])
             if wait == "invalid" and jobs[trigger][0] == "post":
                 jobs[trigger] = ("decline", "failed", None)
-                due[trigger] = (0.0, POST_WAITS[0])
+                due[trigger] = (0.0, runner.POST_WAITS[0])
             elif wait is None or wait == "invalid":
                 del due[trigger]
                 settled(trigger)
             elif wait == "again":
-                due[trigger] = (runner.MONOTONIC() + pause, min(pause * 2, POST_WAITS[1]))
+                due[trigger] = (runner.MONOTONIC() + pause, min(pause * 2, runner.POST_WAITS[1]))
             else:
                 due[trigger] = (runner.MONOTONIC() + wait, pause)
 
@@ -106,23 +105,23 @@ class Posts:
         if self.holds_secret(member, body):
             runner.audit("secret_refused", "refused")
             return "decline", "failed", None
-        if len(body) > MAX_MESSAGE:
-            body = body[:MAX_MESSAGE - len(CUT_LINE)].rstrip() + CUT_LINE
+        if len(body) > runner.MAX_MESSAGE:
+            body = body[:runner.MAX_MESSAGE - len(runner.CUT_LINE)].rstrip() + runner.CUT_LINE
         return "post", body, None
 
     def holds_secret(self, member, body):
         """Whether the text holds the member token, or a line or a value of a secret file (`_secret_parts`). A net,
         not a wall."""
         try:
-            secrets = [_read_private(member.token_file, MAX_SECRETS).decode("utf-8").strip()]
+            secrets = [runner._read_private(member.token_file, runner.MAX_SECRETS).decode("utf-8").strip()]
             for path in self.config.secret_files:
                 # The CLI's own file: its mode is the CLI's business, and it may be a link.
-                descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-                with os.fdopen(descriptor, "rb") as source:
-                    data = source.read(MAX_SECRETS + 1)
-                if len(data) > MAX_SECRETS:
+                descriptor = runner.os.open(path, runner.os.O_RDONLY | runner.os.O_NONBLOCK)
+                with runner.os.fdopen(descriptor, "rb") as source:
+                    data = source.read(runner.MAX_SECRETS + 1)
+                if len(data) > runner.MAX_SECRETS:
                     raise ValueError("The secret file is too large")
-                secrets += _secret_parts(data.decode("utf-8", "replace"))
+                secrets += runner._secret_parts(data.decode("utf-8", "replace"))
         except (OSError, ValueError, RecursionError):
             return True  # What cannot be checked is not posted.
         return any(secret and secret in body for secret in secrets)
