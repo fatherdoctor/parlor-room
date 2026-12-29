@@ -1,11 +1,8 @@
 // Settings, "Devices": signing out a box and where the focus goes after it, and the phone + desktop browser checks
-// at 360 px and 1280 px. These four checks moved whole and unchanged from tests/test_access_devices.js, so that each
-// of the two files stays at most 600 working lines. None was added and none was lost: the two files hold together
-// the 10 test declarations of before, 4 here and 6 in the other file, and these four are as they were. In the other
-// file the check of the link for a new device had to be repaired: its link stood 0.05 s and ended before the check
-// could read it on a slow machine, so it now stands 0.5 s and the wait of its end is 700 ms. Each file runs alone,
-// so this file takes its helpers (start, device, passkey, person, everybody) from tests/test_access_devices.js,
-// which starts no test of its own when another file takes them from here. The browser checks need Playwright and
+// at 360 px and 1280 px. These four checks are apart from tests/test_access_devices.js so that each of the two files
+// stays at most 600 working lines. This file takes its helpers (start, device, passkey, person, everybody) from that
+// file, which starts no test of its own when this file is started. Started itself, that file loads this one too, so
+// it runs the checks of both. The browser checks need Playwright and
 // Chromium (CHROMIUM_PATH for a system browser) and are skipped without them; the other three need no browser. All
 // people and devices are invented.
 const assert = require("node:assert/strict");

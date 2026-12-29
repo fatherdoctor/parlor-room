@@ -1,12 +1,8 @@
 // Settings, "Devices": one colored box per device, how passkeys and sign-ins combine, and the code to scan above
 // the link of a new device. Signing out and where the focus goes after it, and the phone + desktop browser checks,
-// moved whole and unchanged to tests/test_access_devices_more.js, so that each of the two files stays at most 600
-// working lines. None was added and none was lost: the two files hold together the 10 test declarations of before,
-// 6 here and 4 there. All are as they were except the check of the link for a new device, which was red here: its
-// link stood 0.05 s and ended before the check could read it on a machine whose settle outlasts the link, so it now
-// stands 0.5 s and the wait of its end is 700 ms; no assertion changed. Nothing below needs a browser, and the
-// checks below run only when this file is started itself, so that file starts none of them. All people and devices
-// are invented.
+// are in tests/test_access_devices_more.js, so that each of the two files stays at most 600 working lines. Started
+// itself, this file runs the checks of both: 6 here and 4 there. Nothing below needs a browser. All people and
+// devices are invented.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -356,9 +352,7 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
     ]) {
       globalThis.window = { matchMedia: () => ({ matches: wide }) };
       const text = ["https://parlor.example/", "#passkey=", "a".repeat(length)].join("");
-      // The link stands half a second: the check below reads it after settle() on any machine, and the wait of its
-      // end further down is past that time, so "its time is over" is checked after the link really is over.
-      const page = await start("viewer", { more: { mode: "passkey", passkeys: [] }, link: { link: text, seconds: 0.5 } });
+      const page = await start("viewer", { more: { mode: "passkey", passkeys: [] }, link: { link: text, seconds: 0.05 } });
       const scope = () => (wide ? page.host.all(node => node.localName === "dialog")[0] : page.host);
       const drawn = () => (scope()?.all(node => node.getAttribute("class") === "device-scan" || node.localName === "code") ?? []);
       await page.press(page.host, "Add a device");
@@ -383,4 +377,7 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
     delete globalThis.window;
   }
 });
+
+// The other checks of this section, so that starting this file runs all of them.
+require("./test_access_devices_more.js");
 }
