@@ -4,6 +4,7 @@ import json
 import unittest
 from datetime import datetime, timezone
 
+from parlor_room.room import wake_paste, wake_paste_parts
 from parlor_room.room.wake_paste import WAKE_LINE, Pasted, paste_turn
 from parlor_room.terminal_gate import PANE_FORMAT
 
@@ -16,6 +17,13 @@ except ImportError:  # `discover -s tests` loads each file as a top-level module
 NOT_OPEN, OPTION, STAMP_LINE = panes.NOT_OPEN, panes.OPTION, panes.STAMP_LINE
 is_enter, is_load, is_paste = panes.is_enter, panes.is_load, panes.is_paste
 key_is_typed, menu_opens, turn_ends = panes.key_is_typed, panes.menu_opens, panes.turn_ends
+
+
+class SplitTests(unittest.TestCase):
+    def test_the_paste_module_still_gives_each_name_that_moved_to_its_parts(self):
+        for name in ("FIRST_MARK", "WAKE_LINE", "FirstFile", "Look", "Pasted", "Stop", "TurnLook", "queued_line"):
+            with self.subTest(name):
+                self.assertIs(getattr(wake_paste, name), getattr(wake_paste_parts, name))
 
 
 class TurnPasteTests(panes.PaneCase):

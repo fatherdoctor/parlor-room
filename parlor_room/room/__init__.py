@@ -8,10 +8,10 @@ from importlib import import_module
 # The module files, in the order of the design, section 4.7. `store.py` calls `ensure_schema` and the pruning
 # hooks in this order.
 MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "roster", "api", "api_images", "fanout",
-           "triggers", "in_order", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "wake_first", "cli", "runner",
-           "runner_parts", "runner_more", "runner_proc", "runner_cli", "mentions", "endpoint", "wake", "wake_parts",
-           "wake_more", "wake_ledger", "policy", "policy_parts", "settings_api", "mutes", "service", "agents", "catalog",
-           "rooms_api", "cli_parts", "cli_more")
+           "triggers", "in_order", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "wake_paste_parts",
+           "wake_first", "cli", "runner", "runner_parts", "runner_more", "runner_proc", "runner_cli", "mentions",
+           "endpoint", "wake", "wake_parts", "wake_more", "wake_ledger", "policy", "policy_parts", "settings_api",
+           "mutes", "service", "agents", "catalog", "rooms_api", "cli_parts", "cli_more")
 
 WINDOWS = os.name == "nt"
 
