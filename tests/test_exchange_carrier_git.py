@@ -196,9 +196,10 @@ class CommandTests(GitCase):
             carrier.read(south, FIRST)
             one = self.publish(carrier, {FIRST: LINE})
             two = self.publish(carrier, {SECOND: LINE}, one)
-            new = self.publish(carrier, {SECOND: LINE}, two, force=True)
+            with patch.object(carrier, "_discard"):         # the trees are read from this clone below
+                new = self.publish(carrier, {SECOND: LINE}, two, force=True)
+                self.says("habit_broken", "own_branch", carrier.push, NORTH, one, "1" * 40, True)
             self.assertTrue(carrier.has(new))
-            self.says("habit_broken", "own_branch", carrier.push, NORTH, one, "1" * 40, True)
             carrier._mend()
         safe = ["git", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always",
                 "-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "transfer.fsckObjects=true",
@@ -758,6 +759,33 @@ class PushTests(GitCase):
         self.assertEqual(self.git("rev-parse", "main", where="remote").decode().strip(), main)
         self.assertEqual(carrier.fetch(NORTH, ANY), {NORTH: fresh, SOUTH: other})
 
+    def test_a_rewrite_takes_the_old_text_out_of_the_clone(self):
+        """Also when the reply of the push was lost, and the look after it failed too."""
+        real = GitCarrier._git
+        for lost in ((), ("push",), ("push", "look")):
+            def git(carrier, row, *more, lost=lost, **values):
+                answer = real(carrier, row, *more, **values)
+                if row in lost:
+                    raise CarrierError("timeout")
+                return answer
+            with self.subTest(lost=lost):
+                carrier = self.carrier()
+                self.publish(carrier, {FIRST: b"0" * 64 + b" a line to remove\n"}, self.tip(), force=True)
+                old = carrier.fetch(NORTH, ANY)[NORTH]
+                self.assertTrue(carrier.has(old))
+                new = carrier.build(None, {FIRST: LINE})
+                with patch.object(GitCarrier, "_git", git):
+                    if "look" in lost:
+                        self.says("timeout", None, carrier.push, NORTH, new, old, True)
+                    else:
+                        carrier.push(NORTH, new, old, True)
+                self.assertEqual(carrier.fetch(NORTH, {new}), {NORTH: new})
+                self.assertFalse(carrier.has(old))
+                kept = self.git("cat-file", "--batch", "--batch-all-objects", where=None,
+                                env={"GIT_DIR": str(carrier.clone)})
+                self.assertNotIn(b"a line to remove", kept)
+                self.assertEqual(carrier.read(new, FIRST), LINE)
+
     def test_a_push_twice_is_one_commit(self):
         carrier = self.carrier()
         first = self.publish(carrier, {FIRST: LINE})
@@ -862,6 +890,7 @@ class PushTests(GitCase):
         tip = self.publish(carrier, {FIRST: LINE})
         self.says("force_refused", "rule", self.publish, carrier, {SECOND: LINE}, tip, True)
         self.assertEqual(self.tip(), tip)
+        carrier.fetch(NORTH, {tip})
         tip = self.publish(carrier, {SECOND: LINE}, tip)
         self.assertEqual(self.files(), {FIRST: LINE, SECOND: LINE})
         # A rule against every push is another word, and so is a remote with trouble of its own.
@@ -960,6 +989,7 @@ class SetupTests(GitCase):
         # The partner with no files either: two first commits, and still no history in common.
         self.assertEqual(self.carrier("south").setup_check(SOUTH, NORTH, Marks(), 0), ("ok", "ok", "ok"))
         self.assertFalse(set(self.history()) & set(self.history(SOUTH)))
+        carrier.fetch(NORTH, {marks.expected})
         marks.expected = self.publish(carrier, {FIRST: LINE}, marks.expected)
         for _ in range(2):
             before = marks.expected

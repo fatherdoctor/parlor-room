@@ -929,7 +929,7 @@ class RestartTests(CarrierCase):
                 after = north.ref.read_text()
                 shutil.copytree(kept, self.shared / "commits" / before, dirs_exist_ok=True)
                 north.ref.write_text(before)
-                shutil.rmtree(north.state / f"{north.site.pair}.clone")
+                shutil.rmtree(north.state / f"{north.site.pair}.clone", ignore_errors=True)
                 north.start()
                 self.assertEqual("habit_broken", north.once())
                 self.assertEqual(("habit_broken", "own_branch"), north.report("push"))
@@ -1030,6 +1030,13 @@ class RestartTests(CarrierCase):
         self.assertEqual({folders[0].name, f"{self.north.site.pair}.json"},
                          {path.name for path in self.north.state.iterdir()})
         self.assertEqual({"commits"}, {path.name for path in folders[0].iterdir()})
+
+    def test_a_push_of_setup_check_that_never_arrived_is_no_strange_tip(self):
+        """The server counts its number as published, as `setup-check` names the lowest one."""
+        pending = {"candidate": "c" * 40, "through": [1, 0], "rewrite": None, "generation": 0}
+        carrier.Journal(self.north.state, self.north.site.pair).save(pending=pending)
+        self.say(self.north, "one")
+        self.settled(self.north, [1])
 
     def test_a_tip_that_setup_check_recorded_is_the_carriers_own(self):
         tip = self.north.write({})
@@ -1769,7 +1776,7 @@ class PairingTests(CarrierCase):
                 self.assertEqual("ok", house.once())
                 self.assertEqual(("ok", None), house.report("fetch"))
 
-    def test_the_first_exchange(self):
+    def invited(self):
         shared = self.root / "new"
         shared.mkdir()
         houses = []
@@ -1777,7 +1784,10 @@ class PairingTests(CarrierCase):
             root = shared / site.site_slug
             root.mkdir()
             houses.append(House(self, site, shared, root))
-        north, south = houses
+        return houses
+
+    def test_the_first_exchange(self):
+        north, south = houses = self.invited()
         self.assertIsNone(north.site.partner)
         self.rounds(south, north, south)
         self.assertEqual(south.site.site, north.site.partner)
@@ -1789,6 +1799,43 @@ class PairingTests(CarrierCase):
         self.say(south, "two")
         self.rounds(north, south, north)
         self.assertEqual((["two"], ["one"]), (bodies(north.site), bodies(south.site)))
+
+    def test_a_second_site_is_offered_until_confirm(self):
+        """The partner is pinned, and then another site uses the invitation too."""
+        north, south = self.invited()
+        self.rounds(south, north)
+        self.assertEqual((south.site.site, None), (north.site.partner, north.site.second_origin))
+        other, third = FolderCarrier(north.shared, self.root / "elsewhere", north.site.pair), "ab" * 8
+        hello = north.site.from_partner("hello", n=1, origin=third)
+        other.push(third, other.build(None, {FIRST: chunk(hello)}), None, False)
+        self.rounds(north)
+        self.assertEqual((south.site.site, third), (north.site.partner, north.site.second_origin))
+        # A branch of the partner that cannot be read does not hide it, and a bad one of a stranger ends no pass.
+        north.site.second_origin = None
+        bad = other.build(None, {FIRST: b"a" * (records.CHUNK_READ_MAX + 1)})
+        other.push("cd" * 8, bad, None, False)
+        self.rounds(north)
+        north.site.second_origin = None
+        other.push(south.site.site, bad, south.ref.read_text(), True)
+        self.assertEqual("too_large", north.once())
+        self.assertEqual(third, north.site.second_origin)
+
+    def test_the_first_to_confirm_gets_what_came_with_the_hello_of_the_other(self):
+        """`tip` refuses the higher numbers until the second `hello` is taken. One carrier runs all the time."""
+        north, site = self.north, self.north.site
+        offers, tip = [site.from_partner("message" if n > 2 else "hello", n=n) for n in (1, 2, 3, 4)], site.inbox.tip
+
+        def strict(room, origin, epoch, n, line, mac):
+            if n > 2 and site.stream(origin, epoch)["need"] <= 2:
+                return {"ok": False, "verdict": "unpaired"}
+            return tip(room, origin, epoch, n, line, mac)
+        site.inbox.tip = strict
+        for count in (1, 4):
+            self.south.write({FIRST: chunk(*offers[:count])})
+            self.assertEqual("ok", north.once())
+        for _ in range(3):
+            north.once()
+        self.assertEqual((2, ("ok", None)), (len(site.messages), north.report("fetch")))
 
     def test_a_key_change_loses_and_repeats_nothing(self):
         north, south = self.north, self.south

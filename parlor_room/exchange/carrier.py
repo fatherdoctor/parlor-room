@@ -19,7 +19,8 @@ and a shared folder in the tests. The loop makes one with `make(repository, fold
     build(parent, files) -> tip         a local commit: `files` over the files of `parent`, or only `files`, and
                                         no history, when `parent` is None
     push(site, tip, expected, force)    the remote branch moves from `expected` (None: no branch) to `tip`; a
-                                        repeat of an accepted push succeeds
+                                        repeat of an accepted push succeeds. After `force` nothing of the
+                                        replaced branch stays in `folder`
 
 A tip is an opaque text, and `known` is any container. Each method raises `CarrierError` with a word of
 `records.CARRIER_RESULTS`. `fetch` says `habit_broken` at once for an own tip that is not known: one that is seen
@@ -39,6 +40,7 @@ import socket
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import module, records
@@ -358,16 +360,14 @@ class Loop:
         self.unsaved = False                    # a stop that the journal could not take yet
         self.queue = []                         # while nobody is pinned: the other branches, the next one first
         self.checked = False                    # a pending push was compared with the remote and may go again
-        never = {"at": 0, "result": "ok", "detail": "not_yet"}
-        self.reports = {"fetch": never, "push": dict(never)}
+        self.reports = {name: {"at": 0, "result": "ok", "detail": "not_yet"} for name in ("fetch", "push")}
         try:
             carrier = self.make(need["repository"], self.folder / f"{self.pair}.clone", self.pair)
             carrier.hold()
             self.journal = Journal(self.folder, self.pair)
         except Exception as error:              # a full disk, or an address that git does not take
             return self._tell("cannot start", error)
-        self.told = None
-        self.carrier, self.opened = carrier, opened
+        self.told, self.carrier, self.opened = None, carrier, opened
         return None
 
     def _tell(self, what, error):
@@ -378,10 +378,8 @@ class Loop:
         told = f"The carrier {what}: {word} ({detail})"
         if told != self.told:
             self.told = told
-            try:
+            with suppress(OSError, ValueError):
                 print(told, file=sys.stderr, flush=True)
-            except (OSError, ValueError):
-                pass
         return word
 
     # What it says to the server.
@@ -508,11 +506,9 @@ class Loop:
 
     def _say_stopped(self):
         if self.unsaved:
-            try:
+            with suppress(OSError):
                 self.journal.save()
                 self.unsaved = False
-            except OSError:
-                pass
         stopped = self.journal.stopped
         for name in self.reports:
             self.reports[name] = {"at": stopped["at"], "result": "habit_broken", "detail": stopped["why"]}
@@ -572,6 +568,8 @@ class Loop:
         if need["partner"] is None:
             self.settled = True
             return self._introduce(need, tips)
+        if need["state"] == "invited":
+            self._introduce(need, tips)         # until Confirm the owner has to see a second site
         branch = Branch(self.carrier, tips.get(need["partner"]), need["partner"])
         try:
             proven = self._settle(need, branch)
@@ -586,11 +584,11 @@ class Loop:
             raise CarrierError("error", "gap")
 
     def _introduce(self, need, tips):
-        """Nobody is pinned yet: the first envelope of the other branches, for the server to choose from. They take
+        """Before Confirm: the first envelope of the other branches, for the server to choose from. They take
         turns: one that was looked at waits behind all that were not, like a new one. So none can keep another one
         waiting for more than its own turn, whatever it holds. Chance orders those that join together, so that also
         a carrier that starts often gets to each."""
-        others = set(tips) - {need["site"]}
+        others = set(tips) - {need["site"], need["partner"]}
         self.queue = [site for site in self.queue if site in others]
         new = sorted(others - set(self.queue))
         self.queue += random.sample(new, len(new))
@@ -606,7 +604,7 @@ class Loop:
                 continue
             if offer and offer.n == 1:
                 self._in(offer)
-        if trouble:
+        if trouble and need["partner"] is None:
             raise trouble
 
     def _settle(self, need, branch):
@@ -702,6 +700,8 @@ class Loop:
             raise CarrierError("error", "full")
         if verdict == "taken":
             self.busy_until = self.ticks() + records.FETCH_BUSY_FOR
+            # It may be the `hello` that opens the stream for those behind it.
+            self.tipped = {key: word for key, word in self.tipped.items() if word != "unpaired"}
         return verdict
 
     def _hand_in(self, need, branch, proven):

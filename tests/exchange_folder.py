@@ -74,6 +74,7 @@ class FolderCarrier:
             write_atomic(self.branches / site, tip)
             if force:
                 self._forget()
+                shutil.rmtree(self.local)
 
     def _forget(self):
         """Remove the commits that no branch reaches, so what a rewrite dropped is gone from the folder."""

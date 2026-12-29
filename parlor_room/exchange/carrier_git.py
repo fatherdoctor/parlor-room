@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import time
 import weakref
+from contextlib import suppress
 from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
@@ -384,6 +385,10 @@ class GitCarrier:
             if force and error.detail == "rule":
                 raise CarrierError("force_refused", "rule") from None
             raise
+        finally:
+            if force:                   # whatever is known of the push: the replaced text does not stay here
+                with suppress(CarrierError, OSError):       # what could not be removed, the next `_ready` removes
+                    self._discard()
 
     # --- The setup try ---
 
