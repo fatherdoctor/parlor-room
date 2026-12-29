@@ -78,6 +78,9 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
     display: inline-flex;
     align-items: center;
     gap: .4rem;
+    /* .icon-button is a square for one picture; this one also holds a word. */
+    inline-size: auto;
+    border-radius: .85rem;
     min-height: 44px;
     padding-inline: .5rem 0;
     border: 0;

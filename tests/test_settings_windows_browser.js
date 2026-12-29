@@ -299,6 +299,8 @@ test("the chat list opens Settings and each dialog returns focus to its button",
       await list.locator("[data-session]").last().scrollIntoViewIfNeeded();
       assert.deepEqual(await gear.boundingBox(), before);
       if (width === 390) assert.ok(before.height >= 44);
+      // The word stays inside its button.
+      if (width === 390) assert.ok(await gear.evaluate(node => node.scrollWidth <= node.clientWidth));
       await gear.click();
       const focused = node => node === document.activeElement;
       for (const id of ["text-size", "theme"]) {
