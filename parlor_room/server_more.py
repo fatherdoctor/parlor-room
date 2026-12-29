@@ -2,7 +2,7 @@
 
 `server.py` joins `SignIn` into its `Handler`, which has the checks, the body and the answers that these steps use."""
 
-from contextlib import nullcontext
+from . import server
 
 
 # The actor of a sign-in that failed: nobody is known yet.
@@ -25,12 +25,12 @@ class SignIn:
         """For the time of a sign-in: the access file names the new passkey and session after the kind of device that
         this browser reports. The header goes to `access.browser` and nowhere else: it is not stored and not logged."""
         named = getattr(self.settings.access, "browser", None)
-        return named(self.headers.get("User-Agent")) if callable(named) else nullcontext()
+        return named(self.headers.get("User-Agent")) if callable(named) else server.nullcontext()
 
     def ceremony(self, url, route):
         """One step of a passkey ceremony, without a cookie. As for the enrollment, a try takes its place before the
         key or the passkey is looked at, and a refusal (401) keeps it: guesses at the same moment cannot all pass."""
-        self.actor = {"actor_id": ANONYMOUS}
+        self.actor = {"actor_id": server.ANONYMOUS}
         body = self.body(route.max_bytes)
         peer = self.client_address[0]
         if not self.place_taken(peer):
@@ -52,7 +52,7 @@ class SignIn:
     def enroll(self):
         """Redeem a sign-in key. A try takes its place before the key is looked at, and only a success gives it back,
         so guesses at the same moment cannot all pass."""
-        self.actor = {"actor_id": ANONYMOUS}
+        self.actor = {"actor_id": server.ANONYMOUS}
         offered = self.body().get("key")
         peer = self.client_address[0]
         if not self.place_taken(peer):

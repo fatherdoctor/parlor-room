@@ -1,6 +1,8 @@
 """The split of server.py: each part is within the limit, and the old module still has every name."""
 
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 from pathlib import Path
 
 from parlor_room import server, server_more
@@ -35,6 +37,22 @@ class ServerSplit(unittest.TestCase):
         for name in KEPT:
             with self.subTest(name=name):
                 self.assertTrue(hasattr(server, name))
+
+    def test_replaced_old_globals_reach_moved_methods(self):
+        handler = object.__new__(server.Handler)
+        handler.server = SimpleNamespace(settings=SimpleNamespace(access=SimpleNamespace()))
+        value = object()
+        with patch.object(server, "nullcontext", return_value=value) as replaced:
+            self.assertIs(handler.browser(), value)
+            replaced.assert_called_once_with()
+        handler.body = lambda *args: {}
+        handler.client_address = ("peer", 0)
+        handler.place_taken = lambda peer: False
+        with patch.object(server, "ANONYMOUS", value):
+            handler.enroll()
+            self.assertIs(handler.actor["actor_id"], value)
+            handler.ceremony(None, SimpleNamespace(max_bytes=1))
+            self.assertIs(handler.actor["actor_id"], value)
 
     def test_a_moved_name_is_the_same_object_from_the_old_module(self):
         for name, moved in MOVED.items():
