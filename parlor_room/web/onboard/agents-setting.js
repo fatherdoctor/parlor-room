@@ -174,7 +174,7 @@ export function AgentsSetting({ RemoveAccess }) {
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>
-      <p class="dialog-note">Hiding takes the agent off your list. Remove it on the host computer. <a href=${DOCS}
+      <p class="dialog-note">Hiding only takes an agent off your list. You can remove it for good on the computer that runs Parlor Room. <a href=${DOCS}
         target="_blank" rel="noopener noreferrer">How to remove an agent</a></p>
     </div>`;
 }
