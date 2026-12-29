@@ -365,7 +365,7 @@ test("a refused removal keeps its button and says the refusal", async () => {
   purge.fire("click");
   await settle();
   assert.equal(button(page.host, "Remove external messages"), purge, "the button stays");
-  assert.ok(page.host.textContent.includes("Parlor Room request failed"));
+  assert.ok(page.host.textContent.includes("Nothing was changed: the exchange is unavailable. Try again later."));
   await page.end();
 });
 
