@@ -149,6 +149,52 @@ def plain_rows(captured, cursor=None):
     return rows
 
 
+# How Antigravity CLI 1.5.30 shows its background helpers, at 120 and 200 columns: under the box stand one row for
+# each helper and one more full rule, and the footer ends in their number.
+HELPER_ROW = re.compile(
+    r"  ● Agent\(self: \S.*?\) · \S.*?  \S.* · (?:(?:[0-9]+h)?[0-9]{1,2}m)?[0-9]{1,2}s")
+HELPER_FOOTER = re.compile(r"(?P<rest>.* · .*) · (?P<count>[1-9][0-9]*) subagent\(s\)")
+# A row of a draft starts with the prompt sign or two spaces, so it is never such a rule.
+FULL_RULE = re.compile(r"─{3,}")
+
+
+def without_helpers(rows, cursor_y=None):
+    """The rows as Antigravity CLI draws them with no helper: no helper rows, no rule under them, and no number in
+    the footer.
+
+    The state of a helper is free text of a model, so no reader may take it for a prompt, a menu or a sign of work.
+    Only the exact block goes: the rule under the box, as many helper rows as the footer says, an equal rule, and
+    the footer as the last row with text. With `cursor_y` the block must also follow the box of the cursor. All
+    other rows come back as they are.
+    """
+    if not isinstance(rows, (list, tuple)) or not all(isinstance(row, str) for row in rows):
+        return rows
+    end = next((at for at in range(len(rows) - 1, -1, -1) if rows[at].strip()), None)
+    footer = None if end is None else HELPER_FOOTER.fullmatch(rows[end])
+    if footer is None:
+        return rows
+    start = end - 2
+    while start >= 0 and _line(rows[start]) and HELPER_ROW.fullmatch(rows[start]):
+        start -= 1
+    if (start < 0 or str(end - 2 - start) != footer["count"] or not FULL_RULE.fullmatch(rows[start])
+            or rows[end - 1] != rows[start]):
+        return rows
+    if cursor_y is not None and (cursor_y >= start or any(map(FULL_RULE.fullmatch, rows[cursor_y + 1:start]))):
+        return rows
+    # The right part of the footer stands at the edge of the pane, so the blanks before it grow again.
+    rest = footer["rest"]
+    gap = rest.rfind("  ")
+    if gap >= 0:
+        rest = rest[:gap] + " " * (len(rows[end]) - len(rest)) + rest[gap:]
+    return [*rows[:start + 1], rest, *rows[end + 1:]]
+
+
+def _helpers_left(rows, cursor_y):
+    """True when `without_helpers` left a sign of helpers under the cursor: a shape that nobody has seen."""
+    return any(isinstance(row, str) and (HELPER_FOOTER.fullmatch(row) or HELPER_ROW.fullmatch(row))
+               for row in rows[cursor_y + 1:])
+
+
 # How Antigravity CLI 1.5.30 shows a message that waits: above the box, and with this hint below it.
 QUEUED_ROW = re.compile(r"^▸ (.+) \(alt\+m to send immediately\)$")
 QUEUED_HINT = "Press up to edit queued messages"
@@ -156,6 +202,7 @@ QUEUED_HINT = "Press up to edit queued messages"
 
 def queued_messages(rows):
     """The texts that the queue of Antigravity CLI shows whole. Any other screen, and a text that is cut, give nothing."""
+    rows = without_helpers(rows)
     end = next((at for at in range(len(rows) - 1, -1, -1) if rows[at].strip()), None)
     if (end is None or end < 3 or not rows[end].strip().startswith(QUEUED_HINT) or not is_rule_line(rows[end - 1])
             or not rows[end - 2].startswith(PROMPT_PREFIXES) or not is_rule_line(rows[end - 3])):
@@ -228,6 +275,7 @@ def screen_busy(rows, cursor_y=None):
     """Return True when the active region shows a spinner or busy marker."""
     if not isinstance(rows, (list, tuple)) or not rows:
         return False
+    rows = without_helpers(rows, cursor_y if cursor_y is not None and 0 <= cursor_y < len(rows) else None)
     if cursor_y is not None and 0 <= cursor_y < len(rows):
         above = rows[max(0, cursor_y - 4):cursor_y]
         if any(has_busy_marker(row, check_status_words=False)
@@ -245,14 +293,15 @@ def classify_terminal(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=
 
     Does not depend on terminal width or exact footer text. Only an idle empty
     prompt with no dialog, draft, spinner, or busy marker returns ready.
+    The rows of background helpers are skipped (`without_helpers`).
     """
     if (not isinstance(rows, (list, tuple)) or not rows
             or type(cursor_x) is not int or cursor_x < 0
             or type(cursor_y) is not int or cursor_y < 0):
         return "unknown"
 
-    rows = without_hint(rows, cursor_x, cursor_y)
-    band_start = max(0, cursor_y - 3) if cursor_y < len(rows) else 0
+    rows = without_helpers(without_hint(rows, cursor_x, cursor_y), cursor_y)
+    band_start =max(0, cursor_y - 3) if cursor_y < len(rows) else 0
     controls = rows[band_start:]
     if not all(row == "" or _line(row) for row in controls):
         return "unknown"
@@ -292,7 +341,7 @@ def classify_terminal(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=
     if screen_busy(rows, cursor_y=cursor_y):
         return "busy"
     # The cursor can sit on a blank first line of a multiline draft.
-    if cursor_y + 1 >= len(rows) or not is_rule_line(rows[cursor_y + 1]):
+    if cursor_y + 1 >= len(rows) or not is_rule_line(rows[cursor_y + 1]) or _helpers_left(rows, cursor_y):
         return "unknown"
     return "ready"
 
@@ -414,6 +463,7 @@ OPEN_DIALOG_WORDS = ("send or clear your message to answer", "claude has a quest
 
 def has_dialog_word(rows, modal_markers=()):
     """True when a row holds a known dialog word: the default ones, those of T3, or one of `modal_markers`."""
+    rows = without_helpers(rows)
     busy = {phrase.casefold() for phrase in BUSY_PHRASES}
     words = [marker.casefold() for marker in (*DEFAULT_MODAL_MARKERS, *OPEN_DIALOG_WORDS, *modal_markers)
              if isinstance(marker, str) and marker.strip() and marker.strip().casefold() not in busy]
@@ -440,11 +490,13 @@ def open_for_wake(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=None
     if not on_empty_prompt(rows, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
         return False
     rows = without_hint(rows, cursor_x, cursor_y)
-    controls = rows[max(0, cursor_y + band):]
+    controls = without_helpers(rows, cursor_y)[max(0, cursor_y + band):]
     if not all(row == "" or _line(row) for row in controls):
         return False
-    if has_dialog_word(controls, modal_markers):
+    if has_dialog_word(controls, modal_markers) or _helpers_left(controls, cursor_y - max(0, cursor_y + band)):
         return False
+    # Also the rows of helpers: the look after the paste reads every row for these words, and it must not be the
+    # first one to refuse, with the line already in the box.
     drawn = [row.casefold() for row in rows if isinstance(row, str)]
     if any(word in row for row in drawn for word in ("compacting", *OPEN_DIALOG_WORDS)):
         return False
@@ -456,7 +508,8 @@ def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=
 
     Use plain, unjoined capture-pane lines and zero-based tmux coordinates.
     Horizontal rule anchors match regardless of pane width. A busy phase,
-    spinner, or busy marker never permits terminal input.
+    spinner, or busy marker never permits terminal input. The rows of background
+    helpers are skipped (`without_helpers`), so the profile needs no row for them.
     """
     if (not isinstance(profile, dict) or not isinstance(rows, (list, tuple))
             or type(cursor_x) is not int or cursor_x < 0
@@ -479,7 +532,7 @@ def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=
             or any(type(offset) is not int for offset in band)):
         return "unknown"
 
-    rows = without_hint(rows, cursor_x, cursor_y)
+    rows = without_helpers(without_hint(rows, cursor_x, cursor_y), cursor_y)
     first, last = cursor_y + band[0], cursor_y + band[1]
     top, bottom = cursor_y - len(above), cursor_y + len(below)
     if not 0 <= first <= top < cursor_y < bottom <= last < len(rows):
@@ -501,6 +554,8 @@ def classify(rows, cursor_x, cursor_y, profile, phase="idle", queues_while_busy=
         return "draft"
     if phase == "busy" or screen_busy(rows, cursor_y=cursor_y):
         return "busy"
+    if _helpers_left(rows, cursor_y):
+        return "unknown"
     return "ready"
 
 
