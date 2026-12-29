@@ -1,7 +1,7 @@
-/* The exchange room of the page (docs/designs/v05-exchange-room.md, section 7, task 25). The banner above a shared
-   room is one quiet line, as the notices of the footer are; the menu entry and the Settings section take the styles
-   of the menu and of the dialog, so this file has no rule for them. The colors are the tokens of app.css; this file
-   names no color of its own. */
+/* The exchange room of the page (docs/designs/v05-exchange-room.md, section 7, task 25). The bar above a shared room
+   is there only while something is wrong with the link, and its lines are quiet, as the notices of the footer are. The
+   menu entry and the Settings section take the styles of the menu and of the dialog. The colors are the tokens of
+   app.css; this file names no color of its own. */
 
 .exchange-note {
   margin: 0;
@@ -9,3 +9,27 @@
   color: var(--muted);
   font-size: .85rem;
 }
+
+/* The bar lies over the whole width of the view, beside no other part of the room. Its lines begin where the text of a
+   message begins: the edge of the feed (--room-edge in room-feed/room-feed.css), and the space and the line of a
+   bubble. `--beside` is the width of the member column, which stands beside the feed on a wide page. */
+.exchange-status {
+  --beside: 0px;
+  --column: 50rem;
+  --bubble-side: calc(.625rem + 1px);
+  padding-block: .2rem .3rem;
+  padding-inline: calc(max(var(--room-side), (100% - var(--beside) - var(--column)) / 2) + var(--bubble-side));
+  overflow-wrap: anywhere;
+}
+.exchange-status > .exchange-note { padding-inline: 0; }
+@media (min-width: 44.0625rem) {
+  .exchange-status { --column: 46.25rem; --bubble-side: calc(.875rem + 1px); }
+}
+@media (min-width: 50rem) {
+  .active-view:has(> .active-view-body > .room) .exchange-status { --beside: clamp(12rem, 20vw, 17rem); }
+}
+
+/* The end of the Exchange window: the two buttons under each other, each with its note. */
+.exchange-link { margin-block-start: 1rem; border-block-start: 1px solid var(--line); }
+.exchange-link:focus { outline: none; }
+.exchange-link > button { display: block; max-inline-size: 100%; text-align: start; overflow-wrap: anywhere; }
