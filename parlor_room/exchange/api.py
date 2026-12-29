@@ -9,8 +9,8 @@ the room is unknown, or it has no `exchange` block; one answer for both.
 
 What this file holds — the five routes of the table, and `start_pass` beside them:
 
-    status           the `exchange` key of the snapshot and the carrier, and for an owner only the revision
-                     and the open confirmation with its check digits (section 3.12)
+    status           the `exchange` key of the snapshot and the carrier, and for an owner only the revision,
+                     the open confirmation with its check digits (section 3.12) and the name of the repository
     cut              the cut of section 3.11, with the cancellation of the open `external` triggers
     purge-external   the removal of this site's local copies of external messages; it sends nothing
     hold             the owner's choice for a held stream or a stopped carrier (sections 3.6 and 3.10)
@@ -19,6 +19,7 @@ What this file holds — the five routes of the table, and `start_pass` beside t
 """
 
 import hmac
+from urllib.parse import urlsplit
 
 from .. import routes
 from ..room import store
@@ -131,6 +132,19 @@ def snapshot(tx, record, reports):
                              removed=removed, unsent=unsent)
 
 
+def repository(address):
+    """OWNER/NAME of the configured address (`https://`, `ssh://` or `user@host:path`), with the host before it when
+    that is not github.com. The user, the password, the port and the query of the address are never in it. None for
+    a text that names no host and path."""
+    if "://" not in address:
+        address = "ssh://" + address.rpartition("@")[2].replace(":", "/", 1)
+    parts = urlsplit(address)
+    path = parts.path.strip("/").removesuffix(".git")
+    if not parts.hostname or not path:
+        return None
+    return path if parts.hostname == "github.com" else f"{parts.hostname}/{path}"
+
+
 def status(request):
     site = running(request.query.get("room", [""])[0])
     if site is None:
@@ -141,6 +155,7 @@ def status(request):
             if _owner(request):
                 answer["revision"] = record["revision"]
                 answer["pending_confirm"] = pending_confirm(record)
+                answer["repository"] = repository(site.exchange.repository)
     except FAILURES:
         return _error("exchange_unavailable")
     return Response(200, answer)
