@@ -14,7 +14,7 @@ import { PARTNER, ThisLink, linkLine } from "./status.js";
 const WAIT_MS = 20000;
 const PAIRING = "pairing";
 const ASKS_NOTE = "exchange-asks-note";
-const SIX_GROUPS = /^\d{5}(?: \d{5}){5}$/;
+const SIX_DIGITS = /^\d{3} \d{3}$/;
 
 // The sentence of one refusal code of the exchange API. exchange/status.js says the same of the same word at its
 // own buttons, and tests/test_exchange_page.js builds its table from this map, so the two stay together.
@@ -50,22 +50,22 @@ const openOne = pending => JSON.stringify([pending.pair, pending.epoch, pending.
 function Pairing({ pending, given, busy, onConfirm }) {
   const [compared, setCompared] = useState(false);
   const rekey = pending.kind === "rekey";
-  const readable = SIX_GROUPS.test(pending.digits);
+  const readable = typeof pending.digits === "string" && SIX_DIGITS.test(pending.digits);
   return html`
     <div class="account-question" data-pairing=${pending.kind}>
       <h4>${rekey ? "Confirm the key change" : "Confirm the pairing"}</h4>
       <p>With <strong><bdi>${pending.partner_label}</bdi></strong> (${pending.partner_slug})</p>
       ${given ? html`<p>You confirmed. The change is complete when the other site confirmed too.</p>` : !readable ? html`
-        <p>The check digits cannot be shown, so there is nothing to confirm.</p>
+        <p>The number cannot be shown, so there is nothing to confirm.</p>
       ` : html`
         <p data-digits>${pending.digits.split(" ").map((group, place) => [place ? " " : "", html`<code>${group}</code>`])}</p>
-        <p class="dialog-note">Compare all six groups with the other owner, over a channel that you both trust and not in this
-          room. If one digit differs, do not confirm.</p>
+        <p class="dialog-note">Compare this number with the other owner, by phone or in person. If it differs, do not
+          confirm.</p>
         ${pending.distrust ? html`<p class="dialog-note">Confirm closes the old key at once. Messages under it that did not
           arrive here yet are not taken.</p>` : null}
         <label class="account-choice">
           <input type="checkbox" checked=${compared} onChange=${event => setCompared(event.target.checked)} />
-          <span>I compared the digits with the other owner</span>
+          <span>We both see this number</span>
         </label>
         <button type="button" class="primary" disabled=${!compared} onClick=${onConfirm}>${busy ? "Confirming…" : "Confirm"}</button>
       `}
@@ -245,7 +245,7 @@ function People({ room }) {
                     given=${given === openOne(pending)} busy=${busy === PAIRING} onConfirm=${event => confirm(event, pending)} />
       ` : null}
       ${owner && !pending && !isCut && ["invited", "accepted"].includes(link.state) ? html`
-        <p>Waiting for the other site. The check digits stand here when it has answered.</p>
+        <p>Waiting for the other site. The number to compare stands here when it has answered.</p>
         <button type="button" class="secondary" onClick=${() => load()}>Look again</button>
       ` : null}
       <p class="dialog-note" role="status">${note && !rows.some(row => row.crossing_id === note.id) ? note.words : ""}</p>

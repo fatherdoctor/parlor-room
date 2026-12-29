@@ -14,10 +14,10 @@ const policy = /"Content-Security-Policy", "([^"]+)"/.exec(
   fs.readFileSync(path.join(__dirname, "../parlor_room/server.py"), "utf8"))[1];
 const { room, pair, snapshot } = contract;
 const REVISION = 3;
-const DIGITS = "00001 00002 00003 00004 00005 00006";
-const OTHER_DIGITS = "00001 00002 00003 00004 00005 00007";
+const DIGITS = "004 821";
+const OTHER_DIGITS = "004 822";
 const MARKUP = "<img src=x onerror=alert(1)>Kite";
-const BOX = "I compared the digits with the other owner";
+const BOX = "We both see this number";
 
 const outside = contract.rows.exchange_members;
 const proposed = { ...outside, crossing_id: "5d2e9a41c07c", member_id: "out.5d2e9a41c07c", rev: 2, confirmed_rev: 1,
@@ -97,7 +97,7 @@ async function withPeople(site, run, answer = () => undefined) {
   }
 }
 
-test("a pairing and a key change show six groups with the partner, and Confirm waits for the box", async () => {
+test("a pairing and a key change show two groups with the partner, and Confirm waits for the box", async () => {
   for (const [kind, state] of [["pair", "accepted"], ["rekey", "confirmed"]]) {
     await withPeople(siteOf({ state, pending: pendingOf(kind) }), async ({ part, sends, button, says }) => {
       const pairing = part.locator("[data-pairing]");
@@ -127,14 +127,21 @@ test("new digits need a new comparison, and digits that cannot be read cannot be
     await part.getByLabel(BOX).check();
     await button("Confirm").click();
     await says("Changed meanwhile");
-    await part.locator("[data-digits]").filter({ hasText: "00007" }).waitFor();
+    await part.locator("[data-digits]").filter({ hasText: OTHER_DIGITS }).waitFor();
     assert.equal(await part.getByLabel(BOX).isChecked(), false);
     assert.equal(await button("Confirm").isDisabled(), true);
 
-    site.status.pending_confirm = pendingOf("pair", { digits: "00001 00002" });
-    await reopen();
-    await part.getByLabel(BOX).waitFor({ state: "detached" });
-    assert.equal(await button("Confirm").count(), 0);
+    const sixGroups = Array(6).fill("00001").join(" ");
+    for (const digits of [sixGroups, "00001 00002", "004822", "004 82", "004 822 1", "004 82x", "", [OTHER_DIGITS]]) {
+      // A good number stands before each bad one, so the box that goes is the one of this case.
+      site.status.pending_confirm = pendingOf("pair", { digits: OTHER_DIGITS });
+      await reopen();
+      await part.getByLabel(BOX).waitFor();
+      site.status.pending_confirm = pendingOf("pair", { digits });
+      await reopen();
+      await part.getByLabel(BOX).waitFor({ state: "detached" });
+      assert.equal(await button("Confirm").count(), 0, JSON.stringify(digits));
+    }
   }, () => {
     site.status.pending_confirm = pendingOf("pair", { digits: OTHER_DIGITS, revision: REVISION + 1 });
     return { status: 409, json: { error: "stale_revision" } };

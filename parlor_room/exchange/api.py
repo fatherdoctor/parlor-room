@@ -61,8 +61,8 @@ def _stale(record, revision):
 # --- GET /api/exchange/status ---
 
 def digits(pairing_value, pair, site, partner, epoch):
-    """The check digits two owners compare over a channel they trust (section 3.3): HMAC-SHA256 of the
-    pairing value over the pair, both site IDs in sorted order and the epoch, shown as six groups of five
+    """The check digits two owners compare by phone or in person (section 3.3): HMAC-SHA256 of the
+    pairing value over the pair, both site IDs in sorted order and the epoch, shown as two groups of three
     decimal digits. The pairing value itself never enters an answer of a route."""
     raw = hmac.digest(bytes.fromhex(pairing_value),
                       records.CHECK_LABEL + pair.encode("ascii")
