@@ -678,6 +678,8 @@ class Join:
         return False
 
     def write_link(self):
+        # The @ name of this record: the screen name that a person gave, and the ID of the program and the folder only when
+        # that name gives none. `suggestion` folds it as `default_handle` does, with no "-".
         record, agent, place = self.record, self.agent, self.place
         send = self.types and place.write
         where = {"read_socket": self.sockets["write"]} if self.codex else {
