@@ -123,8 +123,7 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
 }
 
 async function signOut({ page }) {
-  await page.locator("#open-menu").click();
-  await page.locator("#open-settings").click();
+  await page.locator("#rail-settings").click();
   const sections = page.getByRole("navigation", { name: "Settings sections" });
   if (await sections.isVisible()) await sections.getByRole("button", { name: "Devices", exact: true }).click();
   const here = page.locator("#settings-dialog .dv").first();
@@ -241,8 +240,7 @@ test("a refused chat-list refresh closes an open message when no chat is selecte
       "/api/passkey/options": { json: { purpose: "sign-in", canonical_origin: origin } },
     };
     const { page } = await open(`${origin}/`);
-    await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Mail" }).click();
+    await page.locator("#session-rail .mail-entry button").click();
     await page.getByRole("button", { name: title }).click();
     const message = page.getByText(body);
     await message.waitFor({ state: "visible" });

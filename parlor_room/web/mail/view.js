@@ -1,8 +1,8 @@
 // The menu entry and the view of the mail: the mailboxes, the list of one of them, and the open message. Mail is only
 // read here. Nothing in this file writes to the server, and no text of a mail goes to another part of the page.
 import { request } from "../core/api.js";
-import { upcalls } from "../core/legacy-dom.js";
-import { me } from "../core/me.js";
+import { drawer, sessionsButton, upcalls } from "../core/legacy-dom.js";
+import { can, me } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { closeView, currentView, openView } from "../core/view.js";
@@ -30,7 +30,7 @@ const when = seconds => Number.isFinite(seconds) ? dateWords.format(seconds * 10
 // Who reads, and what that person may read. Null is a person with no mailbox.
 function personOf(state) {
   const { account, mail } = me(state);
-  return mail?.length ? JSON.stringify([account, mail]) : null;
+  return can("read", state) && mail?.length ? JSON.stringify([account, mail]) : null;
 }
 
 // --- The answers of the three routes (docs/designs/card-172.md, section 7.3) ---
@@ -254,7 +254,12 @@ function Message({ item, onBack }) {
 
 function leave() {
   closeView();
-  document.getElementById("open-menu")?.focus();
+  const entry = document.querySelector("#session-rail .mail-entry button");
+  if (entry?.offsetWidth) entry.focus();
+  else {
+    sessionsButton.click();
+    (drawer.open ? drawer.querySelector(".mail-entry button") : entry)?.focus();
+  }
 }
 
 function Mail({ person }) {
@@ -329,9 +334,16 @@ function OpenMail({ person }) {
   return html`<${Mail} key=${person} person=${person} />`;
 }
 
-export function MailMenuItem() {
+export function MailEntry() {
   const granted = useStore(personOf) !== null;
-  return granted ? html`<button type="button" id="open-mail" role="menuitem" onClick=${() => openView("mail")}>Mail</button>` : null;
+  const open = () => {
+    // Let the drawer finish restoring focus before the mail heading takes it.
+    if (drawer.open) {
+      drawer.addEventListener("close", () => openView("mail"), { once: true });
+      drawer.close();
+    } else openView("mail");
+  };
+  return granted ? html`<button type="button" class="secondary" onClick=${open}>Mail</button>` : null;
 }
 
 export function MailView() {

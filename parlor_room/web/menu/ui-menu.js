@@ -47,6 +47,7 @@ function showDetails() {
   startSettingsDetails(active, state);
   render(html`<${DetailRows} rows=${rows} session=${active?.id}
     choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
+  element("open-menu").focus();
   element("details-dialog").showModal();
 }
 
@@ -57,8 +58,6 @@ export function setRoomPart(component) {
   RoomPart = component;
 }
 
-// The first draw takes over the same markup in index.html and keeps its nodes, because the settings module listens on
-// the Text size and Theme buttons. So these buttons keep the attributes index.html gives them.
 // A slot filled after that draw, and the part of the room, show at the latest when the menu opens, because opening draws again.
 function Menu() {
   const open = useStore(menuOpen);
@@ -91,10 +90,6 @@ function Menu() {
     <div id="app-menu" class="app-menu" role="menu" hidden=${!open} ref=${panel} onClick=${closeAfterChoice}
          onKeyDown=${walk}>
       ${RoomPart && html`<${RoomPart} />`}
-      <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
-              aria-controls="text-size-dialog">Text size</button>
-      <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
-              aria-controls="theme-dialog">Theme</button>
       <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
               aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
       ${entries.map(Entry => html`<${Entry} />`)}

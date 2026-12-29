@@ -397,8 +397,8 @@ for (const viewport of VIEWS) {
         await page.keyboard.press("Tab");
         assert.equal(await focused(), "demo", "the next Tab is in the list");
 
-        await page.locator("#open-menu").click();
-        await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+        const gear = page.locator("#session-rail #rail-settings");
+        await gear.click();
         const settings = page.locator("#settings-dialog[open]");
         await settings.waitFor();
         await settings.evaluate(dialog => {
@@ -408,6 +408,7 @@ for (const viewport of VIEWS) {
         await page.keyboard.press("Escape");
         await page.evaluate(() => window.settingsClosed);
         await settings.waitFor({ state: "detached" });
+        assert.ok(await gear.evaluate(node => document.activeElement === node));
 
         await rowOf(page, "demo").focus();
         await page.keyboard.press("Enter");

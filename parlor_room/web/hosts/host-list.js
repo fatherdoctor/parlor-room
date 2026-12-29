@@ -126,10 +126,8 @@ export function HostsSetting() {
   };
 
   useEffect(() => {
-    const open = event => {
-      if (event.target.closest?.("#open-settings")) { invalidate(); refresh(); }
-      else if (event.target.closest?.(".settings-nav")) invalidate();
-    };
+    const open = () => { invalidate(); refresh(); };
+    const navigate = event => { if (event.target.closest?.(".settings-nav")) invalidate(); };
     const dialog = document.getElementById("settings-dialog");
     const close = () => { flow.current.loads += 1; invalidate(); };
     dialog?.addEventListener("close", close);
@@ -138,8 +136,15 @@ export function HostsSetting() {
       const next = JSON.stringify([state.me.account, state.me.role, state.me.revision, state.me.capabilities]);
       if (next !== identity) { identity = next; flow.current.loads += 1; invalidate(); setResult(null); }
     });
-    document.addEventListener("click", open);
-    return () => { document.removeEventListener("click", open); dialog?.removeEventListener("close", close); unsubscribe(); flow.current.token += 1; };
+    document.addEventListener("settings-open", open);
+    document.addEventListener("click", navigate);
+    return () => {
+      document.removeEventListener("settings-open", open);
+      document.removeEventListener("click", navigate);
+      dialog?.removeEventListener("close", close);
+      unsubscribe();
+      flow.current.token += 1;
+    };
   }, []);
   useEffect(() => {
     if (!owner || !opened) return undefined;

@@ -33,7 +33,10 @@ async function open(browser, width, id, snapshot) {
   });
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
-    if (file === "/api/sessions") return route.fulfill({ json: { sessions } });
+    if (file === "/api/sessions") {
+      const extra = Array.from({ length: 24 }, (_, index) => ({ ...sessions[0], id: `extra-${index}`, label: `Chat ${index}` }));
+      return route.fulfill({ json: { sessions: [...sessions, ...extra], site: { name: "Example site" } } });
+    }
     if (file === "/api/room/summary") {
       return route.fulfill({ json: { room_generation: fixture.room_generation, last_seq: 0, member_count: 2, paused: false, muted: false } });
     }
@@ -85,15 +88,28 @@ for (const width of [360, 412]) {
       await page.locator(".message .copy").first().click();
       await check(page, "a chat with a text", ["Copy", "Send"]);
       await page.locator("#open-sessions").click();
-      await check(page, "the list", ["Close", "Demo chat", "Desk"]);
-      await page.getByRole("button", { name: "Close" }).click();
-      for (const [id, name] of [["#open-theme", "Theme"], ["#open-text-size", "Text size"], ["#open-settings", "Settings"]]) {
-        await page.locator("#open-menu").click();
-        await check(page, "the menu", ["Text size", "Theme"]);
-        await page.locator(id).click();
+      await check(page, "the drawer", ["Close", "Demo chat", "Desk", "Settings"]);
+      const gear = page.locator("#session-drawer #rail-settings");
+      const bounds = await gear.boundingBox();
+      const last = page.locator("#mobile-session-list [data-session]").last();
+      await last.scrollIntoViewIfNeeded();
+      assert.deepEqual(await gear.boundingBox(), bounds);
+      const row = await last.boundingBox();
+      assert.ok(row.y + row.height <= bounds.y);
+      await gear.click();
+      await check(page, "Settings", ["Text size", "Theme", "Done"]);
+      for (const [id, name] of [["theme", "Theme"], ["text-size", "Text size"]]) {
+        const button = page.locator(`#settings-dialog #open-${id}`);
+        await button.click();
         await check(page, name, ["Done"]);
-        await page.locator("dialog[open]").getByRole("button", { name: "Done" }).click();
+        await page.locator(`#${id}-dialog`).getByRole("button", { name: "Done" }).click();
+        assert.ok(await button.evaluate(node => node === document.activeElement));
       }
+      await page.locator("#settings-dialog .settings-close button").click();
+      assert.ok(await gear.evaluate(node => node === document.activeElement));
+      await page.locator("#session-drawer").getByRole("button", { name: "Close" }).click();
+      await page.locator("#open-menu").click();
+      await check(page, "the menu", ["Connection details"]);
       await page.close();
 
       page = await open(browser, width, "desk", room);

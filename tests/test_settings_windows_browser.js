@@ -4,7 +4,7 @@ const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
 
 const pageHtml = `<!doctype html><link rel="stylesheet" href="/settings/settings.css">
-<button id="open-menu">More</button><div id="app-menu"><button id="open-settings" aria-controls="settings-dialog">Settings</button></div>
+<button id="open-menu">More</button><button id="rail-settings" aria-controls="settings-dialog">Settings</button>
 <dialog id="text-size-dialog"></dialog><dialog id="theme-dialog"></dialog>
 <script type="module">
 import { provide } from '/core/slots.js';
@@ -18,7 +18,6 @@ provide('settings', {id:'first', component:First});
 provide('settings', {id:'second', component:Second});
 mountDisplayDialogs(); mountSettings();
 window.poll = () => setMe({...me(getState())});
-document.querySelector('#app-menu').addEventListener('click', () => document.querySelector('#app-menu').hidden = true);
 </script>`;
 
 test("settings sections keep their content through selection and updates", async () => {
@@ -30,7 +29,7 @@ test("settings sections keep their content through selection and updates", async
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     const dialog = page.locator('#settings-dialog');
     await page.getByRole('button', { name: 'First section' }).waitFor();
     assert.equal(await dialog.evaluate(node => node.matches(':modal')), true);
@@ -66,7 +65,7 @@ test("settings sections keep their content through selection and updates", async
     assert.equal(await dialog.evaluate(node => node.open), true);
     await page.keyboard.press('Escape');
     assert.equal(await dialog.evaluate(node => node.open), false);
-    await page.waitForFunction(() => document.activeElement.id === 'open-menu');
+    await page.waitForFunction(() => document.activeElement.id === 'rail-settings');
   } finally { await browser.close(); }
 });
 
@@ -87,7 +86,7 @@ test("sign out confirmation keeps one question and restores focus on wide and ph
         return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: devicesPageHtml }) : serveApp(route, pathname);
       });
       await page.goto('http://localhost/');
-      await page.locator('#open-settings').click();
+      await page.locator('#rail-settings').click();
       if (width > 700) await page.getByRole('button', { name: 'Devices', exact: true }).click();
       const here = page.locator('#settings-dialog .dv').first();
       const opener = here.getByRole('button', { name: 'Sign out', exact: true });
@@ -124,7 +123,7 @@ test("repeated sign out presses send only one request while it is pending", asyn
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: devicesPageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     await page.getByRole('button', { name: 'Devices', exact: true }).click();
     const here = page.locator('#settings-dialog .dv').first();
     await here.getByRole('button', { name: 'Sign out', exact: true }).click();
@@ -148,7 +147,7 @@ test("settings preserves slot content when the viewport crosses the breakpoint",
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     await page.getByLabel('Draft').fill('still here');
     await page.getByLabel('Draft').evaluate(node => window.draftNode = node);
     assert.equal(await page.locator('.settings-nav').count(), 0);
@@ -191,7 +190,7 @@ function First()`);
         return path === '/' ? route.fulfill({ contentType: 'text/html', body: html }) : serveApp(route, path);
       });
       await page.goto('http://localhost/');
-      await page.locator('#open-settings').click();
+      await page.locator('#rail-settings').click();
       if (width > 700) await page.getByRole('button', { name: 'Devices', exact: true }).click();
       const add = page.getByRole('button', { name: 'Add a device', exact: true });
       await add.click();
@@ -259,7 +258,7 @@ test("wide settings text scales and color labels fit", async () => {
       return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: pageHtml }) : serveApp(route, pathname);
     });
     await page.goto('http://localhost/');
-    await page.locator('#open-settings').click();
+    await page.locator('#rail-settings').click();
     const body = page.getByText('Body text');
     const label = page.locator('.color-name');
     assert.equal(await body.evaluate(node => getComputedStyle(node).fontSize), '14px');

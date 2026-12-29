@@ -7,6 +7,10 @@ const { refreshSessionSummaries } = upcalls("refreshSessionSummaries");
 
 export function initSessionDrawer() {
   const mobile = window.matchMedia("(max-width: 44rem)");
+  // Share the foot with the full-page list and keep a single live usage ring.
+  const foot = rail.querySelector?.(".rail-foot");
+  const usage = foot && document.getElementById("usage");
+  const menu = usage?.nextElementSibling;
   let pointerDownInside = false;
 
   const syncToggle = () => {
@@ -30,6 +34,10 @@ export function initSessionDrawer() {
       if (drawer.open) {
         drawer.close();
       } else {
+        if (foot) {
+          drawer.append(foot);
+          foot.querySelector("#rail-settings").before(usage);
+        }
         drawer.showModal();
         syncToggle();
         void refreshSessionSummaries();
@@ -57,6 +65,10 @@ export function initSessionDrawer() {
 
   drawer.addEventListener("close", () => {
     pointerDownInside = false;
+    if (foot) {
+      rail.append(foot);
+      menu.before(usage);
+    }
     syncToggle();
     sessionsButton.focus();
   });

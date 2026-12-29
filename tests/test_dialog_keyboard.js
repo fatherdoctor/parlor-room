@@ -51,8 +51,8 @@ async function open(browser, { width, height, id }) {
 }
 
 const settings = async page => {
-  await page.locator("#open-menu").tap();
-  await page.locator("#open-settings").tap();
+  if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+  await page.locator("#rail-settings").tap();
 };
 // Each way to a dialog with a text field.
 const dialogs = [

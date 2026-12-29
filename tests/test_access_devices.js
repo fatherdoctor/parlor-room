@@ -35,7 +35,7 @@ const everybody = {
 // The section in a document of its own, after the person opened Settings. `answers` holds the status of each sign-out.
 // `more` is added to the person, and `link` is the answer to "Add a device".
 async function start(role, { devices = own(), answers = [], list = everybody, more = {}, link } = {}) {
-  const doc = fakeDocument([["button", "open-settings"], ["button", "elsewhere"], ["div", "host"]]);
+  const doc = fakeDocument([["button", "elsewhere"], ["div", "host"]]);
   doc.createElementNS = (_space, tag) => new FakeNode(tag);
   doc.removeEventListener = (type, callback) => { doc.listeners[type] = doc.listeners[type].filter(item => item !== callback); };
   doc.activeElement = doc.body;
@@ -66,7 +66,7 @@ async function start(role, { devices = own(), answers = [], list = everybody, mo
   render(html`<${DevicesSetting} />`, host);
   await settle();
   assert.deepEqual(asked, [], "nothing is asked for before Settings is open");
-  doc.getElementById("open-settings").fire("click");
+  doc.fire("settings-open");
   await settle();
   const rows = () => host.all(node => node.localName === "li");
   const buttons = row => row.all(node => node.localName === "button");
@@ -430,7 +430,7 @@ test("after a row goes the focus is on its neighbor, or where the person went", 
   assert.equal(page.rows().length, 2);
   assert.equal(page.doc.activeElement, elsewhere);
   // The list of the server still has the rows when it is asked again, as an answer from before would.
-  page.doc.getElementById("open-settings").fire("click");
+  page.doc.fire("settings-open");
   await settle();
   assert.equal(page.rows().length, 2, "an old answer brings no row back");
   await page.end();
@@ -508,8 +508,8 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
       });
       await page.goto(`${origin}/`);
       await page.waitForFunction(() => document.documentElement.dataset.look && document.getElementById("settings-dialog"));
-      await page.locator("#open-menu").click();
-      await page.locator("#open-settings").click();
+      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
       const dialog = page.locator("#settings-dialog");
       if (!phone) await dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Devices" }).click();
       const boxes = dialog.locator(".dv");

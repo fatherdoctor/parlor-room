@@ -29,7 +29,6 @@ export function initTheme(doc, win) {
     current = { value: chooser.value, source: "device" };
     render();
   });
-  doc.getElementById("open-theme").addEventListener("click", () => doc.getElementById("theme-dialog").showModal());
   render();
   return {
     // The site default applies only where this device has made no choice of its own.

@@ -82,8 +82,8 @@ async function withPage(run, { list = () => ({ rows: rows(1, 3) }), item = () =>
       openStreams: () => page.evaluate(() => window.streams.filter(stream => !stream.closed).map(({ url }) => url)),
       focused: () => page.evaluate(() => document.activeElement.textContent.trim()),
       openMail: async () => {
-        await page.locator("#open-menu").click();
-        await page.getByRole("menuitem", { name: "Mail", exact: true }).click();
+        if (width <= 704 && !await page.locator("#session-drawer").isVisible()) await page.locator("#open-sessions").click();
+        await page.locator(".mail-entry button:visible").click();
         await view.waitFor();
         await until(() => view.locator('[aria-busy="false"]').count(), "the first answer");
       },
@@ -97,19 +97,20 @@ async function withPage(run, { list = () => ({ rows: rows(1, 3) }), item = () =>
 }
 
 test("the entry stands only for a person with a mailbox, and the view goes with the last one", async () => {
-  await withPage(async ({ page, become, view, openMail, openStreams, asked }) => {
-    const entry = page.getByRole("menuitem", { name: "Mail", exact: true });
-    await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Theme" }).waitFor();
-    assert.equal(await entry.count(), 0);
-    assert.equal(asked.length, 0);
-    await page.keyboard.press("Escape");
-    await become(person("kite"));
-    await openMail();
-    await become(person("kite", []));
-    await view.waitFor({ state: "detached" });
-    await until(async () => (await openStreams()).length === 1, "the chat connects again");
-  }, { who: person("kite", []) });
+  for (const width of [360, 1280]) {
+    await withPage(async ({ page, become, view, openMail, openStreams, asked }) => {
+      if (width <= 704) await page.locator("#open-sessions").click();
+      const entry = page.locator(".mail-entry button");
+      assert.equal(await entry.count(), 0);
+      assert.equal(asked.length, 0);
+      await become(person("kite"));
+      await openMail();
+      await become(person("kite", []));
+      await view.waitFor({ state: "detached" });
+      assert.equal(await entry.count(), 0);
+      await until(async () => (await openStreams()).length === 1, "the chat connects again");
+    }, { width, who: person("kite", []) });
+  }
 });
 
 test("a slow answer for what was chosen before does not replace the present list", async () => {
@@ -337,9 +338,7 @@ test("by keyboard only: open Mail, read a message, go back, search and close", a
       }
       assert.fail(`no way to "${name}"`);
     };
-    await page.locator("#open-menu").focus();
-    await page.keyboard.press("Enter");
-    await until(async () => await focused() === "Text size", "the menu");
+    await page.locator("#session-list [data-session]").last().focus();
     await tabTo("Mail");
     await page.keyboard.press("Enter");
     await view.locator(".mail-row").first().waitFor();
@@ -360,6 +359,6 @@ test("by keyboard only: open Mail, read a message, go back, search and close", a
     await tabTo("Close", "Shift+Tab");
     await page.keyboard.press("Enter");
     await view.waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
+    assert.equal(await page.locator("#session-rail .mail-entry button").evaluate(node => node === document.activeElement), true);
   }, { list: ({ search }) => ({ rows: search ? [row(1, { title: "Kettle" })] : rows(1, 3) }) });
 });

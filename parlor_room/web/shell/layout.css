@@ -73,8 +73,10 @@
     max-height: none;
     padding: 0;
   }
+  #session-drawer[open] { display: flex; flex-direction: column; }
   .drawer-panel {
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     overflow: auto;
     /* The drawer lies over the page, from the top to the bottom at the left side, so it keeps whole safe areas itself. */
     padding: max(.75rem, var(--corner-y), env(safe-area-inset-top, 0px)) max(.75rem, var(--corner-x))
@@ -82,10 +84,13 @@
   }
   .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
 
-  /* No chat is chosen: the list is the page, and of the header only the menu stays, at its place over the list. A view
-     that the menu opened, such as the mail, still has the whole page. */
+  .rail-chats { flex: 1; min-height: 0; overflow: auto; }
+  .rail > .wordmark { flex: none; }
+  /* No chat is chosen: the list is the page, and of the header only the menu stays, at its place over the list. Mail
+     still has the whole page. */
   .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail {
-    display: block;
+    display: flex;
+    flex-direction: column;
     grid-area: 1 / 1;
     padding: 0 max(.9rem, var(--corner-side)) max(.9rem, var(--corner-bottom));
     border-right: 0;

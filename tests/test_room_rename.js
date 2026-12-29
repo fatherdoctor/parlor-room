@@ -478,8 +478,8 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.equal(await name.textContent(), "Juniper");
     assert.equal(await hasFocus(name), true);
     assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
-    await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Settings" }).click();
+    if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+    await page.locator("#rail-settings").click();
     if (width > 704) await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();

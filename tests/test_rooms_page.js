@@ -94,18 +94,19 @@ test("on a wide page the foot has the person and the gear, and a long list scrol
       await dialog.waitFor({ state: "detached" });
       assert.equal(await hasFocus(gear), true);
       await page.locator("#open-menu").click();
-      assert.equal(await page.getByRole("menuitem", { name: "Settings", exact: true }).isVisible(), true, "the menu keeps its entry");
+      assert.equal(await page.getByRole("menuitem", { name: "Settings", exact: true }).isVisible(), false, "settings is outside the menu");
     }, { chats, site });
   }
 });
 
-test("a phone has no foot and no row above the list, also where the list is the page", async () => {
+test("a phone shows the foot below the full-page list without a row above it", async () => {
   await withPage(async ({ page, button }) => {
     await page.evaluate(() => { location.hash = ""; });
     await page.locator(".workspace[data-fresh]").waitFor();
     await page.locator("#session-rail .new-room").waitFor();
     assert.equal(await button.count(), 0, "the drawer is closed");
-    for (const part of [".rail-foot", ".new-room-row"]) assert.equal(await page.locator(part).isVisible(), false, part);
+    assert.equal(await page.locator(".rail-foot").isVisible(), true);
+    assert.equal(await page.locator(".new-room-row").isVisible(), false);
   }, { width: 360, chats: [chat, { ...chat, id: "late", label: "Late chat" }] });
 });
 

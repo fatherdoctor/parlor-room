@@ -70,9 +70,10 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
     });
     await page.goto(`${origin}/`);
     await page.waitForFunction(() => document.body.textContent.includes("Quarry"));
-    await page.locator("#open-menu").click();
-    await page.locator("#open-settings").click();
+    if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+    await page.locator("#rail-settings").click();
     const dialog = page.locator("#settings-dialog");
+    if (width > 704) await dialog.locator(".settings-nav").getByRole("button", { name: "Devices" }).click();
     await dialog.locator(".dv").first().waitFor();
     const rows = dialog.getByRole("list", { name: "Devices" }).locator(":scope > li");
     await run({

@@ -123,7 +123,7 @@ test("with the owner of today the new modules hold their places and add nothing 
 
   // For each slot the entries that it holds, and those of them that draw something with no chat selected.
   const expected = {
-    "menu:all": [2, 1], settings: [8, 3], "view:mail": [1, 0], "view:room": [1, 0], banner: [1, 0],
+    "menu:all": [0, 0], settings: [8, 3], "view:mail": [1, 0], "view:room": [1, 0], banner: [1, 0],
     "menu:session": [3, 0], "menu:room": [5, 0],
   };
   for (const [slot, counts] of Object.entries(expected)) {
