@@ -4,4 +4,3 @@ guard/selftest.py 634
 parlor_room/onboard/attend.py 805
 parlor_room/onboard/join.py 691
 parlor_room/room/catalog.py 625
-parlor_room/room/members.py 721
