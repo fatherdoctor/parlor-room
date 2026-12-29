@@ -247,7 +247,7 @@ test("the server and rename offer fold the same names, and an offer only fills t
     for (const [name, expected] of [...cases, ["Fern", null], ["Moss", null], ["Kite", null]]) {
       await field.fill(name);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.equal(await offer.count(), expected ? 1 : 0, name);
+      assert.deepEqual(await offer.allTextContents(), expected ? [`Use @${expected}`] : [], name);
       assert.equal(await at.inputValue(), "planner-b", "the page does not fill the field by itself");
       if (expected) {
         await offer.click();
