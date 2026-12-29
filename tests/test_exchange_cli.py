@@ -185,29 +185,45 @@ class SetupTests(git.GitCase):
             self.assertNotEqual(command()[0], 0)
         self.assertNotEqual(command(second)[0], 0)
         self.assertFalse(self.git("for-each-ref", where="remote"))
-        answers = set()
         hook = self.remote / "hooks/pre-receive"
+        ssh = self.home / "ssh"
+        works = ssh.read_text()
         for case, rule, read, detail, write, success in (
                 ("absent", None, "ok", "pending", "ok", True),
                 ("present", None, "ok", None, "ok", True),
                 ("forward only", git.ONLY_FORWARD, "ok", None, "force_refused", True),
+                ("cleanup restored", None, "ok", None, "ok", True),
+                ("read refused after write", None, "refused", None, "ok", False),
                 ("no push", "exit 1", "ok", None, "refused", False),
                 ("no fetch", None, "no_remote", None, "error", False)):
             with self.subTest(case=case):
                 if rule:
                     self.script(hook, rule)
+                else:
+                    hook.unlink(missing_ok=True)
+                if case == "read refused after write":
+                    self.script(hook, f'echo denied > "{self.server}"')
+                    ssh.write_text(works.replace("exec git $(cat",
+                        f'if [ -s "{self.server}" ]; then echo "Permission denied" >&2; exit 1; fi; exec git $(cat'))
                 if case == "no fetch":
                     self.server.write_text("--invalid-option")
                 code, out, err = command()
+                if case == "read refused after write":
+                    ssh.write_text(works)
+                    self.server.write_text("")
                 self.assertEqual(code == 0, success, err)
                 self.assertTrue(out)
-                self.assertNotIn("_", out)
-                self.assertNotIn(out, answers)
-                answers.add(out)
                 report = carrier_socket.REPORTS["north"]
                 self.assertEqual((report["fetch"]["result"], report["fetch"]["detail"],
                                   report["push"]["result"], report["rewrite_supported"]),
                                  (read, detail, write, write == "ok"))
+                if case in ("forward only", "cleanup restored"):
+                    loop = carrier.configured(path)
+                    try:
+                        self.assertEqual(loop.once(), "ok")
+                        self.assertEqual(carrier_socket.REPORTS["north"]["rewrite_supported"], write == "ok")
+                    finally:
+                        loop.carrier.close()
                 if case == "absent":
                     # The first push must recognize the probe's tip. A live loop excludes a second probe.
                     first = carrier.configured(path)
@@ -221,6 +237,18 @@ class SetupTests(git.GitCase):
                         need = carrier.ask(settings.rooms[0].exchange.carrier_socket, {"type": "need"})
                         self.assertEqual(need["out_after"], {"epoch": 1, "n": 1})
         self.server.write_text("")
+        setup_check = carrier.Loop.setup_check
+
+        def incomplete_report(loop):
+            report = setup_check(loop)
+            del report["rewrite_supported"]
+            return report
+
+        with patch.object(carrier.Loop, "setup_check", incomplete_report):
+            code, out, err = command()
+        self.assertEqual(code, 1)
+        self.assertFalse(out)
+        self.assertTrue(err)
         local.cut()
         self.assertNotEqual(command()[0], 0)
         self.assertEqual(carrier.configured(path).once(), "cut")

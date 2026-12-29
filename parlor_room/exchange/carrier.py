@@ -326,6 +326,11 @@ class Loop:
                 # A changed branch during the read stops the probe before replacement.
                 self._report("push", result.replace or result.write)
                 supported = result.replace == "ok"
+                if supported:
+                    self.journal.save(refused=None)
+                elif result.replace == "force_refused" and self.journal.refused is None:
+                    # Zero records a probe refusal without skipping any server rewrite.
+                    self.journal.save(refused=0)
             report = {**self.reports, "rewrite_supported": supported}
             self._ask("status", **report)
             return report
