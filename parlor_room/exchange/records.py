@@ -125,7 +125,7 @@ TABLES = {
     "exchange_outbox": Table("outbox", ("pair", "epoch", "n", "type", "seq", "line", "mac", "state", "why",
                                         "made_at", "published_at"), ("pair", "epoch", "n")),
     "exchange_cursor": Table("outbox", ("pair", "key", "value"), ("pair", "key")),
-    "exchange_unsent": Table("outbox", ("pair", "seq", "why"), ("pair", "seq")),
+    "exchange_unsent": Table("outbox", ("pair", "seq", "why", "name"), ("pair", "seq")),
     "exchange_partner": Table("roster", ("pair", "confirmed", "release", "formats", "features", "takes"),
                               ("pair",)),
     "exchange_seen": Table("inbox", ("pair", "origin", "epoch", "n", "digest", "type", "sender", "sender_site",
@@ -144,7 +144,8 @@ TABLES = {
 CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume")
 SETTINGS_REVISION = "revision"          # the one row of `exchange_settings` that is no border number
 OUTBOX_STATES = ("queued", "published", "taken", "not_taken", "unconfirmed")
-UNSENT_REASONS = ("secret", "unsupported")
+NOT_CONFIRMED = "not_confirmed"
+UNSENT_REASONS = ("secret", "unsupported", NOT_CONFIRMED)
 STREAM_STATES = ("open", "held", "closed")
 MEMBER_SITES = ("local", "outside")
 MEMBER_STATES = ("proposed", "confirmed", "refused", "withdrawn")
@@ -281,6 +282,7 @@ LINK_REASONS = ("too_large", "force_refused", "habit_broken", "secret_blocked")
 SNAPSHOT_FIELDS = ("pair", "state", "site_slug", "partner", "link", "link_reason", "rewrite_supported",
                    "last_in", "last_out", "held", "external", "outbound", "not_taken_here", "removed")
 SNAPSHOT_PARTNER_FIELDS = ("site", "slug", "label")
+WAITING = "waiting"                     # `outbound` of a message awaiting the first confirmations
 NOT_SENT = "not_sent"                   # `outbound` of a message that stayed local, with `why`
 PENDING_CONFIRM_FIELDS = ("pair", "epoch", "digits", "partner_label", "partner_slug", "revision", "kind",
                           "distrust")
