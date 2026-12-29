@@ -43,6 +43,17 @@ export function outboundLine(entry, partner = OTHER_SITE) {
   if (state === "published") return "Published";
   if (state === "taken") return "Taken";
   if (state === "unconfirmed") return "Not confirmed";
+  if (state === "waiting") {
+    if (why === "access") return "Waiting for the device and invitation check";
+    if (why === "secret_files") {
+      const { file, of } = entry;
+      if (Number.isSafeInteger(file) && Number.isSafeInteger(of) && file > 0 && file <= of) {
+        return `Waiting for the secret check (file ${file} of ${of})`;
+      }
+      return "Waiting for the secret check";
+    }
+    return "Waiting";
+  }
   if (state === "not_taken") {
     const way = Object.hasOwn(NOT_TAKEN_WAYS, why) ? NOT_TAKEN_WAYS[why] : null;
     return way ? `Not taken: ${way}` : "Not taken";
