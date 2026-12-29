@@ -86,6 +86,19 @@ async function main() {
     if (up) assert.deepEqual([up.textContent, up.getAttribute("aria-label"), up.getAttribute("title")], ["↑", "Move up", "Move up"]);
     if (down) assert.deepEqual([down.textContent, down.getAttribute("aria-label"), down.getAttribute("title")], ["↓", "Move down", "Move down"]);
   }
+  // One table of like cases for the one note under the rows: the words it says, the one link that goes with them, and
+  // the two things it never names. The note is the same for an agent of this computer, for a chat of another computer,
+  // for an agent that asks and for an agent that was linked by hand: the page cannot tell the last two apart.
+  const notes = () => host.all(node => (node.getAttribute("class") ?? "").split(" ").includes("dialog-note"));
+  const note = () => notes().at(-1);
+  const said = "Hiding takes the agent off your list. Remove it on the host computer.";
+  for (const [what, found, expected] of [
+    ["the words of the note", note().textContent, `${said} How to remove an agent`],
+    ["the link that goes with them", note().all(node => node.localName === "a")[0]?.getAttribute("href")?.split("/").pop(),
+      "linking-agents.md"],
+    ["a command of the host computer", /parlor-room \S+/.exec(host.textContent)?.[0] ?? null, null],
+    ["the configuration", /configuration/i.test(host.textContent), false],
+  ]) assert.deepEqual(found, expected, what);
   // Every button of a row is a plain button of the look, and the ones that open a window say so.
   for (const [index, row] of rows().entries()) {
     const buttons = row.all(node => node.localName === "button");
@@ -179,6 +192,8 @@ async function main() {
   hidden = [{ id: "only", label: "Only hidden" }];
   sessions.update(() => []); observe(); await settle();
   assert.equal(rows().length, 0); assert(show());
+  // The note of a hidden row alone says the same, and holds no command.
+  assert.equal(note().textContent, `${said} How to remove an agent`);
   const older = deferred(), newer = deferred();
   reads.push(older.promise, newer.promise); observe(); observe();
   newer.resolve(reply({ site: { hidden: [{ id: "new", label: "Newest" }] } })); await settle();

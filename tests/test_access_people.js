@@ -98,6 +98,18 @@ test("each account has a row with its state, and a label with markup is text", a
   });
 });
 
+test("the owner's words name people, mailboxes, devices and settings, and the old words of them are gone", async () => {
+  await withPeople(async ({ open }) => {
+    const moss = await open(MOSS);
+    // The words under each label of the role, read from the row itself: one for each of the three roles.
+    const said = await moss.locator('[data-field="role"] small').evaluateAll(nodes => nodes.map(node => node.textContent));
+    assert.equal(said.length, 3);
+    assert.equal(said[0], "All that an operator may do. Also manages people, mailboxes, devices, and settings.");
+    // The old words of the owner named roles, mail grants, any device and room members, and named no person or mailbox.
+    assert.ok(!/accounts, roles|mail grants|any device|room members/.test(await moss.textContent()));
+  });
+});
+
 test("a change is asked about, sent once with the revision, and shown only after the answer", async () => {
   const cases = [
     ["Operator", { role: "operator" }, "Operator"],
@@ -161,20 +173,28 @@ test("a refusal is words in the row, and the choice goes back", async () => {
   }
 });
 
-test("New link shows and copies the command with the ID, and makes no request", async () => {
-  await withPeople(async ({ page, sends, open }) => {
+test("with links the page holds no command, and one plain sentence points to the guide", async () => {
+  await withPeople(async ({ sends, open, row }) => {
     const moss = await open(MOSS);
-    await moss.getByRole("button", { name: "New link" }).click();
-    const command = `parlor-room enroll-device CONFIG ${origin} --account ${MOSS}`;
-    assert.equal(await moss.locator("code").textContent(), command);
-    await moss.getByRole("button", { name: /^Copy/ }).click();
-    await page.waitForFunction(() => window.copiedText);
-    assert.equal(await page.evaluate(() => window.copiedText), command);
+    // The terminal is the only way here, so the command leaves and one plain sentence stays with the link.
+    assert.equal(await moss.getByRole("button", { name: "New link" }).count(), 0);
+    assert.equal(await moss.getByRole("button", { name: "Make a sign-in link" }).count(), 0, "the page makes no link here");
+    assert.equal(await moss.getByRole("button", { name: /^Copy/ }).count(), 0);
+    const words = await moss.locator(".account-link").textContent();
+    assert.ok(words.includes("Make the link at the terminal of the host computer."), words);
+    const link = moss.locator(".account-link a");
+    assert.equal(await link.count(), 1);
+    assert.equal(await link.textContent(), "How to make a sign-in link");
+    // The guide that holds the command is this one, and not the page of the linking of agents, which has no command.
+    assert.equal(await link.getAttribute("href"),
+      "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md");
+    assert(!/parlor-room|CONFIG/.test(await row(MOSS).textContent()), "no command of the terminal stands in the row");
     assert.deepEqual(sends, []);
 
+    // An account that is off has no link, and the sentence of the terminal does not stand for it.
     const kite = await open("account-kite");
-    await kite.getByRole("button", { name: "New link" }).click();
-    assert.equal(await kite.locator("code").count(), 0, "the terminal refuses an account that is off");
+    assert.ok((await kite.locator(".account-link").textContent()).includes("Turn access on first."));
+    assert.equal(await kite.locator(".account-link a").count(), 0);
   });
 });
 
@@ -189,6 +209,26 @@ test("a server that has no accounts yet leaves the part out, and a failure can b
     await dialog.getByRole("button", { name: "Try again" }).click();
     await row(MOSS).waitFor();
   }, { list: () => calls++ ? undefined : { status: 500, json: { error: "broken" } } });
+});
+
+test("the words after a person is added name the way this site has, and no command stands in them", async () => {
+  // The answer of the server: the new row stands in the list then.
+  const answer = ({ label }, site) => {
+    site.accounts.push({ id: "account-juniper", label, role: "viewer", enabled: true, mail: [], revision: 1, devices: 0 });
+    return { json: { ok: true } };
+  };
+  for (const [mode, words] of [
+    [undefined, "Added as a viewer. Make the link at the terminal of the host computer."],
+    ["passkey", "Added as a viewer. Make a sign-in link in the new row."],
+  ]) {
+    await withPeople(async ({ dialog }) => {
+      await dialog.getByLabel("Name of a new person").fill(" Juniper ");
+      await dialog.getByRole("button", { name: "Add a person" }).click();
+      await dialog.getByText(words).last().waitFor();
+      // No command of the terminal stands in the words of this site.
+      assert.ok(!/parlor-room|CONFIG/.test(await dialog.locator(".people").textContent()), words);
+    }, { mode, site: { ...people(), can_add: true }, answer });
+  }
 });
 
 test("with can_add a person is added by name, and the list then has the new row", async () => {
@@ -231,7 +271,8 @@ test("a role is changed with the keyboard only, at 360 px, with full targets and
 
     await page.keyboard.press("ArrowUp");
     await save(MOSS).waitFor();
-    await row(MOSS).getByRole("button", { name: "New link" }).click();
+    // The one sentence of the terminal stands in the row without a press.
+    assert.ok((await row(MOSS).locator(".account-link").textContent()).includes("host computer"));
     assert.equal(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
     for (const target of await row(MOSS).locator("summary, label, button").all()) {
       const box = await target.boundingBox();
@@ -262,8 +303,9 @@ test("in passkey mode the page makes the link, which ends with its time and with
     await link.waitFor({ state: "detached" });
     assert.deepEqual(sends[0], ["/api/accounts/link", { account: MOSS }]);
     await page.evaluate(() => document.getElementById("settings-dialog").showModal());
-    await moss.getByRole("button", { name: "Use the terminal" }).click();
-    assert.match(await moss.locator("code").textContent(), /enroll-device/);
+    // The page makes the link itself, so the terminal has no part here: no button and no command.
+    assert.equal(await moss.getByRole("button", { name: "Use the terminal" }).count(), 0);
+    assert.ok(!(await moss.textContent()).includes("enroll-device"));
     assert.equal(await row("account-kite").locator("button").count(), 0, "no link for an account that is off");
   }, { mode: "passkey", answer: () => ({ json: { link: "join-here", seconds } }) });
 });

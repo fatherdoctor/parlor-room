@@ -250,21 +250,29 @@ function arrivalTests() {
 }
 
 function cardTests() {
-  test("the card for each kind of agent: the switches, the reason and the field", async () => {
+  test("the card for each kind of agent: the switches, the reason, the field and the name of its folder", async () => {
     const cases = [
-      ["both powers", {}, ON, 0, "rivet"],
-      ["one power", { can_wake: false, why: "owner_says_no" }, [[true, false], [false, true]], 1, "rivet"],
-      ["a plain terminal", PLAIN, OFF, 2, "rivet"],
-      ["the owner says no", { ...PLAIN, why: "owner_says_no" }, OFF, 2, "rivet"],
-      ["no handle", { handle: null }, ON, 0, ""],
+      ["both powers", {}, ON, 0, "rivet", "Claude Code"],
+      ["one power", { can_wake: false, why: "owner_says_no" }, [[true, false], [false, true]], 1, "rivet", "Claude Code"],
+      ["a plain terminal", PLAIN, OFF, 2, "rivet", "Claude Code"],
+      ["the owner says no", { ...PLAIN, why: "owner_says_no" }, OFF, 2, "rivet", "Claude Code"],
+      ["no handle", { handle: null }, ON, 0, "", "Claude Code"],
+      // The name of the program stands on the card, and the command of the terminal stands nowhere on it.
+      ["Antigravity", { program: "agy" }, ON, 0, "rivet", "Antigravity"],
     ];
-    for (const [name, extra, switches, reasons, handle] of cases) {
+    for (const [name, extra, switches, reasons, handle, program] of cases) {
       await withPage(async ({ list, cardIn, server, hasFocus }) => {
         const card = cardIn(list, "Rivet");
         await card.waitFor();
         assert.deepEqual(await powersOf(card), switches, name);
         assert.equal(await card.locator(".power-line").count(), reasons, name);
-        for (const words of ["~/work/rivet", "Claude Code"]) await card.getByText(words).waitFor();
+        // The two switches say what they do, in the words of the page and not of the terminal.
+        assert.deepEqual(await card.locator(".power span").evaluateAll(nodes => nodes.map(node => node.textContent)),
+          ["You can write to it", "Let rooms wake this agent"], name);
+        // Beside the @ name stand the name of the program and the name of the folder; the raw path and no command do.
+        const where = (await card.locator(".join-where").textContent()).replace(/\s+/g, " ");
+        assert.deepEqual([where.includes(program), where.includes("rivet"), where.includes("~/work")], [true, true, false], name);
+        assert.equal(await card.locator("code").count(), 0, name);
         const field = card.getByLabel("@ name");
         assert.equal(await field.inputValue(), handle, name);
         if (handle) return;

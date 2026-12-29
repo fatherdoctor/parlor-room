@@ -18,7 +18,7 @@ const ANSWER_MS = 8000;
 
 export const PROGRAMS = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", gemini: "Gemini CLI" };
 const WHY = { no_terminal: "It runs in a plain terminal.", owner_says_no: "Its owner did not allow this." };
-const POWERS = { write: "You can write to it", wake: "The room can wake it" };
+const POWERS = { write: "You can write to it", wake: "Let rooms wake this agent" };
 // The words of the dialog "Name and icon" (room-feed/rename.js).
 const HANDLE_REFUSED = {
   invalid_handle: "2 to 20 letters, digits or -, with a letter or digit at both ends; not everyone, all, operator, you, room or notice.",
@@ -223,6 +223,9 @@ export function PowerSwitch({ agent, power, onDone }) {
 
 const typedHandle = value => value.trim().replace(/^@+/, "").toLowerCase();
 
+// A raw folder path would show the folder of the account of the agent, so the card shows the name of the folder alone.
+const folderName = folder => String(folder ?? "").split("/").filter(Boolean).at(-1) ?? "";
+
 // What a card shows now: the @ name, typed or proposed, and the two switches.
 function shown(agent, draft = {}) {
   const isOn = power => agent[`can_${power}`] === true && draft[power] !== false;
@@ -241,6 +244,7 @@ export function JoinCard({ agent, onDone, focus = false }) {
   const now = shown(agent, draft);
   const { handle } = now;
   const note = draft.note ?? { field: "", words: "" };
+  const folder = folderName(agent.folder);
 
   function refuse(result) {
     setDraft(id, { note: result });
@@ -279,7 +283,8 @@ export function JoinCard({ agent, onDone, focus = false }) {
     <section class="join-card" ref=${root} tabindex="-1" data-agent=${id} aria-labelledby=${`${part}-title`}>
       <form noValidate onSubmit=${allow}>
         <h2 id=${`${part}-title`}>${label} wants to join</h2>
-        <p class="join-where"><span>${PROGRAMS[agent.program] ?? agent.program}</span> · <span class="folder">${agent.folder}</span></p>
+        <p class="join-where"><span>${PROGRAMS[agent.program] ?? agent.program}</span>${folder && html` · <span
+          class="folder">${folder}</span>`}</p>
         <label class="join-label" for=${`${part}-handle`}>@ name</label>
         <div class="join-handle">
           <span aria-hidden="true">@</span>
