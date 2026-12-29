@@ -51,6 +51,9 @@
 }
 /* Short lines below the box take their room from it, so that they are not under the buttons. */
 .permission-request:has(.approval-detail) .approval-text { max-height: max(4rem, calc(var(--visible-height, 100dvh) * .5 - 13.6rem)); }
+.permission-request:has(.approval-detail) .approval-cut ~ .approval-part .approval-text {
+  max-height: max(4rem, calc(var(--visible-height, 100dvh) * .5 - 17.6rem));
+}
 .approval-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* A narrow page: two buttons of the same width. */
 @media (max-width: 40rem) {

@@ -459,6 +459,18 @@ for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
   });
 }
 
+test("phone: a shortened command with short lines shows the whole card", async () => {
+  const { page, emit } = await open("claude", { width: 390, height: 844 });
+  await emit([request([command(script), { name: "Description", text: twoRows },
+    { name: "Folder", text: "/srv/demo" }], { cut: true, choices: [deny] })]);
+  await scrolling(page).waitFor();
+  assert.ok(await cardFits(page), "the strip does not scroll");
+  const line = await page.locator("#approvals .approval-detail").last().boundingBox();
+  const foot = await page.locator("#approvals .approval-foot").boundingBox();
+  assert.ok(line.y + line.height <= foot.y + 1, "the last line ends above the buttons");
+  await page.close();
+});
+
 test("the keyboard stops at the box only while the size of the window makes it scroll", async () => {
   const { page, emit } = await open("claude", { width: 390, height: 844 });
   await emit([request([command(script.split("\n").slice(0, 18).join("\n"))])]);
