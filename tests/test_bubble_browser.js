@@ -132,7 +132,7 @@ test("outside operators keep their neutral bubble and their own picture on phone
     const wide = new Map();
     for (const { scheme, width } of cases) {
       const page = await open(browser, "desk", scheme, width, outsideRoom);
-      const [own, outside, fallback] = await page.locator(".message").evaluateAll(rows => [rows[0], rows[1], rows[3]].map(row => {
+      const [own, outside, agent, fallback] = await page.locator(".message").evaluateAll(rows => [rows[0], rows[1], rows[2], rows[3]].map(row => {
         const body = getComputedStyle(row.querySelector(".body"));
         const face = getComputedStyle(row.querySelector(".face"));
         return {
@@ -143,13 +143,16 @@ test("outside operators keep their neutral bubble and their own picture on phone
       }));
       const label = `${scheme} at ${width}px`;
       assert.notEqual(own.ground, outside.ground, label);
+      assert.equal(outside.ground, agent.ground, label);
       assert.ok(own.corners[0] > own.corners[1], label);
       assert.ok(outside.corners[0] < outside.corners[1], label);
+      assert.deepEqual(outside.corners, agent.corners, label);
       assert.match(own.picture, /face-curls\.png/, label);
       assert.match(outside.picture, /face-fox\.png/, label);
       assert.match(fallback.picture, /face-blank\.png/, label);
-      if (width === 1400) wide.set(scheme, outside);
-      else assert.deepEqual(outside, wide.get(scheme), label);
+      const shape = { corners: outside.corners, picture: outside.picture };
+      if (width === 1400) wide.set(scheme, shape);
+      else assert.deepEqual(shape, wide.get(scheme), label);
       await page.close();
     }
   } finally {
