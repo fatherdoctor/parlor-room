@@ -204,6 +204,20 @@ class RetentionCase(unittest.TestCase):
             for row in (queued, crossed, kept):
                 self.assertEqual(self.body_of(tx, row.seq), retention.REMOVED)
 
+    def test_a_line_that_an_earlier_build_dropped_is_never_called_not_sent(self):
+        earlier = secrets.token_hex(8)
+        for name, pair in (("the pairing of now", self.north.pair), ("an earlier pairing", earlier)):
+            with self.subTest(name), store.transaction(ROOM) as tx:
+                tx.execute("DELETE FROM exchange_cursor")
+                dropped = self.post(tx, "An invented line that crossed.")
+                kept = self.post(tx, "An invented line that stayed local.")
+                tx.execute("INSERT INTO exchange_unsent (pair, seq, why) VALUES (?, ?, 'secret')", (pair, kept.seq))
+                tx.execute("INSERT INTO exchange_cursor (pair, key, value) VALUES (?, 'legacy_exported_through', ?)",
+                           (pair, kept.seq))
+                later = self.post(tx, "An invented line of this build.")
+                self.assertEqual([self.delete(tx, row.seq) for row in (dropped, kept, later)],
+                                 ["here_only", "not_sent", "not_sent"])
+
     def test_a_row_without_a_twin_or_a_seal_keeps_its_envelope_and_the_partner_is_asked(self):
         def seal(epoch, line):
             if epoch == 1:

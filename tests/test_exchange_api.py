@@ -550,7 +550,6 @@ class DeleteTests(ApiCase):
         self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "not_own_message")
 
 
-
 class RoleAndRevisionTests(ApiCase):
     def test_owner_writes_require_current_revision_and_role(self):
         self.confirm()

@@ -89,7 +89,7 @@ def delete(tx, seq, *, pair, site, epoch, seal, may_send=lambda: True):
         outbox._remove(tx, old["pair"], records.Position(old["epoch"], old["n"]), lambda epoch, line: "")
     row = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ? AND seq = ?", (pair, seq)).fetchone()
     if row is None:
-        numbered = (local is not None or _was_numbered(tx, pair, seq, message["kind"])
+        numbered = (local is not None or _was_numbered(tx, seq, message["kind"])
                     or tx.execute("SELECT 1 FROM exchange_outbox WHERE seq = ?", (seq,)).fetchone() is not None)
         partner = "here_only" if numbered else "not_sent"
     else:
@@ -366,9 +366,11 @@ def _notice(tx, text):
     fanout.stage(tx, stored, Principal("room", "system"))
 
 
-def _was_numbered(tx, pair, seq, kind):
-    """Infer whether an older build numbered a message that its clean-up already dropped."""
-    through = _cursor(tx, pair, "legacy_exported_through")
-    if through is None or seq > int(through) or kind not in records.MESSAGE_KINDS:
+def _was_numbered(tx, seq, kind):
+    """Infer whether an older build numbered a message that its clean-up already dropped, in any pairing. That build
+    kept no row for such a message, so a line it may have sent counts as numbered: "not sent" is never a guess."""
+    if (kind not in records.MESSAGE_KINDS
+            or tx.execute("SELECT 1 FROM exchange_unsent WHERE seq = ?", (seq,)).fetchone() is not None):
         return False
-    return tx.execute("SELECT 1 FROM exchange_unsent WHERE pair = ? AND seq = ?", (pair, seq)).fetchone() is None
+    return tx.execute("SELECT 1 FROM exchange_cursor WHERE key = 'legacy_exported_through'"
+                      " AND CAST(value AS INTEGER) >= ?", (seq,)).fetchone() is not None
