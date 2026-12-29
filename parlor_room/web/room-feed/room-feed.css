@@ -273,9 +273,17 @@
 .member button.name::after { content: ""; position: absolute; inset: 0; }
 /* The head of a row holds the chat name and the "@ handle" beside it; on a narrow column the handle wraps below. */
 .member-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; min-width: 0; }
-.member-head .handle { color: var(--muted); font-size: .8125rem; }
-/* The mark of a member of the other site: the word and the label of the site, also on a narrow column. */
-.member-site { min-width: 0; margin-block: .15rem; padding: .1rem .4rem; border: 1px solid currentColor; font-size: .75rem; font-weight: 600; overflow-wrap: anywhere; }
+.member-head :is(.handle, .site-label) { min-width: 0; color: var(--muted); font-size: .8125rem; }
+/* The name of a member of the other site and the globe after it (external.js). The name is cut, and never the globe. The
+   look gives the globe its blue, which is readable on every ground of a name. */
+.member > :is(.member-head, .name) { max-inline-size: 100%; }
+.site-name { display: flex; align-items: center; column-gap: .3em; min-width: 0; }
+.site-name > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-mark { flex: none; display: block; inline-size: .85em; block-size: .85em; color: var(--who, var(--accent)); }
+.site-mark > svg { display: block; inline-size: 100%; block-size: 100%; }
+/* The button of a row covers the row. The globe in it stands above that, for its title, and stays below the page's bar. */
+.member-head { isolation: isolate; }
+.member-head .site-mark { position: relative; z-index: 1; }
 
 /* The menu of a face. member-menu.js puts it beside the face. */
 .member-menu {
@@ -386,22 +394,10 @@
 .list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
 
-.room .external-origin {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: .25rem .5rem;
-  margin-block-end: .35rem;
-  font-size: .75rem;
-  overflow-wrap: anywhere;
-}
-.room .external-chip {
-  border: 1px solid currentColor;
-  padding: .1rem .4rem;
-  font-weight: 600;
-}
-.room .external-verified { color: var(--muted); }
+/* The sender of a message of the other site: a press on the name opens the details. */
 .room .external-sender { min-inline-size: 0; max-inline-size: 100%; }
-.room .external-sender summary { cursor: pointer; }
+.room .external-sender summary { display: flex; column-gap: .3em; inline-size: fit-content; max-inline-size: 100%; cursor: pointer; }
+.room .external-sender summary::-webkit-details-marker { display: none; }
+.room .external-sender summary::before { content: "▸"; flex: none; }
+.room .external-sender[open] summary::before { content: "▾"; }
 .room .external-details { margin-block: .25rem; color: var(--muted); }
-/* A look can fill the body of an operator's message, and the quiet color is not made for that ground. */

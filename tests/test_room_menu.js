@@ -17,10 +17,10 @@ const members = [{ ...reviewer, running: true, session: "demo" }, { ...planner, 
 const quiet = { ...fixture, turn: null, mute: { members: [] }, removed: [], offers: ["nudge", "mute", "remove", "add"], members };
 
 async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: true } }), viewport = { width: 1280, height: 720 },
-  touch = false } = {}) {
+  touch = false, colorScheme = "light" } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const page = await browser.newPage({ viewport, isMobile: touch, hasTouch: touch });
+    const page = await browser.newPage({ viewport, isMobile: touch, hasTouch: touch, colorScheme });
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -137,14 +137,16 @@ for (const width of [360, 1280]) {
       const rows = page.locator(`${phone ? ".room-dialog" : ".room-side"} .member:not([data-role])`);
       await rows.nth(1).waitFor();
       assert.doesNotMatch(await rows.nth(0).innerText(), marked);
-      assert.match(await rows.nth(1).innerText(), marked);
+      assert.equal(await rows.nth(0).locator(".site-mark").count(), 0);
+      assert.match(await rows.nth(1).locator(".site-mark").getAttribute("aria-label"), marked);
       assert.ok(await rows.nth(1).evaluate(node => node.scrollWidth <= node.clientWidth), "the mark fits in the row");
 
       for (const [index, expected] of [[0, ["Nudge", "Mute", "Name and icon", "Remove from room"]], [1, []]]) {
         await rows.nth(index).locator("button.name").click();
         await menu.waitFor();
         assert.deepEqual(await items(), expected);
-        assert.equal(marked.test(await menu.innerText()), index === 1);
+        const words = await menu.locator(".site-mark").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+        assert.deepEqual(words.map(word => marked.test(word)), index === 1 ? [true] : []);
         assert.equal(await menu.locator("[role=menu]").count(), index === 1 ? 0 : 1, "no empty list");
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "detached" });
@@ -157,11 +159,99 @@ for (const width of [360, 1280]) {
       await choice.first().waitFor();
       assert.equal(await choice.count(), 1);
       assert.doesNotMatch(await choice.innerText(), marked);
+      assert.equal(await choice.locator(".site-mark").count(), 0);
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.querySelector(".room .composer textarea").value === "@rivet ");
     }, { snapshot: { ...quiet, room: { ...quiet.room, kind: "shared" }, exchange, members: [local, outside] },
       viewport: { width, height: 740 }, touch: phone });
   });
+}
+
+// What the globe of one place shows: its words, its place after the name and in the row, its size beside the letters, and
+// its contrast on the ground that lies under it.
+const globeOf = mark => mark.evaluate(node => {
+  const luminance = color => {
+    const context = document.createElement("canvas").getContext("2d");
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = [...context.getImageData(0, 0, 1, 1).data].map(value => value / 255)
+      .map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4);
+    return .2126 * red + .7152 * green + .0722 * blue;
+  };
+  let ground = node;
+  while (/^(transparent|rgba\(.*, 0\))$/.test(getComputedStyle(ground).backgroundColor)) ground = ground.parentElement;
+  const [low, high] = [getComputedStyle(node).color, getComputedStyle(ground).backgroundColor].map(luminance).sort((a, b) => a - b);
+  const box = node.getBoundingClientRect(), row = node.closest(".body, .member").getBoundingClientRect();
+  const name = node.parentElement.querySelector("bdi").getBoundingClientRect();
+  return { role: node.getAttribute("role"), words: [node.title, node.getAttribute("aria-label")],
+    contrast: (high + .05) / (low + .05), gap: box.left - name.right,
+    size: box.height / parseFloat(getComputedStyle(node).fontSize),
+    inside: box.width > 0 && box.left >= row.left && box.right <= row.right && box.right <= innerWidth };
+});
+
+for (const width of [360, 390, 1400]) {
+  for (const colorScheme of ["light", "dark"]) {
+    test(`at ${width} px, ${colorScheme}, the globe marks only a member of the other site, in a message, the list and the menu`, async () => {
+      const phone = width < 800;
+      const words = "External, North desk";
+      const named = (id, name, site) => ({ ...members[1], id, site, handle: "rivet", handles: ["rivet"], label: name, list_name: name,
+        profile: { name, look: "teal", face: "fox" } });
+      const people = [named("rivet", "Rivet", "local"), named("out.3b7a0e94d1c5", "Rivet", "outside"),
+        named("out.5d2e9a41c07b", "m".repeat(100), "outside"), named("kite", "Kite \u{1f310}", "local")];
+      const messages = [...quiet.messages, ...people.map(({ id }, index) => ({ id: String(416 + index).padStart(32, "0"), seq: 416 + index,
+        kind: "message", role: "assistant", text: "Done.", timestamp: 1797725000 + index, sender_id: id, mentions: [] }))];
+      const exchange = { partner: { site: "5c0e8a7b6d4f3e21", slug: "north", label: "North desk" } };
+      await withRoom(async ({ page, menu, items }) => {
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.scheme), colorScheme);
+        const check = async (scope, { site }, where) => {
+          const outside = site === "outside", mark = scope.locator(".site-mark");
+          assert.equal(await mark.count(), outside ? 1 : 0, where);
+          assert.doesNotMatch(await scope.innerText(), /External/, `${where}: no box with the word`);
+          if (!outside) return;
+          const globe = await globeOf(mark);
+          assert.deepEqual([globe.role, ...globe.words], ["img", words, words], where);
+          assert.ok(globe.inside && globe.gap >= 0 && globe.gap < 10 && globe.size > .6 && globe.size < 1.1 && globe.contrast >= 3,
+            `${where}: ${JSON.stringify(globe)}`);
+        };
+        const still = async selector => assert.ok(await page.locator(selector).evaluate(node => node.scrollWidth <= node.clientWidth),
+          `${selector} does not scroll sideways`);
+
+        for (const [index, person] of people.entries()) {
+          await check(page.locator(`.message[data-seq="${416 + index}"]`), person, `message ${index}`);
+        }
+        await still(".room > .feed");
+        const message = page.locator('.message[data-seq="417"]');
+        const facts = ["North desk", "Information only", "Origin verified"].map(fact => message.getByText(fact, { exact: true }));
+        for (const fact of facts) assert.equal(await fact.isVisible(), false);
+        await message.getByText("Rivet", { exact: true }).click();
+        for (const fact of facts) assert.equal(await fact.isVisible(), true);
+
+        if (phone) {
+          await page.locator("#open-menu").tap();
+          await page.getByRole("menuitem", { name: "Members" }).tap();
+        }
+        const list = phone ? ".room-dialog" : ".room-side";
+        const rows = page.locator(`${list} .member:not([data-role])`);
+        await rows.nth(3).waitFor();
+        await still(list);
+        assert.equal(await page.locator(list).getByRole("button", { name: words }).count(), 2, "a screen reader hears it with the name");
+        for (const [index, person] of people.entries()) {
+          const labels = person.site === "outside" ? ["North desk"] : [];
+          await check(rows.nth(index), person, `list ${index}`);
+          assert.deepEqual(await rows.nth(index).locator(".site-label bdi").allTextContents(), labels);
+          await rows.nth(index).locator("button.name").click();
+          await menu.waitFor();
+          await check(menu.locator(".member"), person, `menu ${index}`);
+          assert.deepEqual(await menu.locator(".site-label bdi").allTextContents(), labels);
+          await still("dialog.member-menu[open]");
+          if (labels.length) assert.deepEqual(await items(), [], "no local action");
+          await page.keyboard.press("Escape");
+          await menu.waitFor({ state: "detached" });
+        }
+      }, { snapshot: { ...quiet, room: { ...quiet.room, kind: "shared" }, exchange, members: people, messages },
+        viewport: { width, height: 800 }, touch: phone, colorScheme });
+    });
+  }
 }
 
 test("the menu works by keyboard, and Escape gives the focus back to the face", async () => {
