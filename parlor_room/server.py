@@ -29,6 +29,7 @@ from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIO
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
 from .server_parts import (HISTORY_SCANS, HISTORY_WINDOW_SECONDS, STREAMS_PER_ACCOUNT, AccountStreams,
                            HistoryLimits, _limits, _limits_guard, limits_of)
+from .server_more import ANONYMOUS, SignIn
 from .sessions_api import named_session
 
 
@@ -51,8 +52,6 @@ UPLOADS_AT_ONCE = 2
 # Below the shared limit of 16, so one address cannot take every slot.
 PER_CLIENT_CONNECTIONS = 12
 HISTORY = "/api/history"
-# The actor of a sign-in that failed: nobody is known yet.
-ANONYMOUS = "anonymous"
 UNAUTHORIZED = {"error": "Open a one-time Parlor Room link"}
 
 
@@ -310,7 +309,7 @@ class Server(ThreadingHTTPServer):
         print(f"Parlor Room connection failed ({reason})", file=sys.stderr)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(SignIn, BaseHTTPRequestHandler):
     # The action word of the audit record that this request still owes, and who asked. A handler serves one request.
     post_audit = None
     actor = {}
@@ -703,60 +702,3 @@ class Handler(BaseHTTPRequestHandler):
                         self.answer(route.handler(request))
         except FAILURES as exc:
             self.answer(failure(exc))
-
-    def place_taken(self, peer):
-        """Take the place of a sign-in try in the two throttles, of the peer and of the site. False: the answer 429
-        is sent. The peer is the address of the connection: no header names it."""
-        wait = self.server.enroll_limit.reserve(peer)
-        if wait:
-            self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait,
-                               result="throttled")
-        return not wait
-
-    def browser(self):
-        """For the time of a sign-in: the access file names the new passkey and session after the kind of device that
-        this browser reports. The header goes to `access.browser` and nowhere else: it is not stored and not logged."""
-        named = getattr(self.settings.access, "browser", None)
-        return named(self.headers.get("User-Agent")) if callable(named) else nullcontext()
-
-    def ceremony(self, url, route):
-        """One step of a passkey ceremony, without a cookie. As for the enrollment, a try takes its place before the
-        key or the passkey is looked at, and a refusal (401) keeps it: guesses at the same moment cannot all pass."""
-        self.actor = {"actor_id": ANONYMOUS}
-        body = self.body(route.max_bytes)
-        peer = self.client_address[0]
-        if not self.place_taken(peer):
-            return
-        with self.browser():
-            response = route.handler(self.checked_request(url, body, peer=peer))
-            if response.code == 200 and response.data.get("purpose") == "prove":
-                # A new passkey now waits for its proof, which is another request: this browser is the one that made it.
-                made, = response.data["publicKey"]["allowCredentials"]
-                self.settings.access.registered(body["key"], made["id"])
-        if response.code != 401:
-            self.server.enroll_limit.give_back(peer)
-        if response.token:
-            # The person who signed in, by the IDs of the access file.
-            self.name_actor(self.settings.access.principal(response.token))
-        self.json_response(response.code, response.data, token=response.token, fields=response.audit,
-                           result="throttled" if response.code == 429 else None)
-
-    def enroll(self):
-        """Redeem a sign-in key. A try takes its place before the key is looked at, and only a success gives it back,
-        so guesses at the same moment cannot all pass."""
-        self.actor = {"actor_id": ANONYMOUS}
-        offered = self.body().get("key")
-        peer = self.client_address[0]
-        if not self.place_taken(peer):
-            return
-        # The cookie of this browser goes too: a link for another account ends the old session in the same write.
-        with self.browser():
-            token = self.settings.access.redeem(offered, previous=self.session_token())
-        if not token:
-            # One body for a key that is unknown, used, expired or of a disabled account: a guess learns nothing.
-            self.json_response(401, {"error": "Enrollment link expired or was already used"})
-            return
-        self.server.enroll_limit.give_back(peer)
-        # The new device made no request yet: the record of a success names no actor.
-        self.actor = {}
-        self.json_response(200, {"ok": True}, token)
