@@ -1,14 +1,8 @@
-"""The small helpers of the private host store: the rows it builds and the plain checks of a file and of JSON.
+"""Stateless helpers and size constants for the private host store."""
 
-This is the part of `hosts.py` that holds no state: it opens no file, takes no lock and writes nothing.
-`hosts.py` imports every name here, so each one is still a name of that module. The rule of the store holds
-here too: a code or a key is only ever seen as a SHA-256 digest, no error or return value carries one, and
-nothing here ever looks at a peer address.
-"""
-
-from .. import private
-from . import interfaces
-from .hosts_parts import MIN_REVISION, SCHEMA
+REMOVAL_ROOM = 1024  # keep space for revocations when adding or updating records
+CODE_BYTES = 32  # an enrollment code is 32 random bytes, shown as 64 lower-case hex digits
+NEW_CHAT_ID = 16  # a generated chat ID is 16 lower-case hex digits
 
 
 def _bury(record, kind, ids):
@@ -17,33 +11,12 @@ def _bury(record, kind, ids):
     record["tombstones"][kind] = [item for item in record["tombstones"][kind] if item not in new] + new
 
 
-def _binding(host, row, chat, chat_row):
-    return interfaces.Binding(chat, host, row["revision"], chat_row["provider"], chat_row["label"],
-                              chat_row["enrolled"])
-
-
 def _grant_snapshot(grant):
     return {"label": grant.label, "providers": list(grant.providers), "max_chats": grant.max_chats}
 
 
 def _grant_arguments(snapshot):
     return {**snapshot, "providers": tuple(snapshot["providers"])}
-
-
-def _new_host(grant):
-    return {"revision": MIN_REVISION, "grant": _grant_snapshot(grant), "key": None,
-            "key_made": None, "pending": None, "chats": {}}
-
-
-def _empty():
-    return {"schema": SCHEMA, "hosts": {}, "codes": [],
-            "tombstones": {"hosts": [], "chats": []}}
-
-
-def _own_file(info):
-    """An exact 0600 regular file of this process with a single link: no symlink (the open refused it), no
-    hard link, and no other reader or writer."""
-    return private.file(info) and info.st_nlink == 1
 
 
 def _absolute(value):

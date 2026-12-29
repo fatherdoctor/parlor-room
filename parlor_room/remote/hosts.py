@@ -27,16 +27,13 @@ from .. import private
 from ..registry import LINK_ID, PROVIDERS
 from ..site_config import MAX_NAME
 from . import interfaces, protocol
-from .hosts_more import (_absolute, _binding, _bury, _empty, _grant_arguments, _grant_snapshot, _new_host,
-                         _not_a_number, _own_file, _unique)
+from .hosts_more import (CODE_BYTES, NEW_CHAT_ID, REMOVAL_ROOM, _absolute, _bury, _grant_arguments,
+                         _grant_snapshot, _not_a_number, _unique)
 from .hosts_parts import (CHAT_FIELDS, CODE_FIELDS, GRANT_FIELDS, HOST_FIELDS, MAX_CODES, MIN_REVISION, SCHEMA,
                           TOMB_FIELDS, _grants, _hex64, _host_id, _label, _valid, _valid_grant)
 
 
 MAX_STATE_BYTES = 64 * 1024  # the bounded state file: every record and every tombstone within it
-REMOVAL_ROOM = 1024  # keep space for revocations when adding or updating records
-CODE_BYTES = 32  # an enrollment code is 32 random bytes, shown as 64 lower-case hex digits
-NEW_CHAT_ID = 16  # a generated chat ID is 16 lower-case hex digits
 
 
 class HostsError(Exception):
@@ -654,3 +651,24 @@ class Hosts:
         except FileNotFoundError:
             return None
         return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def _binding(host, row, chat, chat_row):
+    return interfaces.Binding(chat, host, row["revision"], chat_row["provider"], chat_row["label"],
+                              chat_row["enrolled"])
+
+
+def _new_host(grant):
+    return {"revision": MIN_REVISION, "grant": _grant_snapshot(grant), "key": None,
+            "key_made": None, "pending": None, "chats": {}}
+
+
+def _empty():
+    return {"schema": SCHEMA, "hosts": {}, "codes": [],
+            "tombstones": {"hosts": [], "chats": []}}
+
+
+def _own_file(info):
+    """An exact 0600 regular file of this process with a single link: no symlink (the open refused it), no
+    hard link, and no other reader or writer."""
+    return private.file(info) and info.st_nlink == 1
