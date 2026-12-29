@@ -291,10 +291,14 @@ class ContentTests(OutboxCase):
                         {"site": "outside"}, {"pair": SECOND_PAIR}):
             with self.subTest(member=changes):
                 with self.tx() as tx:
-                    tx.execute("DELETE FROM exchange_members")
-                self.member(AGENT, **changes)
-                self.post(sender=AGENT)
+                    tx.execute("DELETE FROM exchange_members WHERE member_id = ?", (AGENT,))
+                self.member(AGENT, name="Juniper", **changes)
+                seq = self.post(sender=AGENT)
                 self.assertEqual(self.export(), [])
+                expected = ({"state": "not_sent", "why": "not_confirmed", "name": "Juniper"}
+                            if "confirmed_rev" in changes
+                            or changes.get("state") == "proposed" else None)
+                self.assertEqual(self.outbound().get(str(seq)), expected)
         self.member(AGENT)
         self.post(sender=AGENT)
         self.assertEqual(self.export(), [(1, 1)])
