@@ -575,17 +575,16 @@ export function DevicesSetting() {
     : [];
 
   // The dialog is drawn once, when the page starts, and an old list is of no use. So each opening asks again.
-  useEffect(() => {
-    const look = event => {
-      if (!event.target.closest?.("#open-settings")) return;
+  useLayoutEffect(() => {
+    const look = () => {
       setOpened(count => count + 1);
       setEnded(false);
       setSaid("");
       // Another device can have made or removed a passkey since the page was loaded.
       if (me(getState()).mode === "passkey") void refreshMe();
     };
-    document.addEventListener("click", look);
-    return () => document.removeEventListener?.("click", look);
+    document.addEventListener("settings-open", look);
+    return () => document.removeEventListener?.("settings-open", look);
   }, []);
   useEffect(() => {
     const dialog = document.getElementById("settings-dialog");

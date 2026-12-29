@@ -86,14 +86,16 @@ for (const width of [360, 412]) {
       await check(page, "a chat with a text", ["Copy", "Send"]);
       await page.locator("#open-sessions").click();
       await check(page, "the list", ["Close", "Demo chat", "Desk"]);
-      await page.getByRole("button", { name: "Close" }).click();
-      for (const [id, name] of [["#open-theme", "Theme"], ["#open-text-size", "Text size"], ["#open-settings", "Settings"]]) {
-        await page.locator("#open-menu").click();
-        await check(page, "the menu", ["Text size", "Theme"]);
-        await page.locator(id).click();
-        await check(page, name, ["Done"]);
-        await page.locator("dialog[open]").getByRole("button", { name: "Done" }).click();
+      await check(page, "the drawer", ["Settings"]);
+      await page.locator("#rail-settings").click();
+      await check(page, "Settings", ["Text size", "Theme", "Done"]);
+      for (const id of ["theme", "text-size"]) {
+        await page.locator(`#open-${id}`).click();
+        await check(page, id, ["Done"]);
+        await page.locator(`#${id}-dialog`).getByRole("button", { name: "Done" }).click();
       }
+      await page.locator("#settings-dialog .settings-close button").click();
+      await page.locator(".drawer-header button").click();
       await page.close();
 
       page = await open(browser, width, "desk", room);

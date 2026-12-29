@@ -59,19 +59,25 @@ A reconnect, a terminal that drops out for a moment, or a new conversation gives
 
 The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
 
+## Settings and Mail
+
+Select the cog at the bottom of the chat list to open **Settings**. On a phone, tap **Chats** to show the list if a chat is open, then tap **Settings** beside your name. You can also open Settings before choosing a chat.
+
+If you have a mailbox, select **Mail** below the chats, after **Add another agent** when that button is available.
+
 ## Text size
 
-Open the **⋮** menu in the header and select **Text size**. Parlor Room saves the choice in this browser. Select a size separately in each browser you use. A browser with no saved choice uses the site's `text_size` default. A choice saved before the upgrade is kept.
+In **Settings** under **Look**, select **Text size**. Parlor Room saves the choice in this browser. Select a size separately in each browser you use. A browser with no saved choice uses the site's `text_size` default. A choice saved before the upgrade is kept.
 
 ## Theme
 
-Open the **⋮** menu in the header and select **Theme**. Choose **System**, **Light** or **Dark**. Parlor Room saves the choice in this browser only. System follows the device setting and changes with it. Light and Dark stay as chosen when the device setting changes. A browser with no saved choice uses the site's `theme` default.
+In **Settings** under **Look**, select **Theme**. Choose **System**, **Light** or **Dark**. Parlor Room saves the choice in this browser only. System follows the device setting and changes with it. Light and Dark stay as chosen when the device setting changes. A browser with no saved choice uses the site's `theme` default.
 
 The page draws every color from the tokens at the top of `app.css`. `tests/test_theme_contrast.py` checks each text and control pair in both schemes: 4.5:1 for text, 3:1 for status dots, focus outlines and the send button. `tests/test_theme_browser.js` needs Playwright and Chromium. It checks reloads, two devices and a device change. Set `PARLOR_THEME_SHOTS` to a folder to save phone and desktop screenshots of both schemes.
 
 ## Colors
 
-On a wide page, select **Settings** at the bottom of the chat list. On a phone, open the **⋮** menu and select **Settings**. **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
+In **Settings**, the part **Look** has **Text size**, **Theme** and, below them, **Colors** with seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
 A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there, and with it the light tint of your own messages in a group room.
 
@@ -165,7 +171,7 @@ numbers ([Configuration](configuration.md#usage)).
 
 ## This device
 
-On a borrowed computer, open **Settings** from the chat list on a wide page or from the **⋮** menu on a phone. Under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
+On a borrowed computer, open **Settings** from the chat list. Under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
 
 ## Messages
 

@@ -44,12 +44,15 @@ async function withRoom(run, { list = members, removed = [], sessions = [desk], 
       };
     });
     const sends = [];
+    let person; // the server sends a saved name with every list of chats
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site", ...(person && { person }) }, sessions } });
       if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
         sends.push([pathname, route.request().postDataJSON()]);
-        return route.fulfill(await answer(sends.length));
+        const given = await answer(sends.length);
+        if (pathname === "/api/room/person") person = given.json?.person ?? person;
+        return route.fulfill(given);
       }
       return serveApp(route, pathname);
     });
@@ -478,8 +481,8 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.equal(await name.textContent(), "Juniper");
     assert.equal(await hasFocus(name), true);
     assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
-    await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Settings" }).click();
+    if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+    await page.locator("#rail-settings").click();
     if (width > 704) await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();

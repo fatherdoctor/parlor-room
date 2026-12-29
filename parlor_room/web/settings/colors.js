@@ -1,4 +1,4 @@
-// The part "Colors" of Settings: the choice of the main color. The server keeps the choice for the person, so every
+// The colors in the part "Look" of Settings: the choice of the main color. The server keeps the choice for the person, so every
 // device shows the same one; this browser keeps a copy of it and of the shades for the first paint (look-start.js).
 import { request } from "../core/api.js";
 import { createSlice, getState, useStore } from "../core/store.js";

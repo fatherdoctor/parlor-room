@@ -275,12 +275,12 @@ for (const width of [360, 768, 1440]) {
       await entries.first().waitFor();
       assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
       const line = await page.getByRole("menu").getByRole("separator").boundingBox();
-      const last = await entries.last().boundingBox(), next = await page.locator("#open-text-size").boundingBox();
+      const last = await entries.last().boundingBox(), next = await page.locator("#open-details").boundingBox();
       assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
       // The arrows go through both groups and around.
       assert.equal(await hasFocus(entries.first()), true);
       for (let step = 0; step < 6; step++) await page.keyboard.press("ArrowDown");
-      assert.equal(await hasFocus(page.locator("#open-text-size")), true);
+      assert.equal(await hasFocus(page.locator("#open-details")), true);
       for (let step = 0; step < 7; step++) await page.keyboard.press("ArrowUp");
       assert.equal(await hasFocus(page.locator("#app-menu button").last()), true);
       await page.keyboard.press("Escape");
@@ -307,7 +307,7 @@ test("the room's entries go with the right while the menu is open, and a direct 
     await entries.first().waitFor();
     await become(["read"]);
     await entries.first().waitFor({ state: "detached" });
-    assert.equal(await page.getByRole("menuitem", { name: "Text size" }).isVisible(), true, "the menu stays open");
+    assert.equal(await page.locator("#open-details").isVisible(), true, "the menu stays open");
     assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest("#app-menu"))), true, "and keeps the focus");
     assert.equal(await page.getByRole("menu").getByRole("separator").count(), 0);
     await become(["read", "write", "administer"]);

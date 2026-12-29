@@ -69,8 +69,8 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
     await dialog.locator(".dv").first().waitFor({ state: "attached" });
     await page.waitForFunction(() => document.body.textContent.includes("Quarry"));
     const openSettings = async () => {
-      await page.locator("#open-menu").click();
-      await page.locator("#open-settings").click();
+      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
       if (width >= 705) {
         await dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Devices" }).click();
       }

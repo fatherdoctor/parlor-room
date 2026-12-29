@@ -2,7 +2,7 @@
 // read here. Nothing in this file writes to the server, and no text of a mail goes to another part of the page.
 import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
-import { me } from "../core/me.js";
+import { can, me } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { closeView, currentView, openView } from "../core/view.js";
@@ -30,7 +30,7 @@ const when = seconds => Number.isFinite(seconds) ? dateWords.format(seconds * 10
 // Who reads, and what that person may read. Null is a person with no mailbox.
 function personOf(state) {
   const { account, mail } = me(state);
-  return mail?.length ? JSON.stringify([account, mail]) : null;
+  return can("read", state) && mail?.length ? JSON.stringify([account, mail]) : null;
 }
 
 // --- The answers of the three routes (docs/designs/card-172.md, section 7.3) ---
@@ -254,7 +254,13 @@ function Message({ item, onBack }) {
 
 function leave() {
   closeView();
-  document.getElementById("open-menu")?.focus();
+  // On a fresh phone page the rail returns when the mail view leaves the page.
+  requestAnimationFrame(() => {
+    const rail = document.getElementById("session-rail");
+    if (!rail.getClientRects().length) document.getElementById("open-sessions").click();
+    const list = document.querySelector("#session-drawer[open]") ?? rail;
+    list.querySelector(".mail-entry button")?.focus();
+  });
 }
 
 function Mail({ person }) {
@@ -331,7 +337,10 @@ function OpenMail({ person }) {
 
 export function MailMenuItem() {
   const granted = useStore(personOf) !== null;
-  return granted ? html`<button type="button" id="open-mail" role="menuitem" onClick=${() => openView("mail")}>Mail</button>` : null;
+  return granted ? html`<button type="button" class="secondary" onClick=${event => {
+    event.currentTarget.closest("dialog")?.close();
+    openView("mail");
+  }}>Mail</button>` : null;
 }
 
 export function MailView() {

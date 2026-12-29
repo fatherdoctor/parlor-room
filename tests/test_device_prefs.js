@@ -64,6 +64,8 @@ class FakeNode {
   removeAttribute(name) { delete this.attributes[name]; }
   getBoundingClientRect() { return { x: 0, y: 0, width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 }; }
   addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); }
+  focus() { document.activeElement = this; }
+  dispatchEvent(event) { this.fire(event.type); }
   showModal() { this.open = true; }
 
   // Only the form "#one, #two".
@@ -124,8 +126,7 @@ async function openTab(storage, { dark = false, fill } = {}) {
   const load = name => import(pathToFileURL(path.join(folder, name)).href);
 
   const doc = fakeDocument([
-    ["button", "open-text-size", { "aria-controls": "text-size-dialog" }],
-    ["button", "open-theme", { "aria-controls": "theme-dialog" }],
+    ["button", "rail-settings", { "aria-controls": "settings-dialog" }],
     ["dialog", "text-size-dialog"], ["dialog", "theme-dialog"],
   ]);
   // The markup that index.html brings, which the module replaces.
@@ -151,9 +152,11 @@ async function openTab(storage, { dark = false, fill } = {}) {
   const { html, render } = await load("vendor/preact-htm.js");
   const { applySiteDisplay } = await load("settings/ui-settings.js");
   const settings = await load("settings/index.js");
+  const { LookSetting } = await load("looks.js");
   fs.rmSync(folder, { recursive: true, force: true });
   inTab(() => {
     settings.init();
+    slots.provide("settings", { id: "look", order: 10, component: LookSetting });
     fill?.(slots, html);
   })();
   await settle();
@@ -254,28 +257,24 @@ async function checkSlot() {
   const dialog = tab.node("settings-dialog");
   assert.equal(dialog.getAttribute("aria-labelledby"), "settings-title");
   assert.equal(tab.node("settings-title").textContent, "Settings");
-  // The settings module has a section of its own, the colors.
+  // The colors stand in the first section, the look, and have none of their own.
   const all = dialog.all(node => node.getAttribute("class") === "settings-section");
-  const sections = all.filter(section => !section.textContent.startsWith("Colors"));
-  assert.equal(all.indexOf(sections[0]), 0);
+  const sections = all.slice(1);
+  assert.match(all[0].textContent, /Colors/);
+  assert.ok(all[0].all(node => node.id === "open-theme").length);
+  assert.equal(all.indexOf(sections[0]), 1);
   assert.equal(all.length, sections.length + 1);
   assert.deepEqual(sections.map(section => section.textContent), ["Reply pace", "Quiet hours", ""]);
   assert.equal(sections[0].firstChild.localName, "h3");
 
-  // An entry that draws nothing leaves a section the stylesheet hides, and with no other section also the menu entry.
+  // An entry that draws nothing leaves a section the stylesheet hides, and with no other section also the cog.
   assert.equal(sections[2].firstChild, null);
   assert.match(css(), /\.settings-section:empty \{ display: none; \}/);
-  assert.match(css(), /body:not\(:has\(\.settings-section:not\(:empty\)\)\) #open-settings \{ display: none; \}/);
+  assert.match(css(), /body:not\(:has\(\.settings-section:not\(:empty\)\)\) #rail-settings \{ display: none; \}/);
 
-  // The menu entry opens the dialog.
-  const [MenuItem, ...others] = tab.slots.useSlot("menu:all");
-  assert.equal(others.length, 0);
-  const menu = new FakeNode("div");
-  tab.doc.body.append(menu);
-  tab.draw(MenuItem, menu);
-  assert.equal(menu.firstChild.getAttribute("role"), "menuitem");
+  assert.equal(tab.slots.useSlot("menu:all").length, 0);
   assert.equal(dialog.open, false);
-  tab.press("open-settings");
+  tab.press("rail-settings");
   assert.equal(dialog.open, true);
   assert.equal(tab.node("theme-dialog").open, false);
   console.log("Each entry of the settings slot is a section of the Settings dialog.");

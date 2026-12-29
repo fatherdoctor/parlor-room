@@ -176,7 +176,8 @@ test("the page loads the exchange module under the real security header, and a l
     assert.equal(await page.locator(".exchange-note").count(), 0);
     await page.locator("#open-menu").click();
     assert.equal(await page.getByRole("menuitem", { name: "Exchange", exact: true }).count(), 0);
-    await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.locator("#rail-settings").click();
     const dialog = page.locator("#settings-dialog[open]");
     await dialog.waitFor();
     assert.equal(await dialog.getByText("Exchange", { exact: true }).count(), 0);

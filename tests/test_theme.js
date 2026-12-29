@@ -38,6 +38,7 @@ async function openPage(storage, prefersDark) {
   first.deviceChanges(true);
   assert.equal(first.scheme(), "dark");
   assert.equal(first.bar(), BAR_COLORS.dark);
+  first.press("rail-settings");
   first.press("open-theme");
   assert.equal(first.node("theme-dialog").open, true);
   assert.equal(first.node("theme-dialog").firstChild.id, "theme-title", "the drawn dialog replaces the old markup");

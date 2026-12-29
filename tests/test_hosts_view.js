@@ -12,7 +12,7 @@ const load = name => import(pathToFileURL(path.join(web, name)).href);
 const owner = { account: "kite", role: "owner", capabilities: ["read", "administer"] };
 
 async function start(person, answer) {
-  const doc = fakeDocument([["button", "open-settings"], ["div", "host"]]);
+  const doc = fakeDocument([["div", "host"]]);
   doc.removeEventListener = (type, callback) => { doc.listeners[type] = doc.listeners[type].filter(item => item !== callback); };
   const asked = [];
   Object.assign(globalThis, { document: doc, fetch: async (url, options) => {
@@ -28,7 +28,7 @@ async function start(person, answer) {
   const host = doc.getElementById("host");
   render(html`<${HostsSetting} />`, host);
   await settle();
-  return { host, doc, asked, setMe, open: async () => { doc.getElementById("open-settings").fire("click"); await settle(); },
+  return { host, doc, asked, setMe, open: async () => { doc.fire("settings-open"); await settle(); },
     end: async () => { render(null, host); await settle(); } };
 }
 const response = (status, body = {}) => ({ ok: status === 200, status, json: async () => body });

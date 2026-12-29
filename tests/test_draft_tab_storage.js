@@ -67,8 +67,7 @@ async function openTab(browser) {
 
 async function signOut({ page, server }) {
   await page.evaluate(() => { window.oldDocument = true; });
-  await page.locator("#open-menu").click();
-  await page.locator("#open-settings").click();
+  await page.locator("#rail-settings").click();
   const sections = page.getByRole("navigation", { name: "Settings sections" });
   if (await sections.isVisible()) await sections.getByRole("button", { name: "Devices", exact: true }).click();
   const here = page.locator("#settings-dialog .dv").first();
