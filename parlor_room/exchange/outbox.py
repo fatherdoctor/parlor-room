@@ -119,6 +119,15 @@ def ensure_schema(tx):
 
 # --- What must stay here ---
 
+class CheckRefusal(Refusal):
+    """The secret check cannot run. `reason` says which check it was, as the page and the log may show it: a file by
+    its place in the settings (1 for the first) and the length of that list, never by its path."""
+
+    def __init__(self, file, of):
+        super().__init__(503, "exchange_unavailable")
+        self.reason = {"why": records.WAITS_FOR_FILE, "file": file, "of": of}
+
+
 class SecretCheck:
     """What a text is compared with before it gets a number. A net, not a wall.
 
@@ -131,21 +140,24 @@ class SecretCheck:
         self.digests = frozenset(digests)
 
     def load(self, tx, pairing):
-        """The function that says whether a text holds a secret. A file that cannot be read refuses: nothing is
-        settled, and the messages wait until the check can run."""
+        """The function that says whether a text holds a secret. A file that cannot be read refuses with a
+        `CheckRefusal`: nothing is settled, and the messages wait until the check can run."""
         # The rules for a secret file are those of the runner, so they are used from there and not written twice.
         from ..room.runner import MAX_SECRETS, _secret_parts
         parts = []
-        try:
-            for path in self.files:
-                # The file of another program: it may be a link. O_NONBLOCK: a pipe there must not hang.
-                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        for place, path in enumerate(self.files, 1):
+            try:
+                # The file of another program: it may be a link. O_NONBLOCK: a pipe there must not hang. The opener
+                # leaves the descriptor to `open`, which closes it also when the path is a folder: the server goes on
+                # after a refusal, so each pass would keep one more open.
+                with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
                     data = source.read(MAX_SECRETS + 1)
                 if len(data) > MAX_SECRETS:
                     raise ValueError("The secret file is too large")
                 parts += _secret_parts(data.decode("utf-8", "replace"))
-        except (OSError, ValueError, RecursionError) as error:
-            raise Refusal(503, "exchange_unavailable") from error
+            except (OSError, ValueError, RecursionError):
+                # Without the cause: its text names the path.
+                raise CheckRefusal(place, len(self.files)) from None
         held = [pairing, pairing.get("next") or {}, *pairing["closed"]]
         private = [entry[name].lower() for entry in held for name in records.PAIR_FILE_PRIVATE if entry.get(name)]
         private.append(records.INVITATION_PREFIX)
@@ -325,7 +337,7 @@ def export(tx, pairing, check):
     """Number the local messages above `exported_through`, in the order of `seq`; return their positions. `check` is
     a `SecretCheck`. A message that stays here gets a row of `exchange_unsent` and no number. While nothing may be
     sent, the messages wait, and so they do from the first line of a waiting writer on before the first member of
-    this site is confirmed."""
+    this site is confirmed. A check that cannot run raises `CheckRefusal` before anything is numbered or settled."""
     if not _may_send(tx, pairing, "message"):
         return []
     pair = pairing["pair"]
@@ -564,8 +576,10 @@ def mark_published(room, through, rewrite, *, pair):
     return True
 
 
-def local_outbound(tx, pair, pairing=None):
-    """Rows for lines that stayed local or are waiting for the first confirmations."""
+def local_outbound(tx, pair, pairing=None, unchecked=None):
+    """Rows for lines that stayed local or are waiting: for the first confirmations, or, with `unchecked`, for the
+    secret check. `unchecked` is the reason why that check cannot run. It then stands at every chat line that waits,
+    because no line goes on before the check has run."""
     for row in tx.execute("SELECT seq, why FROM exchange_local_removals JOIN messages USING (seq)"
                           " WHERE why IS NOT NULL"):
         yield {**row, "state": "removed"}
@@ -577,12 +591,16 @@ def local_outbound(tx, pair, pairing=None):
     through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return
-    _, waiting = _stated(tx, pair)
-    if waiting and not roster.Roster(tx, pair).ever_confirmed():
+    stated, waiting = _stated(tx, pair)
+    if unchecked or waiting and not roster.Roster(tx, pair).ever_confirmed():
         for row in tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
                               " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)):
             member = _waiting_member(tx, pairing, waiting, row)
-            if member is not None:
+            if unchecked:
+                # A line of the partner, a note or a line of nobody on the roster never leaves, so it does not wait.
+                if member is not None or _crossing_id(tx, pairing, stated, row) is not None:
+                    yield {"seq": row["seq"], "state": records.WAITING, **unchecked}
+            elif member is not None:
                 yield {"seq": row["seq"], "state": records.WAITING,
                        "why": records.NOT_CONFIRMED, "name": member["name"]}
 

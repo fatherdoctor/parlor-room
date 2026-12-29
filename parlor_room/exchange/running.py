@@ -121,6 +121,7 @@ class Running:
         self.room, self.exchange = room.id, room.exchange
         self.settings = settings
         self.refused = None     # the word that the log has about the roster now
+        self.unchecked = None   # why the secret check cannot run, as the page and the log have it now
         self.keys = keys.Keys(self.exchange.pair_file, room.id, self.exchange.site_slug, self.exchange.operator_name)
 
     def __getattr__(self, name):
@@ -218,8 +219,30 @@ class Running:
             audit(records.AUDIT_CARRIER, refused, room_id=self.room)
         self.refused = refused
 
+    def _export(self, tx, row, access):
+        """Number the waiting lines, or keep them without a number while the secret check cannot run. The reason goes
+        to the page, and to the log once for each change. Only the refusal of the check is caught."""
+        unchecked = None
+        if access is None:
+            # Without the access digests a sign-in value in a message could not be seen, so the messages wait.
+            unchecked = {"why": records.WAITS_FOR_ACCESS}
+        else:
+            digests = (item["digest"] for kind in ("devices", "invitations") for item in access[kind])
+            try:
+                # The secret files of the room stand beside them. A runner of the room checks its own files too,
+                # before its reply enters the room.
+                outbox.export(tx, row, outbox.SecretCheck(files=self.exchange.secret_files, digests=digests))
+            except outbox.CheckRefusal as refusal:
+                unchecked = refusal.reason
+        if unchecked and unchecked != self.unchecked:
+            # `count` is the place of the file in the settings: the log has no path.
+            place = {"count": unchecked["file"]} if "file" in unchecked else {}
+            audit(records.AUDIT_CARRIER, unchecked["why"], room_id=self.room, **place)
+        self.unchecked = unchecked
+
     def _maintain(self, tx, row):
         if row["state"] != "confirmed" or not outbox._may_send(tx, row, "roster"):
+            self.unchecked = None       # nothing may be sent at all, so the lines do not wait for the check
             return
         pair, access = row["pair"], self._access()
         people = roster.Roster(tx, pair)
@@ -230,12 +253,7 @@ class Running:
         if any(field not in previous or previous[field] != value for field, value in statement.items()):
             outbox.number(tx, row, "roster", statement)
 
-        # Without the access digests a sign-in value in a message could not be seen, so the messages wait.
-        if access is not None:
-            digests = (item["digest"] for kind in ("devices", "invitations") for item in access[kind])
-            # The secret files of the room stand beside them. A runner of the room checks its own files too,
-            # before its reply enters the room.
-            outbox.export(tx, row, outbox.SecretCheck(files=self.exchange.secret_files, digests=digests))
+        self._export(tx, row, access)
         _receipts(tx, row)
         # The clean-up has its own time: it rewrites the branch, so it runs once a day also without a daily receipt.
         # The pruning of the partner's text keeps the same time (section 5.4): it runs once a day, whether or not

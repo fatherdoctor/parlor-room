@@ -284,7 +284,10 @@ LINK_REASONS = ("too_large", "force_refused", "habit_broken", "secret_blocked")
 SNAPSHOT_FIELDS = ("pair", "state", "site_slug", "partner", "link", "link_reason", "rewrite_supported",
                    "last_in", "last_out", "held", "external", "outbound", "not_taken_here", "removed")
 SNAPSHOT_PARTNER_FIELDS = ("site", "slug", "label")
-WAITING = "waiting"                     # `outbound` of a message awaiting the first confirmations
+WAITING = "waiting"                     # `outbound` of a message that has no number yet, with `why`
+# The `why` of a waiting message while the secret check cannot run, beside NOT_CONFIRMED.
+WAITS_FOR_FILE = "secret_files"         # a file of the settings, with `file` (its place, from 1) and `of` (how many)
+WAITS_FOR_ACCESS = "access"             # the list of devices and invitations
 NOT_SENT = "not_sent"                   # `outbound` of a message that stayed local, with `why`
 PENDING_CONFIRM_FIELDS = ("pair", "epoch", "digits", "partner_label", "partner_slug", "revision", "kind",
                           "distrust")
