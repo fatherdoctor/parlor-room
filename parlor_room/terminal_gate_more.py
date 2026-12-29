@@ -1,7 +1,5 @@
 """The part of the terminal gate that reads the last look: screen hints, the Stop test and the menu keys."""
 
-from . import terminal_gate
-
 
 class GateScreen:
     """Methods of `terminal_gate.Gate`, which is the only class that inherits them. They use what `Gate` sets and
@@ -30,7 +28,10 @@ class GateScreen:
                     cursor_x = composer["cursor_x"]
         return tuple(markers), tuple(dict.fromkeys(empty_rows)) or None, cursor_x
 
+    # Import terminal_gate inside methods because it imports GateScreen at startup.
     def classify_screen(self, lines, cursor_x, cursor_y):
+        from . import terminal_gate
+
         markers, empty_rows, prompt_cursor_x = self.screen_hints()
         return terminal_gate.classify_terminal(
             lines, cursor_x, cursor_y,
@@ -48,6 +49,8 @@ class GateScreen:
         """
         if self.look is None:
             return False
+        from . import terminal_gate
+
         reason, lines, cursor_x, cursor_y, steady = self.look
         return reason in ("dialog", "busy") and steady is True and terminal_gate.on_question(lines, cursor_x, cursor_y)
 
@@ -69,6 +72,8 @@ class GateScreen:
         """
         if self.look is None:
             return "unknown"
+        from . import terminal_gate
+
         reason, lines, cursor_x, cursor_y, _ = self.look
         if reason == "ready":
             return "ended"
@@ -88,6 +93,8 @@ class GateScreen:
         return None
 
     def guarded_key(self, state, x, y, key, deadline, *, enable=False, rows=None):
+        from . import terminal_gate
+
         condition = self.pane_condition(terminal_gate.CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
         if rows is not None:
             prompt = terminal_gate.rows_condition(rows, (y,))
@@ -104,6 +111,8 @@ class GateScreen:
 
     def pane_size(self):
         """`(columns, rows)` of the pane, or None."""
+        from . import terminal_gate
+
         found = terminal_gate.re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,4})",
                              self.call("display-message", "-p", "-t", self.pane, terminal_gate.SIZE_FORMAT).decode().strip())
         return (int(found[1]), int(found[2])) if found else None
@@ -113,6 +122,8 @@ class GateScreen:
         `places` of that look are as they were, or None."""
         if self.look is None or not self.look[4]:
             return None
+        from . import terminal_gate
+
         _, rows, x, y, _ = self.look
         shown = terminal_gate.rows_condition(rows, places)
         if shown is None:
@@ -135,6 +146,8 @@ class GateScreen:
         another number, with "always" or with "Persist", and every text that is not one digit from 1 to 9, gets no key.
         `places` are the other rows of the menu. One tmux command compares all of them and types the digit. No other
         place types a number, and nothing here does it twice."""
+        from . import terminal_gate
+
         if self.look is None or not isinstance(number, str) or not terminal_gate.re.fullmatch("[1-9]", number):
             return "stale"
         rows = self.look[1]

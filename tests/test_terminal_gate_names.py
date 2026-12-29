@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +17,13 @@ MOVED_METHODS = ("screen_hints", "classify_screen", "at_question", "stop_word", 
 
 
 class TerminalGateNamesTests(unittest.TestCase):
+    def test_gate_starts_in_a_fresh_process(self):
+        for args in (("-m", "parlor_room.terminal_gate", "--help"),
+                     ("-c", "from parlor_room.terminal_gate_more import GateScreen")):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-B", *args], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_the_gate_module_still_gives_each_name_it_gave_before_the_split(self):
         for source, names in KEPT:
             for name in names:
