@@ -368,7 +368,7 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
         assert.equal(svg.getAttribute("role"), "img");
         assert.ok(svg.getAttribute("aria-label"));
       }
-      await new Promise(resolve => setTimeout(resolve, 700));
+      await new Promise(resolve => setTimeout(resolve, 120));
       await settle();
       assert.deepEqual(drawn(), [], `${name}: its time is over`);
       await page.end();
