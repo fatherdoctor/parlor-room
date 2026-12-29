@@ -1,9 +1,10 @@
-"""Exchange proposals and decisions in the caller's room transaction (design sections 3.4 and 3.7)."""
+"""Exchange membership in the caller's room transaction (design sections 3.4 and 3.7)."""
 
 import hmac
 import json
 import secrets
 
+from ..room import triggers
 from ..room.pipeline import Refusal
 from ..site_config import chat_name_key
 from . import records
@@ -94,13 +95,14 @@ def _revision(value):
 class Roster:
     """Bound to one pair and one transaction. The inbox supplies verified, shape-checked payloads."""
 
-    def __init__(self, tx, pair, *, max_outside_members=LIMIT.default):
+    def __init__(self, tx, pair, *, max_outside_members=None):
         self.tx = tx
         self.pair = pair
         self.limit = max_outside_members
         # The hello flag and the partner's decisions are independent. A statement must never
         # write a local member row, even when the partner confirms a real local proposal.
         self._decisions = "exchange_confirmed:" + pair
+        self._label = "exchange_partner_label:" + pair
 
     def hello(self, payload):
         self.tx.execute("""INSERT INTO exchange_partner (pair, confirmed, release, formats, features)
@@ -108,6 +110,10 @@ class Roster:
             release=excluded.release, formats=excluded.formats, features=excluded.features""",
                         (self.pair, payload["confirmed"], payload["release"],
                          json.dumps(payload["formats"]), json.dumps(payload["features"])))
+
+        if payload.get("label"):
+            self.tx.execute("INSERT OR REPLACE INTO room_meta (key, value) VALUES (?, ?)",
+                            (self._label, payload["label"]))
 
     def partner(self):
         row = self.tx.execute("SELECT * FROM exchange_partner WHERE pair=?", (self.pair,)).fetchone()
@@ -121,7 +127,7 @@ class Roster:
 
     def _rows(self, site):
         return [dict(row) for row in self.tx.execute(
-            "SELECT * FROM exchange_members WHERE pair=? AND site=? AND state!=?",
+            "SELECT * FROM exchange_members WHERE pair=? AND site=? AND state!=? ORDER BY rowid",
             (self.pair, site, WITHDRAWN))]
 
     def members(self):
@@ -233,6 +239,9 @@ class Roster:
             row.update(_profile(member), rev=row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(row)
 
+        if pairing and pairing["state"] == CONFIRMED:
+            self._admit(label=pairing["partner_label"])
+
     def statement(self, takes=None):
         """Only crossing identities and the public profile leave this site."""
         return {"members": [{**_proposal(r), **_profile(r)} for r in self._rows(LOCAL)],
@@ -242,6 +251,9 @@ class Roster:
 
     def receive(self, payload):
         """Apply a whole statement. Missing proposals retire their IDs permanently."""
+        # The inbox also checks the local pairing under its lock before accepting a roster.
+        if not (self.partner() or {}).get("confirmed"):
+            return
         proposals = payload["members"]
         ids = {m["id"] for m in proposals}
         if (len(ids) != len(proposals) or len(ids) > records.ROOM_MEMBERS
@@ -253,6 +265,7 @@ class Roster:
         for crossing_id, row in current.items():
             if crossing_id not in ids:
                 self._withdraw(row)
+        revised = set()
         for member in proposals:
             crossing_id = member["id"]
             rev = _revision(member["rev"])
@@ -264,12 +277,19 @@ class Roster:
                 if rev <= row["rev"] or member["role"] != row["role"]:
                     self._withdraw(row)
                     continue
+                # A refusal from an earlier release survives changes to the profile.
+                if row["state"] == REFUSED:
+                    continue
+                if row["state"] == CONFIRMED:
+                    revised.add(crossing_id)
             elif self.tx.execute("""SELECT 1 FROM exchange_members
                     WHERE pair=? AND site=? AND crossing_id=?""", (self.pair, OUTSIDE, crossing_id)).fetchone():
                 continue
             self._save(dict(pair=self.pair, site=OUTSIDE, crossing_id=crossing_id,
                             member_id=records.OUTSIDE_PREFIX + crossing_id, rev=rev, confirmed_rev=None,
                             state=PROPOSED, asks=0, **_profile(member)))
+
+        self._admit(revised)
 
         # Discard speculative confirmations so a future revision cannot start out authorized.
         offered = {(m["id"], _revision(m["rev"])) for m in payload["confirmed"]}
@@ -282,26 +302,67 @@ class Roster:
             ON CONFLICT(pair) DO UPDATE SET takes=excluded.takes""",
                         (self.pair, None if takes is None else json.dumps(takes)))
 
-    def decide(self, crossing_id, rev, decision):
+    def _capacity(self):
+        from . import api_settings
+
+        limit = self.limit
+        if limit is None:
+            limit = api_settings.read(self.tx)[0]["max_outside_members"]
+        local = sum(row["role"] == AGENT for row in self._rows(LOCAL))
+        return min(limit, LIMIT.ceiling, records.ROOM_MEMBERS - local)
+
+    @staticmethod
+    def _blocked(row, admitted, capacity):
+        if _clash(row, admitted):
+            return "handle_taken"
+        if row["role"] == AGENT and sum(member["role"] == AGENT for member in admitted) >= capacity:
+            return "no_free_place"
+        return None
+
+    def outside_blocks(self, rows):
+        pending = [row for row in rows if row["site"] == OUTSIDE and row["state"] == PROPOSED]
+        if not pending or not (self.partner() or {}).get("confirmed"):
+            return {}
+        admitted = [row for row in rows if row["site"] == OUTSIDE and row["state"] == CONFIRMED]
+        capacity = self._capacity()
+        return {row["crossing_id"]: self._blocked(row, admitted, capacity) for row in pending}
+
+    def _admit(self, revised=(), *, label=None):
+        if not (self.partner() or {}).get("confirmed"):
+            return
         outside = self._rows(OUTSIDE)
-        row = next((r for r in outside if r["crossing_id"] == crossing_id), None)
-        if not row or row["rev"] != _revision(rev):
-            _refuse("exchange_state")
-        if decision == "confirm":
-            others = [r for r in outside if r is not row and r["state"] == CONFIRMED]
-            if _clash(row, others):
-                _refuse("handle_taken")
-            if row["role"] == AGENT:
-                agents = sum(r["role"] == AGENT for r in others)
-                local = sum(r["role"] == AGENT for r in self._rows(LOCAL))
-                if agents >= min(self.limit, LIMIT.ceiling, records.ROOM_MEMBERS - local):
-                    _refuse("no_free_place")
-            row.update(state=CONFIRMED, confirmed_rev=rev)
-        elif decision in ("refuse", "remove"):
-            row.update(state=REFUSED, confirmed_rev=None)
-        else:
-            _refuse("invalid_setting")
-        return self._save(row)
+        pending = [row for row in outside if row["state"] == PROPOSED]
+        if not pending:
+            return
+        try:
+            capacity = self._capacity()
+        except Refusal as error:
+            if error.error != "exchange_unavailable":
+                raise
+            # Keep the proposals so a repaired setting can make them eligible.
+            return
+        admitted = [row for row in outside if row["state"] == CONFIRMED]
+        if label is None:
+            saved = self.tx.execute("SELECT value FROM room_meta WHERE key=?", (self._label,)).fetchone()
+            label = saved[0] if saved else self._paired_label()
+        # Keep existing members ahead of proposals competing for a place.
+        for row in sorted(pending, key=lambda member: member["crossing_id"] not in revised):
+            if self._blocked(row, admitted, capacity):
+                continue
+            row.update(state=CONFIRMED, confirmed_rev=row["rev"])
+            self._save(row)
+            admitted.append(row)
+            crossing = row["crossing_id"]
+            if crossing not in revised:
+                triggers.Room.notify(self.tx, f"exchange_join:{self.pair}:{crossing}",
+                                     f'{row["name"]} of {label} joined.')
+
+    def _paired_label(self):
+        from . import keys
+
+        config = self.tx.room.exchange
+        key_file = keys.Keys(config.pair_file, self.tx.room.id, config.site_slug, config.operator_name)
+        return key_file.peek()["partner_label"]
 
     def asks(self, member_id, on):
         row = next((r for r in self._rows(LOCAL) if r["member_id"] == member_id), None)

@@ -1,10 +1,8 @@
-"""The routes of the people of an exchange room: the confirmation of the pairing, both rosters, the decision about a
-proposed member, and the asks switch of a local member (docs/designs/v05-exchange-room.md, sections 3.3, 3.7 and
-3.12).
+"""Pairing confirmation, both rosters, and the asks switch of a local member
+(docs/designs/v05-exchange-room.md, sections 3.3, 3.7 and 3.12).
 
     POST /api/exchange/confirm     `room`, `pair`, `revision`: the owner's Confirm of a pairing or of a key change
     GET  /api/exchange/members     both rosters with their states, `rev`, `confirmed_rev`, and the partner's `takes`
-    POST /api/exchange/handle      `room`, `crossing_id`, `rev`, `decision`, `revision`: the member row
     POST /api/exchange/asks        `room`, `member_id`, `on`, `revision`: the member row
 
 `server.py` checks the Host, the Origin, the body size, the cookie, the role and the touch before a handler. The
@@ -19,9 +17,6 @@ cut; `revision` is the revision of the pairing as the page read it. Then:
     confirm   The body holds `room`, `pair` and `revision` and nothing else. The digits are compared by people:
               a body with digits, or with any other value, is refused and not passed over, so no page can
               take a comparison by the server for done. The `pair` is the one whose confirmation is open.
-    handle    The decision names the crossing ID and the `rev` of the proposal as the owner saw it. A `rev`
-              that is not the current one is refused for each of the three decisions, so a confirmation of
-              an older proposal never admits a renamed member (F22).
     asks      Only a local agent of this room has the switch. The partner's member, and a member that is not
               there, are `422 invalid_setting`.
 
@@ -38,8 +33,8 @@ point leaves the intent, and the next Confirm finishes it with its own numbers, 
 A second site can use the invitation until the key file says `confirmed`, so each of the two transactions looks for
 it under both locks and refuses. The intent and the `hello` of the first one may stay: the owner cuts and pairs again.
 
-A table or a key file that cannot be read answers `503 exchange_unavailable`, and nothing is assumed: the number
-of free places is read in the transaction of the decision, and a row that cannot be read admits nobody.
+A table or a key file that cannot be read answers `503 exchange_unavailable`, and nothing is assumed: a row
+that cannot be read admits nobody.
 """
 
 from contextlib import ExitStack, contextmanager
@@ -58,7 +53,6 @@ PAIR, CHANGE = records.CONFIRM_KINDS     # a new pairing, and a key change
 CONFIRM_FIELDS = ("room", "pair", "revision")
 # The columns of a member row that the page reads. The pair stands once, beside the rows.
 ROW_FIELDS = tuple(name for name in records.TABLES["exchange_members"].columns if name != "pair")
-PLACES = "max_outside_members"
 # The row of the cursor that the first Confirm of a pairing writes, once.
 BOUNDARY = records.CURSOR_NAMES[0]
 
@@ -270,7 +264,7 @@ def confirm(request):
 
 # --- GET /api/exchange/members ---
 
-def shown(book, site, row, rows):
+def shown(book, site, row, blocked=None):
     """One member row as the page reads it: the stored columns, the `@site/handle` from the two slugs of the
     pairing, whether the member is active in the exchange, and for a proposal of the partner whether its
     handle or chat name is taken here."""
@@ -281,10 +275,8 @@ def shown(book, site, row, rows):
     answer["address"] = roster.address(slug, row["handle"]) if slug and row["handle"] else None
     # After a cut, no member is active (section 3.11).
     answer["active"] = site.state == "confirmed" and book.active(row["member_id"])
-    confirmed = roster.CONFIRMED
-    answer["taken_here"] = (not local and row["state"] != confirmed and roster._clash(
-        row, [other for other in rows if other["site"] == OUTSIDE and other["state"] == confirmed
-              and other["crossing_id"] != row["crossing_id"]]))
+    answer["taken_here"] = blocked == "handle_taken"
+    answer["no_free_place"] = blocked == "no_free_place"
     return answer
 
 
@@ -297,7 +289,9 @@ def members(request):
         book = roster.Roster(tx, site.pair)
         rows = book.members()
         partner = book.partner()
-        listed = {where: [shown(book, site, row, rows) for row in rows if row["site"] == where]
+        blocked = book.outside_blocks(rows) if site.state == "confirmed" else {}
+        listed = {where: [shown(book, site, row, blocked.get(row["crossing_id"]) if where == OUTSIDE else None)
+                          for row in rows if row["site"] == where]
                   for where in records.MEMBER_SITES}
     return Response(200, {"pair": site.pair, "site_slug": site.site_slug, "partner_slug": site.partner_slug,
                           **listed, "takes": partner["takes"] if partner else None})
@@ -305,7 +299,7 @@ def members(request):
 
 def row_of(book, site, where, name, value):
     rows = book.members()
-    return shown(book, site, next(row for row in rows if row["site"] == where and row[name] == value), rows)
+    return shown(book, site, next(row for row in rows if row["site"] == where and row[name] == value))
 
 
 @contextmanager
@@ -319,37 +313,6 @@ def member_tx(site, body):
         if record["pair"] != pair or record["revision"] != body["revision"]:
             raise refused("stale_revision")
         yield tx, record
-
-
-# --- POST /api/exchange/handle ---
-
-@answering
-def handle(request):
-    """The owner's decision about one proposal of the partner (section 3.7): `confirm`, `refuse` or `remove`,
-    for the crossing ID at the `rev` the owner saw."""
-    site, body = write(request)
-    crossing_id, decision = body.get("crossing_id"), body.get("decision")
-    # Before both sites confirmed the pairing, no statement was taken and there is nothing to decide.
-    if (site.state != "confirmed" or not isinstance(crossing_id, str)
-            or not records.CROSSING_ID.fullmatch(crossing_id)
-            or not isinstance(decision, str) or decision not in records.HANDLE_DECISIONS):
-        raise refused("exchange_state")
-    with member_tx(site, body) as (tx, record):
-        # Admission and the limits we state to the partner must agree in this transaction.
-        try:
-            numbers = api_settings.read(tx)[0]
-        except Refusal:
-            # Nobody is admitted without the numbers, but the owner can still refuse or remove.
-            if decision == "confirm":
-                raise
-            numbers = None
-        places = (numbers or {}).get(PLACES, records.BORDER[PLACES].default)
-        book = roster.Roster(tx, record["pair"], max_outside_members=places)
-        book.decide(crossing_id, body.get("rev"), decision)
-        # A statement needs the numbers; without them it waits for a later pass.
-        if numbers is not None:
-            number_roster(tx, record, book, numbers)
-        return done(body, member=row_of(book, site, OUTSIDE, "crossing_id", crossing_id))
 
 
 # --- POST /api/exchange/asks ---
@@ -376,6 +339,5 @@ def asks(request):
 ROUTES = {
     ("POST", "/api/exchange/confirm"): Route(handler=confirm, action="exchange_confirm"),
     ("GET", "/api/exchange/members"): Route(handler=members),
-    ("POST", "/api/exchange/handle"): Route(handler=handle, action="exchange_handle"),
     ("POST", "/api/exchange/asks"): Route(handler=asks, action="exchange_asks", touch=turns_on),
 }

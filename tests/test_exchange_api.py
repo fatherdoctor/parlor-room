@@ -49,7 +49,7 @@ class ApiCase(unittest.TestCase):
         return self.rows("SELECT * FROM exchange_outbox ORDER BY epoch,n")
 
     def messages(self):
-        return self.rows("SELECT seq,body,sender_id FROM messages ORDER BY seq")
+        return self.rows("SELECT seq,body,sender_id FROM messages WHERE kind!='notice' ORDER BY seq")
 
     def offer(self, n, envelope_type, **fields):
         row = self.other.record()
@@ -81,8 +81,6 @@ class ApiCase(unittest.TestCase):
             local = roster.Roster(tx, self.site.pair).statement()["members"]
         confirmed = [dict(id=m["id"], rev=m["rev"]) for m in local]
         self.take(self.offer(2, "roster", members=[member], confirmed=confirmed, takes=None))
-        with store.transaction(ROOM) as tx:
-            roster.Roster(tx, self.site.pair).decide(self.sender, 1, "confirm")
 
     def incoming(self):
         return self.offer(3, "message", sender=self.sender, msg_id=secrets.token_hex(16), kind="message",

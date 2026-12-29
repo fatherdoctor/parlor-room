@@ -71,6 +71,9 @@ class InboxTests(unittest.TestCase):
         with store.transaction(ROOM) as tx:
             return [dict(row) for row in tx.execute(f"SELECT * FROM {table} ORDER BY rowid")]
 
+    def posts(self):
+        return [row for row in self.rows("messages") if row["kind"] != "notice"]
+
     def confirm(self):
         row = self.file.record()
         self.file.confirm(self.pair, row["revision"], apply=lambda *_: None, through=0, settled=2, prev_last=0)
@@ -84,9 +87,6 @@ class InboxTests(unittest.TestCase):
                              dict(AGENT, member_id="moss", name="Moss", handle="check")])
             confirmed = [{k: m[k] for k in records.ROSTER_CONFIRMED_FIELDS} for m in book.statement()["members"]]
         self.assertEqual(self.take(self.offer("roster", n=2, confirmed=confirmed)), "taken")
-        with store.transaction(ROOM) as tx:
-            for member in (AGENT, OPERATOR):
-                roster.Roster(tx, self.pair).decide(member["id"], 1, "confirm")
 
     def rekey(self, distrust=False):
         self.file.rekey(distrust=distrust)
@@ -108,7 +108,7 @@ class InboxTests(unittest.TestCase):
             ("skipped", None),
             ("shape", valid._replace(n=4)),
             ("unknown_type", self.offer(n=5, type="poll", body=TEXT)),
-            ("unknown_kind", self.offer(n=6, kind="poll", body=TEXT)),
+            ("unknown_kind", self.offer(n=6, sender=OPERATOR["id"], kind="approve", body=TEXT)),
             ("unknown_member", self.offer(n=7, sender="2" * 12, body=TEXT)),
             *[(reason, self.offer(n=n, body=TEXT))
               for n, reason in enumerate(("rate", "paused", "muted", "window", "late"), 8)],
@@ -171,7 +171,7 @@ class InboxTests(unittest.TestCase):
         with patch.object(store.Transaction, "commit", side_effect=RuntimeError):
             with self.assertRaises(RuntimeError):
                 self.take(offer)
-        self.assertEqual((self.streams()[0]["need"], len(self.rows("exchange_seen")), self.rows("messages")),
+        self.assertEqual((self.streams()[0]["need"], len(self.rows("exchange_seen")), self.posts()),
                          (3, 2, []))
         self.wake.assert_not_called()
         with patch.object(pipeline, "external_wake", side_effect=RuntimeError):
@@ -185,7 +185,7 @@ class InboxTests(unittest.TestCase):
                 (self.offer("gone", n=3)._replace(mac="0" * records.MAC_HEX), "bad_mac")):
             with self.subTest(expected=expected):
                 self.assertEqual(self.take(replacement), expected)
-        message, = self.rows("messages")
+        message, = self.posts()
         seen = self.rows("exchange_seen")[2]
         self.assertEqual((message["standing"], message["sender_id"], seen["seq"], seen["hop"], seen["sender_site"]),
                          (None, records.OUTSIDE_PREFIX + AGENT["id"], message["seq"], 1, self.site.partner_slug))
@@ -254,6 +254,8 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(self.take(self.offer()), "unpaired")
         self.assertEqual(self.streams(), [])
         self.assertEqual(self.take(self.offer("hello", confirmed=False)), "taken")
+        self.assertEqual(self.take(self.offer("roster", n=2)), "unpaired")
+        self.assertEqual(self.rows("exchange_members"), [])
         other = secrets.token_hex(8)
         self.assertEqual(self.take(self.offer("hello", origin=other)), "origin")
         self.assertEqual(self.file.record()["partner"], self.site.partner)
@@ -275,19 +277,19 @@ class InboxTests(unittest.TestCase):
                 self.assertEqual(self.take(offer), "shape")
                 self.assertEqual(self.streams()[0]["need"], n + 1)
         self.assertEqual(self.rows("exchange_counts")[0]["count"], 4)
-        self.assertEqual(self.rows("messages"), [])
+        self.assertEqual(self.posts(), [])
         self.assertEqual(self.take(self.offer(n=7, x={"count": big})), "taken")
         self.site.border.settings["paused_outside"] = True
         self.assertEqual(self.take(self.offer(n=8)), "paused")
         self.assertEqual(self.take(self.offer("tombstone", n=9, target=dict(epoch=1, n=7))), "taken")
         self.assertEqual(len(self.rows("exchange_deleted")), 1)
-        self.assertNotEqual(self.rows("messages")[0]["body"], FIXTURE["envelopes"]["message"]["body"])
+        self.assertNotEqual(self.posts()[0]["body"], FIXTURE["envelopes"]["message"]["body"])
 
     def test_room_refusal_rolls_back_partial_post_and_settles(self):
         self.ready()
         with patch.object(pipeline.real_gates().fanout, "stage", side_effect=pipeline.Refusal(422, "invalid_message")):
             self.assertEqual(self.take(self.offer(n=3)), "shape")
-        self.assertFalse(self.rows("messages"))
+        self.assertFalse(self.posts())
         self.assertEqual(self.take(self.offer(n=4)), "taken")
 
     def test_asks(self):
@@ -306,12 +308,15 @@ class InboxTests(unittest.TestCase):
             (TEXT, OPERATOR, 0, True),
             (TEXT, OPERATOR, 0, True),
             (TEXT, OPERATOR, 0, False),
+            (TEXT, AGENT, 0, False),
         ]
         for n, (body, sender, offset, asked) in enumerate(cases, 3):
             with self.subTest(n=n):
                 with store.transaction(ROOM) as tx:
                     if n == 4:
                         roster.Roster(tx, self.pair).asks(LOCAL, True)
+                    if sender == AGENT and body == TEXT:
+                        roster.Roster(tx, self.pair).asks(LOCAL, False)
                     if n == 10:
                         tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
                 offer = self.offer(n=n, msg_id=secrets.token_hex(16), sender=sender["id"], sent=NOW + offset, body=body)
@@ -366,7 +371,7 @@ class InboxTests(unittest.TestCase):
         for n, body in ((3, "@north/check"), (4, "@everyone")):
             self.assertEqual(self.take(self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
                                                   body=body)), "taken")
-        first, second = (row["seq"] for row in self.rows("messages"))
+        first, second = (row["seq"] for row in self.posts())
         self.assertEqual([(row["member_id"], row["trigger_seq"], row["round"]) for row in self.rows("reply_triggers")],
                          [("moss", first, 0), (LOCAL, second, 1)])
 
@@ -386,7 +391,7 @@ class InboxTests(unittest.TestCase):
             for row in tx.execute("SELECT trigger_id, member_id FROM reply_triggers ORDER BY rowid").fetchall():
                 triggers.decline(tx, row["trigger_id"], row["member_id"], "declined")
         self.streams()
-        first, second = (row["seq"] for row in self.rows("messages"))
+        first, second = (row["seq"] for row in self.posts())
         self.assertEqual([(row["member_id"], row["trigger_seq"], row["round"]) for row in self.rows("reply_triggers")],
                          [("moss", first, 0), (LOCAL, second, 1), ("moss", second, 2)])
 
@@ -417,4 +422,4 @@ class InboxTests(unittest.TestCase):
                             self.assertEqual(call(*args), expected)
                     self.file.file.path.write_bytes(saved)
                     self.assertEqual(self.streams(), before)
-        self.assertFalse(self.rows("messages"))
+        self.assertFalse(self.posts())

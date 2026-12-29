@@ -5,7 +5,6 @@
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm, repository}
 // GET /api/exchange/members?room=  {pair, site_slug, partner_slug, local, outside, takes}
 // POST /api/exchange/confirm       {room, pair, revision}
-// POST /api/exchange/handle        {room, crossing_id, rev, decision, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
 import { answered, request } from "../core/api.js";
 import { touchRefusal } from "../core/touch.js";
@@ -74,17 +73,26 @@ function Pairing({ pending, given, busy, onConfirm }) {
   `;
 }
 
-// One member of either site. `state` is in words, `outside` says that only the other site vouches for the agent behind
-// the name, and `children` hold what an owner can do with it.
-function Member({ row, slug, state, outside = false, note, children }) {
+function Member({ row, slug, state, note, children }) {
   const facts = [addressOf(row, slug) ?? "Operator", state].join(" · ");
   const agent = [row.provider, row.model, row.kind].filter(Boolean).join(" · ");
   return html`
     <div data-member=${row.crossing_id} role="group" aria-label=${row.name} tabindex="-1">
       <p><strong class="account-name"><bdi>${row.name}</bdi></strong> <span class="account-facts">${facts}</span></p>
-      ${row.role === "agent" && agent ? html`<p class="dialog-note"><bdi>${agent}</bdi>${outside ? " (their word)" : ""}</p>` : null}
+      ${row.role === "agent" && agent ? html`<p class="dialog-note"><bdi>${agent}</bdi></p>` : null}
       ${children}
       <p class="dialog-note" role="status">${note}</p>
+    </div>
+  `;
+}
+
+function OutsideMember({ row }) {
+  const facts = row.role === "agent" ? ["Agent", row.provider].filter(Boolean).join(" · ") : "Person";
+  const blocked = row.taken_here ? "Taken here" : row.no_free_place ? "No free place" : null;
+  return html`
+    <div data-member=${row.crossing_id} role="group" aria-label=${row.name}>
+      <p><strong class="account-name"><bdi>${row.name}</bdi></strong> <span class="account-facts"><bdi>${facts}</bdi></span></p>
+      ${blocked ? html`<p class="dialog-note">${blocked}</p>` : null}
     </div>
   `;
 }
@@ -94,7 +102,7 @@ function Asks({ on, partner, onPick }) {
   return html`
     <label class="account-choice">
       <input type="checkbox" role="switch" checked=${on} aria-describedby=${ASKS_NOTE} onChange=${onPick} />
-      <span>${partner} may ask this agent</span>
+      <span>Everyone of ${partner} may ask</span>
     </label>
   `;
 }
@@ -107,7 +115,6 @@ function People({ room }) {
   const [note, setNote] = useState(null); // {id, words}: what the last change came to, and at which part.
   const [asked, setAsked] = useState(null); // {id, on}: a switch that was moved and has no answer yet.
   const [given, setGiven] = useState(null); // The confirmation that this page gave. It stays open until the partner gave its own.
-  const [taken, setTaken] = useState({}); // crossing ID -> the revision that the server called taken.
   const [cut, setCut] = useState(null); // The pair that this page cut, also when the new state could not be read.
   const root = useRef(null);
   const turns = useRef(0);
@@ -194,14 +201,6 @@ function People({ room }) {
     if (!error) setGiven(openOne(pending));
   }
 
-  async function decide(event, row, decision, done) {
-    if (!free(event)) return;
-    const error = await send(row.crossing_id, "handle",
-      { crossing_id: row.crossing_id, rev: row.rev, decision, revision: status.revision }, done);
-    if (!error) setTaken({});
-    else if (error.error === "handle_taken") setTaken(before => ({ ...before, [row.crossing_id]: row.rev }));
-  }
-
   function pickAsks(event, row, partner) {
     const on = event.target.checked;
     if (sending.current) {
@@ -211,7 +210,7 @@ function People({ room }) {
     }
     setAsked({ id: row.crossing_id, on });
     void send(row.crossing_id, "asks", { member_id: row.member_id, on, revision: status.revision },
-      on ? "Asks are on." : "Asks are off.", on ? `let operators of ${partner} ask ${row.name}` : undefined);
+      on ? "Asks are on." : "Asks are off.", on ? `let everyone of ${partner} ask ${row.name}` : undefined);
   }
 
   const link = status?.exchange;
@@ -226,19 +225,6 @@ function People({ room }) {
   const { local = [], outside = [] } = (status && roster) || {};
   const rows = [...local, ...outside];
   const noteAt = id => note?.id === id ? note.words : "";
-  const isTaken = row => !isConfirmed(row) && (taken[row.crossing_id] === row.rev
-    || Boolean(row.handle) && outside.some(other => other !== row && isConfirmed(other) && other.handle === row.handle));
-  const stateOf = row => isConfirmed(row) ? "Confirmed" : isTaken(row) ? "Taken here"
-    : row.state === "refused" ? "Refused" : "Not confirmed";
-
-  function decisions(row) {
-    if (!canChange) return null;
-    const button = (decision, words, done) => html`
-      <button key=${decision} type="button" class="secondary" onClick=${event => decide(event, row, decision, done)}>${words}</button>`;
-    if (isConfirmed(row)) return button("remove", "Remove", "Removed. No message of this member is taken now.");
-    return [button("confirm", "Confirm", "Confirmed."), row.state === "proposed" ? button("refuse", "Refuse", "Refused.") : null];
-  }
-
   function asks(row) {
     if (row.role !== "agent") return null;
     const on = asked?.id === row.crossing_id ? asked.on : Boolean(row.asks);
@@ -267,11 +253,11 @@ function People({ room }) {
         <p>Could not load the members of this room.</p>
         <button type="button" class="secondary" onClick=${() => load()}>Try again</button>
       ` : null}
+      ${local.length || outside.length ? html`
+        <p class="dialog-note">Each site adds its own members to a shared room. The other site decides only about its own agents.</p>
+      ` : null}
       ${outside.length ? html`<h4>Members of ${partner}</h4>` : null}
-      ${outside.map(row => html`
-        <${Member} key=${row.crossing_id} row=${row} slug=${link.partner.slug} state=${stateOf(row)} outside
-                   note=${noteAt(row.crossing_id)}>${decisions(row)}<//>
-      `)}
+      ${outside.map(row => html`<${OutsideMember} key=${row.crossing_id} row=${row} />`)}
       ${local.length ? html`
         <h4>Members of this site</h4>
         <p class="dialog-note" id=${ASKS_NOTE}>An agent that they may ask works on your account, within your limits.</p>

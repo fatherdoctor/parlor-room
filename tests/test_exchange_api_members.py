@@ -144,23 +144,14 @@ class MembersCase(unittest.TestCase):
     def deliver(self, site, **changes):
         return self.take(site, self.proposal(**changes))
 
-    def post(self, site):
-        return self.take(site, self.offer(self.other, self.n, "message", sender=AGENT["id"],
+    def post(self, site, member=AGENT):
+        return self.take(site, self.offer(self.other, self.n, "message", sender=member["id"],
                                           msg_id=secrets.token_hex(16), kind="message", body="A review.",
                                           seen={"epoch": 1, "n": 1}))
-
-    def messages(self):
-        with store.transaction(ROOM) as tx:
-            return [row[0] for row in tx.execute("SELECT body FROM messages")]
 
     def setting(self, value):
         with store.transaction(ROOM) as tx:
             tx.execute("INSERT OR REPLACE INTO exchange_settings (key, value) VALUES (?, ?)", (PLACES, value))
-
-    def decide(self, site, member, decision, rev=None, **more):
-        return call(api_members.handle, {"crossing_id": member["id"], "decision": decision,
-                                         "rev": member["rev"] if rev is None else rev,
-                                         "revision": site.revision, **more})
 
     def switch(self, site, member_id, on, **more):
         return call(api_members.asks, {"member_id": member_id, "on": on, "revision": site.revision, **more})
@@ -278,7 +269,7 @@ class ConfirmTests(MembersCase):
             change()
             return transaction(room)
 
-        for action in ("pair", "handle", "asks"):
+        for action in ("pair", "asks"):
             for event in (("origin", "cut") if action == "pair" else ("cut", "rekey")):
                 with self.subTest(action=action, event=event):
                     site = self.pinned()
@@ -294,14 +285,9 @@ class ConfirmTests(MembersCase):
                     else:
                         self.assertEqual(call(api_members.confirm, body).code, 200)
                         self.local(site, LOCAL)
-                        with self.book(site) as book:
-                            book.receive(STATEMENT)
                         change = site.keys.cut if event == "cut" else site.keys.rekey
                         word = "exchange_cut" if event == "cut" else "stale_revision"
-                        if action == "handle":
-                            send = lambda: self.decide(site, AGENT, "confirm")
-                        else:
-                            send = lambda: self.switch(site, "moss", True)
+                        send = lambda: self.switch(site, "moss", True)
                     before = self.rows()
                     with patch.object(api_settings, "room_tx", before_writer):
                         answer = send()
@@ -407,107 +393,40 @@ class ConfirmTests(MembersCase):
 
 
 class HandleTests(MembersCase):
-    def test_each_decision_needs_the_rev_of_the_proposal_as_it_is_now(self):
-        north = self.pinned(confirmed=True)
-        own = self.local(north, LOCAL)[0]
-        self.assertEqual(call(api_members.confirm, self.open(north)[1]).code, 200)
-        said = self.said(north)
-        self.assertEqual([(line["type"], line["n"]) for line in said], [("hello", 1), ("roster", 2)])
-        self.assertEqual(said[-1]["members"], [own])
-        self.assertEqual(said[-1]["takes"], {name: records.BORDER[name].default for name in records.TAKES_FIELDS})
-        api_settings.posted(self.room, {"change": {"show_limits": False}, "revision": 0})
-        proposals = {"confirm": outside(1, "review", "Juniper"), "refuse": outside(2, "draft", "Scout"),
-                     "remove": outside(3, "notes", "Pebble")}
-        self.assertEqual(self.deliver(north, members=[*proposals.values(), OPERATOR]), "taken")
-        expected = {"confirm": ("confirmed", 1, True), "refuse": ("refused", None, False),
-                    "remove": ("refused", None, False)}
-        for n, (decision, member) in enumerate(proposals.items(), 3):
-            member_id = records.OUTSIDE_PREFIX + member["id"]
-            for name, rev in (("a later rev", 2), ("no rev", None), ("a rev as text", "1"), ("a flag", True),
-                              ("the rev 0", 0)):
-                with self.subTest(decision=decision, rev=name):
-                    answer = call(api_members.handle, {"crossing_id": member["id"], "decision": decision,
-                                                       "rev": rev, "revision": north.revision})
-                    self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
-                    self.assertEqual(self.rows()[member_id]["state"], "proposed")
-            with self.subTest(decision=decision):
-                answer = self.decide(north, member, decision)
-                self.assertEqual(answer.code, 200)
-                row = answer.data["member"]
-                self.assertEqual((row["state"], row["confirmed_rev"], row["active"]), expected[decision])
-                self.assertEqual((row["crossing_id"], row["rev"], row["address"]),
-                                 (member["id"], 1, f"@south/{member['handle']}"))
-                self.assertEqual(self.rows()[member_id], row)
-                statement = self.said(north)[-1]
-                self.assertIsNone(statement["takes"])
-                self.assertEqual((statement["type"], statement["n"], statement["members"], statement["confirmed"]),
-                                 ("roster", n, [own],
-                                  [{"id": proposals["confirm"]["id"], "rev": 1}]))
-        # What is no decision about a proposal of the partner.
-        others = [("a word that is no decision", {"crossing_id": OPERATOR["id"], "decision": "approve"}),
-                  ("a member that the partner did not propose", {"crossing_id": "9" * 12}),
-                  ("an ID of another shape", {"crossing_id": OUT}),
-                  ("a member of this site", {"crossing_id": own["id"]})]
-        for name, changed in others:
-            with self.subTest(name):
-                answer = call(api_members.handle, {"decision": "confirm", "rev": 1, "revision": north.revision,
-                                                   **changed})
-                self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
-        self.assertFalse(self.rows("local")["moss"]["active"])
-
-    def test_a_clash_is_taken_here_and_a_full_room_has_no_free_place(self):
+    def test_clashes_and_capacity_block_messages_until_the_place_is_free(self):
         north = self.start()
         clashes = [outside(1, "review", "Scout"), outside(2, "draft", AGENT["name"].upper())]
         free = outside(3, "notes", "Pebble")
-        self.assertEqual(self.deliver(north, members=[AGENT, *clashes, free, OPERATOR]), "taken")
         self.setting(1)
-        self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
-        for member in clashes:
-            with self.subTest(handle=member["handle"], name=member["name"]):
-                member_id = records.OUTSIDE_PREFIX + member["id"]
-                self.assertTrue(self.rows()[member_id]["taken_here"])
-                answer = self.decide(north, member, "confirm")
-                self.assertEqual((answer.code, answer.data), refused(409, "handle_taken"))
-                self.assertEqual(self.rows()[member_id]["state"], "proposed")
-        free_id = records.OUTSIDE_PREFIX + free["id"]
-        self.assertFalse(self.rows()[free_id]["taken_here"])
-        answer = self.decide(north, free, "confirm")
-        self.assertEqual((answer.code, answer.data), refused(409, "no_free_place"))
-        # A number that cannot be read admits nobody: it is never "no limit".
+        self.assertEqual(self.deliver(north, members=[AGENT, *clashes, free, OPERATOR]), "taken")
+        for member, blocked in [(AGENT, None), (OPERATOR, None), (free, "no_free_place"),
+                                *((member, "taken_here") for member in clashes)]:
+            with self.subTest(member=member["id"]):
+                row = self.rows()[records.OUTSIDE_PREFIX + member["id"]]
+                self.assertEqual(row["active"], blocked is None)
+                self.assertEqual({word for word in ("taken_here", "no_free_place") if row[word]},
+                                 {blocked} if blocked else set())
+                self.assertEqual(self.post(north, member), "taken" if blocked is None else "unknown_member")
+        # An unreadable setting admits nobody. The withdrawal still takes effect.
         self.setting("many")
-        answer = self.decide(north, free, "confirm")
-        self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
+        self.assertEqual(self.deliver(north, members=[free, OPERATOR]), "taken")
         self.assertFalse(self.asked(north, free["id"]))
-        # A removal needs no number.
-        self.assertEqual(self.decide(north, AGENT, "remove").data["member"]["state"], "refused")
-        self.assertFalse(self.asked(north, AGENT["id"]))
+        self.assertEqual(self.post(north), "unknown_member")
         self.setting(2)
-        self.assertEqual(self.decide(north, free, "confirm").data["member"]["state"], "confirmed")
+        self.assertEqual(self.deliver(north, members=[free, OPERATOR]), "taken")
         self.assertTrue(self.asked(north, free["id"]))
 
-    def test_f22_a_member_that_is_not_confirmed_at_its_rev_posts_nothing_and_is_not_active(self):
+    def test_revisions_admit_the_partner_and_keep_local_acknowledgments_revision_bound(self):
         north = self.start()
         self.assertEqual(self.deliver(north), "taken")
-        # Named by the partner and not confirmed here: the proposal, and no message of it.
-        row = self.rows()[OUT]
-        self.assertEqual((row["state"], row["active"], row["address"], row["taken_here"]),
-                         ("proposed", False, "@south/review", False))
-        self.assertEqual((self.post(north), self.messages()), ("unknown_member", []))
-        self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
+        self.assertTrue(self.rows()[OUT]["active"])
         self.assertEqual(self.post(north), "taken")
-        # The partner renames the handle: a new `rev`, which the confirmation of the old one does not cover.
-        renamed = {**AGENT, "rev": 2, "handle": "draft"}
+        renamed = {**AGENT, "rev": 2, "handle": "draft", "name": "Moss"}
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR]), "taken")
         row = self.rows()[OUT]
-        self.assertEqual((row["state"], row["rev"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("proposed", 2, None, False, "@south/draft"))
-        self.assertEqual(self.post(north), "unknown_member")
-        answer = self.decide(north, AGENT, "confirm")          # the page still holds `rev` 1
-        self.assertEqual((answer.code, answer.data), refused(409, "exchange_state"))
-        self.assertEqual(self.post(north), "unknown_member")
-        self.assertEqual(self.decide(north, renamed, "confirm").data["member"]["active"], True)
+        self.assertEqual((row["name"], row["rev"], row["confirmed_rev"], row["active"], row["address"]),
+                         ("Moss", 2, 2, True, "@south/draft"))
         self.assertEqual(self.post(north), "taken")
-        self.assertEqual(len(self.messages()), 2)
         # The same for a member of this site: the partner's confirmation names `(id, rev)`.
         first = self.local(north, LOCAL)[0]
         said = [{"id": first["id"], "rev": first["rev"]}]
@@ -555,8 +474,6 @@ class HeldRosterTests(ApiCase):
                                  ("held", {"origin": self.site.partner, "epoch": 1, "n": n, "why": why}))
                 self.take(offer, "held")
                 self.assertEqual(rosters(), before)
-                answer = self.write(api_members.handle, crossing_id=members[n - 3]["id"], decision="confirm", rev=1)
-                self.assertEqual(answer.code, 200)
                 answer = self.write(api.hold, pair=self.site.pair, origin=self.site.partner, epoch=1,
                                     held_n=n, action="again")
                 self.assertEqual(answer.code, 200)
@@ -570,7 +487,6 @@ class AsksTests(MembersCase):
         north = self.start()
         self.local(north, LOCAL, DESK)
         self.assertEqual(self.deliver(north), "taken")
-        self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
         self.assertFalse([row for row in self.rows().values() if row["asks"]])     # off for every member
         cases = [("the partner's agent", OUT, True), ("a member that is not there", "kite", True),
                  ("the local operator", "desk", True), ("no member", None, True),
@@ -595,22 +511,16 @@ class EveryRouteTests(MembersCase):
         north = self.start()
         self.local(north, LOCAL)
         self.assertEqual(self.deliver(north), "taken")
-        self.assertEqual(self.decide(north, AGENT, "confirm").code, 200)
         self.assertTrue(self.rows()[OUT]["active"])
-        writes = {"handle": lambda **more: self.decide(north, AGENT, "remove", **more),
-                  "asks": lambda **more: self.switch(north, "moss", True, **more)}
-
         def check(code, word, **more):
-            for name, write in writes.items():
-                with self.subTest(name, **more):
-                    answer = write(**more)
-                    self.assertEqual((answer.code, answer.data), refused(code, word))
+            with self.subTest(**more):
+                answer = self.switch(north, "moss", True, **more)
+                self.assertEqual((answer.code, answer.data), refused(code, word))
 
         for role in ("viewer", "operator"):
-            for name, handler in (("handle", api_members.handle), ("asks", api_members.asks)):
-                with self.subTest(name, role=role):
-                    answer = call(handler, {"revision": north.revision}, role=role)
-                    self.assertEqual((answer.code, answer.data), refused(403, "exchange_not_owner"))
+            with self.subTest(role=role):
+                answer = call(api_members.asks, {"revision": north.revision}, role=role)
+                self.assertEqual((answer.code, answer.data), refused(403, "exchange_not_owner"))
         check(409, "stale_revision", revision=north.revision + 1)
         check(409, "stale_revision", revision=True)
         check(404, "no_exchange", room="nowhere")
@@ -629,7 +539,6 @@ class EveryRouteTests(MembersCase):
         with store.transaction(ROOM) as tx:
             tx.execute("ALTER TABLE exchange_members RENAME TO elsewhere")
         for name, answer in (("members", call(api_members.members, role="viewer")),
-                             ("handle", self.decide(north, AGENT, "refuse")),
                              ("asks", self.switch(north, "moss", True))):
             with self.subTest(name):
                 self.assertEqual((answer.code, answer.data), refused(503, "exchange_unavailable"))
