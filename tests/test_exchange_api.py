@@ -197,17 +197,32 @@ class StatusTests(ApiCase):
         self.assertEqual(pending, dict(kind="pair", pair=self.site.pair, epoch=1, partner_label="Kite",
                                        partner_slug="south", revision=self.site.revision, distrust=False,
                                        digits=self.other.digits()))
-        groups = pending["digits"].split(" ")
-        self.assertEqual(len(groups), records.CHECK_DIGIT_GROUPS)
-        self.assertTrue(all(len(group) == records.CHECK_DIGIT_GROUP and group.isdigit() for group in groups))
-        record = self.site.keys.record()
-        for change in ({"epoch": 2}, {records.PAIR_FILE_PRIVATE[0]: secrets.token_hex(records.PAIRING_BYTES)}):
-            self.assertNotEqual(api.pending_confirm({**record, **change})["digits"], pending["digits"])
+        self.assertRegex(pending["digits"], r"\A[0-9]{3} [0-9]{3}\Z")
+        # Fixed values: two random pairings show the same six digits once in a million runs.
+        private = records.PAIR_FILE_PRIVATE[0]
+        record = {**self.site.keys.record(), "pair": "1" * 16, "site": "2" * 16, "partner": "3" * 16,
+                  private: "01" * records.PAIRING_BYTES}
+        shown = api.pending_confirm(record)["digits"]
+        for change in ({"epoch": 2}, {private: "02" * records.PAIRING_BYTES}, {"pair": "4" * 16},
+                       {"site": "5" * 16}, {"partner": "6" * 16}):
+            with self.subTest(change=list(change)):
+                self.assertNotEqual(api.pending_confirm({**record, **change})["digits"], shown)
         for role in ("viewer", "operator"):
             with self.subTest(role=role):
                 answer = call(api.status, role=role)
                 self.assertEqual(answer.code, 200)
                 self.assertEqual(set(answer.data), {"exchange", "carrier"})
+
+    def test_both_writings_of_the_number_agree_and_keep_leading_zeros(self):
+        value = b"\x01" * records.PAIRING_BYTES
+        north, south = "2" * 16, "3" * 16
+        numbers = []
+        for epoch in range(1, 301):
+            number = api.digits(value.hex(), "1" * 16, north, south, epoch)
+            self.assertEqual(number, keys.check_digits(value, "1" * 16, south, north, epoch))
+            self.assertRegex(number, r"\A[0-9]{3} [0-9]{3}\Z")
+            numbers.append(number)
+        self.assertTrue(any(number.startswith("0") for number in numbers))
 
     def test_only_an_owner_reads_the_name_of_the_repository_and_nobody_a_sign_in(self):
         self.ready()

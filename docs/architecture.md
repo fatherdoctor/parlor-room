@@ -1041,6 +1041,8 @@ pattern of `parlor_room/remote/__init__.py` (`MODULES` + `NotBuilt`): a configur
 block refuses to start while any exchange module is missing or not built, while local rooms start unaffected
 (the fail-closed start check of section 4.4, kept inside the exchange package).
 
+Two sites compare one number of six digits when they connect (design section 3.3).
+
 | File (under `parlor_room/exchange/`) | Owns |
 |---|---|
 | `__init__.py` | `MODULES`, `NotBuilt`, `start_check`, `start(settings)` |

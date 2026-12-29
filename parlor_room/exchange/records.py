@@ -108,8 +108,8 @@ PAIR_FILE_MODE = 0o600
 INVITATION_PREFIX = "parlor-exchange-1."
 INVITATION_FIELDS = ("pair", "site", "site_slug", "epoch", "secret", "label", "expires")
 INVITATION_SECONDS = 24 * 60 * 60
-CHECK_DIGIT_GROUPS = 6
-CHECK_DIGIT_GROUP = 5
+CHECK_DIGIT_GROUPS = 2
+CHECK_DIGIT_GROUP = 3
 PIN_OFFERS = 4                  # the first envelopes of other branches offered while `partner` is null
 
 

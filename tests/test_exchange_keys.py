@@ -111,13 +111,13 @@ class PairingTests(unittest.TestCase):
         self.assertTrue(row[_LOCAL] != self.south.record()[_LOCAL])
         digits = self.north.digits()
         self.assertEqual(digits, self.south.digits())
-        groups = digits.split()
-        self.assertEqual(len(groups), r.CHECK_DIGIT_GROUPS)
-        self.assertTrue(all(len(g) == r.CHECK_DIGIT_GROUP and g.isdecimal() for g in groups))
-        args = dict(value=bytes.fromhex(row[_VALUE]), pair=row["pair"], site=row["site"],
-                    partner=row["partner"], epoch=row["epoch"])
-        for field, value in (("value", secrets.token_bytes(r.PAIRING_BYTES)), ("pair", secrets.token_hex(8)),
-                             ("epoch", 2), ("site", secrets.token_hex(8)), ("partner", secrets.token_hex(8))):
+        self.assertRegex(digits, r"\A[0-9]{3} [0-9]{3}\Z")
+        # Fixed values: two random pairings show the same six digits once in a million runs.
+        args = dict(value=b"\x01" * r.PAIRING_BYTES, pair="1" * 16, site="2" * 16, partner="3" * 16, epoch=1)
+        digits = keys.check_digits(**args)
+        self.assertEqual(digits, keys.check_digits(**{**args, "site": args["partner"], "partner": args["site"]}))
+        for field, value in (("value", b"\x02" * r.PAIRING_BYTES), ("pair", "4" * 16),
+                             ("epoch", 2), ("site", "5" * 16), ("partner", "6" * 16)):
             with self.subTest(field=field):
                 self.assertNotEqual(digits, keys.check_digits(**{**args, field: value}))
 

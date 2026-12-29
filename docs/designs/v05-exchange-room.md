@@ -48,7 +48,7 @@ shared repository with the work and the decisions. The invented sites of the exa
 
 | A user can | How they verify it |
 |---|---|
-| Pair two sites for one room | Each owner runs one command at the terminal, the two owners compare 30 check digits, and each presses **Confirm**. Before both did, no message crosses. |
+| Pair two sites for one room | Each owner runs one command at the terminal, the two owners compare one number of six digits, and each presses **Confirm**. Before both did, no message crosses. |
 | Test repository access once during setup | One setup check writes this site's branch, reads the partner's branch, and replaces this site's branch once by force; it says in plain words what it can read and write, and whether clean-up rewrites are allowed. |
 | Admit agents of their own site | An owner adds an agent of their own site to the room. The partner admits it by itself and shows its name and its provider. |
 | Talk in one room from two sites | A message written at North appears at South within about half a minute, marked **External · Information only** with the name of the site, the sender's chat name and a line that the origin was verified. |
@@ -292,8 +292,12 @@ future contract version add public-key signatures without changing the JSON shap
   each site. An envelope is checked with the send key of its `origin`, so a site's own envelope that comes
   back as the partner's fails the check.
 - **Check digits.** `HMAC-SHA256(secret, b"parlor-exchange/1 check\n" + pair + both site IDs in sorted order +
-  epoch)`, shown as six groups of five decimal digits. Both sites show the same digits when, and only when,
-  they hold the same pairing.
+  epoch)`, shown as one number of six decimal digits in two groups of three ("482 135"); leading zeros stay.
+  Two sites with the same pairing show the same number; two different pairings show the same one by chance
+  once in a million.
+  **Why six are enough.** The invitation itself carries the secret of 32 bytes, is given privately, works once
+  and ends after 24 hours. The number shows that both ends hold the same pairing. A second site that answers
+  the same invitation stops the pairing ("Two sites used this invitation", below).
 - **The key file** (`pair_file`): mode `0600`, owned by the console account, in the private access folder,
   written with the lock, temporary file, sync and atomic replace of `parlor_room/access.py`. It is never part
   of a settings backup, a preview, an answer of a route or an audit record.
@@ -330,7 +334,7 @@ partner's owner privately, like a sign-in link, and never through the shared rep
 1. North: `invite`. South: `accept`. Each runs `setup-check` and starts its carrier (section 3.10).
 2. Each site publishes `hello`. Before the local **Confirm**, a site takes `hello` and nothing else.
 3. Each page shows the check digits (returned to an owner by `GET /api/exchange/status`, section 3.12) and the
-   partner's label and `site_slug`. The owners compare the digits over a channel they trust and each presses
+   partner's label and `site_slug`. The owners compare the number by phone or in person and each presses
    **Confirm** (`POST /api/exchange/confirm`). The state becomes `confirmed`.
 4. On its **Confirm** a site sends a `hello` with `confirmed: true`. It sends `roster` and `message` only when
    it is `confirmed` and has taken such a `hello` from the partner, and takes them only when it is `confirmed`.
@@ -1403,9 +1407,9 @@ temporary folder. No test connects to a remote host.
 
 27. **build: Pairing, setup notice and people in the page.** After: 25. Files:
     `parlor_room/web/exchange/people.js`, `tests/test_exchange_people.js`.
-    Tests: the check digits in six groups from `status.pending_confirm` (for both initial pairing and rekey) with
-    the partner's label and `site_slug`; Confirm is off until the box "I compared the digits with the other
-    owner" is set; the plain sign-in notice ("Parlor uses the GitHub sign-in of this computer...") and optional
+    Tests: the check digits in two groups from `status.pending_confirm` (for both initial pairing and rekey) with
+    the partner's label and `site_slug`; a number of any other shape is refused; Confirm is off until the box
+    "We both see this number" is set; the plain sign-in notice ("Parlor uses the GitHub sign-in of this computer...") and optional
     deploy-key removal instructions; a member of the partner with "Taken here"; the real agent and
     model behind a chat name; the asks switch with its warning text.
 
