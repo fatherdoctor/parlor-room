@@ -126,6 +126,24 @@ class SetupTests(git.GitCase):
         self.assertFalse(self.git("for-each-ref", where="remote"))
         self.assertEqual(carrier.configured(path).once(), "habit_broken")
 
+    def test_setup_stops_if_pair_is_cut_before_push(self):
+        self.addCleanup(store.configure, ())
+        north, local, path = self.site("north", "Moss")
+        store.configure(north.rooms)
+        self.enterContext(carrier_socket.running(north))
+        local.invite()
+        build = git.GitCarrier._build
+
+        def cut_after_build(instance, *args, **kwargs):
+            tip = build(instance, *args, **kwargs)
+            local.cut()
+            return tip
+
+        with patch.object(git.GitCarrier, "_build", cut_after_build):
+            with self.assertRaises(ValueError):
+                carrier.configured(path).setup_check()
+        self.assertFalse(self.git("for-each-ref", where="remote"))
+
     def test_setup_as_carrier_reports_access_and_cleanup(self):
         self.addCleanup(store.configure, ())
         north, local, path = self.site("north", "Moss")
