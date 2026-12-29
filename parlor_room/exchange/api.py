@@ -113,8 +113,9 @@ def snapshot(tx, record, reports):
     """Both routes hold the room writer and pairing lock through commit, including receipt changes.
 
     The marks and the removals belong to the messages of the room, so they are read for all pairings (section
-    3.4). Everything else belongs to the current pair. `crossings` is not given: no message counts as crossed."""
-    pair, origin = record["pair"], record["partner"]
+    3.4). Everything else belongs to the current pair. `crossings` is not given: no message counts as crossed.
+    Why the secret check could not run is what the last pass of the running exchange found."""
+    pair, origin, site = record["pair"], record["partner"], running(tx.room.id)
     rows = [dict(row) for row in tx.execute(
         "SELECT epoch,n,type,seq,state,why,published_at FROM exchange_outbox WHERE pair=?", (pair,))]
     for moved in receipts.unconfirmed(rows, tx.now):
@@ -125,7 +126,7 @@ def snapshot(tx, record, reports):
                       " (SELECT MIN(rowid) FROM exchange_seen WHERE seq IS NOT NULL GROUP BY seq)")
     streams = tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? ORDER BY epoch", (pair, origin))
     removed = tx.execute("SELECT DISTINCT seq FROM exchange_deleted ORDER BY seq")
-    unsent = outbox.local_outbound(tx, pair, record)
+    unsent = outbox.local_outbound(tx, pair, record, site.unchecked if site else None)
     partner = dict(site=origin, slug=record["partner_slug"], label=record["partner_label"])
     return receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,
                              state=record["state"], site_slug=record["site_slug"], partner=partner,

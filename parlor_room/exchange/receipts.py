@@ -214,9 +214,10 @@ def crossed(seen_place, rows, at):
 
 def outbound(row):
     """What the page shows of one own message (section 3.10): its state, and its reason when it has one -- the
-    refusal of the partner, or a message that stayed local (`records.NOT_SENT`)."""
+    refusal of the partner, a message that stayed local (`records.NOT_SENT`), or what a message waits for
+    (`records.WAITING`). A secret file is named by its place in the settings, never by its path."""
     shown = {"state": row["state"]}
-    for field in ("why", "name"):
+    for field in ("why", "name", "file", "of"):
         if row.get(field) is not None:
             shown[field] = row[field]
     return shown
@@ -292,7 +293,8 @@ def snapshot(seen, streams, rows, counts, reports, now, *, pair, state, site_slu
     `reports` the `status` reports of the carrier (oldest first), `removed` the rows of `exchange_deleted`
     that carry a local sequence, and `crossings` maps the sequence of one taken message of the partner to the
     position of this site's stream that its `seen` named.
-    `unsent` are the lines that stayed local, were removed locally, or are waiting for the first confirmations.
+    `unsent` are the lines that stayed local, were removed locally, or are waiting for the first confirmations or
+    for the secret check.
 
     A room with no exchange block has no such key at all, and the caller leaves it out (section 3.12).
     """
