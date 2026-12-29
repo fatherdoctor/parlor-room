@@ -301,7 +301,7 @@ class PassTests(CarrierCase):
         cases += [("need", {"repository": text}) for text in ("\ud800", "a\0b")]
         cases += [("need", {"streams": [{**stream, **change}]}) for change in (
             {"state": "other"}, {"epoch": records.MAX_EPOCH + 1}, {"newer": 3}, {"newer": {"epoch": 2, "n": 1}}, {"newer": {"epoch": 1}})]
-        page = site.outbox.page((1, 0), 50)
+        page = site.outbox.page(site.room, (1, 0), 50, pair=site.pair)
         one, two, three = page["files"]
         cases += [("out", {"files": files}) for files in ([], [one], [two, three],
             [one, three], [one, one], [one, {**two, "epoch": 2}], [one, {**two, "epoch": 3, "n": 1}])]
@@ -602,7 +602,8 @@ class ArrivalTests(CarrierCase):
                 self.north.server.requests.clear()
                 self.north.once()
                 self.assertFalse({"tip", "in"} & set(self.north.server.requests))
-                self.north.site.inbox.again(self.north.site.partner, 1)
+                self.north.site.inbox.again(self.north.site.room, self.north.site.partner, 1,
+                                            pair=self.north.site.pair, held_n=stream["held_n"])
         self.south.write({FIRST: chunk(good)})
         self.north.once()
         self.assertEqual(1, len(self.north.site.messages))
@@ -618,7 +619,7 @@ class ArrivalTests(CarrierCase):
         self.assertEqual({1: 2}, self.north.seen())
         # The partner's clean-up leaves only what this server cannot read. It passed the check: that is no jump back.
         self.south.write({carrier.chunk_path(1, 2): chunk(site.from_partner("message", n=2, v=2))})
-        site.inbox.again(site.partner, 1)
+        site.inbox.again(site.room, site.partner, 1, pair=site.pair, held_n=stream["held_n"])
         self.assertEqual("ok", self.north.once())
         self.assertEqual({1: 2}, self.north.seen())
         # Without it, the numbers did jump back, and that outlasts its return and a restart.
@@ -654,7 +655,7 @@ class ArrivalTests(CarrierCase):
                 stream["state"] = "open"
                 self.south.write({FIRST: chunk(good, *newer)})
                 with mock.patch.object(self.north.loop, "_offer", side_effect=lambda verb, offer: (
-                        site.inbox.tip(site.room, *offer), stop())):    # the server saved, and the carrier dies
+                        site.inbox.tip(site.room, *offer, pair=site.pair), stop())):    # the server saved, and the carrier dies
                     with self.assertRaises(Stopped):
                         self.north.once()
                 self.north.start()
@@ -694,7 +695,7 @@ class ArrivalTests(CarrierCase):
             line = model.line.replace(b"7777777", b"%d" % n)
             return model._replace(n=n, line=line, mac=site.seal(model.origin, 1, line))
         self.rekey()
-        site.keys.confirm()
+        fakes.confirm(site)
         hello = site.from_partner("hello", n=1, epoch=2, confirmed=True, prev_last=count)
         self.south.write({**chunks_from(1, [envelope(n) for n in range(1, count + 1)]),
                           carrier.chunk_path(2, 1): chunk(hello)})
@@ -719,8 +720,8 @@ class ArrivalTests(CarrierCase):
         self.assertEqual([1, 2], north.numbers())
         carrier.Journal(self.south.state, site.pair).save(expected=self.south.ref.read_text())
         self.south.start()
-        self.south.site.keys.confirm()
-        self.south.site.outbox.mark_published((2, 1), None)
+        fakes.confirm(self.south.site)
+        self.south.site.outbox.mark_published(self.south.site.room, (2, 1), None, pair=self.south.site.pair)
         self.assertEqual("ok", self.south.once())
         self.assertEqual(["goes out"], bodies(self.south.site))
 
@@ -791,7 +792,7 @@ class ArrivalTests(CarrierCase):
         # The first by name is a bad one: it takes one of the four places and does not hide the others.
         other.push("0" * 16, other.build(None, {FIRST: b"a" * (records.CHUNK_READ_MAX + 1)}), None, False)
         site.partner, offered = None, []
-        site.inbox.take = lambda room, origin, epoch, n, line, mac: offered.append((origin, n)) or "origin"
+        site.inbox.take = lambda room, origin, epoch, n, line, mac, *, pair: offered.append((origin, n)) or "origin"
         with mock.patch("random.sample", lambda names, count: names):
             self.north.once()
         self.assertEqual([(self.south.site.site, 1), ("4" * 16, 1), ("5" * 16, 1)], offered)
@@ -802,7 +803,7 @@ class ArrivalTests(CarrierCase):
         site = self.north.site
         other = FolderCarrier(self.shared, self.root / "elsewhere", site.pair)
         site.partner, offered = None, []
-        site.inbox.take = lambda room, origin, epoch, n, line, mac: offered.append(origin) or "origin"
+        site.inbox.take = lambda room, origin, epoch, n, line, mac, *, pair: offered.append(origin) or "origin"
         empty = other.build(None, {"note.txt": b"nothing for a carrier"})
         hello = other.build(None, {FIRST: chunk(site.from_partner("hello", n=1))})
         for before in (4, 11, 30):
@@ -832,7 +833,7 @@ class ArrivalTests(CarrierCase):
         for name in "123456789":
             other.push(name * 16, hello, None, False)
         site.partner = None
-        site.inbox.take = lambda room, origin, epoch, n, line, mac: looked.add(origin) or "origin"
+        site.inbox.take = lambda room, origin, epoch, n, line, mac, *, pair: looked.add(origin) or "origin"
         with mock.patch("random.sample", random.Random(5).sample):
             for _ in range(20):
                 self.north.start()
@@ -1501,8 +1502,8 @@ class HabitTests(CarrierCase):
         """The border of a server that settles as `late` what is far below the newest number that it knows."""
         site = self.north.site
         stream = site.stream(site.partner, 1)
-        site.border.allow = lambda sender: ("late" if stream["newest_verified"] - stream["need"]
-                                            > site.border.settings["long_absence"] else None)
+        site.border.allow = lambda tx, payload: ("late" if stream["newest_verified"] - stream["need"]
+                                                 > site.border.settings["long_absence"] else None)
         return site, stream
 
     def test_a_replay_in_a_later_file_is_not_the_newest_number(self):
@@ -1783,7 +1784,7 @@ class PairingTests(CarrierCase):
         self.assertEqual(south.site.site, north.site.partner)
         self.rounds(north)
         for house in houses:
-            house.site.keys.confirm()
+            fakes.confirm(house.site)
         self.rounds(south, north, south)
         self.say(north, "one")
         self.say(south, "two")
@@ -1797,13 +1798,13 @@ class PairingTests(CarrierCase):
         self.rounds(north, south, north)
         self.say(south, *["old"] * 250)         # more of the old epoch than one pass takes
         self.rekey()
-        south.site.keys.confirm()
+        fakes.confirm(south.site)
         self.say(south, "s-new")
         self.rounds(south, north, count=3)
         # North did not confirm yet: it drains the old epoch and takes nothing of the new one.
         self.assertEqual((1, 251), (north.site.epoch, len(north.site.messages)))
         self.say(north, "n2")
-        north.site.keys.confirm()
+        fakes.confirm(north.site)
         self.say(north, "n-new")
         self.rounds(north, south, count=4)
         self.assertEqual((2, 2), (north.site.epoch, south.site.epoch))
@@ -1827,10 +1828,10 @@ class PairingTests(CarrierCase):
         self.say(south, "one", "two")
         self.rounds(south, north)
         self.rekey()
-        south.site.keys.confirm()
+        fakes.confirm(south.site)
         clean_up(1, 2)
         self.assertEqual(["v1/1/0000000002.jsonl", "v1/2/0000000001.jsonl"], sorted(south.chunks()))
-        north.site.keys.confirm()
+        fakes.confirm(north.site)
         self.rounds(north, south)
         clean_up(2, 1)
         self.assertEqual(["v1/2/0000000001.jsonl"], list(south.chunks()))
@@ -1840,8 +1841,8 @@ class PairingTests(CarrierCase):
         north, south = self.north, self.south
         self.say(south, "one", "two", "three")
         self.rekey()
-        north.site.keys.confirm()
-        south.site.keys.confirm()
+        fakes.confirm(north.site)
+        fakes.confirm(south.site)
         south.once()
         whole = south.chunks()
         lines = whole[FIRST].splitlines(True)
@@ -1867,8 +1868,8 @@ class PairingTests(CarrierCase):
         north, south = self.north, self.south
         self.say(south, *["old"] * 250)
         self.rekey()
-        north.site.keys.confirm()
-        south.site.keys.confirm()
+        fakes.confirm(north.site)
+        fakes.confirm(south.site)
         south.once()
         whole, path = south.chunks(), "v1/2/0000000001.jsonl"
         south.write({FIRST: whole[FIRST].splitlines(True)[0], path: whole[path]})
@@ -1923,8 +1924,8 @@ class PairingTests(CarrierCase):
         north, south = self.north, self.south
         self.say(south, "one", "two")
         self.rekey()
-        north.site.keys.confirm()
-        south.site.keys.confirm()
+        fakes.confirm(north.site)
+        fakes.confirm(south.site)
         south.once()
         whole, path = south.chunks(), "v1/2/0000000001.jsonl"
         new = north.site.from_partner("message", n=2, epoch=2)
@@ -1940,11 +1941,11 @@ class PairingTests(CarrierCase):
         self.say(south, "one")
         self.rounds(south, north)
         self.rekey(distrust=True)
-        north.site.keys.confirm()
+        fakes.confirm(north.site)
         self.say(south, "too late")
         self.rounds(south, north, count=2)
         self.assertEqual(["one"], bodies(north.site))
-        south.site.keys.confirm()
+        fakes.confirm(south.site)
         self.say(south, "new")
         self.rounds(south, north, south, north)
         self.assertEqual(["one", "new"], bodies(north.site))
@@ -1953,8 +1954,8 @@ class PairingTests(CarrierCase):
         """Nothing told the server the newest number of that epoch yet, so the backlog waits for the next pass."""
         north, south = self.north, self.south
         self.rekey()
-        south.site.keys.confirm()
-        north.site.keys.confirm()
+        fakes.confirm(south.site)
+        fakes.confirm(north.site)
         south.once()
         path = "v1/2/0000000001.jsonl"
         new = [north.site.from_partner("message", n=n, epoch=2, body="new") for n in (2, 3)]
@@ -1981,12 +1982,12 @@ class PairingTests(CarrierCase):
         site.state, tip, confirms = "accepted", site.inbox.tip, []
         good = [site.from_partner("hello" if n == 1 else "message", n=n) for n in (1, 2, 3)]
 
-        def strict(room, origin, epoch, n, line, mac):
+        def strict(room, origin, epoch, n, line, mac, *, pair):
             if n > 1 and site.state != "confirmed":
                 return {"ok": False, "verdict": "unpaired"}
             if confirms:
                 site.state = confirms.pop()         # the owner confirms just now
-            return tip(room, origin, epoch, n, line, mac)
+            return tip(room, origin, epoch, n, line, mac, pair=pair)
         site.inbox.tip = strict
         self.south.write({FIRST: chunk(good[0])})
         self.assertEqual("ok", north.once())

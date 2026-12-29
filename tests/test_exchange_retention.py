@@ -218,7 +218,8 @@ class RetentionCase(unittest.TestCase):
         its real inbox rules and its stream goes on."""
         hello = self.north.outbox.add("hello")
         # South takes the hello; the stream of North waits at n = 2.
-        self.assertEqual(self.south.inbox.take(ROOM, self.north.site, 1, 1, hello["line"], hello["mac"]), "taken")
+        self.assertEqual(self.south.inbox.take(ROOM, self.north.site, 1, 1, hello["line"], hello["mac"],
+                                               pair=self.south.pair), "taken")
         with store.transaction(ROOM) as tx:
             stored = self.post(tx, "An invented line of North.")
             self.numbered(tx, 2, stored.seq, body="An invented line of North.")
@@ -226,7 +227,8 @@ class RetentionCase(unittest.TestCase):
             gone = tx.execute("SELECT line, mac FROM exchange_outbox WHERE pair = ? AND epoch = 1 AND n = 2",
                               (self.north.pair,)).fetchone()
         self.assertEqual(self.south.stream(self.north.site, 1)["need"], 2)
-        self.assertEqual(self.south.inbox.take(ROOM, self.north.site, 1, 2, gone["line"], gone["mac"]), "taken")
+        self.assertEqual(self.south.inbox.take(ROOM, self.north.site, 1, 2, gone["line"], gone["mac"],
+                                               pair=self.south.pair), "taken")
         stream = self.south.stream(self.north.site, 1)
         self.assertEqual((stream["state"], stream["need"]), ("open", 3))
         # The `gone` settles the number and stores no text: no gap, no message.
