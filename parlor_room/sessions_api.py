@@ -227,15 +227,18 @@ def send(request):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
+        # The owner of a waiting upload is the public ID of the device: a touch turns the cookie, and the digest of the
+        # cookie would leave the upload with no owner. A request with no principal has none, and keeps that digest.
+        owner = request.device.device_id or request.device.id
         if "file" in request.body:
             if set(request.body) - {"again"} != {"session", "text", "generation", "submission", "file"}:
                 raise Refusal(422, "invalid_message")
-            return session.send_file(files.of(request.settings.access), request.device.id, message, generation,
+            return session.send_file(files.of(request.settings.access), owner, message, generation,
                                      request.body["submission"], request.body["file"], request.body.get("again"))
         if "pictures" in request.body:
-            return session.send_pictures(pictures.of(request.settings.access), request.device.id,
-                                         message, generation, request.body.get("submission"),
-                                         request.body["pictures"], request.body.get("again"))
+            return session.send_pictures(pictures.of(request.settings.access), owner, message, generation,
+                                         request.body.get("submission"), request.body["pictures"],
+                                         request.body.get("again"))
         message_id = request.body.get("id")
         if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
             message_id = None

@@ -24,8 +24,11 @@ def upload(request):
     with request.settings.access.locked():
         if not request.device.allowed():
             return Response(401, {"error": "Open a one-time Parlor Room link"})
+        # The owner of a waiting upload is the public ID of the device: a touch turns the cookie, and the digest of the
+        # cookie would leave the upload with no owner. A request with no principal has none, and keeps that digest.
         record = pictures.of(request.settings.access).save(
-            session.id, request.device.id, request.query.get("client_id", [""])[0], request.raw, request.content_type)
+            session.id, request.device.device_id or request.device.id,
+            request.query.get("client_id", [""])[0], request.raw, request.content_type)
     return Response(200, record, audit={"correlation_id": record["id"]})
 
 
@@ -36,7 +39,7 @@ def fetch(request):
     if session is None:
         raise pictures.no_picture()
     record, data = pictures.of(request.settings.access).open(session.id, request.query.get("id", [""])[0],
-                                                             request.device.id)
+                                                             request.device.device_id or request.device.id)
     name = f"picture.{EXTENSIONS[record['type']]}"
 
     def gone():
