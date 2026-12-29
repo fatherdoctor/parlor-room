@@ -43,13 +43,15 @@ const typedHandle = value => value.toLowerCase().replace(/^[\s@]+/, "");
 // The server's rule for the default @ name of an agent (default_handle in site_config.py): lower case, no accents, and
 // every character that is not a letter or a digit removed, so "Juniper Vale" gives "junipervale". A name longer than a
 // chosen handle is cut at the end.
-const handleFrom = words => words.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "")
-  .replace(/[^a-z0-9]/g, "").slice(0, MAX_HANDLE);
+function handleFrom(name) {
+  const handle = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, MAX_HANDLE);
+  return isAllowed(handle) ? handle : null;
+}
 
 // The @ name that the whole name gives, or null when the server would refuse it: too short, a reserved word, or held.
 function offerFor(name, present, taken) {
-  const offer = handleFrom(name.trim());
-  return isAllowed(offer) && offer !== present && !taken.includes(offer) ? offer : null;
+  const offer = handleFrom(name);
+  return offer !== present && !taken.includes(offer) ? offer : null;
 }
 
 const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";

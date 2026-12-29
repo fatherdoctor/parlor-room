@@ -536,8 +536,9 @@ class Setup:
 
     def ask_agent(self, agent, used):
         """The name for the page, or None for a no. The name of `agent` is free; another one is made free of `used`. The @
-        name in the question is the one that this name gives; a name that gives none shows none."""
-        handle = suggestion(agent.name)
+        name in the question comes from this name, with the program and folder as a fallback."""
+        base = find.suggested_name(agent.folder, agent.program)
+        handle = suggestion(agent.name, f"{agent.program} {base}")
         question = WORDS["agent"].format(title=find.PROGRAMS[agent.program], folder=join.shown_folder(agent.folder),
                                          name=agent.name, handle=f", @{handle}" if handle else "")
         while True:

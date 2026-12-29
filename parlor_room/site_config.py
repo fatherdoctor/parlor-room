@@ -178,11 +178,10 @@ def handle_from(label):
 def default_handle(name):
     """The @ name that the screen name of an agent suggests: small letters, no accents, and every character that is not a
     letter or a digit removed, so "Juniper Vale" gives "junipervale" and "Dr. Moss-Hill 2" gives "drmosshill2". It is cut
-    at the end to the limit of a chosen handle, and can be empty, too short or a reserved word, so `chosen_handle` checks
-    it."""
-    plain = unicodedata.normalize("NFKD", name.lower())
-    plain = "".join(char for char in plain if not unicodedata.combining(char))
-    return re.sub(r"[^a-z0-9]", "", plain)[:MAX_CHOSEN_HANDLE]
+    at the end to the limit of a chosen handle. Return None when the result is too short or reserved."""
+    plain = unicodedata.normalize("NFKD", name).lower()
+    handle = re.sub(r"[^a-z0-9]", "", plain)[:MAX_CHOSEN_HANDLE]
+    return handle if CHOSEN_HANDLE.fullmatch(handle) and handle not in RESERVED_HANDLES else None
 
 
 def chosen_handle(value):

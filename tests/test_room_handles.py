@@ -230,7 +230,7 @@ class LinkedTests(LinkedCase):
         self.register("moss", "moss")
         garden = self.rooms.create("Garden", ["rivet"]).id
         self.give(garden, "rivet", "moss")
-        self.assertEqual(self.change("add", garden, "moss")["handle"], "moss-2")
+        self.assertEqual(self.change("add", garden, "moss")["handle"], "moss2")
         self.register("moss", "juniper")
         self.assertEqual(self.handles(garden), {"rivet": "moss", "moss": "juniper"})
 
@@ -251,11 +251,11 @@ class LinkedTests(LinkedCase):
         self.register("rivet", "scout")
         self.assertEqual(self.register("pebble", "helper")["pebble"], "helper", "free on the site, reserved in the room")
         self.give(garden, "rivet", "moss")
-        for name, handle in (("pebble", "helper-2"), ("moss", "moss-2")):
+        for name, handle in (("pebble", "helper2"), ("moss", "moss2")):
             with self.subTest(name=name):
                 self.assertEqual(self.change("add", garden, name)["handle"], handle)
         self.open()
-        self.assertEqual(self.handles(garden), {"rivet": "moss", "pebble": "helper-2", "moss": "moss-2"})
+        self.assertEqual(self.handles(garden), {"rivet": "moss", "pebble": "helper2", "moss": "moss2"})
         self.assertEqual(self.names(garden, "@helper and @moss"), ["rivet"])
         # In a room where it is free the agent has it.
         orchard = self.rooms.create("Orchard", ["moss"]).id

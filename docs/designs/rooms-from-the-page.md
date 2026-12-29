@@ -271,10 +271,12 @@ open asks, wakes, read marks, the token. So a change touches none of them.
 
 **At the link.** `link --room --handle NAME` asks for a handle; the rules of a configured one hold: 2 to 24 of `a-z`, `0-9` and `-`, not
 `everyone`, `all`, `operator`, `you`, `room` or `notice`, and not the handle of another agent. The command checks the form, the server the rest.
-Without the flag the command suggests one from the **screen name** of the agent -- the name that a person gave it, else its label -- and from its ID only
-when that name gives none. One rule makes the default: small letters, accents taken off, and every character that is not `a-z` or `0-9` removed, so
-"Juniper Vale" gives `junipervale` and "Dr. Moss-Hill 2" gives `drmosshill2`. The name is cut at the end at 20, and a word that the site keeps for
-itself gives none. A handle that a person typed or gave with `--handle` is taken as it is, with its "-" too. A screen name can come from the agent, so
+The join card, setup wizard and terminal link use the agent's **screen name** for their suggestion. They use the name a person
+gave the agent, or its label if no name was chosen. If the screen name gives no usable handle, they fall back to the
+registration ID or the program and folder it comes from. The default uses lowercase letters, strips accents, and removes
+every character outside `a-z` and `0-9`. "Juniper Vale" gives `junipervale` and "Dr. Moss-Hill 2" gives `drmosshill2`.
+The handle is cut to 20 characters. A result shorter than two characters or reserved by the site gives no handle.
+A handle that a person typed or gave with `--handle` keeps its hyphens. A screen name can come from the agent, so
 **a suggestion counts only after a yes of the person at the terminal**: `Use @junipervale? [y/N, or another name]`. In a script there is nobody to
 ask: the agent is then linked with no handle, and its row on the page is gray: "It has no @ name yet. Its owner runs link once with --handle."
 The server keeps the accepted handle in the catalog (table `agent_handles`: `agent_id`, `handle`), so a later link needs no flag and asks nothing.
@@ -285,10 +287,8 @@ This changes section 2: the registration may come without a handle.
 room, as the chat name does. Rules: 2 to 20 of `a-z`, `0-9` and `-`, with a letter or digit at both ends; not `everyone`, `all`, `you`,
 `operator`, `room` or `notice`; not the handle or the chat name of another agent of the room, also of one that was taken out.
 Capital letters are made small. An old handle of another agent is refused while it is reserved. Handles of up to 24 characters from a configuration stay valid.
-When the owner types a chat name, the page offers the whole name in the form of the default, with one tap ("Use @junipervale" for "Juniper Vale"):
-the page and the server have that one rule, and a name that gives no @ name has no offer. It never changes the handle by itself. The rule lives in
-`default_handle` of `site_config.py` and in `handleFrom` of `web/room-feed/rename.js`, and the two give the same word for the same name: a space, an
-accent, a "-", an emoji only, a name longer than 20, a reserved word and a single letter.
+When the owner types a chat name, the page applies the same rule as the server to the whole name. It offers a button
+when the result is available, such as "Use @junipervale" for "Juniper Vale". Typing the name leaves the handle as it was.
 
 **An old handle stays reserved for its agent in this room for 30 days.** People go on to write it out of habit, and it must not reach another
 agent. The dialog of that agent says so in one line, "@helper still goes to Fern until January 21.", with the button "Free it now". After the

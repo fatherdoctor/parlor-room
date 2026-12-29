@@ -5,7 +5,7 @@ import os
 import stat
 from pathlib import Path
 
-from .site_config import MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, chosen_handle, default_handle
+from .site_config import MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, default_handle
 
 
 MAX_FILE = 16 * 1024
@@ -94,8 +94,7 @@ def suggestion(*names):
     """The @ name of the first of these names that gives one, or None. Each name folds as `default_handle` does, so the
     screen name of an agent stands before its ID. What a person types is no name here: `check_handle` takes it as it is."""
     for name in names:
-        try:
-            return chosen_handle(default_handle(name or ""))
-        except ValueError:
-            continue
+        handle = default_handle(name or "")
+        if handle is not None:
+            return handle
     return None

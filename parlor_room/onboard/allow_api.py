@@ -73,8 +73,9 @@ def proposed(settings, held, look, tap, label):
     try:
         wanted = chosen_handle(tap.suggested) if tap.suggested else None
     except ValueError:
-        wanted = None  # The link carries no handle, or one that a room would refuse: then the label gives the default.
-    wanted = wanted or suggestion(label)
+        wanted = None
+    # Older links can lack a usable suggestion. Try the screen label before falling back to the registration ID.
+    wanted = wanted or suggestion(label, tap.agent_id)
     if wanted is None:
         return None
 

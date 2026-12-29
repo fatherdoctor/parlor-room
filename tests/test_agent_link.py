@@ -153,7 +153,7 @@ class OwnerTests(LinkCase):
         return self.registration().get("handle")
 
     def test_a_suggestion_counts_only_after_a_yes(self):
-        for label, answers, handle in (("Garden Helper", ["y"], "garden-helper"), ("Garden Helper", ["YES"], "garden-helper"),
+        for label, answers, handle in (("Garden Helper", ["y"], "gardenhelper"), ("Garden Helper", ["YES"], "gardenhelper"),
                                        ("Garden Helper", [""], None), ("Garden Helper", ["n"], None),
                                        ("Garden Helper", [EOFError()], None), ("Garden Helper", ["@juniper"], "juniper"),
                                        ("Garden Helper", ["everyone", "x" * 25, "Scout", "scout"], "scout"),
