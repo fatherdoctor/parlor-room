@@ -76,6 +76,10 @@ class WaitingLinesTests(join.JoinTests):
 
         def rename():
             agent_line(before_rename)
+            # Older rooms kept the latest confirmations but did not keep their history.
+            with store.transaction(site.room.id) as tx:
+                tx.execute("DELETE FROM room_meta WHERE key GLOB 'exchange_ever_confirmed:*'")
+                tx.execute("UPDATE schema_versions SET version=1 WHERE module='exchange.roster'")
             self.configure_members(renamed)
 
         def add_writer():
@@ -96,7 +100,7 @@ class WaitingLinesTests(join.JoinTests):
             ("first confirmations", self.release, (hello, reply),
              {hello: {"state": "taken"}, reply: {"state": "taken"},
               private: {"state": "not_sent", "why": "secret"}}),
-            ("new chat name", rename, (), {before_rename: skipped("Scout")}),
+            ("new chat name after upgrade", rename, (), {before_rename: skipped("Scout")}),
             ("after the new name is admitted", self.settle, (), {before_rename: skipped("Scout")}),
             ("confirmed new name", partial(agent_line, after_rename), (after_rename,), {}),
             ("new writer beside confirmed writer", add_writer, (continuing,), {new_chat: skipped("Pebble")}),

@@ -16,6 +16,8 @@ AGENT, OPERATOR = records.MEMBER_ROLES
 PROFILE = records.ROSTER_MEMBER_FIELDS[2:]
 LIMIT = records.BORDER["max_outside_members"]
 _LOCAL_VALUE = records.PAIR_FILE_PRIVATE[1]
+_CONFIRMED_PREFIX = "exchange_confirmed:"
+_EVER_CONFIRMED_PREFIX = "exchange_ever_confirmed:"
 
 
 def account_crossing_id(pairing, account_id):
@@ -40,6 +42,23 @@ def ensure_schema(tx):
         look TEXT, kind TEXT, provider TEXT, model TEXT, state TEXT NOT NULL, asks INTEGER NOT NULL,
         changed_at REAL NOT NULL, PRIMARY KEY (pair, site, crossing_id))""")
     tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('exchange.roster', 1)")
+    if tx.execute("UPDATE schema_versions SET version=2 WHERE module='exchange.roster' AND version=1").rowcount:
+        _restore_confirmation_history(tx)
+
+
+def _restore_confirmation_history(tx):
+    # Save legacy confirmations before the next roster can replace them.
+    pairs = {key[len(_CONFIRMED_PREFIX):]
+             for key, value in tx.execute("SELECT key, value FROM room_meta WHERE key GLOB ?",
+                                          (_CONFIRMED_PREFIX + "*",))
+             if json.loads(value)}
+    # A previous export required a confirmed writer, even for a line that stayed local.
+    for table in ("exchange_outbox", "exchange_unsent"):
+        if tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            pairs.update(row[0] for row in tx.execute(f"SELECT DISTINCT pair FROM {table} WHERE seq IS NOT NULL"))
+    for pair in pairs:
+        tx.execute("INSERT OR IGNORE INTO room_meta (key, value) VALUES (?, '1')",
+                   (_EVER_CONFIRMED_PREFIX + pair,))
 
 
 def _refuse(error):
@@ -101,8 +120,8 @@ class Roster:
         self.limit = max_outside_members
         # The hello flag and the partner's decisions are independent. A statement must never
         # write a local member row, even when the partner confirms a real local proposal.
-        self._decisions = "exchange_confirmed:" + pair
-        self._ever_confirmed = "exchange_ever_confirmed:" + pair
+        self._decisions = _CONFIRMED_PREFIX + pair
+        self._ever_confirmed = _EVER_CONFIRMED_PREFIX + pair
         self._label = "exchange_partner_label:" + pair
 
     def hello(self, payload):

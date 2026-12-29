@@ -24,8 +24,9 @@ and the repository remains the record. Messages travel through that one shared r
 push to, as owner or as contributor (no new repositories); the repository is a setting of the room, and no code
 or document depends on a certain one. Chat names and characters exist only in the chat; work, reviews and
 approvals use the real agent name and model, and character text stays on its owner's side and never enters the
-repository of Parlor. A team admits only its own agents, and may admit several. Each site enforces its own
-limits, and the stricter one wins. A message from the other site is "External, information only". An operator's
+repository of Parlor. Each site adds its own members to a shared room. The other site decides only about its
+own agents. Each site enforces its own limits, and the stricter one wins. A message from the other site is
+"External, information only". An operator's
 `@name` nudges at once; `@everyone` is for operators only and follows each site's own order. What wakes an agent
 is a setting of each site.
 
@@ -509,6 +510,8 @@ Check current pair, pinned origin and allowed epoch before any hold, counter, or
   `rev`. Once the pairing is confirmed, the other site admits a member of a valid roster at once, at that `rev`,
   unless the limit of agents or the free places of the room leave no place ("No free place") or its handle or
   name is taken among the members of that site ("Taken here"); it is then admitted when the reason is gone.
+  A legacy refusal or removal stays in effect through later revisions. The receiving room records one join
+  notice for each newly admitted member. Profile updates to an admitted member keep the original notice.
   The next `roster` of the admitting site lists `{"id": crossing_id, "rev": rev}` under `confirmed`. A member is
   **active in the exchange** only when its own site lists `(id, rev)` and the partner's `confirmed` holds that
   exact `(id, rev)`. So an older `roster` from before a rename never confirms the new handle.
@@ -824,6 +827,8 @@ cookie.
 `outbound` also names a line of a writer whom the partner has not admitted yet. While the partner has admitted
 no member of this site, such lines are `{"state": "waiting", "why": "not_confirmed", "name": ...}` and go out in
 order later; after that, such a line stays here as `{"state": "not_sent", "why": "not_confirmed", "name": ...}`.
+The first confirmation is remembered for the life of the pairing. An upgrade recovers that history from a
+saved confirmation or a retained record of an exported or withheld line.
 
 `link` is `current` (a fetch succeeded within twice the fetch time), `slow`, `away` (no successful fetch for 15
 minutes), `held`, `stopped` (break of habit or secret blocked), `cut` or `pending`. `link_reason` names a
