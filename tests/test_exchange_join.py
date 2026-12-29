@@ -295,24 +295,23 @@ class JoinTests(unittest.TestCase):
     def restarted(self):
         self.assertEqual({name: self.outbox(name) for name in SITES}, self.before)
 
-    def admit(self):
-        """Each owner confirms the members that the other site proposed, and North lets its agent be asked."""
-        for name in SITES:
-            for row in self.members(name)["outside"]:
-                answer = self.call(name, api_members.handle, crossing_id=row["crossing_id"], rev=row["rev"],
-                                   decision="confirm", revision=self.page(name)["revision"])
-                self.assertEqual(answer.code, 200, answer.data)
+    def let_ask(self):
+        """North lets its agent be asked. No owner does anything for a member of the other site."""
         answer = self.call("north", api_members.asks, member_id=self.sites["north"].agent, on=True,
                            revision=self.page("north")["revision"])
         self.assertEqual(answer.code, 200, answer.data)
 
     def admitted(self):
         for name in SITES:
+            # The agent and the operator of each site, each admitted by the other one.
             data = self.members(name)
-            # The agent and the operator of each site, each confirmed by the other one.
             self.assertEqual([[row["active"] for row in data[where]] for where in records.MEMBER_SITES],
                              [[True, True], [True, True]], name)
-            self.assertEqual([row["member_id"] for row in data["local"] if row["asks"]],
+
+    def asks_on(self):
+        self.admitted()
+        for name in SITES:
+            self.assertEqual([row["member_id"] for row in self.members(name)["local"] if row["asks"]],
                              [self.sites["north"].agent] if name == "north" else [])
 
     def crossed(self, sender, text):
@@ -412,12 +411,11 @@ class JoinTests(unittest.TestCase):
              shown_as("invited", "pending", pending="pair"), shown_as("accepted", "pending", ["hello"], "pair")),
             ("Confirm at North", partial(self.confirm, "north"), None,
              shown_as("confirmed", "current", ["hello"]), shown_as("accepted", "pending", pending="pair")),
-            ("Confirm at South", partial(self.confirm, "south"), None,
+            ("Confirm at South", partial(self.confirm, "south"), self.admitted,
              shown_as("confirmed", "current", ["roster"]),
-             shown_as("confirmed", "current", ["hello", "roster", "roster"])),
+             shown_as("confirmed", "current", ["hello", "roster", "roster", "roster"])),
             ("restart before the first message", self.restart, self.restarted, *both("confirmed", "current")),
-            ("each owner admits the members of the other site", self.admit, self.admitted,
-             *both("confirmed", "current", ["roster", "roster"])),
+            ("North lets its agent be asked", self.let_ask, self.asks_on, *both("confirmed", "current")),
             ("a message of North", partial(self.say, "north", PLAN), partial(self.crossed, "north", PLAN),
              shown_as("confirmed", "current", ["message"]), shown_as("confirmed", "current", ["receipt"])),
             ("a message of South", partial(self.say, "south", ANSWER), partial(self.crossed, "south", ANSWER),

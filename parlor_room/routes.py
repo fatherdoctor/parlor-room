@@ -154,7 +154,6 @@ PERMISSIONS = {
     ("POST", "/api/exchange/cut"): "owner",
     ("POST", "/api/exchange/purge-external"): "owner",
     ("POST", "/api/exchange/hold"): "owner",
-    ("POST", "/api/exchange/handle"): "owner",
     ("POST", "/api/exchange/asks"): ("owner", "touch"),  # its rule: only when the switch is turned on
     ("GET", "/api/exchange/settings"): "owner",
     ("POST", "/api/exchange/settings"): "owner",

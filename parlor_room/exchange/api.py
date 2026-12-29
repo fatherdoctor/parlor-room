@@ -125,7 +125,7 @@ def snapshot(tx, record, reports):
                       " (SELECT MIN(rowid) FROM exchange_seen WHERE seq IS NOT NULL GROUP BY seq)")
     streams = tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? ORDER BY epoch", (pair, origin))
     removed = tx.execute("SELECT DISTINCT seq FROM exchange_deleted ORDER BY seq")
-    unsent = tx.execute("SELECT seq,why FROM exchange_unsent WHERE pair=?", (pair,))
+    unsent = outbox.local_outbound(tx, pair, record)
     partner = dict(site=origin, slug=record["partner_slug"], label=record["partner_label"])
     return receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,
                              state=record["state"], site_slug=record["site_slug"], partner=partner,
