@@ -368,6 +368,7 @@ class GitCarrier:
         for path, blob in self._list(tip).items():
             if known.get(path) != blob and looks_secret(self.read(tip, path)):
                 raise CarrierError("secret_blocked")
+        old = force                     # whatever is known of a forced push: the replaced text does not stay here
         try:
             self._git("push", site=site, commit=self._commit(tip), expected=expected or "")
         except CarrierError as error:
@@ -383,10 +384,11 @@ class GitCarrier:
             if now != expected:
                 raise CarrierError("habit_broken", "own_branch") from None
             if force and error.detail == "rule":
+                old = False             # nothing was replaced, and the next push needs what this clone has
                 raise CarrierError("force_refused", "rule") from None
             raise
         finally:
-            if force:                   # whatever is known of the push: the replaced text does not stay here
+            if old:
                 with suppress(CarrierError, OSError):       # what could not be removed, the next `_ready` removes
                     self._discard()
 

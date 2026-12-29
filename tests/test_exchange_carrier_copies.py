@@ -7,8 +7,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from parlor_room.exchange import carrier_journal
-from test_exchange_carrier_git import ANY, FIRST, LINE, NORTH, PAIR, SOUTH, URL, GitCase, LoopCase
+from parlor_room.exchange import carrier_journal, records
+from test_exchange_carrier_git import ANY, FIRST, LINE, NORTH, ONLY_FORWARD, PAIR, SECOND, SOUTH, URL, GitCase, LoopCase
 
 if os.name != "nt":
     from parlor_room.exchange.carrier_git import CarrierError, GitCarrier
@@ -41,6 +41,24 @@ class RewrittenTests(GitCase):
                                 env={"GIT_DIR": str(carrier.clone)})
                 self.assertNotIn(b"a line to remove", kept)
                 self.assertEqual(carrier.read(new, FIRST), LINE)
+
+    def test_a_refused_rewrite_keeps_the_clone_that_the_next_push_needs(self):
+        """Both branches came in separate transfers, and together they are above the limit of one."""
+        with patch.object(records, "FETCH_PACK_BYTES", 400_000):
+            carrier = self.carrier()
+            partner = self.branch([("100644", FIRST, os.urandom(250_000))])
+            carrier.fetch(NORTH, ANY)
+            old = self.branch([("100644", FIRST, os.urandom(250_000))], site=NORTH)
+            carrier.fetch(NORTH, ANY)
+            hook = self.script(self.remote / "hooks/pre-receive", ONLY_FORWARD)
+            self.says("force_refused", "rule", self.publish, carrier, {FIRST: LINE}, old, True)
+            self.assertEqual(carrier.fetch(NORTH, {old}), {NORTH: old, SOUTH: partner})
+            tip = self.publish(carrier, {SECOND: LINE}, old)
+            self.assertEqual((self.tip(), self.tip(SOUTH), self.files()[SECOND]), (tip, partner, LINE))
+            hook.unlink()
+            new = self.publish(carrier, {FIRST: LINE}, tip, force=True)     # allowed now: the old copy goes
+            self.assertEqual(carrier.fetch(NORTH, {new}), {NORTH: new, SOUTH: partner})
+            self.assertEqual((carrier.has(old), carrier.has(tip)), (False, False))
 
 
 class CloneTests(LoopCase):
