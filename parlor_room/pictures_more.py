@@ -4,28 +4,19 @@
   the bytes only to the same session and the same tool call.
 - One send goes out through `journal` and `attempt`, which write the files it uses, and `checked_paths` reads them back;
   `packet`, `names`, `validate_headers` and `receive` carry the bytes, and `read_reply` takes the answer.
-- The checks and the limits that both halves use stand here, so that this module imports nothing from `pictures.py`.
+- The checks and limits shared by both halves are defined here. Runtime lookups use `pictures.py` so replacements
+  of names on that module are visible here too.
 
 The check of the bytes and the writing of a file are those of the room (`room/images.py`). Every file of the owner's
 folder is opened one way only, `Place.read`. No function takes a path or a file name from a caller: an ID is 32 hex
 digits, and the name is made here. A no is a `Refusal`, as in the room.
 """
 
-import hashlib
-import json
-import os
 import re
-import secrets
 import time
-from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
 
-from .onboard.paths import NAME, own_folder
-from .pictures_parts import FILE_NAME, Place
-from .room import image_check, images
-from .room.cli import clean_body
-from .room.pipeline import Refusal
+from .pictures_parts import Place
 
 
 # Another place for the owner's folder: for tests, and for a sandbox that cannot write in the usual one.
@@ -52,11 +43,15 @@ MOVES = {"asked": ("delivered", "unsent", "unsure"), "unsure": ("delivered",)}
 
 def no_picture():
     """The one answer for a picture that is not there, is not the caller's, or has a file that cannot be trusted."""
-    return Refusal(404, "no_picture")
+    from . import pictures
+
+    return pictures.Refusal(404, "no_picture")
 
 
 def is_id(value):
-    return isinstance(value, str) and HEX_ID.fullmatch(value) is not None
+    from . import pictures
+
+    return isinstance(value, str) and pictures.HEX_ID.fullmatch(value) is not None
 
 
 def is_name(value):
@@ -66,22 +61,27 @@ def is_name(value):
 
 def one_line(text):
     """A caption as it is kept: one line without control characters, at most 200 characters."""
-    return " ".join(clean_body(text).split())[:MAX_CAPTION].rstrip()
+    from . import pictures
+
+    return " ".join(pictures.clean_body(text).split())[:pictures.MAX_CAPTION].rstrip()
 
 
 def cleaned(data, limit, declared=None):
     """The `Image` and the clean bytes. Without a declared type the bytes alone say it."""
+    from . import pictures
+
     if len(data) > limit:
-        raise Refusal(413, "body_too_large")
+        raise pictures.Refusal(413, "body_too_large")
     if declared is None:
         try:
-            declared = image_check.inspect(data).type
+            declared = pictures.image_check.inspect(data).type
         except ValueError as error:
-            raise (Refusal(415, "image_type") if str(error) == "type" else Refusal(422, "invalid_image")) from error
-    image, clean = images.Upload.checked(data, declared)
+            raise (pictures.Refusal(415, "image_type") if str(error) == "type"
+                   else pictures.Refusal(422, "invalid_image")) from error
+    image, clean = pictures.images.Upload.checked(data, declared)
     # The clean block for the orientation can be a few bytes longer than a very short one.
     if len(clean) > limit:
-        raise Refusal(413, "body_too_large")
+        raise pictures.Refusal(413, "body_too_large")
     return image, clean
 
 
@@ -90,19 +90,23 @@ def cleaned(data, limit, declared=None):
 
 def owner_pictures():
     """The folder of this account. A second copy (docs/two-copies.md) has one of its own."""
-    value = os.environ.get(FOLDER_VARIABLE)
+    from . import pictures
+
+    value = pictures.os.environ.get(pictures.FOLDER_VARIABLE)
     if value:
-        if not os.path.isabs(value):
-            raise ValueError(f"{FOLDER_VARIABLE} must be a whole path")
-        return Path(value)
-    own = own_folder()
-    return own / "pictures" if own else Path.home() / ".local" / "state" / NAME / "pictures"
+        if not pictures.os.path.isabs(value):
+            raise ValueError(f"{pictures.FOLDER_VARIABLE} must be a whole path")
+        return pictures.Path(value)
+    own = pictures.own_folder()
+    return own / "pictures" if own else pictures.Path.home() / ".local" / "state" / pictures.NAME / "pictures"
 
 
 class OwnPlace(Place):
     def __init__(self, path, outer=None):
-        self.path = Path(path)
-        self.outer = self.path if outer is None else Path(outer)
+        from . import pictures
+
+        self.path = pictures.Path(path)
+        self.outer = self.path if outer is None else pictures.Path(outer)
 
 
 class Owner:
@@ -110,19 +114,23 @@ class Owner:
     a picture of the agent the receipt in `<id>.json`."""
 
     def __init__(self, folder=None, clock=time.time):
-        self.place = OwnPlace(owner_pictures() if folder is None else folder)
+        from . import pictures
+
+        self.place = pictures.OwnPlace(pictures.owner_pictures() if folder is None else folder)
         self.clock = clock
 
     def keep(self, data, caption, owner=None):
-        image, clean = cleaned(data, SHOW_BYTES)
-        picture_id, written = secrets.token_hex(16), []
+        from . import pictures
+
+        image, clean = pictures.cleaned(data, pictures.SHOW_BYTES)
+        picture_id, written = pictures.secrets.token_hex(16), []
         # The picture is the last one: before it has its name, the ID is "no such picture".
-        files = [("txt", one_line(caption).encode()), (images.EXTENSIONS[image.type], clean)]
+        files = [("txt", pictures.one_line(caption).encode()), (pictures.images.EXTENSIONS[image.type], clean)]
         if owner is not None:
-            receipt = {"id": picture_id, **owner, "sha256": hashlib.sha256(clean).hexdigest()}
-            files.insert(0, ("json", json.dumps(receipt).encode()))
+            receipt = {"id": picture_id, **owner, "sha256": pictures.hashlib.sha256(clean).hexdigest()}
+            files.insert(0, ("json", pictures.json.dumps(receipt).encode()))
         try:
-            os.makedirs(self.place.path.parent, mode=0o700, exist_ok=True)
+            pictures.os.makedirs(self.place.path.parent, mode=0o700, exist_ok=True)
             self.sweep()
             for extension, content in files:
                 written.append(f"{picture_id}.{extension}")
@@ -130,20 +138,24 @@ class Owner:
         except (OSError, ValueError) as error:
             for name in written:
                 self.place.delete(name)
-            raise Refusal(503, "pictures_unavailable") from error
+            raise pictures.Refusal(503, "pictures_unavailable") from error
         return picture_id
 
     def read(self, name, limit):
         """The bytes of one file. One that is 30 days old is as if it were not there, also before a sweep removes it."""
-        return self.place.read(name, limit, after=self.clock() - KEEP_SECONDS)
+        from . import pictures
+
+        return self.place.read(name, limit, after=self.clock() - pictures.KEEP_SECONDS)
 
     def load(self, picture_id):
-        caption = self.read(f"{picture_id}.txt", MAX_RECORD)
-        for extension in images.EXTENSIONS.values():
-            data = self.read(f"{picture_id}.{extension}", SHOW_BYTES)
+        from . import pictures
+
+        caption = self.read(f"{picture_id}.txt", pictures.MAX_RECORD)
+        for extension in pictures.images.EXTENSIONS.values():
+            data = self.read(f"{picture_id}.{extension}", pictures.SHOW_BYTES)
             if data is not None and caption is not None:
                 return data, caption.decode("utf-8", "replace")
-        raise no_picture()
+        raise pictures.no_picture()
 
     def put(self, data, caption=""):
         """Check, clean and write one picture; return its new ID."""
@@ -151,90 +163,111 @@ class Owner:
 
     def get(self, picture_id):
         """The bytes and the caption. A picture with a receipt comes only from `redeem`."""
-        if not is_id(picture_id) or os.path.lexists(self.place.path / f"{picture_id}.json"):
-            raise no_picture()
+        from . import pictures
+
+        if not pictures.is_id(picture_id) or pictures.os.path.lexists(self.place.path / f"{picture_id}.json"):
+            raise pictures.no_picture()
         return self.load(picture_id)
 
     def issue(self, data, caption, session, call):
         """Keep a picture that the agent of `session` shows in the tool call `call`; return its new ID. The receipt is on the
         disk before this returns, and nothing changes it afterwards."""
-        if not is_name(session) or not is_name(call):
-            raise Refusal(422, "invalid_message")
+        from . import pictures
+
+        if not pictures.is_name(session) or not pictures.is_name(call):
+            raise pictures.Refusal(422, "invalid_message")
         return self.keep(data, caption, {"session": session, "call": call})
 
     def redeem(self, picture_id, session, call):
         """The bytes and the caption for the session and the call of the receipt, and for nobody else. Asking changes nothing,
         so it does not matter who asks first."""
-        if not is_id(picture_id):
-            raise no_picture()
+        from . import pictures
+
+        if not pictures.is_id(picture_id):
+            raise pictures.no_picture()
         try:
-            receipt = json.loads(self.read(f"{picture_id}.json", MAX_RECORD) or b"null")
+            receipt = pictures.json.loads(self.read(f"{picture_id}.json", pictures.MAX_RECORD) or b"null")
         except (ValueError, RecursionError):
             receipt = None
-        if (not isinstance(receipt, dict) or not is_name(session) or not is_name(call)
+        if (not isinstance(receipt, dict) or not pictures.is_name(session) or not pictures.is_name(call)
                 or (receipt.get("id"), receipt.get("session"), receipt.get("call")) != (picture_id, session, call)):
-            raise no_picture()
+            raise pictures.no_picture()
         data, caption = self.load(picture_id)
-        if hashlib.sha256(data).hexdigest() != receipt.get("sha256"):
-            raise no_picture()
+        if pictures.hashlib.sha256(data).hexdigest() != receipt.get("sha256"):
+            raise pictures.no_picture()
         return data, caption
 
     def sweep(self):
         """Remove the files that are 30 days old, and what a write that was cut off left behind. No other name is touched."""
+        from . import pictures
+
         now = self.clock()
         for name in self.place.names():
-            seconds = (KEEP_SECONDS if FILE_NAME.fullmatch(name) else
-                       WAITING_SECONDS if TEMPORARY_NAME.fullmatch(name) else None)
-            with suppress(FileNotFoundError):
-                if seconds is not None and os.lstat(self.place.path / name).st_mtime <= now - seconds:
+            seconds = (pictures.KEEP_SECONDS if pictures.FILE_NAME.fullmatch(name) else
+                       pictures.WAITING_SECONDS if pictures.TEMPORARY_NAME.fullmatch(name) else None)
+            with pictures.suppress(FileNotFoundError):
+                if seconds is not None and pictures.os.lstat(self.place.path / name).st_mtime <= now - seconds:
                     self.place.delete(name)
 
     def gate(self, pid):
         """The bytes of `gates/<pid>.json`, in which the gate of the agent with this process names its socket, or None."""
-        return OwnPlace(self.place.path / "gates", outer=self.place.path).read(f"{pid}.json", MAX_RECORD)
+        from . import pictures
+
+        return pictures.OwnPlace(self.place.path / "gates", outer=self.place.path).read(
+            f"{pid}.json", pictures.MAX_RECORD)
 
 
 def owner_sweeps():
     """The `service_actions` of a gate, which `serve_forever` calls about twice a second. The first call sweeps the owner's
     folder, and then one call an hour does, so what is too old goes without a new picture."""
+    from . import pictures
+
     due = 0
 
     def step():
         nonlocal due
-        if time.monotonic() >= due:
-            due = time.monotonic() + SWEEP_SECONDS
+        if pictures.time.monotonic() >= due:
+            due = pictures.time.monotonic() + pictures.SWEEP_SECONDS
             # A folder that cannot be used must not end the gate.
-            with suppress(OSError, ValueError, RuntimeError):
-                Owner().sweep()
+            with pictures.suppress(OSError, ValueError, RuntimeError):
+                pictures.Owner().sweep()
             # The other files of the same folder, each with a try of its own. `files` imports `pictures`.
             from . import files
-            with suppress(OSError, ValueError, RuntimeError):
+            with pictures.suppress(OSError, ValueError, RuntimeError):
                 files.OwnFiles().sweep()
     return step
 
 
 def issue(data, caption, session, call):
-    return Owner().issue(data, caption, session, call)
+    from . import pictures
+
+    return pictures.Owner().issue(data, caption, session, call)
 
 
 def redeem(picture_id, session, call):
-    return Owner().redeem(picture_id, session, call)
+    from . import pictures
+
+    return pictures.Owner().redeem(picture_id, session, call)
 
 
 def digest(text):
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    from . import pictures
+
+    return pictures.hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def names(paths):
     """Compare only basenames. A transcript is never a source of file paths to open."""
-    if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_PICTURES:
+    from . import pictures
+
+    if not isinstance(paths, list) or not 1 <= len(paths) <= pictures.MAX_PICTURES:
         return []
     result = []
     for path in paths:
         if not isinstance(path, str):
             return []
         name = path.rsplit("/", 1)[-1]
-        if not re.fullmatch(r"[0-9a-f]{32}\.(png|jpg|webp)", name):
+        if not pictures.re.fullmatch(r"[0-9a-f]{32}\.(png|jpg|webp)", name):
             return []
         result.append(name)
     return result
@@ -246,20 +279,24 @@ def packet(records):
 
 
 def validate_headers(headers):
-    if not isinstance(headers, list) or not 1 <= len(headers) <= MAX_PICTURES:
+    from . import pictures
+
+    if not isinstance(headers, list) or not 1 <= len(headers) <= pictures.MAX_PICTURES:
         raise ValueError
     seen = set()
     for row in headers:
-        if (not isinstance(row, dict) or not is_id(row.get("id")) or row["id"] in seen
-                or type(row.get("size")) is not int or not 0 < row["size"] <= PAGE_BYTES
-                or row.get("type") not in tuple(images.EXTENSIONS)):
+        if (not isinstance(row, dict) or not pictures.is_id(row.get("id")) or row["id"] in seen
+                or type(row.get("size")) is not int or not 0 < row["size"] <= pictures.PAGE_BYTES
+                or row.get("type") not in tuple(pictures.images.EXTENSIONS)):
             raise ValueError
         seen.add(row["id"])
 
 
 def receive(stream, headers):
     """The sender half-closes its socket so even one extra byte refuses the entire batch."""
-    validate_headers(headers)
+    from . import pictures
+
+    pictures.validate_headers(headers)
     records = []
     for row in headers:
         data = stream.read(row["size"])
@@ -292,25 +329,27 @@ class Attempt:
 
 def journal(owner, submission, result=None):
     """Serialize claims across processes. An unfinished claim always reads as unsure."""
+    from . import pictures
+
     import fcntl
 
-    folder = OwnPlace(owner.place.path / "submissions", owner.place.path)
+    folder = pictures.OwnPlace(owner.place.path / "submissions", owner.place.path)
     folder.check(create=True)
     with folder.opened() as descriptor:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         name = "0.json"
         entries = {}
         try:
-            os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            pictures.os.stat(name, dir_fd=descriptor, follow_symlinks=False)
         except FileNotFoundError:
             pass
         else:
-            raw = folder.read(name, MIB)
+            raw = folder.read(name, pictures.MIB)
             if raw is None:
                 raise ValueError
-            entries = json.loads(raw)
+            entries = pictures.json.loads(raw)
             if not isinstance(entries, dict) or not all(
-                    is_id(value) and isinstance(entry, dict) and entry.get("state") in MOVES["asked"]
+                    pictures.is_id(value) and isinstance(entry, dict) and entry.get("state") in pictures.MOVES["asked"]
                     for value, entry in entries.items()):
                 raise ValueError
         if result is None:
@@ -321,63 +360,70 @@ def journal(owner, submission, result=None):
                 del entries[next(iter(entries))]
         elif submission in entries:
             entries[submission] = result
-        folder.write(name, json.dumps(entries).encode())
+        folder.write(name, pictures.json.dumps(entries).encode())
 
 
 def attempt(submission, records, send):
     """Claim before writing any file used for input. Only the callback can cross the submission boundary."""
-    if not is_id(submission):
+    from . import pictures
+
+    if not pictures.is_id(submission):
         return {"state": "unsent"}
     try:
-        owner = Owner()
+        owner = pictures.Owner()
         owner.place.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        known = journal(owner, submission)
+        known = pictures.journal(owner, submission)
         if known is not None:
             return known
     except (OSError, ValueError):
         return {"state": "unsent"}
-    current = Attempt([])
+    current = pictures.Attempt([])
     try:
-        validate_headers([row for row, _ in records])
+        pictures.validate_headers([row for row, _ in records])
         for row, data in records:
             if len(data) != row["size"]:
                 raise ValueError
-            image, clean = cleaned(data, PAGE_BYTES, row["type"])
-            name = f"{row['id']}.{images.EXTENSIONS[image.type]}"
+            image, clean = pictures.cleaned(data, pictures.PAGE_BYTES, row["type"])
+            name = f"{row['id']}.{pictures.images.EXTENSIONS[image.type]}"
             owner.place.write(name, clean)
-            current.files.append((str(owner.place.path / name), hashlib.sha256(clean).digest()))
+            current.files.append((str(owner.place.path / name), pictures.hashlib.sha256(clean).digest()))
         send(current)
-    except (ValueError, OSError, RuntimeError, Refusal):
+    except (ValueError, OSError, RuntimeError, pictures.Refusal):
         # The callback sets unsure immediately before Enter or the RPC, even when its reply never comes.
         pass
     result = current.result()
-    with suppress(OSError, ValueError):
-        journal(owner, submission, result)
+    with pictures.suppress(OSError, ValueError):
+        pictures.journal(owner, submission, result)
     return result
 
 
 def checked_paths(attempt):
-    owner = Owner()
+    from . import pictures
+
+    owner = pictures.Owner()
     paths = []
     for path, expected in attempt.files:
-        data = owner.read(Path(path).name, PAGE_BYTES)
-        if data is None or hashlib.sha256(data).digest() != expected:
-            raise no_picture()
+        data = owner.read(pictures.Path(path).name, pictures.PAGE_BYTES)
+        if data is None or pictures.hashlib.sha256(data).digest() != expected:
+            raise pictures.no_picture()
         paths.append(path)
     return paths
 
 
 def read_reply(channel, request_id):
+    from . import pictures
+
     with channel.makefile("rb") as stream:
-        header = stream.readline(MAX_RECORD)
+        header = stream.readline(pictures.MAX_RECORD)
         if not header.endswith(b"\n"):
             raise ValueError
-        reply = json.loads(header)
+        reply = pictures.json.loads(header)
         if not isinstance(reply, dict) or reply.get("id") != request_id:
             raise ValueError
         if reply.get("accepted") is False:
-            raise no_picture()
-        if (reply.get("accepted") is not True or type(reply.get("size")) is not int or not 0 < reply["size"] <= SHOW_BYTES
+            raise pictures.no_picture()
+        if (reply.get("accepted") is not True or type(reply.get("size")) is not int
+                or not 0 < reply["size"] <= pictures.SHOW_BYTES
                 or not isinstance(reply.get("caption"), str)):
             raise ValueError
         data = stream.read(reply["size"] + 1)

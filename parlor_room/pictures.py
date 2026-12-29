@@ -18,10 +18,11 @@ import json
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from weakref import WeakKeyDictionary
