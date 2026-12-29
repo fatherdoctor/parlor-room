@@ -12,6 +12,14 @@ import { focusChip } from "./session-details.js";
 const GAP = 4;
 const EDGE = 8;
 
+// What the row of one choice says: what the permission means, and what a change to it may mean. Each of the two stands
+// as its own sentence, so a description that ends without a period does not run into the next one.
+export function choiceWords(choice, reported) {
+  return [choice.about, widerWords(choice, reported)].filter(Boolean)
+    .map(text => (/[.!?]$/.test(text) ? text : `${text}.`))
+    .join(" ");
+}
+
 // The lower edge stays at the label, so a list that grows or gets a line of text goes up.
 function place(node, field) {
   const label = element("composer-context").querySelector(`[data-key="${field}"]`)?.getBoundingClientRect();
@@ -58,7 +66,7 @@ function List({ ui, field }) {
   const { offer } = reported;
   const now = offer && currentChoice(reported);
   const { note, disabled } = settingNote(ui, field);
-  const about = choice => [choice.about, widerWords(choice, reported)].filter(Boolean).join(" ");
+  const about = choice => choiceWords(choice, reported);
   const rows = () => [...dialog.current.querySelectorAll("[role=menuitemradio]")];
 
   useLayoutEffect(() => {
