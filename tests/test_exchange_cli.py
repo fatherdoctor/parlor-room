@@ -1,6 +1,8 @@
 """Exchange commands with temporary pairings and a local carrier socket."""
 
+from dataclasses import replace
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -9,10 +11,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from exchange_fakes import FakeSite, ROOM, StandInServer, ask
-from parlor_room.exchange import keys, records
+import test_exchange_carrier_git as git
+from test_exchange_running import configure
+from parlor_room.room import store
+from parlor_room.exchange import carrier, carrier_socket, keys, records
 from parlor_room.site_config import RoomConfig, RoomExchange
 from test_exchange_wiring import run
+
+
+ROOM = "exchange"
 
 
 class CommandTests(unittest.TestCase):
@@ -20,15 +27,14 @@ class CommandTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.site = FakeSite()
         self.uid = os.geteuid()
-        self.block = RoomExchange(self.site.site_slug, self.site.repository, str(self.root / "pair"),
-                                  str(self.root / "carrier.sock"), self.uid, self.site.label)
+        self.block = RoomExchange("north", git.URL, str(self.root / "pair"),
+                                  str(self.root / "carrier.sock"), self.uid, "Moss")
         room = RoomConfig(ROOM, ROOM, "", "", (), kind="shared", exchange=self.block)
-        self.settings = SimpleNamespace(rooms=(room,), site=SimpleNamespace(name=self.site.label),
+        self.settings = SimpleNamespace(rooms=(room,), site=SimpleNamespace(name="Moss"),
                                         enrollment_uid=self.uid)
-        self.local = keys.Keys(self.block.pair_file, ROOM, self.site.site_slug, self.site.label)
-        self.other = keys.Keys(self.root / "other", ROOM, self.site.partner_slug, self.site.partner_label)
+        self.local = keys.Keys(self.block.pair_file, ROOM, "north", "Moss")
+        self.other = keys.Keys(self.root / "other", ROOM, "south", "Kite")
 
     def command(self, action, *extra, value="", terminal=False, agent=False):
         with (patch("parlor_room.main.read_served_config", return_value={}),
@@ -74,7 +80,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotEqual(used[0], 0)
         self.assertTrue(used[2])
         self.assertNotIn(value, used[1] + used[2])
-        expired = keys.Keys(self.root / "old", ROOM, self.site.partner_slug, self.site.partner_label,
+        expired = keys.Keys(self.root / "old", ROOM, "south", "Kite",
                             clock=lambda: time.time() - records.INVITATION_SECONDS).invite()
         self.assertEqual(self.command("cut", terminal=True)[0], 0)
         self.assertEqual(self.command("accept", value=expired, terminal=True), used)
@@ -88,36 +94,74 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.local.record()["state"], records.PAIR_STATES[-1])
         self.assertNotEqual(self.command("rekey")[0], 0)
 
-    def test_setup_as_carrier_reports_access_and_cleanup(self):
-        def setup_check(path):
-            self.assertEqual(ask(path, {"type": "need"})["pair"], self.site.pair)
-            report = self.site.sample_requests()["status"]
-            report["fetch"].update(result=read, detail=detail)
-            report["push"].update(result=write)
-            report["rewrite_supported"] = rewrite
-            ask(path, report)
-            return report
 
-        ok, _, refused, _, _, force, *_ = records.CARRIER_RESULTS
-        pending = records.LINK_WORDS[-1]
-        carrier = SimpleNamespace(setup_check=setup_check)
-        with (StandInServer(self.site, self.block.carrier_socket),
-              patch.dict("sys.modules", {"parlor_room.exchange.carrier_git": carrier})):
-            with patch("os.geteuid", return_value=self.uid + 1):
-                self.assertNotEqual(self.command("setup-check")[0], 0)
-            self.assertFalse(self.site.reports)
-            answers = set()
-            for read, detail, write, rewrite, success in (
-                    (ok, None, ok, True, True), (ok, pending, ok, True, True),
-                    (ok, None, force, False, True), (refused, None, ok, True, False),
-                    (ok, None, refused, False, False)):
-                with self.subTest(read=read, detail=detail, write=write):
-                    code, out, err = self.command("setup-check")
-                    self.assertEqual(code == 0, success, err)
-                    self.assertTrue(out)
-                    self.assertNotIn("_", out)
-                    self.assertNotIn(out, answers)
-                    answers.add(out)
-            self.assertEqual(len(self.site.reports), len(answers))
-            carrier.setup_check = lambda path: {"error": records.SOCKET_ERRORS[-1]}
-            self.assertNotEqual(self.command("setup-check")[0], 0)
+class SetupTests(git.GitCase):
+    def site(self, name, label):
+        folder = self.top / name
+        folder.mkdir(mode=0o700)
+        settings = configure(folder)
+        room = settings.rooms[0]
+        block = replace(room.exchange, site_slug=name, operator_name=label, repository=git.URL)
+        settings.rooms = (replace(room, id=name, exchange=block),)
+        path = folder / "carrier.json"
+        path.write_text(json.dumps(dict(carrier_socket=block.carrier_socket, state_folder=str(folder / "state"))))
+        return settings, keys.Keys(block.pair_file, name, name, label), path
+
+    def test_setup_as_carrier_reports_access_and_cleanup(self):
+        self.addCleanup(store.configure, ())
+        north, local, path = self.site("north", "Moss")
+        south, other, second = self.site("south", "Kite")
+        store.configure(north.rooms + south.rooms)
+        self.enterContext(carrier_socket.running(north))
+        self.enterContext(carrier_socket.running(south))
+        other.accept(local.invite())
+
+        def command(file=path):
+            with (patch("parlor_room.main.read_served_config", return_value={}),
+                  patch("parlor_room.main.validated", return_value=north),
+                  patch("sys.stdin", io.StringIO(str(file) + "\n"))):
+                return run("exchange", "setup-check", "config", "north")
+
+        with patch("os.geteuid", return_value=os.getuid() + 1):
+            self.assertNotEqual(command()[0], 0)
+        self.assertNotEqual(command(second)[0], 0)
+        self.assertFalse(self.git("for-each-ref", where="remote"))
+        answers = set()
+        hook = self.remote / "hooks/pre-receive"
+        for case, rule, read, detail, write, success in (
+                ("absent", None, "ok", "pending", "ok", True),
+                ("present", None, "ok", None, "ok", True),
+                ("forward only", git.ONLY_FORWARD, "ok", None, "force_refused", True),
+                ("no push", "exit 1", "ok", None, "refused", False),
+                ("no fetch", None, "no_remote", None, "error", False)):
+            with self.subTest(case=case):
+                if rule:
+                    self.script(hook, rule)
+                if case == "no fetch":
+                    self.server.write_text("--invalid-option")
+                code, out, err = command()
+                self.assertEqual(code == 0, success, err)
+                self.assertTrue(out)
+                self.assertNotIn("_", out)
+                self.assertNotIn(out, answers)
+                answers.add(out)
+                report = carrier_socket.REPORTS["north"]
+                self.assertEqual((report["fetch"]["result"], report["fetch"]["detail"],
+                                  report["push"]["result"], report["rewrite_supported"]),
+                                 (read, detail, write, write == "ok"))
+                if case == "absent":
+                    # The first push must recognize the probe's tip. A live loop excludes a second probe.
+                    first = carrier.configured(path)
+                    self.assertEqual(first.once(), "ok")
+                    self.assertNotEqual(command()[0], 0)
+                    first.carrier.close()
+                    self.assertEqual(carrier.configured(second).once(), "ok")
+                    self.assertEqual(carrier.configured(path).once(), "ok")
+                    self.assertEqual(local.record()["partner"], other.record()["site"])
+                    for settings in (north, south):
+                        need = carrier.ask(settings.rooms[0].exchange.carrier_socket, {"type": "need"})
+                        self.assertEqual(need["out_after"], {"epoch": 1, "n": 1})
+        self.server.write_text("")
+        local.cut()
+        self.assertNotEqual(command()[0], 0)
+        self.assertEqual(carrier.configured(path).once(), "cut")

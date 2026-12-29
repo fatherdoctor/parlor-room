@@ -109,10 +109,17 @@ def read_config(path):
     return config
 
 
+def configured(path, make=None, *, socket_path=None):
+    """Use the same private state for setup, a single pass and the running carrier."""
+    config = read_config(path)
+    if socket_path is not None and config["carrier_socket"] != str(socket_path):
+        raise ValueError("The carrier file belongs to another socket")
+    return Loop(config["carrier_socket"], config["state_folder"], make or module("carrier_git").GitCarrier)
+
+
 def run(path, make=None):
     """`parlor-room exchange carrier FILE`: carry until the process ends. Returns the word that stopped it."""
-    config = read_config(path)
-    return Loop(config["carrier_socket"], config["state_folder"], make or module("carrier_git").GitCarrier).run()
+    return configured(path, make).run()
 
 
 # --- The carrier socket, the side of the carrier ---
@@ -288,6 +295,42 @@ class Loop:
             return "unsupported_api"
         except ServerError:
             return "no_server"
+
+    def setup_check(self):
+        """Run the probe under the same hold as a pass, then leave the journal for the first pass."""
+        try:
+            need = self._need()
+            if need["state"] == "cut" or self._open(need):
+                raise ValueError("Carrier unavailable")
+
+            def check():
+                if not self._same(self._need()):
+                    raise ServerError
+
+            try:
+                result = self.carrier.setup_check(need["site"], need["partner"], self.journal,
+                                                  need["resume"], check=check)
+            except CarrierError as error:
+                self._report("fetch", error.result, error.detail)
+                self._report("push", "error", "not_tried")
+                supported = False
+            else:
+                if result.read == "pending":
+                    self._report("fetch", "ok", "pending")
+                else:
+                    self._report("fetch", result.read or "error")
+                # A changed branch during the read stops the probe before replacement.
+                self._report("push", result.replace or result.write)
+                supported = result.replace == "ok"
+            report = {**self.reports, "rewrite_supported": supported}
+            self._ask("status", **report)
+            return report
+        except (ServerError, UnsupportedApi):
+            raise ValueError("Carrier unavailable") from None
+        finally:
+            if self.opened:
+                self.carrier.close()
+                self.opened = self.carrier = self.journal = None
 
     def _open(self, need):
         """The carrier and the journal of this pairing: made again only when the pair or repository changes.
