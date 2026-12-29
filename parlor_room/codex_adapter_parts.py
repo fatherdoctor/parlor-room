@@ -29,6 +29,9 @@ PAGE_LIMITS = (40, 10, 1)
 # what it has walked and gives the oldest kept item as the page's position, so the next page starts just past it.
 # An earlier read (`before`) is a walk to one known position and takes no budget.
 MAX_HISTORY_PAGES = MAX_EVENTS + 1
+# After this many seconds a read of the newest part asks for no further page: on a very large file each page is slow, and
+# the caller waits 10 seconds for everything, also for the status and for the page that is under way.
+HISTORY_SECONDS = 3
 # One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
 # the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
 TOO_LARGE_TYPE = "tooLargeToShow"
@@ -443,7 +446,8 @@ def _remember_turn_time(self, row, *, pending=False):
             self._turn_times.pop(next(iter(self._turn_times)))
 
 
-def _pages(self, method, **options):
+def _pages(self, method, more=None, **options):
+    """The pages of a list, newest first. `more` is asked before each further page, only when there is one."""
     params = {"threadId": self.thread_id, "sortDirection": "desc", **options}
     seen = set()
     while True:
@@ -476,6 +480,8 @@ def _pages(self, method, **options):
             return
         if not isinstance(cursor, str) or cursor in seen:
             raise RuntimeError("App-server returned an invalid history cursor")
+        if more is not None and not more():
+            return
         seen.add(cursor)
         params["cursor"] = cursor
 
@@ -492,18 +498,30 @@ def _history(self, before=None):
     newer_replies = set()
     turns = self._pages("thread/turns/list", itemsView="notLoaded")
     events = OrderedDict()
-    pages = 0
-    for page in self._pages("thread/items/list"):
+    pages, cut, asked = 0, False, False
+    deadline = time.monotonic() + HISTORY_SECONDS
+
+    def more():
+        nonlocal pages, cut
+        pages += 1
+        cut = pages >= MAX_HISTORY_PAGES or time.monotonic() >= deadline
+        return not cut
+
+    for page in self._pages("thread/items/list", more if before is None else None):
         missing = {row["turnId"] for row in page
                    if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - checked
         while missing:
+            # The first page of turns is always read: it has the newest ones.
+            late = before is None and asked and time.monotonic() >= deadline
+            asked = True
             try:
-                rows = next(turns, None)
+                rows = None if late else next(turns, None)
             except CodexRejected:
                 rows = None
             if rows is None:
                 for turn_id in missing:
-                    times.setdefault(turn_id, TurnTiming())
+                    # A turn that was not reached in time stays pending, so the next read asks for it again.
+                    times.setdefault(turn_id, TurnTiming(pending=late))
                 checked.update(missing)
                 break
             for turn in rows:
@@ -560,18 +578,15 @@ def _history(self, before=None):
                     self._turn_times[turn_id] = timing
             self._remember(item, events, turn_id)
         else:
-            pages += 1
-            if before is None and pages >= MAX_HISTORY_PAGES:
-                # The read of the newest part has walked as far as it is allowed to; the older part is left for
-                # the next page, from the position below.
-                break
             continue
         break
-    if before is None and pages >= MAX_HISTORY_PAGES:
+    if cut:
         # The budget ran out before the walk met a turn older than the floor: the newest part is what there is to
-        # show, and the oldest kept item becomes the page's position, so the next page starts just past it.
+        # show, and the oldest kept item becomes the page's position, so the next page starts just past it. An
+        # earlier read stops at a turn older than a week, so past one there is no position.
         places = [item_id for item_id in events if item_id not in toos]
-        if places:
+        starts = [times.get(event.get("turn_id"), TurnTiming()).started_at for event in events.values()]
+        if places and all(start is None or start >= week for start in starts):
             earlier = places[-1]
             while next(reversed(events)) != earlier:
                 events.popitem()

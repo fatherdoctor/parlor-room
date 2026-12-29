@@ -38,8 +38,13 @@ class SlowAppServer(ScriptedWebSocket):
     page that would cross the frame limit answers as one over the limit without its body, which is what makes the
     adapter fall back to a smaller page, exactly as a real over-limit frame does."""
 
+    clock = 0  # the seconds of an invented clock, which each history page moves on by `page_seconds`
+    page_seconds = 0
+
     def receive(self, deadline, *, item_reply=None):
         method = self.writes[-1].get("method") if self.writes else None
+        if method in {"thread/items/list", "thread/turns/list"}:
+            self.clock += self.page_seconds
         if method == "thread/items/list" and item_reply is None and self.responses:
             params = self.writes[-1].get("params", {})
             limit = params.get("limit")
@@ -66,6 +71,9 @@ class LongChatTests(unittest.TestCase):
         self.replace = patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.socket)
         self.replace.start()
         self.addCleanup(self.replace.stop)
+        # The history read sees the invented clock only, so the speed of the computer decides no test.
+        clock = self.enterContext(patch("parlor_room.codex_adapter_parts.time", wraps=time))
+        clock.monotonic.side_effect = lambda: self.socket.clock
         self.adapter = CodexAdapter(MOCK_SOCKET, THREAD)
         self.addCleanup(self.adapter.close)
 
@@ -99,6 +107,39 @@ class LongChatTests(unittest.TestCase):
                 self.assertEqual(view["events"][-1]["id"], "item-0", "the newest item is shown")
                 self.assertEqual(view["events"][0]["id"], oldest, "the oldest kept item is shown")
                 self.assertEqual(view["earlier"], oldest, "the oldest kept item is the page's position")
+
+    def slow_chat(self, age, count=4000):
+        self.socket.page_seconds = 1
+        self.socket.turns = [{"id": "turn-1", "startedAt": int(time.time()) - age}]
+        self.socket.history = [
+            {"turnId": "turn-1", "item": {"id": f"item-{i}", "type": "agentMessage", "text": f"reply {i}"}}
+            for i in range(count)]
+
+    def test_slow_pages_end_the_read_in_time_and_the_next_page_goes_on(self):
+        self.slow_chat(age=60)
+        view = self.adapter.snapshot()
+        self.assertLessEqual(self.socket.clock, 5)
+        self.assertEqual(view["events"][-1]["id"], "item-0")
+        self.assertEqual(view["events"][0]["id"], view["earlier"])
+        page = self.adapter.earlier_page(view["generation"], view["earlier"])
+        self.assertEqual(page["events"][-1]["id"], f"item-{len(view['events'])}", "no item is left out")
+
+    def test_a_slow_read_gives_no_position_that_cannot_be_read(self):
+        for name, age, count in (("older than a week", 8 * 86400, 4000), ("nothing is older", 60, 40)):
+            with self.subTest(name):
+                self.adapter.close()
+                self.slow_chat(age, count)
+                self.socket.page_seconds = 4
+                self.assertNotIn("earlier", self.adapter.snapshot())
+
+    def test_a_turn_deep_in_a_slow_list_is_asked_again(self):
+        self.slow_chat(age=60, count=1)
+        self.socket.turns = [{"id": f"other-{i}"} for i in range(1000)] + self.socket.turns
+        first = self.adapter.snapshot()
+        self.assertLessEqual(self.socket.clock, 5)
+        self.assertNotIn("timestamp", first["events"][0])
+        self.socket.page_seconds = 0
+        self.assertIn("timestamp", self.adapter.snapshot()["events"][0])
 
     def test_a_change_of_the_newest_turn_shows_at_the_next_read(self):
         self.long_chat(4000)
