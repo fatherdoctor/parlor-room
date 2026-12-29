@@ -1,16 +1,27 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// The page tests below run with Playwright and Chromium (set CHROMIUM_PATH for a system browser) and are skipped
+// without them, as in tests/test_access_devices.js; the tests that read the page's own modules in a vm run in any case.
 // A file in a chat with one agent: the "+", the box before the send, the request and the bubble. Every route is answered here,
 // and no request leaves the test. Every file and message is invented. The page has the security header of server.py.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
-const { chromium } = require("playwright");
-const { serveApp, web } = require("./web_source.js");
+const vm = require("node:vm");
+const { test: runTest } = require("node:test");
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch {
+  // The tests that read the page's modules in a vm need no browser.
+}
+// The page tests need Chromium; without Playwright they are skipped, so this file still runs where there is no browser.
+const test = (name, fn) => runTest(name, chromium ? {} : { skip: "Playwright is not installed" }, fn);
+const { serveApp, web, moduleScript, declarations } = require("./web_source.js");
 
 const origin = "http://localhost";
 const policy = /"Content-Security-Policy", "([^"]+)"/.exec(
   fs.readFileSync(path.join(__dirname, "../parlor_room/server.py"), "utf8"))[1];
+// A row read back from the storage shows its picture from the server; the test answers that with this one-pixel PNG.
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
 const sessions = [["rivet", "Rivet", "claude"], ["moss", "Moss", "codex"], ["kite", "Kite", "gemini"]]
   .map(([id, label, provider]) => ({ id, label, provider, send: true }));
 const MIB = 1024 * 1024;
@@ -57,6 +68,10 @@ async function withChat(run, { upload = accept, send = sentOn, size = SIZES[1][1
       if (/content security policy/i.test(entry.text())) problems.push(entry.text());
     });
     await page.addInitScript(() => {
+      // Every route here is answered by the test, and no request leaves it. The page still reads the browser's network
+      // state before every send: on a machine without a network the state can be "offline", and the page would then
+      // never send at all. The state of the machine must not decide what this file tests.
+      Object.defineProperty(navigator, "onLine", { get: () => true });
       window.EventSource = class extends EventTarget {
         constructor(address) {
           super();
@@ -96,6 +111,11 @@ async function withChat(run, { upload = accept, send = sentOn, size = SIZES[1][1
       if (url.pathname === "/api/sessions") return route.fulfill({ json: { sessions } });
       if (url.pathname === "/api/file") {
         assert.equal(request.method(), "POST", "no request reads a file back");
+        calls.push(["upload", Object.fromEntries(url.searchParams)]);
+        return upload(route, count("upload"));
+      }
+      if (url.pathname === "/api/picture") {
+        if (request.method() !== "POST") return route.fulfill({ status: 200, contentType: "image/png", body: png });
         calls.push(["upload", Object.fromEntries(url.searchParams)]);
         return upload(route, count("upload"));
       }
@@ -174,6 +194,61 @@ const target = async locator => {
 const visibleFocus = page => page.evaluate(() => {
   const style = getComputedStyle(document.activeElement);
   return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 || style.boxShadow !== "none";
+});
+
+// The two tests below read the page's own modules in a vm, as tests/test_queue_focus.js does: no browser, and they
+// turn red when the sentence of a not_unsure refusal or the press on its row changes.
+const outboxSource = moduleScript("messages/ui-outbox.js");
+// The sentence ui-outbox.js exports as NOT_REPEATED, written out as the rows show it.
+const MAY_HAVE_ARRIVED = "Not sent once more. Look whether the first one arrived.";
+
+runTest("a not_unsure refusal says the first send may have arrived, for a picture and for a file", () => {
+  const env = {};
+  vm.runInNewContext(outboxSource + declarations(["attachedSendFailed"]), env);
+  const one = { clientId: "client-1", id: "00000000000000000000000000000001", at: 1, file: null };
+  const withPictures = repeats => ({ text: "Look", pictures: [{ ...one, width: 1, height: 1 }], file: null,
+    repeats, delivery: "sent", stage: "queued", line: "" });
+  const withFile = repeats => ({ text: "Look", pictures: [], file: { ...one, name: "notes.txt", kind: "txt", size: 5,
+    lines: 1, preview: "", cut: false }, repeats, delivery: "sent", stage: "queued", line: "" });
+  // The first send of each is no longer uncertain there, so it can have arrived: the row says so and names no second send.
+  for (const copy of [withPictures("mark-1"), withFile("mark-1")]) {
+    env.attachedSendFailed(copy, { status: 409, error: "not_unsure" });
+    assert.equal(copy.delivery, "unsent", "the message did not go out a second time");
+    assert.equal(copy.line, MAY_HAVE_ARRIVED, "the row says the first send may have arrived");
+    assert.equal(copy.repeats, null, "no second send names the first submission");
+  }
+  // Every other refusal stays as it is.
+  const other = withPictures(null);
+  env.attachedSendFailed(other, { status: 409, error: "rate_limited" });
+  assert.equal(other.line, "The picture did not reach the agent. Nothing was sent. Tap to try again");
+  const worded = withPictures(null);
+  env.attachedSendFailed(worded, { status: 422, error: "The agent has ended." });
+  assert.equal(worded.line, "Not sent. The agent has ended. Tap to try again");
+  const unknown = withPictures(null);
+  env.attachedSendFailed(unknown, { status: 503 });
+  assert.deepEqual([unknown.delivery, unknown.line], ["unsure", "Not sure it arrived. Look before you send it again"]);
+});
+
+runTest("a row that says the first send may have arrived offers no press", () => {
+  const env = {};
+  vm.runInNewContext(outboxSource, env);
+  const state = { id: "rivet", outbox: [
+    { id: "sent-1", text: "Look", delivery: "unsent", line: "Not sent. Tap to try again", pictures: [], file: null },
+    { id: "sent-2", text: "Look", delivery: "unsent", line: MAY_HAVE_ARRIVED, pictures: [], file: null },
+    { id: "sent-3", text: "Look", delivery: "unsure", line: "Not sure it arrived. Look before you send it again",
+      pictures: [], file: null },
+    { id: "sent-4", text: "Look", delivery: "sent", line: "Queued: Codex reads it after this step", pictures: [], file: null },
+  ] };
+  const presses = [];
+  const rows = env.outboxRows(state, (chat, copy) => presses.push(copy.id));
+  assert.equal(typeof rows[0].again, "function", "a row that never left is pressed again");
+  assert.equal(rows[1].again, undefined, "the row of a first send that may have arrived has no press");
+  assert.equal(rows[1].line, MAY_HAVE_ARRIVED);
+  assert.equal(typeof rows[2].again, "function", "an unsure row takes a press, then a second one");
+  assert.equal(rows[3].again, undefined, "a row on its way has no press");
+  rows[0].again();
+  rows[2].again();
+  assert.deepEqual(presses, ["sent-1", "sent-3"], "each press goes to the row it stands on");
 });
 
 for (const [at, size] of SIZES) {
@@ -519,6 +594,49 @@ test("a sent file that no transcript shows can be sent once more, and a refusal 
     assert.deepEqual([sent()[1].again, sent()[1].file, count("upload")], [submission, hexId(1), 1]);
     assert.equal(await page.getByText("Nothing was sent").count(), 0);
   }, { send: (route, count) => count === 1 ? route.abort() : route.fulfill({ status: 409, json: { error: "not_unsure" } }) });
+});
+
+test("a picture or a file whose first send may have arrived says so and offers no second send", async () => {
+  const LINE = "Not sent once more. Look whether the first one arrived.";
+  for (const [name, prepare, ids] of [
+    ["a picture", async page => {
+      await choose(page, { name: "dot.png", mimeType: "image/png", buffer: png });
+      await page.locator(".composer-pictures li canvas").waitFor();
+    }, "picture_ids"],
+    ["a file", async page => { await add(page, text("notes.txt")); }, "file_ids"],
+  ]) {
+    await withChat(async ({ page, emit, ready, count, sent }) => {
+      await emit(snapshot());
+      await field(page).fill("Look at this");
+      await prepare(page);
+      await press(page);
+      // The first send loses its answer, so the row is unsure, and the two presses send it once more.
+      await again(page).waitFor();
+      const { submission } = sent()[0];
+      await emit(snapshot({ submissions: [{ id: submission, state: "asked", [ids]: [hexId(1)] }] }));
+      await again(page).click();
+      await pause(200);
+      assert.equal(count("send"), 1, `${name}: the first press only asks`);
+      await again(page).click();
+      await page.getByText(LINE).waitFor();
+      const row = mine(page).filter({ hasText: LINE });
+      assert.equal(await row.count(), 1, `${name}: one row says it`);
+      assert.equal(await row.locator(".receipt .again").count(), 0, `${name}: no press on the row`);
+      assert.equal(await page.getByText("Tap to try again").count(), 0, `${name}: no retry`);
+      // The message sent first stays unsure, and only the new row loses its press: the press is on every other row.
+      const first = mine(page).filter({ hasText: "Not sure it arrived. Look before you send it again" });
+      assert.equal(await first.count(), 1, `${name}: the message sent first is still unsure`);
+      assert.equal(await first.locator(".receipt .again").count(), 1, `${name}: its row keeps the press`);
+      // The saved row keeps the mark, so a reload does not bring the button back.
+      await page.reload();
+      await ready("rivet");
+      await emit(snapshot({ submissions: [{ id: submission, state: "asked", [ids]: [hexId(1)] }] }));
+      const kept = mine(page).filter({ hasText: LINE });
+      assert.equal(await kept.count(), 1, `${name}: the row is there after the reload`);
+      assert.equal(await kept.locator(".receipt .again").count(), 0, `${name}: still no press after the reload`);
+      assert.deepEqual([count("upload"), count("send")], [1, 2], `${name}: nothing goes out by itself`);
+    }, { send: (route, asked) => asked === 1 ? route.abort() : route.fulfill({ status: 409, json: { error: "not_unsure" } }) });
+  }
 });
 
 test("after a reload the page looks the submission up, and a file that is lost comes back as text", async () => {

@@ -2,7 +2,8 @@
 // one is a row of its own at once. Its `delivery` is the mark on the row:
 //   sent       on its way, or taken by the gate and not confirmed yet
 //   delivered  the gate confirmed it
-//   unsent     refused before anything was typed; `line` says so, and a press sends it again
+//   unsent     refused before anything was typed; `line` says so, and a press sends it again, unless the line is
+//              NOT_REPEATED: there the first send may have arrived, and a press could send the message a second time
 //   unsure     nobody knows; `line` says so. A message must never be typed twice, so sending it again takes two presses
 // `stage` is "queued" before the request, "uploading" while its pictures go to the server, "asked" while awaiting an
 // answer or when the answer was lost, and "answered" after the request is settled with an answer.
@@ -23,7 +24,8 @@ const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it t
 export const PICTURE_LOST = "Not sent. The picture is lost. Tap to get the text back";
 export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
 const FILE_UNSENT = "The file did not reach the agent. Nothing was sent.";
-// The first send of this message is no longer uncertain at the server, so it can have arrived.
+// The first send of this message is no longer uncertain at the server, so it can have arrived. The row with this line
+// has no button: a press could send the message a second time (outboxRows).
 export const NOT_REPEATED = "Not sent once more. Look whether the first one arrived.";
 export const FILE_LOST = "Not sent. The file is lost. Tap to get the text back";
 // A message that left the agent's queue unread was never read, so its text goes back into the box of its chat
@@ -337,11 +339,13 @@ export function reconcileOutbox(state) {
   return changed;
 }
 
-// The rows of the messages that the transcript does not have yet. `again` is what a press on the line does.
+// The rows of the messages that the transcript does not have yet. `again` is what a press on the line does. A row whose
+// line is NOT_REPEATED has no press: it says the first send may have arrived, and a press could send it a second time.
 export function outboxRows(state, again) {
   return (state.outbox ?? []).map(copy => ({
     id: copy.id, role: "user", text: copy.text, sent: copy.delivery === "sent", delivery: copy.delivery, line: copy.line,
-    again: copy.line && !["sent", "delivered"].includes(copy.delivery) ? copy.again ??= () => again(state, copy) : undefined,
+    again: copy.line && copy.line !== NOT_REPEATED && !["sent", "delivered"].includes(copy.delivery)
+      ? copy.again ??= () => again(state, copy) : undefined,
     ...(copy.pictures.length ? { pictures: copy.pictures, session: state.id } : {}),
     ...(copy.file ? { file: copy.file } : {}),
   }));
