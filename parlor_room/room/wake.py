@@ -38,8 +38,8 @@ So a cut from the terminal, which writes the key file and nothing else, ends the
 asks of the other site with the next pass, or at the final check of an attempt that has yet to reach it.
 
 The table reads (`Tables`), the rows of `wake_state` (`Rows`), the pairing check (`Cut`) and the table of the next
-look (`Look`) live in `wake_parts.py`, a part of this module split for the size of the files; every name of this
-module can still be imported from here.
+look (`Look`) live in `wake_parts.py`, and one pass of a room (`Pass`) lives in `wake_more.py`. Both are parts of
+this module split for the size of the files; every name of this module can still be imported from here.
 """
 
 import math
