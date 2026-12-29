@@ -9,8 +9,8 @@ from importlib import import_module
 # hooks in this order.
 MODULES = ("pipeline", "store", "image_check", "images", "rate", "members", "roster", "api", "api_images", "fanout",
            "triggers", "in_order", "wake_owner", "wake_stamp", "wake_watch", "wake_paste", "wake_first", "cli", "runner",
-           "runner_parts", "runner_proc", "runner_cli", "mentions", "endpoint", "wake", "wake_ledger", "policy",
-           "settings_api", "mutes", "service", "agents", "catalog", "rooms_api")
+           "runner_parts", "runner_proc", "runner_cli", "mentions", "endpoint", "wake", "wake_parts", "wake_ledger",
+           "policy", "settings_api", "mutes", "service", "agents", "catalog", "rooms_api")
 
 WINDOWS = os.name == "nt"
 
