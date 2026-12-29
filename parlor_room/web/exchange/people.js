@@ -15,7 +15,9 @@ const WAIT_MS = 20000;
 const PAIRING = "pairing";
 const SIX_GROUPS = /^\d{5}(?: \d{5}){5}$/;
 
-const REFUSED = {
+// The sentence of one refusal code of the exchange API. exchange/status.js says the same of the same word above the
+// room, and tests/test_exchange_page.js builds its table from this map, so the two stay together.
+export const REFUSED = {
   exchange_state: "Nothing was changed: this is not open any more. It was changed, or it was confirmed here already.",
   exchange_cut: "Nothing was changed: the pairing is cut off.",
   handle_taken: "Taken here: another member of that site has this handle or this name, or the word is reserved.",

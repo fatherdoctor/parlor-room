@@ -326,6 +326,14 @@ def parse_exchange(raw):
     if type(raw["carrier_uid"]) is not int or raw["carrier_uid"] <= 0:
         raise ValueError("The exchange carrier_uid is one unprivileged UID")
     name = room_text(raw["operator_name"], "The exchange operator_name", records.MAX_LABEL)
+    # The roster of an exchange room folds a chat name the same way (`_clash` in `exchange/roster.py`), but that
+    # module reads `chat_name_key` from here, so the same folding stands here: `chat_name_key` of the name,
+    # stripped, against `RESERVED_HANDLES`, and the empty key such a name can fold to, which `_clash` also refuses.
+    key = chat_name_key(name).strip()
+    if not key:
+        raise ValueError("The exchange operator_name is not only @ and spaces")
+    if key in RESERVED_HANDLES:
+        raise ValueError("The exchange operator_name cannot be Operator, You, Room, All, Everyone or Notice")
     return RoomExchange(slug, repository, pair_file, carrier_socket, raw["carrier_uid"], name,
                         exchange_secret_files(raw))
 

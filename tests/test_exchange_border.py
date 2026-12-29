@@ -29,10 +29,10 @@ class Arrival:
         self.member = records.OUTSIDE_PREFIX + self.first
         self.tx.now = fakes.NOW
 
-    def allow(self, sender):
-        return border.allow(self.tx, self.payload)
+    def allow(self, tx, payload):
+        return border.allow(self.tx, payload)
 
-    def count(self, reason):
+    def count(self, tx, reason):
         border.count(self.tx, reason)
 
     def save(self, name, row):
@@ -46,7 +46,7 @@ class Arrival:
         self.payload = json.loads(offer.line)
         stream = self.site.stream(offer.origin, offer.epoch)
         self.save("exchange_streams", stream)
-        result = self.site.inbox.take(fakes.ROOM, *offer)
+        result = self.site.inbox.take(fakes.ROOM, *offer, pair=self.site.pair)
         if result in records.VERDICTS_SETTLING:
             row = self.site.seen[offer.origin, offer.epoch, offer.n]
             if result == "taken" and row["type"] == "message":
@@ -169,7 +169,7 @@ class BorderTests(unittest.TestCase):
                     fields["sent"] = room.tx.now - amount
                 elif label == "long_absence":
                     tip = room.site.from_partner(n=amount + 1)
-                    self.assertTrue(room.site.inbox.tip(fakes.ROOM, *tip)["ok"])
+                    self.assertTrue(room.site.inbox.tip(fakes.ROOM, *tip, pair=room.site.pair)["ok"])
                 elif label == "gap":
                     room.rule(policy.INBOUND_GAP, limit)
                     self.assertEqual(room.send(), "taken")
@@ -280,7 +280,8 @@ class BorderTests(unittest.TestCase):
     def test_flood(self):
         with self.arrival() as room:
             total = 10000
-            self.assertTrue(room.site.inbox.tip(fakes.ROOM, *room.site.from_partner(n=total))["ok"])
+            self.assertTrue(room.site.inbox.tip(fakes.ROOM, *room.site.from_partner(n=total),
+                                                pair=room.site.pair)["ok"])
             for start in range(0, total, records.PASS_ENVELOPES):
                 for _ in range(min(records.PASS_ENVELOPES, total - start)):
                     self.assertIn(room.send(), ("taken", "rate", "late"))

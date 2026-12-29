@@ -46,11 +46,11 @@ class Behind:
 
     def take(self, room, *offer, pair):
         self.check(pair)
-        return self.fake.inbox.take(room, *offer)
+        return self.fake.inbox.take(room, *offer, pair=pair)
 
     def tip(self, room, *offer, pair):
         self.check(pair)
-        return self.fake.inbox.tip(room, *offer)
+        return self.fake.inbox.tip(room, *offer, pair=pair)
 
     def streams(self, room, *, pair):
         self.check(pair)
@@ -58,7 +58,7 @@ class Behind:
 
     def page(self, after, limit, *, pair):
         self.check(pair, cut=True)
-        return self.fake.outbox.page(after, limit)
+        return self.fake.outbox.page(self.room, after, limit, pair=pair)
 
     def mark_published(self, through, rewrite, *, pair):
         self.check(pair, cut=True)
@@ -66,7 +66,7 @@ class Behind:
         # With nothing numbered yet, the start of the first epoch is the one place there is.
         if through > ((rows[-1]["epoch"], rows[-1]["n"]) if rows else (self.fake.epoch, 0)):
             raise ValueError("Not numbered yet")
-        self.fake.outbox.mark_published(through, rewrite)
+        self.fake.outbox.mark_published(self.room, through, rewrite, pair=pair)
 
     def cursor(self, *, pair):
         self.check(pair)
@@ -288,15 +288,15 @@ class RequestTests(SocketCase):
 
         self.assertIsNone(north.outbox.add("message"))
         self.assertEqual(pages(), [([1], False, 1), ([1], False, 1), ([], False, 1)])
-        north.keys.confirm()        # here, and not yet at the partner
+        fakes.confirm(north)        # here, and not yet at the partner
         self.assertIsNone(north.outbox.add("message"))
         self.assertEqual(pages(), [([1, 2], False, 2), ([1], True, 2), ([2], False, 2)])
         too_far = north.request("published", through=fakes.position((1, 3)), rewrite=None)
         self.assertEqual(self.ask(too_far), {"error": "unavailable"})
         self.assertEqual([row["state"] for row in north.outbox.rows], ["queued"] * 2)
         # The confirmed `hello` of the partner opens the way.
-        south.inbox.take(ROOM, *north.outbox.offers()[0])
-        south.keys.confirm()
+        south.inbox.take(ROOM, *north.outbox.offers()[0], pair=south.pair)
+        fakes.confirm(south)
         hello = south.outbox.offers()[-1]
         self.assertEqual(self.ask(north.request("in", **fakes.offered(hello))), {"verdict": "taken"})
         north.outbox.add("message")
@@ -321,7 +321,7 @@ class RequestTests(SocketCase):
         for site in fakes.invited_sites():      # the one that invited, and the one that accepted
             with self.subTest(site.state):
                 self.server.site = Behind(site)
-                site.outbox.number("message", 1)        # past the check of `add`
+                site.outbox._number("message", 1)       # past the check of `add`
                 self.assertEqual(self.ask(self.page(site)), {"error": "unavailable"})
                 site.state = "confirmed"
                 self.assertEqual(len(self.ask(self.page(site))["files"]), 2)
@@ -411,9 +411,11 @@ class AnswerTests(SocketCase):
 
         north.need = lambda: {**extra, **need(), "streams": [{**extra, **row} for row in need()["streams"]],
                               "out_after": place(need()["out_after"]), "oldest": place(need()["oldest"])}
-        north.outbox.page = lambda after, limit: {**extra, **page(after, limit), "files": [
-            {**extra, **row} for row in page(after, limit)["files"]], "through": place(page(after, limit)["through"])}
-        north.inbox.tip = lambda *offer: {**extra, **tip(*offer)}
+        north.outbox.page = lambda room, after, limit, *, pair: {
+            **extra, **page(room, after, limit, pair=pair),
+            "files": [{**extra, **row} for row in page(room, after, limit, pair=pair)["files"]],
+            "through": place(page(room, after, limit, pair=pair)["through"])}
+        north.inbox.tip = lambda *offer, **kwargs: {**extra, **tip(*offer, **kwargs)}
         requests = {"need": NEED, **north.sample_requests(taken)}
         for verb in ("in", *records.SOCKET_VERBS):
             for request in (requests[verb], {**requests[verb], "extra": 1}):
@@ -458,8 +460,8 @@ class SizeTests(SocketCase):
                     if not bounded:         # an outbox that gives all it has
                         page = site.outbox.page
                         with patch.object(records, "OUT_PAGE_BYTES", 10 ** 9):
-                            everything = page((1, after), 10 ** 9)
-                        site.outbox.page = lambda after, limit: everything
+                            everything = page(ROOM, (1, after), 10 ** 9, pair=site.pair)
+                        site.outbox.page = lambda room, after, limit, *, pair: everything
                     answer = self.ask(self.page(site, after, limit))
                     self.assertEqual(([row["n"] for row in answer["files"]], answer["more"]), (list(numbers), more))
                     self.assertEqual(answer["through"], fakes.position((1, len(sizes))) if sizes else None)
@@ -475,8 +477,8 @@ class SizeTests(SocketCase):
             site.outbox.add("message", size=75_000)
             site.outbox.add("message", size=78_390 + 3 * step)
             with patch.object(records, "OUT_PAGE_BYTES", 10 ** 9):
-                both = site.outbox.page((1, 0), 50)
-            site.outbox.page = lambda after, limit: both
+                both = site.outbox.page(ROOM, (1, 0), 50, pair=site.pair)
+            site.outbox.page = lambda room, after, limit, *, pair: both
             answer = self.ask(self.page(site))
             with self.subTest(step):
                 self.assertEqual(len(answer["files"]), 2 if len(fakes.wire(both)) <= records.OUT_PAGE_BYTES else 1)
@@ -518,7 +520,7 @@ class SizeTests(SocketCase):
         offer = self.north.from_partner("hello")._replace(line=b"\xff\x00 {", mac="no check value")
         with patch.object(self.north.inbox, "take", return_value="bad_mac") as take:
             self.assertEqual(self.ask(self.north.request("in", **fakes.offered(offer))), {"verdict": "bad_mac"})
-        take.assert_called_once_with(ROOM, *offer)
+        take.assert_called_once_with(ROOM, *offer, pair=self.north.pair)
 
     def test_base64_in_another_spelling_never_reaches_the_inbox(self):
         offer = self.north.from_partner("hello")

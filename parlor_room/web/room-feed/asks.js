@@ -78,8 +78,12 @@ function wordsOf(block) {
   return words;
 }
 
+// A plain "@handle" names a member of this site only, and "@everyone" wakes nobody of the other site.
+const isLocal = member => member.site !== "outside";
+
 // { everyone, named }: whether the text asks the whole room, and the members that it names, in the order of the text.
-export function askedBy(text, members) {
+export function askedBy(text, everybody) {
+  const members = everybody.filter(isLocal);
   const holders = new Map();
   const hold = (handle, member) => { if (typeof handle === "string") holders.set(handle.toLowerCase(), member); };
   const each = (key, read) => {
@@ -104,10 +108,11 @@ const awayWord = member => member.state === "offline" ? "offline" : member.muted
 export function askWords(text, members, everybody = false) {
   if (!text.trim()) return "";
   const { everyone, named } = askedBy(text, members);
-  const whole = everyone || (everybody && !named.length);
-  const reached = (whole ? members : named).filter(member => !awayWord(member));
+  const own = members.filter(isLocal);
+  const whole = own.length > 0 && (everyone || (everybody && !named.length));
+  const reached = (whole ? own : named).filter(member => !awayWord(member));
   if (whole) {
-    return reached.length === members.length ? `Asks all ${members.length}` : `Asks ${reached.length} of ${members.length}`;
+    return reached.length === own.length ? `Asks all ${own.length}` : `Asks ${reached.length} of ${own.length}`;
   }
   if (reached.length > 2) return `Asks ${reached.length}`;
   if (reached.length) return `Asks ${reached.map(memberName).join(" and ")}`;

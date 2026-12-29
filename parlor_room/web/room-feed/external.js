@@ -21,7 +21,7 @@ export function externalOrigin(item, exchange, member) {
 function ExternalMark({ site }) {
   return html`<div class="external-origin">
     <span class="external-chip">External · Information only</span>
-    <span>${site}</span>
+    <span><bdi>${site}</bdi></span>
     <span class="external-verified">Origin verified</span>
   </div>`;
 }
@@ -50,12 +50,12 @@ export function External({ item, member, origin, time, sent, children }) {
   const head = html`
     <div class="by">
       <details class="external-sender">
-        <summary class="name">${name}</summary>
+        <summary class="name"><bdi>${name}</bdi></summary>
         <div class="external-details">
-          ${address && html`<div>${address}</div>`}
-          <div>${origin.label}</div>
-          ${agent && html`<div>${agent}</div>`}
-          ${model && html`<div>${model}</div>`}
+          ${address && html`<div><bdi>${address}</bdi></div>`}
+          <div><bdi>${origin.label}</bdi></div>
+          ${agent && html`<div><bdi>${agent}</bdi></div>`}
+          ${model && html`<div><bdi>${model}</bdi></div>`}
           ${origin.sent && html`<div>Sent ${sent} by the site's clock</div>`}
         </div>
       </details>

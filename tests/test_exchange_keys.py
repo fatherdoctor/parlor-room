@@ -95,7 +95,7 @@ class PairingTests(unittest.TestCase):
                 self.assertIsNone(self.north.record()["partner"])
         before = self.north.record()["revision"]
         self.assertIsNone(self.north.pin(*offer))
-        fake.inbox.take(ROOM, *offer)
+        fake.inbox.take(ROOM, *offer, pair=fake.pair)
         other = fake.from_partner("hello", origin=secrets.token_hex(8))
         self.assertEqual(self.north.pin(*other), "origin")
         self.assertEqual(self.north.second_origin, other.origin)
