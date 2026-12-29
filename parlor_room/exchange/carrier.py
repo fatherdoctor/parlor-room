@@ -109,10 +109,17 @@ def read_config(path):
     return config
 
 
+def configured(path, make=None, *, socket_path=None):
+    """Use the same private state for setup, a single pass and the running carrier."""
+    config = read_config(path)
+    if socket_path is not None and config["carrier_socket"] != str(socket_path):
+        raise ValueError("The carrier file belongs to another socket")
+    return Loop(config["carrier_socket"], config["state_folder"], make or module("carrier_git").GitCarrier)
+
+
 def run(path, make=None):
     """`parlor-room exchange carrier FILE`: carry until the process ends. Returns the word that stopped it."""
-    config = read_config(path)
-    return Loop(config["carrier_socket"], config["state_folder"], make or module("carrier_git").GitCarrier).run()
+    return configured(path, make).run()
 
 
 # --- The carrier socket, the side of the carrier ---
@@ -288,6 +295,51 @@ class Loop:
             return "unsupported_api"
         except ServerError:
             return "no_server"
+
+    def setup_check(self):
+        """Run the probe under the same hold as a pass, then leave the journal for the first pass."""
+        try:
+            need = self._need()
+            if need["state"] == "cut" or self._open(need):
+                raise ValueError("Carrier unavailable")
+
+            def check():
+                if not self._same(self._need()):
+                    raise ServerError
+
+            try:
+                if not self.journal.known and need["out_after"].n:
+                    # As in `_known`: the probe must not make a new journal over a lost one, also with no branch left.
+                    self._stop(need, "journal_lost")
+                    raise CarrierError("habit_broken", "journal_lost")
+                result = self.carrier.setup_check(need["site"], need["partner"], self.journal,
+                                                  need["resume"], check=check)
+            except CarrierError as error:
+                self._report("fetch", error.result, error.detail)
+                self._report("push", "error", "not_tried")
+                supported = False
+            else:
+                if result.read == "pending":
+                    self._report("fetch", "ok", "pending")
+                else:
+                    self._report("fetch", result.read or "error")
+                # A changed branch during the read stops the probe before replacement.
+                self._report("push", result.replace or result.write)
+                supported = result.replace == "ok"
+                if supported:
+                    self.journal.save(refused=None)
+                elif result.replace == "force_refused" and self.journal.refused is None:
+                    # Zero records a probe refusal without skipping any server rewrite.
+                    self.journal.save(refused=0)
+            report = {**self.reports, "rewrite_supported": supported}
+            self._ask("status", **report)
+            return report
+        except (ServerError, UnsupportedApi):
+            raise ValueError("Carrier unavailable") from None
+        finally:
+            if self.opened:
+                self.carrier.close()
+                self.opened = self.carrier = self.journal = None
 
     def _open(self, need):
         """The carrier and the journal of this pairing: made again only when the pair or repository changes.
@@ -495,9 +547,10 @@ class Loop:
             self._report("push")
         elif pending:
             # The server hears of a push only after the remote took it. A rewrite may carry nothing new, so its number
-            # tells. When it heard of this one and the branch is where it was before, somebody put it back.
-            if (need["rewrite"] is None if pending["rewrite"] is not None
-                    else tuple(pending["through"]) <= need["out_after"]):
+            # tells. When it heard of this one and the branch is where it was before, somebody put it back. A push of
+            # `setup-check` ends at number 0 and carries nothing that the server could have heard of: `_push` drops it.
+            if pending["through"][1] and (need["rewrite"] is None if pending["rewrite"] is not None
+                                          else tuple(pending["through"]) <= need["out_after"]):
                 raise CarrierError("habit_broken", "own_branch")
             self.checked = True
 
