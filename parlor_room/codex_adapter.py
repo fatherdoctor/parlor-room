@@ -205,6 +205,8 @@ class CodexAdapter:
         self._pending = {}
         self._asks = 0  # The approval requests that arrived, also those that this adapter does not take.
         self._turn_id = None
+        self._newest_turns = None  # The first page of turns of the last `_history` of the newest part, if it read one.
+        self._turn_until = math.inf  # After this time of the monotonic clock that snapshot asks for no turn.
         self._context = {}  # The model and the effort of the last `thread/read`, for `Snapshot.context`.
         self._resolved = deque(maxlen=128)
         # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
@@ -296,7 +298,8 @@ class CodexAdapter:
 
     from .codex_adapter_parts import (
         _keep_view, _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
-        _turn_rows, _remember_turn_time, _pages, _history, earlier_page, _active_turn, _current_turn,
+        _turn_rows, _remember_turn_time, _pages, _history, earlier_page, _shown_turn, _active_turn,
+        _current_turn,
     )
 
     def _token(self, action, target):
@@ -545,7 +548,7 @@ class CodexAdapter:
             if status == "active":
                 generation = self._generation
                 try:
-                    turn = self._active_turn()
+                    turn = self._shown_turn()
                     events = {**self._events, **self._live}
                 except (ValueError, RuntimeError):
                     self._keep_view(generation, events)

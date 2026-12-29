@@ -20,6 +20,10 @@ MAX_ITEM_REPLY = 16 * 1024 * 1024
 MAX_EVENTS = 80
 # The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
 PAGE_LIMITS = (40, 10, 1)
+# The first page size of `thread/turns/list`, for rows without items. For a conversation in the older file form the
+# app-server reads the whole file again at each call of it, whatever the page size, so one page must reach past the
+# newest MAX_EVENTS items.
+TURN_PAGE = 100
 # The most item pages one read of the newest part walks. The walk ends at the first turn older than the two-hour
 # floor, which a conversation reaches within a few pages; a very long conversation whose newest turns have no
 # start time of their own, or whose newest items are all recent, would otherwise be walked to its end, one slow
@@ -32,6 +36,11 @@ MAX_HISTORY_PAGES = MAX_EVENTS + 1
 # After this many seconds a read of the newest part asks for no further page: on a very large file each page is slow, and
 # the caller waits 10 seconds for everything, also for the status and for the page that is under way.
 HISTORY_SECONDS = 3
+# The first page of turns, which is always read, does not count for the item pages, up to this many seconds in all: a
+# slow list of turns must not make the page show fewer items.
+ITEM_SECONDS = 5
+# This long after the start of that read, a snapshot asks for the running turn no more: one call can take 5 seconds.
+TURN_SECONDS = 4
 # One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
 # the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
 TOO_LARGE_TYPE = "tooLargeToShow"
@@ -450,8 +459,9 @@ def _pages(self, method, more=None, **options):
     """The pages of a list, newest first. `more` is asked before each further page, only when there is one."""
     params = {"threadId": self.thread_id, "sortDirection": "desc", **options}
     seen = set()
+    limits = (TURN_PAGE, *PAGE_LIMITS) if method == "thread/turns/list" else PAGE_LIMITS
     while True:
-        for limit in PAGE_LIMITS:
+        for limit in limits:
             try:
                 result = self._call(method, dict(params, limit=limit))
                 break
@@ -499,31 +509,39 @@ def _history(self, before=None):
     turns = self._pages("thread/turns/list", itemsView="notLoaded")
     events = OrderedDict()
     pages, cut, asked = 0, False, False
-    deadline = time.monotonic() + HISTORY_SECONDS
+    begun = time.monotonic()
+    deadline = item_deadline = begun + HISTORY_SECONDS
+    if before is None:
+        self._newest_turns, self._turn_until = None, begun + TURN_SECONDS
 
     def more():
         nonlocal pages, cut
         pages += 1
-        cut = pages >= MAX_HISTORY_PAGES or time.monotonic() >= deadline
+        cut = pages >= MAX_HISTORY_PAGES or time.monotonic() >= item_deadline
         return not cut
 
-    for page in self._pages("thread/items/list", more if before is None else None):
+    for page in self._pages("thread/items/list", more=more if before is None else None):
         missing = {row["turnId"] for row in page
                    if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - checked
         while missing:
             # The first page of turns is always read: it has the newest ones.
             late = before is None and asked and time.monotonic() >= deadline
-            asked = True
+            first, asked = not asked, True
+            turns_begun = time.monotonic()
             try:
                 rows = None if late else next(turns, None)
             except CodexRejected:
                 rows = None
+            if first:
+                item_deadline = min(item_deadline + time.monotonic() - turns_begun, begun + ITEM_SECONDS)
             if rows is None:
                 for turn_id in missing:
                     # A turn that was not reached in time stays pending, so the next read asks for it again.
                     times.setdefault(turn_id, TurnTiming(pending=late))
                 checked.update(missing)
                 break
+            if before is None and self._newest_turns is None:
+                self._newest_turns = rows
             for turn in rows:
                 if isinstance(turn, dict) and isinstance(turn.get("id"), str):
                     turn_id = turn["id"]
@@ -619,8 +637,17 @@ def earlier_page(self, generation, before):
         return {"events": display_events(events, times, newer_replies), "earlier": earlier}
 
 
-def _active_turn(self):
-    rows = self._turn_rows(1)
+def _shown_turn(self):
+    """The running turn for a snapshot, right after its `_history`. The page of turns that this same read got has it;
+    another call would cost a long conversation one more read of its whole file. A control reads the turn again."""
+    if self._newest_turns is None and time.monotonic() >= self._turn_until:
+        return None
+    return self._active_turn(self._newest_turns)
+
+
+def _active_turn(self, rows=None):
+    if rows is None:
+        rows = self._turn_rows(1)
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
         row = rows[0]
         if row.get("status") == "inProgress" and isinstance(row.get("id"), str):

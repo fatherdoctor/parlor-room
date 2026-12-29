@@ -40,11 +40,14 @@ class SlowAppServer(ScriptedWebSocket):
 
     clock = 0  # the seconds of an invented clock, which each history page moves on by `page_seconds`
     page_seconds = 0
+    turn_seconds = 0  # what a page of turns takes more: the app-server can read the whole file for each one
 
     def receive(self, deadline, *, item_reply=None):
         method = self.writes[-1].get("method") if self.writes else None
         if method in {"thread/items/list", "thread/turns/list"}:
             self.clock += self.page_seconds
+        if method == "thread/turns/list":
+            self.clock += self.turn_seconds
         if method == "thread/items/list" and item_reply is None and self.responses:
             params = self.writes[-1].get("params", {})
             limit = params.get("limit")
@@ -140,6 +143,39 @@ class LongChatTests(unittest.TestCase):
         self.assertNotIn("timestamp", first["events"][0])
         self.socket.page_seconds = 0
         self.assertIn("timestamp", self.adapter.snapshot()["events"][0])
+
+    def test_a_slow_list_of_turns_is_read_once_and_the_page_shows_the_same(self):
+        now = int(time.time())
+        self.socket.turn_seconds = 3.5
+        self.socket.turns = [{"id": str(i), "status": "completed", "startedAt": now - 60 - i} for i in range(MAX_EVENTS)]
+        self.socket.history = [
+            {"turnId": str(i), "item": {"id": f"item-{i}", "type": "agentMessage", "text": f"reply {i}"}}
+            for i in range(MAX_EVENTS)]
+        # The second read has a newer turn: it must show at once.
+        for name, begun in (("first", now - 20), ("second", now - 10)):
+            with self.subTest(name):
+                self.socket.turns.insert(0, {"id": name, "status": "inProgress", "startedAt": begun})
+                self.socket.history.insert(0, {"turnId": name, "item": {
+                    "id": f"item-{name}", "type": "agentMessage", "text": name}})
+                self.socket.clock = 0
+                self.socket.writes.clear()
+                view = self.adapter.snapshot()
+                self.assertEqual(len(self.page_calls("thread/turns/list")), 1)
+                self.assertLessEqual(self.socket.clock, 5)
+                self.assertEqual(view["turn_started_at"], begun)
+                self.assertEqual(view["events"][-1]["id"], f"item-{name}")
+                self.assertGreaterEqual(len(view["events"]), MAX_EVENTS)
+                self.assertTrue(all("timestamp" in row for row in view["events"]))
+
+    def test_a_read_that_got_no_answer_in_time_keeps_the_view_and_waits_for_no_other(self):
+        self.long_chat(3)
+        first = self.adapter.snapshot()
+        self.socket.clock, self.socket.page_seconds = 0, 5
+        self.socket.outcomes = {"thread/items/list": "lost"}
+        view = self.adapter.snapshot()
+        self.assertEqual([view[key] for key in ("status", "generation", "events")],
+                         [first[key] for key in ("status", "generation", "events")])
+        self.assertLessEqual(self.socket.clock, 5)
 
     def test_a_change_of_the_newest_turn_shows_at_the_next_read(self):
         self.long_chat(4000)
