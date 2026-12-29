@@ -20,6 +20,15 @@ MAX_ITEM_REPLY = 16 * 1024 * 1024
 MAX_EVENTS = 80
 # The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
 PAGE_LIMITS = (40, 10, 1)
+# The most item pages one read of the newest part walks. The walk ends at the first turn older than the two-hour
+# floor, which a conversation reaches within a few pages; a very long conversation whose newest turns have no
+# start time of their own, or whose newest items are all recent, would otherwise be walked to its end, one slow
+# app-server page per step. The newest part is at most MAX_EVENTS items, and a page carries at least one of them,
+# so the budget is one page more than MAX_EVENTS: it always reaches a full newest part, even when a large item
+# makes the app-server answer a page with a single item, and it never cuts that part short. The read then keeps
+# what it has walked and gives the oldest kept item as the page's position, so the next page starts just past it.
+# An earlier read (`before`) is a walk to one known position and takes no budget.
+MAX_HISTORY_PAGES = MAX_EVENTS + 1
 # One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
 # the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
 TOO_LARGE_TYPE = "tooLargeToShow"
@@ -483,6 +492,7 @@ def _history(self, before=None):
     newer_replies = set()
     turns = self._pages("thread/turns/list", itemsView="notLoaded")
     events = OrderedDict()
+    pages = 0
     for page in self._pages("thread/items/list"):
         missing = {row["turnId"] for row in page
                    if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - checked
@@ -550,8 +560,21 @@ def _history(self, before=None):
                     self._turn_times[turn_id] = timing
             self._remember(item, events, turn_id)
         else:
+            pages += 1
+            if before is None and pages >= MAX_HISTORY_PAGES:
+                # The read of the newest part has walked as far as it is allowed to; the older part is left for
+                # the next page, from the position below.
+                break
             continue
         break
+    if before is None and pages >= MAX_HISTORY_PAGES:
+        # The budget ran out before the walk met a turn older than the floor: the newest part is what there is to
+        # show, and the oldest kept item becomes the page's position, so the next page starts just past it.
+        places = [item_id for item_id in events if item_id not in toos]
+        if places:
+            earlier = places[-1]
+            while next(reversed(events)) != earlier:
+                events.popitem()
     while len(self._turn_times) > 2 * MAX_EVENTS:
         self._turn_times.pop(next(iter(self._turn_times)))
     if looking_for is not None:

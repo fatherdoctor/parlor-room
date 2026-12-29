@@ -29,9 +29,9 @@ from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_
 from .messages import MAX_TEXT, approval_field, display_text, validate_message
 from .codex_adapter_more import FULL_WARNING, LIST_RETRY, OWN_WARNING, PROFILES, SETTINGS, is_wider, short_line
 from .codex_adapter_parts import (
-    APPROVALS, MAX_EVENTS, MAX_FRAME, MAX_ITEM_REPLY, PAGE_LIMITS, TOOLS, TOO_LARGE, TOO_LARGE_ID,
-    TOO_LARGE_TEXT, TOO_LARGE_TYPE, CodexRejected, FrameTooLarge, TurnTiming, change_row, display_events,
-    item_clock, item_diff, keep_diff, large_row, reply_item, tool_detail, turn_timing,
+    APPROVALS, MAX_EVENTS, MAX_FRAME, MAX_HISTORY_PAGES, MAX_ITEM_REPLY, PAGE_LIMITS, TOOLS, TOO_LARGE,
+    TOO_LARGE_ID, TOO_LARGE_TEXT, TOO_LARGE_TYPE, CodexRejected, FrameTooLarge, TurnTiming, change_row,
+    display_events, item_clock, item_diff, keep_diff, large_row, reply_item, tool_detail, turn_timing,
 )
 
 
