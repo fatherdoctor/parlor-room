@@ -166,8 +166,11 @@ class Roster:
     def _save(self, row):
         columns = records.TABLES["exchange_members"].columns
         row["changed_at"] = self.tx.now
-        self.tx.execute(f"INSERT OR REPLACE INTO exchange_members ({','.join(columns)}) "
-                        f"VALUES ({','.join('?' for _ in columns)})", tuple(row[k] for k in columns))
+        # An update keeps the row's place: the order of the rows is the order of statements and of admission.
+        self.tx.execute(f"INSERT INTO exchange_members ({','.join(columns)}) "
+                        f"VALUES ({','.join('?' for _ in columns)}) ON CONFLICT(pair, site, crossing_id) "
+                        f"DO UPDATE SET {','.join(f'{k}=excluded.{k}' for k in columns)}",
+                        tuple(row[k] for k in columns))
         return row
 
     def _withdraw(self, row):

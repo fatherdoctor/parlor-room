@@ -1,4 +1,4 @@
-"""Two sites crossing chat before and after member confirmation."""
+"""Two sites crossing chat before and after the other site admits a member."""
 
 import secrets
 from dataclasses import replace
@@ -14,15 +14,25 @@ import test_exchange_join as join
 
 class WaitingLinesTests(join.JoinTests):
     test_two_sites_pair_talk_ask_change_keys_and_cut = None
+    held = frozenset()      # the sites whose carrier does not run
+
+    def carrier_pass(self, name):
+        return name not in self.held and super().carrier_pass(name)
 
     def pair(self):
         self.start()
         self.invite()
         self.accept()
         self.settle()
-        for name in ("north", "south"):
-            self.confirm(name)
-            self.settle()
+        self.confirm("north")
+        self.settle()
+        self.confirm("south")
+        # One pass each: the `hello` of South reaches North. South takes nothing more, so it has admitted no
+        # member of North.
+        self.carrier_pass("south")
+        self.carrier_pass("north")
+        self.held = {"south"}
+        self.settle()
 
     def configure_members(self, *members):
         site = self.sites["north"]
@@ -38,9 +48,9 @@ class WaitingLinesTests(join.JoinTests):
         with store.transaction(site.room.id) as tx:
             self.said[text] = store.append(tx, message).seq
 
-    def admit_and_settle(self):
-        self.admit()
-        self.settle()
+    def release(self):
+        """South runs again: it admits the members of North, and North hears of it."""
+        self.held = frozenset()
         self.settle()
 
     def test_chat_waits_for_first_confirmation_and_other_writers_keep_sending(self):
@@ -83,11 +93,11 @@ class WaitingLinesTests(join.JoinTests):
             ("two waiting writers and private chat",
              lambda: (agent_line(reply), self.append(private)), (),
              {hello: waiting("Moss"), reply: waiting("Rivet"), private: waiting("Moss")}),
-            ("first confirmations", self.admit_and_settle, (hello, reply),
+            ("first confirmations", self.release, (hello, reply),
              {hello: {"state": "taken"}, reply: {"state": "taken"},
               private: {"state": "not_sent", "why": "secret"}}),
             ("new chat name", rename, (), {before_rename: skipped("Scout")}),
-            ("confirmation of new name", self.admit_and_settle, (), {before_rename: skipped("Scout")}),
+            ("after the new name is admitted", self.settle, (), {before_rename: skipped("Scout")}),
             ("confirmed new name", partial(agent_line, after_rename), (after_rename,), {}),
             ("new writer beside confirmed writer", add_writer, (continuing,), {new_chat: skipped("Pebble")}),
             ("departed writer beside confirmed writer", remove_writer, (remaining,), {departed: None}),

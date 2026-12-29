@@ -287,7 +287,6 @@ NOT_SENT = "not_sent"                   # `outbound` of a message that stayed lo
 PENDING_CONFIRM_FIELDS = ("pair", "epoch", "digits", "partner_label", "partner_slug", "revision", "kind",
                           "distrust")
 CONFIRM_KINDS = ("pair", "rekey")
-HANDLE_DECISIONS = ("confirm", "refuse", "remove")
 
 
 # --- Routes and error words (3.12, 3.13) ---
@@ -301,7 +300,6 @@ ROUTES = (
     ("POST", "/api/exchange/hold", "owner"),
     ("POST", "/api/exchange/delete", "operator"),
     ("GET", "/api/exchange/members", "viewer"),
-    ("POST", "/api/exchange/handle", "owner"),
     ("POST", "/api/exchange/asks", "owner"),
     ("GET", "/api/exchange/settings", "owner"),
     ("POST", "/api/exchange/settings", "owner"),
