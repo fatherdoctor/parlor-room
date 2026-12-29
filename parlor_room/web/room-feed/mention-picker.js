@@ -41,11 +41,12 @@ function memberOrder(snapshot, sessions) {
   return new Map([...order].map((id, rank) => [id, rank]));
 }
 
-// A row is { handle, member }, and Everyone has no member.
+// A row is { handle, member }, and Everyone has no member. A member of the other site is not offered: a plain "@handle" is
+// always the local member, and the snapshot does not say whether the other site lets our people ask its agent.
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
   if (!mention || !takesMention(null, snapshot)) return [];
-  const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
-    && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
+  const members = roster(snapshot).filter(member => member.site !== "outside" && member.state !== "offline"
+    && HANDLE.test(member.handle ?? "") && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
   const { query, token } = mention;
   const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
