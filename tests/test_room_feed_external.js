@@ -61,7 +61,11 @@ class Page(Handler):
 with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
-    print(json.dumps({"port": server.server_port, "exchange": site.receipts.snapshot(),
+    partner = {"site": site.partner, "slug": site.partner_slug, "label": site.partner_label}
+    exchange = site.receipts.snapshot(site.seen.values(), site.streams.values(), site.outbox.rows,
+                                      site.border.counts, site.reports, site.now, pair=site.pair, state=site.state,
+                                      site_slug=site.site_slug, partner=partner, removed=site.retention.rows)
+    print(json.dumps({"port": server.server_port, "exchange": exchange,
                       "member": proposal, "messages": site.messages}), flush=True)
     sys.stdin.read()
     server.shutdown()
