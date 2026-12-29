@@ -1074,6 +1074,25 @@ class RestartTests(CarrierCase):
         self.north.at["hold"] = lambda: self.assertIsNone(old())
         self.assertEqual("ok", self.north.once())
 
+    def test_the_copy_of_an_ended_pairing_goes(self):
+        self.say(self.north, "one")
+        self.settled(self.north, [1])
+        old = self.north.state / f"{self.north.site.pair}.clone"
+        for cut in (True, False):
+            with self.subTest(cut=cut):
+                self.assertTrue(old.is_dir())
+                if cut:
+                    self.north.site.state = "cut"
+                    self.assertEqual("cut", self.north.once())
+                    self.assertFalse(old.exists())
+                    self.north.site.state = "confirmed"
+                    self.assertEqual("ok", self.north.once())
+                else:
+                    self.north.site.pair, self.north.site.outbox = "1f" * 8, fakes.FakeOutbox(self.north.site)
+                    self.assertEqual("ok", self.north.once())
+                    self.assertFalse(old.exists())
+                self.assertTrue(old.with_suffix(".json").is_file())
+
     def test_a_folder_that_cannot_be_used_is_told(self):
         def full():
             raise OSError("no space")

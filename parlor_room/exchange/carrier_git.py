@@ -390,6 +390,16 @@ class GitCarrier:
                 with suppress(CarrierError, OSError):       # what could not be removed, the next `_ready` removes
                     self._discard()
 
+    @_mended
+    def remove(self, ended):
+        """The folder goes, clone and mark, when it is the carrier's own, nobody holds it, and `ended()` says under this
+        hold that its pairing is over. The lock file stays."""
+        self.hold()
+        if ended():
+            self._discard()
+            self.mark.unlink()
+            self.folder.rmdir()
+
     # --- The setup try ---
 
     def setup_check(self, site, partner, journal, resume, *, check=None):

@@ -21,6 +21,7 @@ and a shared folder in the tests. The loop makes one with `make(repository, fold
     push(site, tip, expected, force)    the remote branch moves from `expected` (None: no branch) to `tip`; a
                                         repeat of an accepted push succeeds. After `force` nothing of the
                                         replaced branch stays in `folder`
+    remove(ended)                       `folder` goes if `ended()` is true under the hold; the object is not used again
 
 A tip is an opaque text, and `known` is any container. Each method raises `CarrierError` with a word of
 `records.CARRIER_RESULTS`. `fetch` says `habit_broken` at once for an own tip that is not known: one that is seen
@@ -283,11 +284,14 @@ class Loop:
         try:
             need = self._need()
             if need["state"] == "cut":
+                self.opened = self.carrier = None
+                self._remove_ended(need)
                 return "cut"
             try:
                 word = self._open(need)
                 if word:
                     return word         # the status belongs to the carrier that has the hold
+                self._remove_ended(need)
                 word = self._pass(need)
             except ServerError:
                 word = "no_server"
@@ -369,6 +373,19 @@ class Loop:
             return self._tell("cannot start", error)
         self.told, self.carrier, self.opened = None, carrier, opened
         return None
+
+    def _remove_ended(self, need):
+        """The local copies of ended pairings go: that of any other pair, and of this one after its cut. The server is
+        asked again under the hold of each, so a pairing that began meanwhile keeps its own. The journals stay."""
+        def ended(folder, now):
+            return folder.stem != now["pair"] or now["state"] == "cut"
+        for folder in self.folder.glob("*.clone"):
+            if matches(records.PAIR_ID, folder.stem) and ended(folder, need):
+                try:
+                    old = self.make(need["repository"], folder, folder.stem)
+                    old.remove(lambda: ended(folder, self._need()))
+                except Exception as error:
+                    self._tell("cannot remove an old copy", error)
 
     def _tell(self, what, error):
         """Name a trouble on the error output, and not twice in a row. Its own text may hold a path or an address."""

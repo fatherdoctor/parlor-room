@@ -88,6 +88,10 @@ class FolderCarrier:
             if commit.name not in kept:
                 shutil.rmtree(commit)
 
+    def remove(self, ended):
+        if ended():
+            shutil.rmtree(self.local)
+
     @contextmanager
     def _locked(self):
         if not self.shared.is_dir():

@@ -10,6 +10,7 @@ import errno
 import fcntl
 import gc
 import importlib
+import io
 import json
 import os
 import resource
@@ -1555,6 +1556,50 @@ class LoopTests(GitCase):
         self.turn()
         self.assertNotIn(b"a line to remove", b"".join(self.files().values()))
         self.assertEqual((len(self.history()), north.outbox.rewritten), (1, 1))
+
+    def test_only_the_clones_of_ended_pairings_go(self):
+        """Each under its own lock. What is held, linked, or not the carrier's own stays, and so does each journal."""
+        state, own = self.top / "state0", self.top / "state0" / f"{PAIR}.clone"
+        self.turn()
+        for name in ("1", "2"):
+            made = GitCarrier(URL, state / f"{name * 16}.clone", name * 16)
+            made._ready()
+            if name == "1":
+                made.close()                    # and the other one is held
+            (state / f"{name * 16}.json").write_text("{}")
+        for folder in (state / f"{'3' * 16}.clone", state / "note.clone", self.top / "elsewhere"):
+            folder.mkdir()
+            (folder / "note.txt").write_text("not of a carrier")
+        links = {state / f"{'4' * 16}.clone": self.top / "elsewhere", state / f"{'5' * 16}.clone": own}
+        for link, target in links.items():
+            link.symlink_to(target)
+        before = {path.name for path in state.iterdir()}
+        inode = (own / "clone").stat().st_ino
+        self.sites[0].outbox.add("hello")
+        with patch("sys.stderr", io.StringIO()):
+            self.turn()
+        self.assertEqual(before - {path.name for path in state.iterdir()}, {f"{'1' * 16}.clone"})
+        self.assertEqual((own / "clone").stat().st_ino, inode)
+        for folder in (f"{'3' * 16}.clone", "note.clone", "../elsewhere"):
+            self.assertEqual([path.name for path in (state / folder).iterdir()], ["note.txt"])
+        made.close()                            # let go, and the same process of the loop tries again
+        with patch("sys.stderr", io.StringIO()):
+            self.turn()
+        self.assertFalse((state / f"{'2' * 16}.clone").exists())
+        # An answer of the server that is old by now: the pairing of today keeps its copy, also when nobody holds it.
+        need = self.loops[0]._need()
+        self.loops[0].carrier = self.loops[0].opened = None
+        with patch("sys.stderr", io.StringIO()):
+            self.loops[0]._remove_ended({**need, "pair": "9" * 16})
+            self.loops[0]._remove_ended({**need, "state": "cut"})
+        self.assertEqual((own / "clone").stat().st_ino, inode)
+        self.sites[0].state = "cut"
+        with patch("sys.stderr", io.StringIO()):
+            self.turn("cut", "ok")
+        self.assertEqual({path.name for path in state.glob("*.clone") if not path.is_symlink()},
+                         {f"{'3' * 16}.clone", "note.clone"})
+        self.assertEqual({path.name for path in state.glob("*.json")},
+                         {f"{pair}.json" for pair in ("1" * 16, "2" * 16, PAIR)})
 
     def test_a_stop_of_the_setup_try_holds_the_loop_until_the_owner_clears_it(self):
         north, path = self.sites[0], self.top / "state0"
