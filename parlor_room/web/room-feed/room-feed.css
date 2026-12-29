@@ -267,13 +267,13 @@
 .member { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
 .member > .face { grid-row: 1 / span 2; }
 .member > :not(.face) { grid-column: 2; justify-self: start; }
-.member small { color: var(--muted); }
+.member small { min-width: 0; max-inline-size: 100%; color: var(--muted); }
 .member .list-name { font-weight: 400; }
 /* The whole row presses its button, also when the name stands in the head of the row. */
 .member button.name::after { content: ""; position: absolute; inset: 0; }
 /* The head of a row holds the chat name and the "@ handle" beside it; on a narrow column the handle wraps below. */
 .member-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; min-width: 0; }
-.member-head :is(.handle, .site-label) { min-width: 0; color: var(--muted); font-size: .8125rem; }
+.member-head .handle { min-width: 0; color: var(--muted); font-size: .8125rem; }
 /* The name of a member of the other site and the globe after it (external.js). The name is cut, and never the globe. The
    look gives the globe its blue, which is readable on every ground of a name. */
 .member > :is(.member-head, .name) { max-inline-size: 100%; }

@@ -125,7 +125,7 @@ for (const width of [390, 1280]) {
 test("a member without a chat name keeps its handle and its provider in the name line", () => withRoom(async ({ page, emit }) => {
   const plain = members.map(member => ({ ...member, profile: null }));
   await emit(snapshotOf([note(1, "rivet", "Seen.", "moss")], { members: plain }));
-  assert.match((await notesOf(page).locator(".by").innerText()).replace(/\s+/g, " "), /^\s*Rivet @rivet Claude agent /);
+  assert.match((await notesOf(page).locator(".by").innerText()).replace(/\s+/g, " "), /^\s*Rivet @rivet Agent /);
 }));
 
 test("the name before a note is the chat name of today, in every kind of text, and offers no ask", () => withRoom(async ({ page, emit, sends }) => {

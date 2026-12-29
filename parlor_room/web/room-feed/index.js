@@ -245,8 +245,8 @@ function MemberList({ members, siteOf, opens, onMember, onPerson }) {
       const site = siteOf(member);
       const name = html`<${SiteName} name=${chat} site=${site}><span class="visually-hidden">${stateWords(member)}</span></${SiteName}>`;
       const formal = formalName(member);
-      // The second line says the formal name when it differs from the chat name, and the provider words otherwise;
-      // a sleeping member keeps its line about the wake either way.
+      // The second line says the formal name when it differs from the chat name, and whether the member is an agent or
+      // a person otherwise; a sleeping member keeps its line about the wake, and a member of another site ends with it.
       const sleeping = withSleepLine(member);
       return html`
         <div class="member" role="listitem" key=${member.id} data-color=${member.color}>
@@ -255,10 +255,9 @@ function MemberList({ members, siteOf, opens, onMember, onPerson }) {
             ${open ? html`<button type="button" class="name" aria-haspopup="menu"
               onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
             ${member.handle && html`<span class="handle">@${member.handle}</span>`}
-            ${site && html`<span class="site-label"><bdi>${site}</bdi></span>`}
           </div>
           <small>${formal !== chat ? `${formal}${member.asleep ? ` · ${sleeping.sleepLine}` : ""}`
-            : providerWords(sleeping)}</small>
+            : providerWords(sleeping)}${site && html` · <bdi class="site-label">${site}</bdi>`}</small>
         </div>
       `;
     })}

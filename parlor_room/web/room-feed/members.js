@@ -156,9 +156,8 @@ export const withSleepLine = member => member.asleep
   ? { ...member, sleepLine: "asleep: its owner has to turn its wake on" } : member;
 
 export function providerWords(member) {
-  const name = text(member.provider);
-  const words = name ? `${name[0].toUpperCase()}${name.slice(1)} agent` : "Agent";
-  return member.sleepLine ? `${words} · ${member.sleepLine}` : words;
+  const words = member?.role === "operator" ? "Person" : "Agent";
+  return member?.sleepLine ? `${words} · ${member.sleepLine}` : words;
 }
 
 // The list says only the agents. People are named when there are more than one (the server does not count them yet).
