@@ -135,7 +135,7 @@ class StatusTests(ApiCase):
         self.assertEqual(set(shown), set(records.SNAPSHOT_FIELDS))
         answer = call(api.status)
         self.assertEqual(answer.code, 200)
-        self.assertEqual(set(answer.data), {"exchange", "carrier", "revision", "pending_confirm"})
+        self.assertEqual(set(answer.data), {"exchange", "carrier", "revision", "pending_confirm", "repository"})
         self.assertEqual(answer.data["exchange"], json.loads(next(stream.snapshots))["exchange"])
         self.assertEqual(answer.data["exchange"]["outbound"], shown["outbound"])
         self.assertIsNone(answer.data["pending_confirm"])
@@ -210,6 +210,40 @@ class StatusTests(ApiCase):
                 answer = call(api.status, role=role)
                 self.assertEqual(answer.code, 200)
                 self.assertEqual(set(answer.data), {"exchange", "carrier"})
+
+    def test_only_an_owner_reads_the_name_of_the_repository_and_nobody_a_sign_in(self):
+        self.ready()
+        self.local()
+        # Made here, so that no file of the repository holds the shape of a private value.
+        value = "x" * 40
+        both = ":".join(("git", value))
+        elsewhere = "git.example.org/both/record"
+        for address, shown in (
+            ("https://github.com/both/record.git", "both/record"),
+            ("https://github.com/both/record", "both/record"),
+            ("ssh://git@github.com/both/record.git", "both/record"),
+            ("git@github.com:both/record.git", "both/record"),
+            ("https://git.example.org:8443/both/record.git", elsewhere),
+            ("ssh://git@git.example.org:2222/both/record.git", elsewhere),
+            ("git@git.example.org:both/record.git", elsewhere),
+            (f"https://{both}@github.com/both/record.git", "both/record"),
+            (f"https://github.com/both/record.git?access={value}#{value}", "both/record"),
+            (f"ssh://{both}@git.example.org/both/record.git", elsewhere),
+            (f"{both}@git.example.org:both/record.git", elsewhere),
+            ("shared", None),
+        ):
+            self.site.exchange = replace(self.site.exchange, repository=address)
+            with self.subTest(address=address):
+                answer = call(api.status).data
+                self.assertEqual(answer["repository"], shown)
+                self.assertNotIn("repository", answer["exchange"])
+                self.assertNotIn(value, json.dumps(answer))
+                for role in ("viewer", "operator"):
+                    data = call(api.status, role=role).data
+                    self.assertNotIn("repository", data)
+                    self.assertNotIn("both/record", json.dumps(data))
+                self.site.need()
+                self.assertNotIn("both/record", str(self.outgoing()))
 
     def test_rekey_confirmation(self):
         for distrust in (False, True):

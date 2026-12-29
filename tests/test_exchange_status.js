@@ -8,7 +8,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { FakeNode, fakeDocument, settle } = require("./test_device_prefs.js");
+const { fakeDocument, settle } = require("./test_device_prefs.js");
 const { web } = require("./web_source.js");
 
 globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
@@ -51,13 +51,17 @@ const response = (status, body = {}) => ({ ok: status === 200, status, json: asy
 
 // The answers of the routes the panel uses, from tables a test can change: `fail` names the route that refuses.
 // As in api.py, a write with another revision than the current one is refused, and a cut raises the revision.
+// `snapshot` may be a function, for a pairing that changes under the open window. A person who is no owner gets no
+// revision, and the rosters are empty: tests/test_exchange_people.js has the members.
 function answers({ snapshot = fixture.snapshot, revision = 3, cut = { state: "cut" }, removed = 2, hold = {},
-  fail = null } = {}) {
+  fail = null, isOwner = true } = {}) {
   return async (url, options) => {
     const [route] = url.split("?");
     if (route === "/api/exchange/status") {
-      return response(200, { exchange: snapshot, revision, pending_confirm: null, carrier: {} });
+      const exchange = typeof snapshot === "function" ? snapshot() : snapshot;
+      return response(200, { exchange, carrier: {}, ...(isOwner && { revision, pending_confirm: null }) });
     }
+    if (route === "/api/exchange/members") return response(200, { local: [], outside: [] });
     if (fail && route === fail) return response(503, { error: "exchange_unavailable" });
     if (JSON.parse(options.body).revision !== revision) return response(409, { error: "stale_revision" });
     if (route === "/api/exchange/cut") {
@@ -70,7 +74,36 @@ function answers({ snapshot = fixture.snapshot, revision = 3, cut = { state: "cu
   };
 }
 
-// One tab with the panel drawn for `person`, and a fetch that answers from `answer` and keeps every request.
+// The Exchange window of one tab, and a fetch that answers from `answer` and keeps every request. `draw` shows another
+// room in the same window.
+async function openWindow(answer) {
+  const doc = fakeDocument([["div", "window"]]);
+  const asked = [];
+  Object.assign(globalThis, { document: doc, fetch: async (url, options) => {
+    asked.push([url, options.method ?? "GET", options.body]);
+    return answer(url, options);
+  } });
+  const { html, render } = await load("vendor/preact-htm.js");
+  const { ExchangePeople } = await load("exchange/people.js");
+  const host = doc.getElementById("window");
+  const draw = room => render(html`<${ExchangePeople} room=${room} />`, host);
+  draw(ROOM);
+  await settle();
+  return { host, asked, draw, end: async () => { render(null, host); await settle(); } };
+}
+
+const REMOVE = "Remove their messages from this room";
+const CUT_LINE = `The link to ${PARTNER_LABEL} is cut off.`;
+// The button that opens the question names the other site; the one that answers it says "Cut off" alone.
+const opener = (label = PARTNER_LABEL) => `Cut off ${label}`;
+async function press(host, label) {
+  const found = button(host, label);
+  assert.ok(found, label);
+  found.fire("click");
+  await settle();
+}
+
+// One tab with the bar drawn for `person`, and a fetch that answers from `answer` and keeps every request.
 async function start(person, answer, exchange = fixture.snapshot) {
   const doc = fakeDocument([["div", "status"]]);
   const asked = [];
@@ -96,8 +129,8 @@ async function start(person, answer, exchange = fixture.snapshot) {
 const button = (host, label) => host.all(node => node.localName === "button" && node.textContent === label)[0];
 const posts = (asked, route) => asked.filter(([url, method]) => method === "POST" && url.split("?")[0] === route);
 const bodies = (asked, route) => posts(asked, route).map(([, , body]) => JSON.parse(body));
-// The lines the panel states as text of their own: a <p> with no element inside, so a button label never counts as
-// a line (the idle "Cut off" button and the "Cut off" line are not the same thing).
+// The lines the bar or the window states as text of their own: a <p> with no element inside, so a button label never
+// counts as a line.
 const plainLines = host => host.all(node => node.localName === "p" && node.all(one => one.localName !== null).length === 0)
   .map(node => node.textContent);
 // A write button is shut until the revision arrives: Preact may keep the `disabled` prop as a property or as an
@@ -132,13 +165,14 @@ test("the page module reads no members: the table and the meta key stay on the s
 
 test("every link word and every link_reason has its line", async () => {
   const { linkLine, reasonNotice } = await load("exchange/status.js");
-  // One table: each word of records.LINK_WORDS. `cut` is said as the task words; the others as "Link: <word>".
+  // One table: each word of records.LINK_WORDS and its sentence. A link that works has none.
   const lines = {
-    current: "Link: current", slow: "Link: slow", away: "Link: away", held: "Link: held",
-    stopped: "Link: stopped", cut: "Cut off", pending: "Link: pending",
+    current: null, slow: "The link to South is slow.", away: "No answer from South now.",
+    held: "A message from South is held.", stopped: "The link to South is stopped.", cut: CUT_LINE,
+    pending: "The link to South is not confirmed yet.",
   };
   assert.deepEqual(shared.link_words, Object.keys(lines), "the table holds every link word");
-  for (const word of shared.link_words) assert.equal(linkLine(word), lines[word], word);
+  for (const word of shared.link_words) assert.equal(linkLine(word, PARTNER_LABEL), lines[word], word);
   assert.equal(linkLine(null), null);
   assert.equal(linkLine("nonsense"), null, "a word the contract does not have draws no line");
 
@@ -161,6 +195,35 @@ test("every link word and every link_reason has its line", async () => {
   assert.match(notices.secret_blocked, /secret/);
   assert.equal(reasonNotice(null), null);
   assert.equal(reasonNotice("nonsense", PARTNER_LABEL), null);
+});
+
+test("the bar is not there while the link works, and says every fault without the cut or the removal", async () => {
+  const { linkLine, reasonNotice, heldNotice } = await load("exchange/status.js");
+  const held = { origin: fixture.snapshot.partner.site, epoch: 1, n: 98, why: "bad_mac" };
+  // One table: what the snapshot says, and the sentences of the bar.
+  const cases = [
+    ["a link that works", {}, []],
+    ...shared.link_words.filter(word => word !== "current")
+      .map(word => [word, { link: word }, [linkLine(word, PARTNER_LABEL)]]),
+    ...shared.link_reasons.map(reason => [reason, { link_reason: reason }, [reasonNotice(reason, PARTNER_LABEL)]]),
+    ["a held message", { link: "held", held }, [linkLine("held", PARTNER_LABEL), heldNotice(held, PARTNER_LABEL)]],
+  ];
+  for (const [step, change, sentences] of cases) {
+    const snapshot = { ...fixture.snapshot, ...change };
+    const page = await start(owner, answers({ snapshot }), snapshot);
+    if (!sentences.length) {
+      assert.equal(page.host.firstChild, null, step);
+      assert.deepEqual(page.asked, [], `${step}: nothing is asked`);
+    }
+    for (const sentence of sentences) assert.ok(page.host.textContent.includes(sentence), `${step}: ${sentence}`);
+    const labels = page.host.all(node => node.localName === "button").map(node => node.textContent);
+    assert.deepEqual(labels.filter(label => /^(Cut off|Remove)/.test(label)), [], step);
+    // The fault ends, and the bar goes with it.
+    page.draw(fixture.snapshot);
+    await settle();
+    assert.equal(page.host.firstChild, null, `${step}: the bar goes`);
+    await page.end();
+  }
 });
 
 test("every state of an own message has its line", async () => {
@@ -257,7 +320,7 @@ test("the habit stop shows its banner and Clear the stop; a blocked push shows i
   // habit_broken (F33): the stop banner, and the owner's clearing of it (3.10, resume_habit).
   const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
   const page = await start(owner, answers({ snapshot: stopped }), stopped);
-  assert.ok(page.host.textContent.includes("Link: stopped"));
+  assert.ok(page.host.textContent.includes("The link to South is stopped."));
   assert.ok(page.host.textContent.includes(`Stopped: an unexpected commit appeared on your branch, or ${PARTNER_LABEL}'s message numbers jumped back`));
   const clear = button(page.host, "Clear the stop");
   assert.ok(clear);
@@ -278,60 +341,73 @@ test("the habit stop shows its banner and Clear the stop; a blocked push shows i
   await other.end();
 });
 
-test("the cut asks once, shows Cut off, and keeps Remove external messages after it", async () => {
-  const page = await start(owner, answers());
-  // The button is there before the cut.
-  assert.ok(button(page.host, "Cut off"));
+test("the cut asks once, says that the link is cut off, and keeps the removal after it", async () => {
+  const page = await openWindow(answers());
   // The first press asks once: the question, and no request.
-  button(page.host, "Cut off").fire("click");
-  await settle();
+  await press(page.host, opener());
   assert.ok(page.host.textContent.includes(`Cut off ${PARTNER_LABEL}? Nothing is sent about it`));
   assert.deepEqual(posts(page.asked, "/api/exchange/cut"), []);
   // Cancel puts the question away.
-  button(page.host, "Cancel").fire("click");
-  await settle();
+  await press(page.host, "Cancel");
   assert.equal(page.host.textContent.includes(`Cut off ${PARTNER_LABEL}?`), false);
   // The second ask confirms: one write, and a double press sends one request.
-  button(page.host, "Cut off").fire("click");
-  await settle();
+  await press(page.host, opener());
   const confirm = button(page.host, "Cut off");
   assert.ok(confirm);
   confirm.fire("click");
   confirm.fire("click");
   await settle();
   assert.deepEqual(bodies(page.asked, "/api/exchange/cut"), [{ room: ROOM, revision: 3 }]);
-  // The answer shows "Cut off" (F11, F28) as a line of its own, and the question and its buttons are gone.
-  assert.ok(plainLines(page.host).includes("Cut off"));
-  assert.equal(button(page.host, "Cut off"), undefined);
-  assert.equal(button(page.host, "Cancel"), undefined);
-  // Remove external messages stays available after the cut (C4.4) and works (5.4), with the revision the cut raised.
-  const purge = button(page.host, "Remove external messages");
-  assert.ok(purge);
-  purge.fire("click");
-  await settle();
+  // The answer shows the cut (F11, F28) as a line of its own, and the question and its buttons are gone.
+  assert.ok(plainLines(page.host).includes(CUT_LINE));
+  // The removal alone stays after the cut (C4.4) and works (5.4), with the revision the cut raised.
+  assert.deepEqual(page.host.all(node => node.localName === "button").map(node => node.textContent), [REMOVE]);
+  await press(page.host, REMOVE);
   assert.deepEqual(bodies(page.asked, "/api/exchange/purge-external"), [{ room: ROOM, revision: 4 }]);
   assert.ok(page.host.textContent.includes("Removed from the room here: 2 messages. Nothing was sent to South."));
   await page.end();
 });
 
-test("a new pairing after a cut ends the local Cut off word (3.11)", async () => {
-  const page = await start(owner, answers());
-  button(page.host, "Cut off").fire("click");
-  await settle();
-  button(page.host, "Cut off").fire("click");
-  await settle();
-  assert.ok(plainLines(page.host).includes("Cut off"));
-  // The two owners pair again: a new pair ID, and the next snapshot is not cut. The local "Cut off" line ends,
-  // and the cut is offered again.
-  const again = { ...fixture.snapshot, link: "pending", pair: "1111222233334444" };
+test("a new pairing after a cut ends the local word of the cut (3.11)", async () => {
+  let snapshot = fixture.snapshot;
+  const page = await openWindow(answers({ snapshot: () => snapshot }));
+  await press(page.host, opener());
+  await press(page.host, "Cut off");
+  assert.ok(plainLines(page.host).includes(CUT_LINE));
+  // The two owners pair again: a new pair ID, and the state that the window reads next is not cut. The local line
+  // ends, and the cut is offered again.
+  snapshot = { ...fixture.snapshot, link: "pending", pair: "1111222233334444" };
+  await press(page.host, REMOVE);
+  assert.ok(plainLines(page.host).includes("The link to South is not confirmed yet."));
+  assert.equal(plainLines(page.host).includes(CUT_LINE), false);
+  assert.ok(button(page.host, opener()));
+  await page.end();
+});
+
+test("the bar reads the revision again for a new pairing", async () => {
+  const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
+  const page = await start(owner, answers({ snapshot: stopped }), stopped);
   const reads = () => page.asked.filter(([url]) => url.startsWith("/api/exchange/status")).length;
   const before = reads();
-  page.draw(again);
+  page.draw({ ...stopped, pair: "1111222233334444" });
   await settle();
-  assert.equal(reads(), before + 1, "a new pairing has a new revision, so the panel reads it");
-  assert.ok(plainLines(page.host).includes("Link: pending"));
-  assert.equal(plainLines(page.host).includes("Cut off"), false);
-  assert.ok(button(page.host, "Cut off"));
+  assert.equal(reads(), before + 1);
+  await page.end();
+});
+
+test("the cut and the removal stay within reach when the new state cannot be read after a write", async () => {
+  let lost = false;
+  const answer = answers();
+  const page = await openWindow(async (url, options) => {
+    if (lost && url.startsWith("/api/exchange/status")) return response(503, { error: "exchange_unavailable" });
+    return answer(url, options);
+  });
+  await press(page.host, opener());
+  lost = true;
+  await press(page.host, "Cut off");
+  assert.ok(plainLines(page.host).includes(CUT_LINE), "the cut was made, and the window says so");
+  assert.equal(button(page.host, opener()), undefined);
+  assert.ok(button(page.host, REMOVE));
   await page.end();
 });
 
@@ -345,27 +421,32 @@ test("the wording is the room's removal words and never 'erased'", async () => {
   for (const line of [status.purgeLine(0), status.purgeLine(2), status.cutQuestion(), status.REMOVED_WORDS]) {
     assert.doesNotMatch(line, /erased/i);
   }
-  // The drawn panel says the same: after a cut, the removal keeps its words.
-  const page = await start(owner, answers());
-  button(page.host, "Cut off").fire("click");
-  await settle();
-  button(page.host, "Cut off").fire("click");
-  await settle();
-  button(page.host, "Remove external messages").fire("click");
-  await settle();
+  // The drawn window says the same: after a cut, the removal keeps its words.
+  const page = await openWindow(answers());
+  await press(page.host, opener());
+  await press(page.host, "Cut off");
+  await press(page.host, REMOVE);
   assert.ok(page.host.textContent.includes("Removed from the room here: 2 messages. Nothing was sent to South."));
   assert.doesNotMatch(page.host.textContent, /erased/i);
   await page.end();
 });
 
 test("a refused removal keeps its button and says the refusal", async () => {
-  const page = await start(owner, answers({ fail: "/api/exchange/purge-external" }));
-  const purge = button(page.host, "Remove external messages");
-  assert.ok(purge);
-  purge.fire("click");
-  await settle();
-  assert.equal(button(page.host, "Remove external messages"), purge, "the button stays");
+  const page = await openWindow(answers({ fail: "/api/exchange/purge-external" }));
+  const purge = button(page.host, REMOVE);
+  await press(page.host, REMOVE);
+  assert.equal(button(page.host, REMOVE), purge, "the button stays");
   assert.ok(page.host.textContent.includes("Nothing was changed: the exchange is unavailable. Try again later."));
+  await page.end();
+});
+
+test("a refused cut says the refusal and is offered again", async () => {
+  const page = await openWindow(answers({ fail: "/api/exchange/cut" }));
+  await press(page.host, opener());
+  await press(page.host, "Cut off");
+  assert.ok(page.host.textContent.includes("Nothing was changed: the exchange is unavailable. Try again later."));
+  assert.equal(page.host.textContent.includes(CUT_LINE), false);
+  assert.ok(button(page.host, opener()));
   await page.end();
 });
 
@@ -376,136 +457,155 @@ test("a write stays shut until the revision arrives, and goes once it has", asyn
   // button like any other (test_device_prefs.js, `fire`), so the guard is what the press meets.
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const asked = [];
-  const doc = fakeDocument([["div", "status"]]);
-  Object.assign(globalThis, { document: doc, fetch: async (url, options) => {
-    asked.push([url, options.method ?? "GET", options.body]);
-    const [route] = url.split("?");
-    if (route === "/api/exchange/status") {
-      await gate;
-      return response(200, { exchange: fixture.snapshot, revision: 3, pending_confirm: null, carrier: {} });
-    }
-    if (route === "/api/exchange/purge-external") return response(200, { removed: 2 });
-    return response(404, { error: "not_found" });
-  } });
-  const { setMe } = await load("core/me.js");
-  const { html, render } = await load("vendor/preact-htm.js");
-  const { ExchangeStatus } = await load("exchange/status.js");
-  setMe(owner);
-  const host = doc.getElementById("status");
-  render(html`<${ExchangeStatus} roomId=${ROOM} exchange=${fixture.snapshot} owner=${true} />`, host);
-  await settle();   // the status request is still out: the revision is still missing
-  const purge = button(host, "Remove external messages");
-  assert.ok(purge);
-  assert.ok(shut(purge), "the button is shut while the revision is missing");
-  purge.fire("click");
-  await settle();
-  assert.deepEqual(posts(asked, "/api/exchange/purge-external"), [], "the press of a shut button sends nothing");
+  const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
+  const answer = answers({ snapshot: stopped });
+  const late = async (url, options) => {
+    if (url.startsWith("/api/exchange/status")) await gate;
+    return answer(url, options);
+  };
+  const page = await start(owner, late, stopped);   // the status request is still out: the revision is still missing
+  assert.ok(shut(button(page.host, "Clear the stop")), "the button is shut while the revision is missing");
+  await press(page.host, "Clear the stop");
+  assert.deepEqual(posts(page.asked, "/api/exchange/hold"), [], "the press of a shut button sends nothing");
   release();
   await settle();
-  button(host, "Remove external messages").fire("click");
+  await press(page.host, "Clear the stop");
+  assert.deepEqual(bodies(page.asked, "/api/exchange/hold").map(({ revision }) => revision), [3]);
+  assert.ok(!shut(button(page.host, "Clear the stop")), "the button opens when the revision arrives");
+  await page.end();
+
+  // The window holds the removal and the cut back in the same way: neither stands there before the revision came, and
+  // both are shut while a write and the read after it are out.
+  let open;
+  const reading = new Promise(resolve => { open = resolve; });
+  let arrived;
+  const writing = new Promise(resolve => { arrived = resolve; });
+  const plain = answers();
+  const shown = await openWindow(async (url, options) => {
+    if (url.startsWith("/api/exchange/status")) await reading;
+    if (url === "/api/exchange/purge-external") await writing;
+    return plain(url, options);
+  });
+  assert.equal(button(shown.host, REMOVE), undefined);
+  assert.equal(button(shown.host, opener()), undefined);
+  open();
   await settle();
-  assert.deepEqual(bodies(asked, "/api/exchange/purge-external"), [{ room: ROOM, revision: 3 }]);
-  assert.ok(!shut(button(host, "Remove external messages")), "the button opens when the revision arrives");
+  await press(shown.host, REMOVE);
+  for (const label of [REMOVE, opener()]) assert.ok(shut(button(shown.host, label)), label);
+  await press(shown.host, REMOVE);
+  arrived();
+  await settle();
+  assert.deepEqual(bodies(shown.asked, "/api/exchange/purge-external"), [{ room: ROOM, revision: 3 }]);
+  for (const label of [REMOVE, opener()]) assert.ok(!shut(button(shown.host, label)), label);
+  await shown.end();
 });
 
+// The answers for several rooms: each has a partner of its own.
+function answerRooms() {
+  const labels = { "second-room": "North desk", "third-room": "Kite" };
+  let room = ROOM;
+  const answer = answers({ snapshot: () => ({ ...fixture.snapshot,
+    partner: { ...fixture.snapshot.partner, label: labels[room] ?? PARTNER_LABEL } }) });
+  return (url, options) => {
+    if (url.startsWith("/api/exchange/status")) room = new URLSearchParams(url.split("?")[1]).get("room");
+    return answer(url, options);
+  };
+}
+
 test("a room switch takes the question, the cut and a note away", async () => {
-  // The banner keeps one panel mounted when the open room changes between two shared rooms. Every local word of
-  // one room is no word of another: the question of the cut, the "Cut off" line, and a removal note.
-  const second = { ...fixture.snapshot, partner: { ...fixture.snapshot.partner, label: "North" } };
-  const third = { ...fixture.snapshot, partner: { ...fixture.snapshot.partner, label: "Kite" } };
-  const page = await start(owner, answers());
-  button(page.host, "Cut off").fire("click");
-  await settle();
+  // The window can go from one shared room to another. Every local word of one room is no word of another: the question
+  // of the cut, the line of the cut, and a removal note.
+  const page = await openWindow(answerRooms());
+  await press(page.host, opener());
   assert.ok(page.host.textContent.includes("Cut off South? Nothing is sent about it"));
-  page.draw(second, "second-room");
+  page.draw("second-room");
   await settle();
   assert.equal(page.host.textContent.includes("Cut off South?"), false, "the question is the old room's");
-  assert.ok(button(page.host, "Cut off"), "the new room offers its own cut");
-  button(page.host, "Cut off").fire("click");
+  await press(page.host, opener("North desk"));
+  await press(page.host, "Cut off");
+  assert.ok(plainLines(page.host).includes("The link to North desk is cut off."));
+  page.draw("third-room");
   await settle();
-  button(page.host, "Cut off").fire("click");
-  await settle();
-  assert.ok(plainLines(page.host).includes("Cut off"));
-  page.draw(third, "third-room");
-  await settle();
-  assert.equal(plainLines(page.host).includes("Cut off"), false, "the cut is the old room's");
-  assert.ok(plainLines(page.host).includes("Link: current"));
-  button(page.host, "Remove external messages").fire("click");
-  await settle();
+  assert.equal(page.host.textContent.includes("is cut off."), false, "the cut is the old room's");
+  assert.ok(button(page.host, opener("Kite")), "the new room offers its own cut");
+  await press(page.host, REMOVE);
   assert.ok(page.host.textContent.includes("Removed from the room here: 2 messages"));
-  page.draw(fixture.snapshot, "fourth-room");
+  page.draw("fourth-room");
   await settle();
   assert.equal(page.host.textContent.includes("Removed from the room here"), false, "the note is the old room's");
   await page.end();
 });
 
 test("a late answer of one room is no word of another", async () => {
-  // A write that is still out when the room changes carries the old room's token, so its answer and its error
-  // land in no room (the pattern of hosts/host-list.js, "a late answer cannot reveal hosts after the owner
-  // changes"). Without it the late cut would show "Cut off" in the new, uncut room, and the late removal would
-  // put a note of the old room into the new one.
+  // A write that is still out when the room changes belongs to the old room, so its answer and its error land in no
+  // room (the pattern of hosts/host-list.js, "a late answer cannot reveal hosts after the owner changes"). Without it
+  // the late cut would stand in the new, uncut room, and the late removal would put a note of the old room there.
   let releaseCut;
   const cutGate = new Promise(resolve => { releaseCut = resolve; });
   let releasePurge;
   const purgeGate = new Promise(resolve => { releasePurge = resolve; });
-  const asked = [];
-  const doc = fakeDocument([["div", "status"]]);
-  Object.assign(globalThis, { document: doc, fetch: async (url, options) => {
-    const [route] = url.split("?");
-    asked.push([url, options.method ?? "GET", options.body]);
-    if (route === "/api/exchange/status") {
-      return response(200, { exchange: fixture.snapshot, revision: 3, pending_confirm: null, carrier: {} });
-    }
-    if (route === "/api/exchange/cut") { await cutGate; return response(200, { state: "cut" }); }
-    if (route === "/api/exchange/purge-external") { await purgeGate; return response(200, { removed: 2 }); }
-    return response(404, { error: "not_found" });
-  } });
-  const { setMe } = await load("core/me.js");
-  const { html, render } = await load("vendor/preact-htm.js");
-  const { ExchangeStatus } = await load("exchange/status.js");
-  setMe(owner);
-  const host = doc.getElementById("status");
-  const second = { ...fixture.snapshot, partner: { ...fixture.snapshot.partner, label: "North" } };
-  const third = { ...fixture.snapshot, partner: { ...fixture.snapshot.partner, label: "Kite" } };
-  const draw = (room, own) => render(html`<${ExchangeStatus} roomId=${room} exchange=${own} owner=${true} />`, host);
-  draw(ROOM, fixture.snapshot);
-  await settle();
+  const read = answerRooms();
+  const { host, asked, draw, end } = await openWindow(async (url, options) => {
+    if (url === "/api/exchange/cut") { await cutGate; return response(200, { state: "cut" }); }
+    if (url === "/api/exchange/purge-external") { await purgeGate; return response(200, { removed: 2 }); }
+    return read(url, options);
+  });
   // The cut of the first room is confirmed, and its answer is still out.
-  button(host, "Cut off").fire("click");
-  await settle();
-  button(host, "Cut off").fire("click");
-  await settle();
+  await press(host, opener());
+  await press(host, "Cut off");
   assert.equal(posts(asked, "/api/exchange/cut").length, 1);
   // The room changes before the answer lands: the new room draws no word of the old room's cut.
-  draw("second-room", second);
+  draw("second-room");
   await settle();
   releaseCut();
   await settle();
-  assert.equal(plainLines(host).includes("Cut off"), false, "the late cut is the old room's");
-  assert.ok(plainLines(host).includes("Link: current"));
-  assert.ok(button(host, "Cut off"), "the new room offers its own cut");
+  assert.equal(host.textContent.includes("is cut off."), false, "the late cut is the old room's");
+  assert.ok(button(host, opener("North desk")), "the new room offers its own cut");
   // The same for a removal note of the second room, landing after a further switch.
-  button(host, "Remove external messages").fire("click");
-  await settle();
+  await press(host, REMOVE);
   assert.equal(posts(asked, "/api/exchange/purge-external").length, 1);
-  draw("third-room", third);
+  draw("third-room");
   await settle();
   // The removal that is still out for the second room holds back no cut of the third.
-  button(host, "Cut off").fire("click");
-  await settle();
-  button(host, "Cut off").fire("click");
-  await settle();
+  await press(host, opener("Kite"));
+  await press(host, "Cut off");
   assert.equal(bodies(asked, "/api/exchange/cut").at(-1).room, "third-room");
   releasePurge();
   await settle();
   assert.equal(host.textContent.includes("Removed from the room here"), false, "the late note is the old room's");
+  await end();
+});
+
+test("a late answer of the bar is no word of another room", async () => {
+  const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
+  let refuse;
+  const gate = new Promise(resolve => { refuse = resolve; });
+  const answer = answers({ snapshot: stopped });
+  const page = await start(owner, async (url, options) => {
+    if (url === "/api/exchange/hold" && JSON.parse(options.body).room === ROOM) {
+      await gate;
+      return response(503, { error: "exchange_unavailable" });
+    }
+    return answer(url, options);
+  }, stopped);
+  await press(page.host, "Clear the stop");
+  page.draw(stopped, "second-room");
+  await settle();
+  // The write that is still out for the first room holds back none of the second, and its refusal lands nowhere.
+  await press(page.host, "Clear the stop");
+  assert.deepEqual(bodies(page.asked, "/api/exchange/hold").map(({ room }) => room), [ROOM, "second-room"]);
+  refuse();
+  await settle();
+  assert.equal(page.host.textContent.includes("Nothing was changed"), false);
+  await page.end();
 });
 
 test("the revision of one room is no revision of another, and no late answer revives it", async () => {
   // api.py refuses a write with a stale revision (409). The revision belongs to one room's key file: a room
   // switch takes it away until the new room's own GET answers, and a late answer of the old room — its GET was
-  // still out across the switch — revives no revision (the `live` cleanup of the revision effect).
+  // still out across the switch — revives no revision. The bar stays mounted across the switch, so it shows this.
+  const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
+  const clear = "Clear the stop";
   const gates = [];
   const asked = [];
   const doc = fakeDocument([["div", "status"]]);
@@ -518,10 +618,10 @@ test("the revision of one room is no revision of another, and no late answer rev
       const gate = new Promise(resolve => { release = resolve; });
       gates.push({ room, release });
       await gate;
-      return response(200, { exchange: fixture.snapshot, revision: room === ROOM ? 3 : 7,
+      return response(200, { exchange: stopped, revision: room === ROOM ? 3 : 7,
         pending_confirm: null, carrier: {} });
     }
-    if (route === "/api/exchange/purge-external") return response(200, { removed: 2 });
+    if (route === "/api/exchange/hold") return response(200, {});
     return response(404, { error: "not_found" });
   } });
   const { setMe } = await load("core/me.js");
@@ -529,27 +629,26 @@ test("the revision of one room is no revision of another, and no late answer rev
   const { ExchangeStatus } = await load("exchange/status.js");
   setMe(owner);
   const host = doc.getElementById("status");
-  const second = { ...fixture.snapshot, partner: { ...fixture.snapshot.partner, label: "North" } };
+  const second = { ...stopped, partner: { ...stopped.partner, label: "North desk" } };
   const draw = (room, own) => render(html`<${ExchangeStatus} roomId=${room} exchange=${own} owner=${true} />`, host);
-  draw(ROOM, fixture.snapshot);
+  const sent = () => bodies(asked, "/api/exchange/hold").map(({ room, revision }) => ({ room, revision }));
+  draw(ROOM, stopped);
   await settle();
   gates[0].release();            // the first room answers revision 3
   await settle();
   // The switch takes the revision away: until the new room answers, no write can go with the old number.
   draw("second-room", second);
   await settle();
-  button(host, "Remove external messages").fire("click");
-  await settle();
-  assert.deepEqual(posts(asked, "/api/exchange/purge-external"), [], "the old room's revision is no revision here");
+  await press(host, clear);
+  assert.deepEqual(sent(), [], "the old room's revision is no revision here");
   gates[1].release();            // the new room answers revision 7
   await settle();
-  button(host, "Remove external messages").fire("click");
-  await settle();
-  assert.deepEqual(bodies(asked, "/api/exchange/purge-external"), [{ room: "second-room", revision: 7 }]);
+  await press(host, clear);
+  assert.deepEqual(sent(), [{ room: "second-room", revision: 7 }]);
   gates[2].release();            // the read that follows the write
   await settle();
   // A late answer of the first room revives no revision of the new one.
-  draw(ROOM, fixture.snapshot);  // gates[3]: the first room's GET, still out
+  draw(ROOM, stopped);           // gates[3]: the first room's GET, still out
   await settle();
   draw("second-room", second);   // gates[4]: back to the new room
   await settle();
@@ -557,64 +656,26 @@ test("the revision of one room is no revision of another, and no late answer rev
   await settle();
   gates[3].release();            // the old room's answer lands late
   await settle();
-  button(host, "Remove external messages").fire("click");
-  await settle();
-  assert.equal(posts(asked, "/api/exchange/purge-external").length, 2);
-  assert.deepEqual(bodies(asked, "/api/exchange/purge-external").at(-1), { room: "second-room", revision: 7 });
+  await press(host, clear);
+  assert.equal(sent().length, 2);
+  assert.deepEqual(sent().at(-1), { room: "second-room", revision: 7 });
 });
 
 test("a viewer reads the link and the notices but presses nothing", async () => {
   const snapshot = { ...fixture.snapshot, link: "held",
     held: { origin: fixture.snapshot.partner.site, epoch: 1, n: 98, why: "bad_mac" } };
   const page = await start(viewer, answers({ snapshot }), snapshot);
-  assert.ok(page.host.textContent.includes("Link: held"));
+  assert.ok(page.host.textContent.includes("A message from South is held."));
   assert.ok(page.host.textContent.includes("Held: a message from South failed its check"));
   // The owner's controls are absent, and the status (which carries the revision for an owner only) is not asked.
   assert.equal(button(page.host, "Fetch again"), undefined);
   assert.equal(button(page.host, "Skip"), undefined);
-  assert.equal(button(page.host, "Cut off"), undefined);
-  assert.equal(button(page.host, "Remove external messages"), undefined);
   assert.deepEqual(page.asked, []);
   await page.end();
-});
-
-test("the banner part follows the open shared room and draws nothing elsewhere", async () => {
-  const asked = [];
-  Object.assign(globalThis, { document: fakeDocument([]), fetch: async (url, options) => {
-    asked.push([url, options.method ?? "GET", options.body]);
-    return answers()(url, options);
-  } });
-  const { createSlice } = await load("core/store.js");
-  const { setMe } = await load("core/me.js");
-  const { html, render } = await load("vendor/preact-htm.js");
-  const { ExchangeStatusBanner } = await load("exchange/status.js");
-  // The slices the page's own modules own; this test is the only reader and writer here.
-  const sessions = createSlice("sessions", []);
-  const activeId = createSlice("activeId", null);
-  const rooms = createSlice("rooms", {});
-  setMe(owner);
-  const host = new FakeNode("div");
-  render(html`<${ExchangeStatusBanner} />`, host);
-  const chat = { id: "rivet", label: "Rivet", kind: "session" };
-  const localRoom = { id: "pebble", label: "Pebble", kind: "room", form: "group", room_kind: "local" };
-  const sharedRoom = { id: "scout", label: "Scout", kind: "room", form: "group", room_kind: "shared" };
-  // One table: the chat that is open and the snapshot of the open room, as the skeleton test of task 25 reads them.
-  const cases = [
-    ["no chat", [], null, null, false],
-    ["a session chat", [chat], "rivet", null, false],
-    ["a local room", [localRoom], "pebble", null, false],
-    ["a shared room without the exchange key", [sharedRoom], "scout", null, false],
-    ["a shared room with the exchange key", [sharedRoom], "scout", { scout: { exchange: fixture.snapshot } }, true],
-    ["the list says shared and the snapshot of the open room says local", [sharedRoom], "scout",
-      { scout: { room: { kind: "local" }, exchange: fixture.snapshot } }, false],
-  ];
-  for (const [step, rows, chosen, snapshot, drawn] of cases) {
-    sessions.update(() => rows);
-    activeId.update(() => chosen);
-    rooms.update(() => snapshot ?? {});
-    await settle();
-    assert.equal(host.firstChild !== null, drawn, step);
-    if (drawn) assert.ok(host.textContent.includes("Link: current"), step);
-  }
-  await settle();
+  // The window says the same sentence and offers neither the cut nor the removal.
+  const shown = await openWindow(answers({ snapshot, isOwner: false }));
+  assert.ok(plainLines(shown.host).includes("A message from South is held."));
+  assert.equal(shown.host.textContent.includes("This link"), false);
+  assert.deepEqual(shown.host.all(node => node.localName === "button"), []);
+  await shown.end();
 });
