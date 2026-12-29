@@ -77,7 +77,7 @@ The page draws every color from the tokens at the top of `app.css`. `tests/test_
 
 ## Colors
 
-In **Settings**, **Colors** has seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
+In **Settings**, the part **Look** has **Text size**, **Theme** and, below them, **Colors** with seven ready sets: **Soft blue** (the standard), **Warm**, **Green**, **Violet**, **Gray**, **Lime** and **Charcoal**. A swatch shows the main color for dark and for light. **Your own** opens a color picker. The page then works out the other shades: the grounds, the lines and your own messages take the same hue. **Charcoal** has plain grays of its own, with a deep blue for your messages and a head that is darker than the talk.
 
 A wide page is different. Its grounds, lines and your own messages are calm grays with every set. A set changes the main color there, and with it the light tint of your own messages in a group room.
 

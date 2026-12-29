@@ -257,12 +257,13 @@ async function checkSlot() {
   const dialog = tab.node("settings-dialog");
   assert.equal(dialog.getAttribute("aria-labelledby"), "settings-title");
   assert.equal(tab.node("settings-title").textContent, "Settings");
-  // The settings module has a section of its own, the colors.
+  // The colors stand in the first section, the look, and have none of their own.
   const all = dialog.all(node => node.getAttribute("class") === "settings-section");
-  const sections = all.slice(1).filter(section => !section.textContent.startsWith("Colors"));
+  const sections = all.slice(1);
+  assert.match(all[0].textContent, /Colors/);
   assert.ok(all[0].all(node => node.id === "open-theme").length);
   assert.equal(all.indexOf(sections[0]), 1);
-  assert.equal(all.length, sections.length + 2);
+  assert.equal(all.length, sections.length + 1);
   assert.deepEqual(sections.map(section => section.textContent), ["Reply pace", "Quiet hours", ""]);
   assert.equal(sections[0].firstChild.localName, "h3");
 

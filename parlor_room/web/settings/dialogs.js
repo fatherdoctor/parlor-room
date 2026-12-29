@@ -8,6 +8,7 @@ import { useStore } from "../core/store.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { LookSetting } from "../looks.js";
 import { usePerson } from "./person.js";
+import { ColorSetting } from "./colors.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
 
 const TEXT_SIZES = [["small", "Small"], ["standard", "Standard"], ["large", "Large"], ["extra-large", "Extra large"]];
@@ -104,7 +105,7 @@ function Settings() {
     <div class="settings-main">
       ${wide && html`<form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>`}
       <div class="settings-sections" ref=${container}>
-        ${entries.map(Entry => html`<section key=${Entry} class="settings-section">
+        ${entries.filter(Entry => Entry !== ColorSetting).map(Entry => html`<section key=${Entry} class="settings-section">
           <${Entry} />
           ${Entry === LookSetting && html`
             <h3 class="display-title">Look</h3>
@@ -112,6 +113,7 @@ function Settings() {
               <button type="button" class="secondary" id="open-text-size" aria-haspopup="dialog" aria-controls="text-size-dialog">Text size</button>
               <button type="button" class="secondary" id="open-theme" aria-haspopup="dialog" aria-controls="theme-dialog">Theme</button>
             </div>
+            ${entries.includes(ColorSetting) && html`<${ColorSetting} />`}
           `}
         </section>`)}
       </div>

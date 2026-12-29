@@ -178,7 +178,7 @@ const CONTROLS = [
   ["the name of an agent in the list", page => page.locator('#session-list [data-session="moss"]').click({ button: "right" }), NAMING],
   ["the colors in Settings", async page => {
     await page.locator("#rail-settings").click();
-    await page.locator(".settings-nav").getByRole("button", { name: "Colors" }).click();
+    await page.locator(".settings-nav").getByRole("button", { name: "Look" }).click();
   }, "#settings-dialog .color-sets"],
   // A wide page has the own name only in the list of the members.
   ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING, 390],
