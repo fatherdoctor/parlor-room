@@ -206,9 +206,9 @@ class Session:
         return None if self.health is None else self.health.status(self.id, self.label)
 
     def stay(self, result, status):
-        """The last read of a conversation with the status of the look, in place of a read that shows none: the session
-        moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
-        the box keeps its text; send is off. What the read says of the messages of the page still counts."""
+        """The last read of a conversation with `status` in place of a read that shows none: the read failed, or a look
+        at a helper failed. The events and the view stay, so the conversation does not vanish and the box keeps its
+        text; send is off. What the read says of the messages of the page still counts."""
         last = json.loads(self.shown)
         for key in ("controls", "pictures", "files", "setting_offers", "phase", "turn_started_at", "taken_back", "sent_as",
                     "delivery_id"):
@@ -221,12 +221,21 @@ class Session:
 
     def read(self):
         away = self.away_status()
+        broken = False
         try:
             result = self.adapter.snapshot()
         except (OSError, RuntimeError, ValueError):
+            # A slow answer, a cut-off frame or a closed socket: the read says nothing of the conversation.
             result = self.unavailable()
-        if away and result.get("generation") is None and self.shown:
-            return self.stay(result, away)
+            broken = True
+        # A read that failed keeps the last conversation that a read showed, also when no look at a helper failed: the
+        # conversation stays on the page, the box keeps its text, and the generation stays, so that the draft is not
+        # called old when the same conversation comes back. The status is the honest one of the read, or the word of
+        # the look when there is one. A read that answered is not held, also one that shows no conversation: a session
+        # that moved or ended then says what it said, so no other conversation stands under this name and its events
+        # never mix with the old ones.
+        if result.get("generation") is None and self.shown and (away or broken):
+            return self.stay(result, away or result.get("status"))
         self.decorate(result)
         if not self.approvals_enabled:
             # A read of a session that shows no approvals carries no question and no line of one that was answered.
