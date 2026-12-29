@@ -193,11 +193,10 @@ export function connectSession() {
     state.context = snapshot.context;
     const offers = snapshot.setting_offers;
     state.settingOffers = offers && typeof offers === "object" && !Array.isArray(offers) ? offers : null;
-    // Text typed before the page ever knew a conversation belongs to the first one it learns.
-    if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
-    if (state.draft && state.generation && state.draftGeneration !== state.generation) {
-      state.feedback = { text: STALE_DRAFT, error: true };
-    }
+    // The composer's own idea of a draft: some text, a picture that waits, or a file.
+    const hasDraft = state.draft || state.draftPictures?.length || state.draftFile;
+    // A draft started before the page knows a conversation belongs to the first one it learns.
+    if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
     const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
     // The answered requests are drawn with the events, so a change of them alone draws the list again.
     state.answered = snapshot.answered;
@@ -205,7 +204,7 @@ export function connectSession() {
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = state.found = state.finding = undefined;
-      if (typeof holdOutbox === "function") holdOutbox(state);
+      if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
     if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
@@ -223,6 +222,13 @@ export function connectSession() {
       renderEvents(state);
     } else if ((state.outbox?.length || state.heldMessages) && reconcileOutbox(state)) {
       renderEvents(state);
+    }
+    if (state.generation) {
+      if (hasDraft && state.draftGeneration !== state.generation) {
+        state.feedback = { text: STALE_DRAFT, error: true };
+      } else if (state.feedback?.text === STALE_DRAFT) {
+        state.feedback = undefined;
+      }
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];

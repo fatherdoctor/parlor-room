@@ -123,9 +123,9 @@ room has no **Stop** button for a runner.
 - **One call at a time.** The runner holds a non-blocking `flock` on `lock_file` from accepting a wake until the
   answer is written to the journal, and lets it go before the reply is posted; overlapping wakes receive `busy`.
 - **Hourly caps and the floors between calls.** `calls_per_hour` and `automatic_calls_per_hour` are enforced on the
-  owner side through `stamp_file` independently of the room's own limits. The same file holds two floors: at least
-  10 seconds between two wakes of any cause, and at most one automatic start of a runner in 20 seconds. When a
-  floor or cap blocks a wake, the runner answers `floor` with `retry_after`, the seconds until another wake of
+  owner side through `stamp_file` independently of the room's own limits. The same file holds the floors:
+  after a wake of any cause, at least 10 seconds until an automatic one and at least 2 seconds until one that the
+  operator causes, and at most one automatic start of a runner in 20 seconds. When a floor or cap blocks a wake, the runner answers `floor` with `retry_after`, the seconds until another wake of
   that cause is allowed.
 - **Process-tree timeout.** The launcher runs in its own session and process group and starts the CLI as its child
   in that group, with `cwd` set to `<state_dir>/work` and a minimal environment (`PATH`, `HOME` and `CODEX_HOME`

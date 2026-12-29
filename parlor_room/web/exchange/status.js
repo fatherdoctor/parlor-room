@@ -56,45 +56,10 @@ export function reasonNotice(reason, partner = PARTNER) {
   }
 }
 
-// The ways an own message is not taken that the page names (design 3.10). A reason of NOT_TAKEN_REASONS that this
-// release does not name still shows the row as not taken, as receipts.py keeps it.
-const NOT_TAKEN_WAYS = {
-  rate: "over their limit",
-  paused: "paused there",
-  muted: "muted there",
-  window: "outside their hours",
-  late: "too late",
-  unknown_member: "not confirmed there",
-};
-
-// The line of one own message (design 3.10, F15, F32, F39). `entry` is one `outbound` value of the snapshot:
-// {state, why?}. `unconfirmed` says "not confirmed" and infers no failure, and nothing is sent again because of it.
-export function outboundLine(entry, partner = PARTNER) {
-  if (!entry || typeof entry.state !== "string") return null;
-  const { state, why } = entry;
-  if (state === "queued") return "Queued";
-  if (state === "published") return "Published";
-  if (state === "taken") return "Taken";
-  if (state === "unconfirmed") return "Not confirmed";
-  if (state === "not_taken") {
-    const way = Object.hasOwn(NOT_TAKEN_WAYS, why) ? NOT_TAKEN_WAYS[why] : null;
-    return way ? `Not taken: ${way}` : "Not taken";
-  }
-  if (state === NOT_SENT) {
-    if (why === "secret") return "Not sent: looked like a secret; stayed local";
-    if (why === "unsupported") return `Not sent: ${partner}'s release does not read this`;
-    return "Not sent: it stayed local";
-  }
-  return null;
-}
-
-// F23 and design 3.10: a message from the partner crossed with own messages. `count` is how many of this site's
-// own messages the partner had not taken when it wrote; the row says so.
-export function crossedLine(count) {
-  if (!Number.isSafeInteger(count) || count <= 0) return null;
-  return count === 1 ? "Written before your last message arrived there"
-    : `Written before your last ${count} messages arrived there`;
-}
+// The two lines of a message row stand in room-feed/message.js, which draws the row: the feed draws its rows without
+// asking this folder for a module, as tests/test_exchange_page_skeleton.js holds the page to. This folder re-exports
+// them, so the words of design 3.10, F15 and F23 stand in one place and the names of this folder stay as they are.
+export { crossedLine, outboundLine } from "../room-feed/message.js";
 
 // The held banner (F17, F19, F31): `held` is the snapshot's `held` value {origin, epoch, n, why}, the reasons of
 // HELD_REASONS. A reason this release does not name is still held, and the banner says so in plain words.
@@ -130,9 +95,30 @@ export function purgeLine(count, partner = PARTNER) {
     + `Nothing was sent to ${partner}.`;
 }
 
-// The words of a failed write. The request error carries the server's line when there is one (core/api.js).
-const errorText = error => typeof error?.message === "string" && error.message
-  ? error.message : "The request did not go through.";
+// The words of a refusal of the exchange API, one sentence for each code (parlor_room/exchange/api.py answers a
+// refusal with its code and no text of its own). core/api.js copies the text of the answer only on a 422, so a
+// refusal of another code would else show one text for every one of them. The sentences are the ones
+// exchange/people.js gives the same codes; `exchange_not_owner` is the 403 that people.js says by its number.
+const REFUSED = {
+  exchange_state: "Nothing was changed: this is not open any more. It was changed, or it was confirmed here already.",
+  exchange_cut: "Nothing was changed: the pairing is cut off.",
+  handle_taken: "Taken here: another member of that site has this handle or this name, or the word is reserved.",
+  no_free_place: "No free place: this room takes no more outside members now.",
+  invalid_setting: "Nothing was changed: this switch is only for an agent of this site.",
+  stale_revision: "Changed meanwhile. Look at it again before you decide.",
+  no_exchange: "Nothing was changed: the exchange of this room is not running.",
+  exchange_not_owner: "Only an owner may do this. Nothing was changed.",
+  not_own_message: "Nothing was changed: this is not your message.",
+  exchange_unavailable: "Nothing was changed: the exchange is unavailable. Try again later.",
+};
+
+// The words of a failed write: the sentence of its code when there is one, else the line of the request, which is
+// the code itself on a 422 and the one line of core/api.js on every other answer.
+const errorText = error => {
+  const word = typeof error?.error === "string" ? error.error : "";
+  if (Object.hasOwn(REFUSED, word)) return REFUSED[word];
+  return typeof error?.message === "string" && error.message ? error.message : "The request did not go through.";
+};
 
 // The panel above the open shared room. `exchange` is the snapshot's `exchange` key — absent in a local room, so
 // the banner part draws nothing there — and `owner` is can("administer"). The owner's writes carry the key-file
@@ -254,8 +240,8 @@ function openSharedId({ sessions = [], activeId = null, rooms = {} }) {
 }
 
 // The part of the banner slot (task 25's slot "banner"): the status panel of the open shared room. It shows what
-// the person may read and offers what they may write; a later task wires it into index.js in place of the
-// placeholder.
+// the person may read and offers what they may write. index.js draws it in the part of that slot, in place of the one
+// line of the room until the room's first snapshot carries its `exchange` key.
 export function ExchangeStatusBanner() {
   const roomId = useStore(openSharedId);
   const exchange = useStore(state => (roomId ? state.rooms?.[roomId]?.exchange ?? null : null));

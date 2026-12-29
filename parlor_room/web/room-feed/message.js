@@ -20,6 +20,48 @@ import { PitchCard, parse } from "./pitch.js";
 
 export const record = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
+// The two lines a shared room adds to a row of the feed, and the words they are made of (design 3.10, F15, F23).
+// The row owns its own line, so the words stand here: the feed draws its rows without asking the exchange folder for
+// a module, as tests/test_exchange_page_skeleton.js holds the page to. exchange/status.js re-exports these two, so
+// the words stand in one place and the names of that folder stay as they are.
+const NOT_TAKEN_WAYS = {
+  rate: "over their limit",
+  paused: "paused there",
+  muted: "muted there",
+  window: "outside their hours",
+  late: "too late",
+  unknown_member: "not confirmed there",
+};
+// The site of the other side, for the one line that names it and for a room whose snapshot has no label yet.
+const OTHER_SITE = "the partner";
+// The state of one own message. `entry` is one `outbound` value of the snapshot: {state, why?}. `unconfirmed` says
+// "not confirmed" and infers no failure, and nothing is sent again because of it.
+export function outboundLine(entry, partner = OTHER_SITE) {
+  if (!entry || typeof entry.state !== "string") return null;
+  const { state, why } = entry;
+  if (state === "queued") return "Queued";
+  if (state === "published") return "Published";
+  if (state === "taken") return "Taken";
+  if (state === "unconfirmed") return "Not confirmed";
+  if (state === "not_taken") {
+    const way = Object.hasOwn(NOT_TAKEN_WAYS, why) ? NOT_TAKEN_WAYS[why] : null;
+    return way ? `Not taken: ${way}` : "Not taken";
+  }
+  if (state === "not_sent") {
+    if (why === "secret") return "Not sent: looked like a secret; stayed local";
+    if (why === "unsupported") return `Not sent: ${partner}'s release does not read this`;
+    return "Not sent: it stayed local";
+  }
+  return null;
+}
+// A message from the partner that crossed with own messages: `count` is how many of this site's own messages the
+// partner had not taken when it wrote. A row that crossed nothing says nothing.
+export function crossedLine(count) {
+  if (!Number.isSafeInteger(count) || count <= 0) return null;
+  return count === 1 ? "Written before your last message arrived there"
+    : `Written before your last ${count} messages arrived there`;
+}
+
 export function Time({ stamp, className }) {
   if (!Number.isSafeInteger(stamp) || stamp <= 0) return null;
   const date = new Date(stamp * 1000);
@@ -200,10 +242,16 @@ export function Message(props) {
   const { item, members, snapshot } = props;
   const member = members.find(({ id }) => id === item.sender_id);
   const origin = externalOrigin(item, snapshot.exchange, member);
-  if (origin) return html`<${External} item=${item} member=${member} origin=${origin}
-    time=${html`<${Time} stamp=${item.timestamp} />`} sent=${html`<${Time} stamp=${origin.sent} />`}>
-    <${Reference} item=${item} links=${snapshot.room?.links} />
-  </${External}>`;
+  if (origin) {
+    // F23 and design 3.10: how many of this site's own messages the partner had not taken when it wrote this one,
+    // as the `external` key of the snapshot keeps it. A row that crossed nothing says nothing.
+    const crossed = crossedLine(record(snapshot.exchange?.external)[item.seq]?.crossed);
+    return html`<${External} item=${item} member=${member} origin=${origin}
+      time=${html`<${Time} stamp=${item.timestamp} />`} sent=${html`<${Time} stamp=${origin.sent} />`}>
+      <${Reference} item=${item} links=${snapshot.room?.links} />
+      ${crossed && html`<p class="exchange-note">${crossed}</p>`}
+    </${External}>`;
+  }
   return html`<${LocalMessage} ...${props} />`;
 }
 
@@ -237,6 +285,10 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
   const pitch = useMemo(() => pitched ? parse(source) : null, [source, pitched]);
   const image = feed.images[item.id];
   const mark = markOf(item, post);
+  // Design 3.10 and F15: the state of an own message, as the `outbound` key of the snapshot keeps it by the sequence
+  // of the message. A message that never left this site has no row of its own in it, and the one line that names the
+  // other site takes its label from the snapshot.
+  const outbound = outboundLine(record(snapshot.exchange?.outbound)[item.seq], snapshot.exchange?.partner?.label);
   const memberOpens = Boolean(sender.member) && opens(sender.member);
   const personOpens = Boolean(sender.person && onPerson);
   const face = kind !== "notice" && !continuation && html`<${Face} member=${sender.person ?? sender.face}
@@ -265,6 +317,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
       <${Copy} drawn=${drawn} codeBars=${sender.role === "agent"} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
+      ${outbound && html`<p class="exchange-note">${outbound}</p>`}
       ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
       ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
         onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}

@@ -304,14 +304,14 @@ class CodexWakeTests(unittest.TestCase):
         self.now = NOW + 300
         self.assertEqual(self.wake(), self.ACCEPTED)
 
-    def test_an_operator_wake_10_seconds_after_another_is_taken(self):
+    def test_an_operator_wake_2_seconds_after_another_is_taken(self):
         self.switch_on(self.wake_switch)
         self.pin("local")
         self.start_bridge(member_file=str(self.member))
         self.assertEqual(self.wake("operator"), self.ACCEPTED)
-        self.now += 5
-        self.assertEqual(self.wake("operator"), self.refused("floor", retry_after=5.0))
-        self.now += 5
+        self.now += 1
+        self.assertEqual(self.wake("operator"), self.refused("floor", retry_after=1.0))
+        self.now += 1
         self.assertEqual(self.wake("operator"), self.ACCEPTED)
         self.now += 10
         self.assertEqual(self.wake("operator"), self.ACCEPTED)

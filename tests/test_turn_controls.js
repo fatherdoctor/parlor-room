@@ -132,6 +132,8 @@ for (const [change, kind, text] of [
   [{ status: "Reconnecting…", connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
   [{ status: lostText, connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
   [{ status: "Terminal status is slow." }, "connecting", "Terminal status is slow."],
+  [{ status: "Provider is slow." }, "connecting", "Provider is slow."],
+  [{ status: "Provider is slow.", pendingCount: 1, controls: { active: true } }, "connecting", "Provider is slow."],
   [{ status: "Connected" }, "ready", "Connected"],
 ]) {
   assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, "Codex")), [kind, text],

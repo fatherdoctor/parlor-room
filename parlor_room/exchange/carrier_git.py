@@ -387,7 +387,7 @@ class GitCarrier:
 
     # --- The setup try ---
 
-    def setup_check(self, site, partner, journal, resume):
+    def setup_check(self, site, partner, journal, resume, *, check=None):
         """Write a commit to the own branch, read the partner's, replace the own branch once: a `Setup`. The files
         of the branch stay. `journal` is the `carrier.Journal` of the pairing, read after `hold`, and `resume`
         the number of `need`. A branch that is not where the journal has it is a stop, which the journal keeps
@@ -402,28 +402,32 @@ class GitCarrier:
         if journal.pending:
             raise CarrierError("error", "pending_push")     # the loop must settle it, and tell the server
         try:
+            if check:
+                check()
             self.fetch(site, {journal.expected})
         except CarrierError as error:
             if error.result != "habit_broken":
                 raise
             why = "own_branch" if journal.known else "journal_lost"
             raise CarrierError(stop(why), why) from None
-        write = self._try(site, journal, "Setup check", False)
+        write = self._try(site, journal, "Setup check", False, check)
         if write == "habit_broken":
             return Setup(stop())
         # After an unclear write the branch may be at the pending commit.
         known = {journal.expected, *([journal.pending["candidate"]] if journal.pending else ())}
         try:
+            if check:
+                check()
             others = set(self.fetch(site, known)) - {site}
             read = "ok" if (partner in others if partner else others) else "pending"
         except CarrierError as error:
             if error.result == "habit_broken":
                 return Setup(write, stop())
             read = error.result
-        replace = self._try(site, journal, "Setup check, replaced", True) if write == "ok" else None
+        replace = self._try(site, journal, "Setup check, replaced", True, check) if write == "ok" else None
         return Setup(write, read, stop() if replace == "habit_broken" else replace)
 
-    def _try(self, site, journal, title, force):
+    def _try(self, site, journal, title, force, check):
         """One push of the setup try, with the files that the branch has: its result word."""
         old = journal.expected
         try:
@@ -431,6 +435,8 @@ class GitCarrier:
             # in common. The random word makes each try a new commit: git cuts the history of one that it has
             # fetched before, and would then not push it as a step forward.
             tip = self._build(old, None if force else old, {}, f"{title}: {site} {secrets.token_hex(4)}")
+            if check:
+                check()
             # No rewrite of the server has the number 0: a loop that finds this push not arrived drops it.
             journal.save(pending={"candidate": tip, "through": [1, 0], "rewrite": None, "generation": 0})
             self.push(site, tip, old, force)

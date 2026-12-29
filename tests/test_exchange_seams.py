@@ -285,8 +285,7 @@ class OutsideMentionTests(unittest.TestCase):
         store.configure((room,))
         self.addCleanup(store.configure, ())
         family = exchange.module
-        border = SimpleNamespace(ensure_schema=self.border_schema,
-                                 allow=lambda tx, payload: self.site.border.allow(payload["sender"]))
+        border = SimpleNamespace(ensure_schema=self.border_schema, allow=self.site.border.allow)
         for target, name, value in (
                 (exchange, "module", lambda name: border if name == "border" else family(name)),
                 (store, "CLOCK", lambda: fakes.NOW),
@@ -378,10 +377,19 @@ class SnapshotKeyTests(unittest.TestCase):
                                     (api, "called_members", lambda tx: [])):
             self.enterContext(patch.object(target, name, value))
         self.north, _ = fakes.two_sites()
-        self.assertEqual(self.north.inbox.take(ROOM, *self.north.from_partner("message")), "taken")
+        self.assertEqual(self.north.inbox.take(ROOM, *self.north.from_partner("message"), pair=self.north.pair),
+                         "taken")
         self.read = []  # the rooms that the gate was asked for
-        self.answer = self.north.receipts.snapshot
+        self.answer = self.exchange_snapshot
         self.gates.exchange_snapshot = self.gate
+
+    def exchange_snapshot(self):
+        north = self.north
+        partner = {"site": north.partner, "slug": north.partner_slug, "label": north.partner_label}
+        return north.receipts.snapshot(north.seen.values(), north.streams.values(), north.outbox.rows,
+                                       north.border.counts, north.reports, north.now, pair=north.pair,
+                                       state=north.state, site_slug=north.site_slug, partner=partner,
+                                       removed=north.retention.rows)
 
     def gate(self, tx):
         self.read.append(tx.room.id)
@@ -391,7 +399,7 @@ class SnapshotKeyTests(unittest.TestCase):
         return json.loads(api.snapshot(self.gates, room_id, role))
 
     def test_the_key_is_there_for_a_room_with_an_exchange_and_absent_in_a_local_room(self):
-        expected = self.north.receipts.snapshot()
+        expected = self.exchange_snapshot()
         self.assertEqual(fakes.shape_errors(fakes.FIXTURE["snapshot"], expected), [])
         for role in ("owner", "viewer"):
             with self.subTest(role=role):

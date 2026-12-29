@@ -66,7 +66,7 @@ class RoundTripTests(EnvelopeCase):
                 self.assertEqual(envelope.read_chunk_line(send, *expected, raw), reading)
                 # The contract's own inbox takes what was built here.
                 north.stream(offer.origin, offer.epoch)["need"] = offer.n
-                self.assertEqual(north.inbox.take(ROOM, *offer), "taken")
+                self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), "taken")
 
     def test_each_type_of_the_fakes_reads_good(self):
         for name in NAMES:
@@ -188,7 +188,7 @@ class ShapeTests(EnvelopeCase):
                     self.assertEqual(reading.verdict, verdict)
                     self.assertEqual(reading.payload is None, verdict is not None)
                     # The contract's own inbox says the same word.
-                    self.assertEqual(north.inbox.take(ROOM, *offer), verdict or "taken")
+                    self.assertEqual(north.inbox.take(ROOM, *offer, pair=north.pair), verdict or "taken")
                     payload = {**fakes.json.loads(offer.line), **changes}
                     if verdict is None:
                         self.assertEqual(envelope.build(send, payload), offer)

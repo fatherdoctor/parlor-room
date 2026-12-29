@@ -942,7 +942,8 @@ The owner's review and a first adversarial review changed the design again on th
 each point "(12-21b)". Where a point of section 10.3 and this section differ, this section holds.
 
 1. **The cause of a wake.** The wake request is `{"type": "wake", "id": ..., "cause": "operator" or "auto"}`. A
-   wake that an operator message causes has a floor of 10 seconds for the member and no room cap. Two wakes in
+   wake that an operator message causes has a floor of 2 seconds for the member (10 seconds until 2026-12-29) and
+   no room cap. Every other wake has a floor of 10 seconds, also after a wake by the operator. Two wakes in
    300 seconds (a runner: one start in 20 seconds) and the room cap of point 8 hold for automatic wakes only.
    The owner's side holds the same split in `room/wake_stamp.py`, and honors `operator` only for a member whose
    own file pins `local`. The wake ledger has a written file form and `charge` takes the cause. (Design
@@ -1054,6 +1055,7 @@ block refuses to start while any exchange module is missing or not built, while 
 | `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, the 14-day confirmed checkpoints; `exchange_deleted` |
 | `carrier_socket.py` | the server side of the carrier socket (section 11.2) |
 | `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), the habit check, the folder carrier for tests |
+| `carrier_journal.py` | the marks that the carrier keeps on the disk, outside the clone |
 | `carrier_git.py` | every call of the `git` program (section 11.3): the only file of the package that starts a process |
 | `api.py`, `api_members.py`, `api_settings.py` | the routes of the design's section 3.12: the three new route modules of section 3.2 |
 | `cli.py` | the five terminal commands and `parlor-room exchange carrier FILE` |

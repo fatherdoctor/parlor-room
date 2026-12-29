@@ -149,7 +149,7 @@ class CauseTests(ExternalCase):
         row = self.row(limited, ROOM)
         self.assertEqual((self.asked, row["state"], row["reason"], row["earliest"]),
                          ([], "deferred", "floor", self.now + 200))
-        # Not 10 seconds later, as after the operator's own word: only when the member's numbers allow it.
+        # Not 2 seconds later, as after the operator's own word: only when the member's numbers allow it.
         self.look(199)
         self.assertEqual(self.asked, [])
         self.look(1)

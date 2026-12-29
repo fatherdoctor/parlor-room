@@ -63,7 +63,10 @@ def _setup(block):
     # The carrier gets the repository and branch IDs from need. Only it owns the
     # push journal. Its setup try returns the same reports as the status verb.
     try:
-        report = module("carrier_git").setup_check(block.carrier_socket)
+        # Only the carrier file names the state folder. Guessing it could bypass a running carrier's lock.
+        print("Path to the file used by exchange carrier:", file=sys.stderr)
+        loop = module("carrier").configured(input(), socket_path=block.carrier_socket)
+        report = loop.setup_check()
         fetch, push = report["fetch"], report["push"]
         if (fetch["result"] not in records.CARRIER_RESULTS or push["result"] not in records.CARRIER_RESULTS
                 or type(report["rewrite_supported"]) is not bool):
