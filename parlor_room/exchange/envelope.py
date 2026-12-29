@@ -190,7 +190,7 @@ FIELD_CHECKS = {
     "hello": {"label": _is_label, "site_slug": _like(records.SITE_SLUG), "release": _is_text,
               "formats": _list(_whole), "features": _list(_is_text), "confirmed": _is_flag,
               "prev_last": _from(0)},
-    "roster": {"members": _list(_is_member, records.ROOM_MEMBERS), "confirmed": _list(_is_proposal),
+    "roster": {"members": _list(_is_member, records.ROSTER_PEOPLE), "confirmed": _list(_is_proposal),
                "takes": _is_takes},
     "message": {"sender": _like(records.CROSSING_ID), "msg_id": _like(records.MSG_ID), "kind": _is_text,
                 "body": _is_body, "seen": _is_place, "for": _is_answered, "ref": _is_reference,

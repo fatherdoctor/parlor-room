@@ -244,6 +244,7 @@ TAKES_FIELDS = ("member_per_hour", "partner_per_hour", "partner_per_minute", "la
 INBOUND_POLICY = ("inbound_per_hour", "inbound_gap")
 
 ROOM_MEMBERS = 8                        # agent members over both sites
+ROSTER_PEOPLE = 32                     # agents and accounts stated by one site
 ROSTER_BYTES = 16 * 1024                # one roster statement
 ASK_FRESH_SECONDS = 15 * 60             # `sent` within this of the local clock, or the mention is text
 BACKLOG_SECONDS = 15 * 60               # an older `sent` is counted in its own time
