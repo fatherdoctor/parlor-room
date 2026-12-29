@@ -218,12 +218,44 @@ test("how passkeys and sign-ins combine into one box per device", async () => {
       ],
     ],
     [
-      "an older passkey with sign-ins of two known kinds is one box of no known kind",
+      "an older passkey with sign-ins of two known kinds gives each kind its own box, and keeps one of its own",
       [device("d-one", { name: "Mac", kind: "computer", passkey: "p-old" }),
        device("d-two", { name: "iPhone", kind: "phone", passkey: "p-old" })],
       [passkey("p-old", "Office PC")],
+      // The box of the passkey holds no sign-in then, and stands last: it is signed out.
       [
-        { color: "slate", kind: "unknown", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in 2 times/ },
+        { color: "blue", kind: "computer", buttons: ["Sign out"], text: /Mac.*Signed in.*Signs in with the passkey of Office PC/ },
+        { color: "violet", kind: "phone", buttons: ["Sign out"], text: /iPhone.*Signed in.*Signs in with the passkey of Office PC/ },
+        { color: null, kind: "unknown", buttons: ["Rename"], text: /Office PC.*Signed out\. Its passkey still works\./ },
+      ],
+    ],
+    [
+      "an older passkey holds a sign-in of no kind, and a sign-in of one known kind gets its own box",
+      [device("d-old", { passkey: "p-old" }),
+       device("d-pc", { name: "Windows PC", kind: "computer", passkey: "p-old", this_device: true })],
+      [passkey("p-old", "Office PC")],
+      [
+        { color: "blue", kind: "computer", buttons: ["Sign out"], text: /Windows PC.*You are here.*Signed in now.*Signs in with the passkey of Office PC/ },
+        { color: "slate", kind: "unknown", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in/ },
+      ],
+    ],
+    [
+      "an older passkey whose sign-ins are all of one known kind keeps one box, which takes that kind",
+      [device("d-mac", { name: "Mac", kind: "computer", passkey: "p-old" }),
+       device("d-pc", { name: "Windows PC", kind: "computer", passkey: "p-old", this_device: true })],
+      [passkey("p-old", "Office PC")],
+      [
+        { color: "blue", kind: "computer", buttons: ["Rename", "Sign out"], text: /Office PC.*You are here.*Signed in now.*Signed in 2 times/ },
+      ],
+    ],
+    [
+      "the sign-in in use that names no passkey counts for the passkey that stands in for it",
+      [device("d-here", { name: "Windows PC", kind: "computer", this_device: true }),
+       device("d-old", { passkey: "p-old" })],
+      [passkey("p-old", "Office PC", { this: true })],
+      [
+        { color: "blue", kind: "computer", buttons: ["Sign out"], text: /Windows PC.*You are here.*Signed in now.*Signs in with the passkey of Office PC/ },
+        { color: "slate", kind: "unknown", buttons: ["Rename", "Sign out"], text: /Office PC.*Signed in/ },
       ],
     ],
     [
@@ -278,6 +310,36 @@ test("how passkeys and sign-ins combine into one box per device", async () => {
     }
     await page.end();
   }
+});
+
+test("the box of the only passkey says how to remove it, as a line of the box", async () => {
+  const words = "Last passkey. Remove with parlor-room key command";
+  // One passkey only, and the device in use of another kind: the box of the passkey holds the other sign-in, has no
+  // Remove, and names the command under its state.
+  const page = await start("viewer", {
+    devices: [device("d-here", { name: "Windows PC", kind: "computer", passkey: "p1", this_device: true }),
+      device("d-old", { passkey: "p1" })],
+    more: { mode: "passkey", passkeys: [passkey("p1", "Office PC", { kind: "phone" })] },
+  });
+  const [via, box] = page.rows();
+  assert.match(via.textContent, /Windows PC.*You are here.*Signs in with the passkey of Office PC/);
+  assert.deepEqual(page.buttons(box).map(node => node.textContent), ["Rename", "Sign out"], "the only passkey has no Remove");
+  assert.deepEqual(box.all(node => node.getAttribute("class") === "st-via").map(node => node.textContent), [words]);
+  // The line stands inside the body of the box, after its state, and not beside the buttons.
+  const body = box.all(node => node.getAttribute("class") === "dv-body")[0];
+  const act = box.all(node => node.getAttribute("class") === "act")[0];
+  assert.equal(body.all(node => node.getAttribute("class") === "st-via").length, 1, "the line is in the body of the box");
+  assert.match(body.textContent, /Signed in/, "the state stands above the line");
+  assert.ok(!act.textContent.includes("parlor-room"), "the words are not beside the buttons");
+  await page.end();
+
+  // The box in use is not a box of the only passkey: no such line stands there.
+  const here = await start("viewer", {
+    devices: [device("d-here", { name: "Windows PC", kind: "computer", this_device: true })],
+    more: { mode: "passkey", passkeys: [passkey("p1", "Office PC", { this: true })] },
+  });
+  assert.ok(!here.rows()[0].textContent.includes("parlor-room"), "the box in use has no such line");
+  await here.end();
 });
 
 test("two sign-ins of the same kind with one passkey sign out both, except the one in use", async () => {

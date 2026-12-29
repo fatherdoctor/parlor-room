@@ -122,16 +122,23 @@ test("a device is renamed without a touch and removed with one, and Remove names
     assert.ok(await rows.nth(1).getByRole("button", { name: "Remove" }).evaluate(node => node === document.activeElement));
   }, { me: crossMe });
 
-  // A sole passkey that is not the box in use cannot be removed here.
+  // A sole passkey that is not the box in use cannot be removed here: the words of the command stand as a line of its
+  // box, at 1280 px and at 360 px, where nothing scrolls sideways.
   const soleMe = person(
     [passkey("p2", "My phone", { kind: "phone", this: true })],
     { mode: "passkey" },
     [{ id: "here", issued: 1764763200, last_used_day: "2020-12-20", name: "Mac", kind: "computer", passkey: "p2", this: true, this_device: true }],
   );
-  await withDevices(async ({ rows, says }) => {
-    assert.deepEqual(await rows.nth(1).getByRole("button").allTextContents(), ["Rename"]);
-    await says("Removed with parlor-room key");
-  }, { me: soleMe });
+  const soleWords = "Last passkey. Remove with parlor-room key command";
+  for (const width of [1280, 360]) {
+    await withDevices(async ({ dialog, rows, says }) => {
+      assert.deepEqual(await rows.nth(1).getByRole("button").allTextContents(), ["Rename"]);
+      await says(soleWords);
+      assert.deepEqual(await rows.nth(1).locator(".dv-body .st-via").allTextContents(), [soleWords],
+        `${width} px: the words are a line of the box, under its state`);
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), `${width} px: nothing scrolls sideways`);
+    }, { me: soleMe, width });
+  }
 });
 
 test("a lost device: Remove opens the lost action, the list, one box cleared, and what is left", async () => {
