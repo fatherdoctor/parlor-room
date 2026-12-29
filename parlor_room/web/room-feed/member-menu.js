@@ -135,8 +135,7 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
           <${Face} member=${member} state />
           <span class="name"><${SiteName} name=${name} site=${site}><span class="visually-hidden">${stateWords(member)}</span></${SiteName}>
             ${formal && formal !== name && html` <small class="list-name" title="The name in the chat list">${formal}</small>`}</span>
-          <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}</small>
-          ${site && html`<small class="site-label"><bdi>${site}</bdi></small>`}
+          <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}${site && html` · <bdi class="site-label">${site}</bdi>`}</small>
         </div>
         ${asking ? html`
           <p>Remove ${name} from this room? Its session goes on.</p>

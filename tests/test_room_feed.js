@@ -301,7 +301,7 @@ test("the member list shows both names, and a message shows the formal name on h
     assert.equal(await row.locator(".member-head .handle").textContent(), "@claude-a");
     assert.equal(await row.locator("small").textContent(), "Review desk", "the formal name on the second line");
     const plain = page.locator(".room-side .member", { hasText: "Planner" });
-    assert.equal(await plain.locator("small").textContent(), "Codex agent", "the provider words when the names agree");
+    assert.equal(await plain.locator("small").textContent(), "Agent", "the kind word when the names agree");
     // The chat list gives this member no name yet; the menu stands in the formal name of the member.
     await row.locator("button.name").click();
     await page.locator("dialog.member-menu[open]").waitFor();

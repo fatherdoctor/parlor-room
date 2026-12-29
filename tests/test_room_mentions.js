@@ -177,7 +177,7 @@ test("a row shows both names when the chat name and the formal name differ", asy
     await open();
     assert.equal(await rows.first().locator(".name").textContent(), "Reviewer", "the chat name on the first line");
     assert.equal(await rows.first().locator(".provider").textContent(), "Formal desk", "the formal name on the second");
-    assert.equal(await rows.nth(1).locator(".provider").textContent(), "Codex agent", "the provider words when they agree");
+    assert.equal(await rows.nth(1).locator(".provider").textContent(), "Agent", "the kind word when they agree");
   }, { snapshot: withMember("claude-a", { list_name: "Formal desk" }) });
 });
 
