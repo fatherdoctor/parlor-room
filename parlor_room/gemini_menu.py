@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from parlor_room.gemini_terminal_parts import EFFORTS
 from parlor_room.masking import mask_text
 from parlor_room.onboard.claude_permissions import visible
 from parlor_room.terminal_readiness import cells
@@ -22,6 +23,8 @@ SCREENS = Path(__file__).resolve().parent.parent / "probes" / "screens"
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
 RULE = "─"
+MAX_MODEL_FOOTER_CELLS = 60
+NUMBERED_START = re.compile(r"(?:> )?\d+\. ")
 # The CLI breaks a long row at a blank, at least this many columns before the edge of the pane.
 WRAP_MARGIN = 4
 NUMBERED_ROW = re.compile(r"([> ]) ([1-9])\. (\S.*)")
@@ -84,8 +87,9 @@ def read_menu(rows, columns, listed):
 
     body = rows[rule + 1:]
     top = ["", *menu["above_thing"]]
-    keys, left, right = menu["footer"]
-    if body[:len(top)] != top or body[-3:] != ["", keys, footer_row(left, right, columns)]:
+    keys, left = menu["footer"]
+    if (body[:len(top)] != top or body[-3:-1] != ["", keys]
+            or not footer_fits(body[-1], left, columns, listed)):
         return None
     body = body[len(top):-3]
     ask = ["", *menu["above_question"], menu["question"]]
@@ -96,7 +100,7 @@ def read_menu(rows, columns, listed):
     thing = body[:start]
     labels = read_labels(body[end:], columns, menu["rows"])
     if (labels is None or not THINGS[menu["thing"]](thing, columns)
-            or is_cut(thing, columns, listed, edge=menu["thing"] != "diff")):
+            or is_cut(thing, columns, listed)):
         return None
     # A thing that draws a menu itself is not told apart from the real one with enough certainty.
     if any(row in menu["not_in_thing"] or any(words in row for words in menu_words(listed)) for row in thing):
@@ -117,10 +121,16 @@ def fingerprint(menu, *, pane, version, columns, height):
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def footer_row(left, right, columns):
-    """The last row holds the cancel hint at the left and the model at the right edge."""
-    gap = columns - cells(left) - cells(right)
-    return left + " " * gap + right if gap >= 2 else None
+def footer_fits(row, left, columns, listed):
+    """Check the cancel hint and the model and effort at the opposite edge."""
+    if not row.startswith(left + "  ") or cells(row) != columns:
+        return False
+    right = row[len(left):].lstrip(" ")
+    name, separator, effort = right.partition(" · ")
+    # Two blanks inside the name mean that another part stands between the hint and the model.
+    return (bool(separator) and effort in EFFORTS and bool(name) and name == name.strip() and "  " not in name
+            and "·" not in name and right.isprintable() and cells(right) <= MAX_MODEL_FOOTER_CELLS
+            and not NUMBERED_START.match(name) and not any(words in right for words in menu_words(listed)))
 
 
 def wraps(previous, row, columns):
@@ -156,10 +166,9 @@ def read_labels(rows, columns, listed):
     return labels if len(starts) <= 1 else None
 
 
-def is_cut(thing, columns, listed, *, edge):
-    """True for a sign of a cut. With `edge` also for a row up to the edge of the pane, where the terminal clips without
-    a sign. The file menus need no such test: the CLI wraps their long lines, and a whole row can fill the pane."""
-    return any((edge and cells(row) >= columns) or any(re.search(sign, row) for sign in listed["signs_of_a_cut"])
+def is_cut(thing, columns, listed):
+    """A row at the edge may be clipped even when it has no cut sign."""
+    return any(cells(row) >= columns or any(re.search(sign, row) for sign in listed["signs_of_a_cut"])
                for row in thing)
 
 

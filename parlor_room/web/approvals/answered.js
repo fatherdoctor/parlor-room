@@ -6,7 +6,8 @@ import { textElement } from "../core/legacy-dom.js";
 import { isStep } from "../messages/transcript-view.js";
 import { partNodes } from "./ui-approvals.js";
 
-const WORDS = { allowed: "Allowed once", denied: "Denied", expired: "Expired", unsure: "Not sure it arrived" };
+const WORDS = { allowed: "Allowed once", denied: "Denied", expired: "Expired", unsure: "Not sure it arrived",
+  terminal: "Answered in the terminal" };
 const NOTES = {
   expired: "Nobody answered on the page in time. The terminal still asks.", unsure: "Look in the terminal.",
 };
@@ -28,13 +29,13 @@ export function withAnswered(events, answered, clipped = false) {
   const first = events.find(item => Number.isSafeInteger(item.timestamp))?.timestamp;
   const merged = [];
   let taken = 0;
-  for (const { id, word, summary, short, parts, cut, at } of lines) {
+  for (const { id, word, summary, short, parts, cut, at, by } of lines) {
     if (clipped && at < first) continue;
     let index = events.findIndex(item => item.timestamp >= at);
     if (index < 0) index = events.length;
     while (index > 0 && isStep(events[index - 1])) index--;
     merged.push(...events.slice(taken, index),
-      { id: `answered-${id}`, kind: "answered", role: "system", word, summary, short, parts, cut: cut === true, at });
+      { id: `answered-${id}`, kind: "answered", role: "system", word, summary, short, parts, cut: cut === true, at, by });
     taken = index;
   }
   return [...merged, ...events.slice(taken)];
@@ -50,14 +51,18 @@ function lineNode(item) {
   const caret = textElement("span", "", "activity-caret");
   caret.setAttribute("aria-hidden", "true");
   const words = textElement("span", `: ${item.short}`, "answered-line");
-  words.prepend(textElement("span", WORDS[item.word], "answered-word"));
+  const applied = item.word === "allowed" || item.word === "denied";
+  const answer = applied && (item.by || item.summary.startsWith("Gemini wants "))
+    ? `${WORDS[item.word]} on the page${typeof item.by === "string" && item.by ? ` (${item.by})` : ""}`
+    : WORDS[item.word];
+  words.prepend(textElement("span", answer, "answered-word"));
   const head = document.createElement("summary");
   head.append(caret, words);
   const body = document.createElement("div");
   body.className = "answered-body";
   body.append(textElement("p", item.summary, "answered-summary"),
     ...(item.cut ? [textElement("p", "Not all of it is shown here.", "approval-cut")] : []),
-    ...partNodes(item.parts, item.cut),
+    ...partNodes(item.parts),
     ...(NOTES[item.word] ? [textElement("p", NOTES[item.word], "answered-note")] : []));
   node.append(head, body);
   return node;

@@ -13,11 +13,11 @@ question of Gemini, `gemini` (the separate CLI), every version of `agy` without 
 
 ## 1. What a person sees
 
-The question of Gemini as a card above the composer: one sentence ("Gemini asks to run a command."), the whole
-command, or the file and its change, as plain text, and two buttons, **Allow once** and **Deny**. Under Deny:
-"Gemini stops what it was doing." In small letters: "Other choices are in the terminal." After an answer a closed
-row stays in the chat and says who answered ("Allowed once on the page", "Denied on the page", with the name of the
-signed-in person where the server has one). When the terminal answered first, the row says "Answered in the
+The question of Gemini as a card above the composer: one sentence ("Gemini wants to run a command"), the whole
+command, or the file and its change, as plain text, and two buttons, **Allow once** and **Deny**. No text stands below
+the buttons. A screen reader says for Deny: "Gemini stops what it was doing." After an answer a closed row stays in the
+chat and says who answered ("Allowed once on the page", "Denied on the page", with the name of the signed-in person
+where the server has one). When the terminal answered first, the row says "Answered in the
 terminal." For every screen that does not pass section 4 there is no card, and the composer says "Answer in the
 terminal", as today.
 
@@ -35,13 +35,13 @@ the producer stays one system:
 | The verbs in the gate | `GeminiHandler` already passes `PERMISSION_VERBS` to `permission_reply`, and `GeminiGate.status` already says `permissions` | Unchanged |
 | The cards and the answer of the server | `permission_card`, `permission_requests`, `decide`, `keep_answer` in `transcript.py`; `supports_approvals` is true for Claude alone | `supports_approvals` also for `gemini`; four entries in `PERMISSION_TOOLS`; the word `terminal` for a closed row |
 | The route and the right | `POST /api/decision`, role operator, and the person's switch for writing (`approvals_api.py`, for `claude` alone) | The same branch for `gemini`. Nothing is added and nothing is left out (limit 7) |
-| The card, the closed row, "Other choices are in the terminal." | `web/approvals/ui-approvals.js`, `answered.js` | The same card. New: the line under a button (`scope` of a choice, which the relay already carries), "on the page", and "Answered in the terminal." |
+| The card, the closed row | `web/approvals/ui-approvals.js`, `answered.js` | The same card. New: the description of a button for a screen reader (`scope` of a choice, which the relay already carries), "on the page", and "Answered in the terminal." |
 | The look at the screen | `Gate.inspect` in `terminal_gate.py`: `capture-pane -e -p`, `plain_rows`, the pane fields before and after, kept in `self.look` | Read by the new menu reader. No second capture path |
 | A guarded key | `press_stop`, `guarded_key`: one `tmux if-shell -F` that checks pane, cursor, program and tag, and presses | The same form for one number; Ctrl+U as it is |
 
 The entry that the producer opens has the shape that the relay takes today: `context` is `{"Tool": "agy Command",
-"Command": TEXT}` (or `agy Create file`, `agy Pending edit`, `agy File access`, each with one main part), and
-`choices` is Allow once and Deny, Deny with its `scope` line. `Snapshot.pending` and `/api/decision` keep their
+"Command": TEXT}` (or `agy Create file`, `agy Pending edit`, `agy File access`, each with one main part),
+and `choices` is Allow once and Deny, Deny with its `scope` line. `Snapshot.pending` and `/api/decision` keep their
 shape. **Two additions to a shape:** a row of `Snapshot.answered` can have the word `terminal`, and an optional
 `by`. This snapshot has no `docs/interfaces/`.
 
@@ -95,15 +95,13 @@ the menu waits is [open]; for Claude it is not always. **0.5 accepts the cut.** 
 time, a later card can show the whole command from the record, when its start is equal to the rows on the screen.
 
 **Limit 2, wrapped rows.** `agy` wraps a long command itself, so tmux cannot join it, and a row break of the
-screen can be a line break or a wrap [open, A6]. The page shows the rows as the screen has them, in a box that does
-not wrap again, and says "As the terminal shows it at N columns." It claims no more than the terminal does.
+screen can be a line break or a wrap [open, A6]. The page keeps each row break of the screen and wraps a row that is
+wider than its box, as for Claude Code, so nothing scrolls sideways on a phone. It does not say how wide the terminal
+is: the owner of the page took that line away on 2026-12-28.
 
-**Limit 2, a long line in a file.** In both file menus `agy` wraps a long line and cuts nothing [measured on 2026-12-28
-at 120 and 80 columns, with lines 60 and 300 characters too long]. A further row starts with exactly 8 spaces, has no
-line number and no sign, and can fill the pane to its last column. So a row up to the edge is whole there and gives
-buttons, and the card shows the rows as they stand. A row with a cut sign, a further row with no numbered row above it,
-a token that may go on in the next row, and every form that is not in the captures give nothing. In the command menu a
-row up to the edge still gives nothing.
+**Limit 2, a long line in a file.** File menus can wrap long lines onto further rows. A row that reaches the edge
+of the pane may be cut, so it gives no buttons, even without a cut sign. A further row without a numbered row above it,
+a token that may go on in the next row, and every form that is not in the captures also give nothing.
 
 **Limit 9, the version.** Once for each owner process: the command of the registered process
 (`terminal_owner.process_command`), asked with `--version` in a clean environment as `probes/screen_check.py` does.
@@ -253,7 +251,7 @@ does so, the server and the page.
   function that presses; an unknown version, the switch off and one account give no request.
   `tests/test_permission_prompt_api.py`: the callers that are refused for Claude are refused for Gemini (view-only,
   an agent, a room member, a carrier of another site, writing off). `tests/test_permission_prompt_page.js`: the
-  card with the line under Deny, the two closed rows, and a text with markup shown as text.
+  card with the description of Deny, the two closed rows, and a text with markup shown as text.
   `tests/test_permission_relay.py`: the producer without a socket follows the rules of a hook.
 
 **The end: a trial by hand** with a real `agy` session on this host, written into this page: Allow, Deny, the

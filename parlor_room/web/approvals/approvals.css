@@ -16,24 +16,30 @@
 .approval-scope { margin: .1rem 0 0; padding-inline: var(--tap-edge); font-size: .85rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* A permission request: what the tool will do, part by part. A long text scrolls in its own box, which leaves room in
-   the strip for the rest of the card: at most 30% of what is visible, and less where the window is low. */
+   the strip for the rest of the card: half of what is visible, less the head of the card and the buttons below it. */
 .permission-request p { margin: 0; overflow-wrap: anywhere; }
-.permission-request .copy { margin: .3rem 0 .5rem; }
+.permission-request > strong { display: block; margin-bottom: .3rem; }
 .approval-part { min-width: 0; }
 .approval-name { font-size: .85rem; font-weight: 650; }
-.approval-more, .approval-detail, .approval-other { color: var(--text); font-size: .85rem; line-height: 1.4; }
+.approval-detail { color: var(--text); font-size: .85rem; line-height: 1.4; }
 .permission-request .approval-detail { margin-top: .3rem; white-space: pre-wrap; opacity: .85; }
 .permission-request .approval-cut { margin-bottom: .5rem; color: var(--amber); }
 .approval-part + .approval-part, .approval-detail + .approval-part { margin-top: .5rem; }
 .approval-text {
   max-height: max(4rem,
-    min(calc(var(--visible-height, 100dvh) * .3), calc(var(--visible-height, 100dvh) * .5 - 15rem)));
+    calc(var(--visible-height, 100dvh) * .5 - 8.8rem));
   margin: .2rem 0 0;
   padding: .35rem .5rem;
   overflow: auto;
   border: 1px solid var(--approval-line);
   border-radius: .4rem;
-  background: var(--page);
+  /* A shadow at the edge where more text follows. The first two layers move with the text and cover it at each end. */
+  background:
+    linear-gradient(var(--page), var(--page)) top / 100% 1.1rem no-repeat local,
+    linear-gradient(var(--page), var(--page)) bottom / 100% 1.1rem no-repeat local,
+    linear-gradient(to bottom, color-mix(in srgb, var(--text) 28%, transparent), transparent) top / 100% .7rem no-repeat scroll,
+    linear-gradient(to top, color-mix(in srgb, var(--text) 28%, transparent), transparent) bottom / 100% .7rem no-repeat scroll,
+    var(--page);
   font: .85rem/1.4 ui-monospace, monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -41,10 +47,18 @@
 /* The line about what is missing takes its room from the box, so that the box does not end under the buttons. */
 .approval-cut ~ .approval-part .approval-text {
   max-height: max(4rem,
-    min(calc(var(--visible-height, 100dvh) * .3), calc(var(--visible-height, 100dvh) * .5 - 19rem)));
+    calc(var(--visible-height, 100dvh) * .5 - 12.8rem));
+}
+/* Short lines below the box take their room from it, so that they are not under the buttons. */
+.permission-request:has(.approval-detail) .approval-text { max-height: max(4rem, calc(var(--visible-height, 100dvh) * .5 - 13.6rem)); }
+.permission-request:has(.approval-detail) .approval-cut ~ .approval-part .approval-text {
+  max-height: max(4rem, calc(var(--visible-height, 100dvh) * .5 - 17.6rem));
 }
 .approval-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.permission-request .approval-other { flex: 1 1 8rem; min-width: 0; }
+/* A narrow page: two buttons of the same width. */
+@media (max-width: 40rem) {
+  .permission-request .approval-foot > button { flex: 1 1 8rem; }
+}
 /* The buttons stay at the bottom of the strip, over what scrolls under them, out to the edges of the card. */
 .approval-foot {
   display: flex;

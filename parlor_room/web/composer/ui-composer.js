@@ -679,12 +679,14 @@ function uploadAfresh(copy) {
 // A refusal comes before anything is typed. After every other failure nobody knows.
 function attachedSendFailed(copy, error) {
   if (!(error.status >= 400 && error.status < 500)) return settle(copy, "unsure");
-  // The named submission is not uncertain there, or never arrived: the next press sends without naming it.
+  // The named submission is not uncertain there, or never arrived, so no second send of it is named.
   if (error.error === "not_unsure") copy.repeats = null;
   const gone = ["picture_unavailable", "picture_gone", "file_unavailable", "file_gone"];
   if (!copy.repeats && gone.includes(error.error)) uploadAfresh(copy);
+  // After `not_unsure` a picture or a file says that the first send may have arrived, and its row has no button
+  // (outboxRows): a press could send the message a second time. Every other refusal stays a row that a press sends again.
   const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again`
-    : copy.file && error.error === "not_unsure" ? NOT_REPEATED : unsentLine(copy);
+    : error.error === "not_unsure" ? NOT_REPEATED : unsentLine(copy);
   settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : sentence);
 }
 
