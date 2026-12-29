@@ -287,6 +287,28 @@ const box = page => page.locator("#approvals .approval-text");
 const scrolling = page => page.locator('#approvals .approval-text[tabindex="0"]');
 const cardFits = page => page.locator("#approvals").evaluate(node => node.scrollHeight <= node.clientHeight + 1);
 
+// The same parts as nodes, called straight from the module that owns them (approvals/ui-approvals.js). The card of a
+// request and the answered line build them from there, and the parts take no word about what is cut.
+test("partNodes takes the parts alone, and gives the first one and each long one a box", async () => {
+  const { page } = await open("claude");
+  const shape = list => page.evaluate(async parts => {
+    const { partNodes } = await import("/approvals/ui-approvals.js");
+    return partNodes(parts).map(node => ({ tag: node.tagName, class: node.className, text: node.textContent,
+      inside: [...node.querySelectorAll("*")].map(child => `${child.tagName}.${child.className}`) }));
+  }, list);
+  assert.deepEqual(await shape([{ name: "Command", text: "ls -l" }, { name: "Folder", text: "/srv/demo" }]), [
+    { tag: "DIV", class: "approval-part", text: "Commandls -l", inside: ["P.approval-name", "PRE.approval-text"] },
+    { tag: "P", class: "approval-detail", text: "Folder: /srv/demo", inside: [] },
+  ]);
+  assert.deepEqual(await shape([{ name: "Long", text: "c".repeat(81) }]),
+    [{ tag: "DIV", class: "approval-part", text: `Long${"c".repeat(81)}`,
+      inside: ["P.approval-name", "PRE.approval-text"] }]);
+  // The parts are all it takes. It once took a second word about what is cut and never read it, and a caller that gives
+  // such a word again changes nothing a person sees, so the number of words is the one thing that says it is gone.
+  assert.equal(await page.evaluate(async () => (await import("/approvals/ui-approvals.js")).partNodes.length), 1);
+  await page.close();
+});
+
 test("the first part and each long one have a box, the others a line, and all of it is inert", async () => {
   const { page, emit, cards } = await open("claude");
   const markup = "<img src=x onerror=\"window.ran = true\">";
@@ -332,7 +354,7 @@ for (const [view, viewport, options] of [
       const place = await box(page).boundingBox();
       const foot = await page.locator("#approvals .approval-foot").boundingBox();
       assert.ok(place.y >= strip.y && place.y + place.height <= foot.y + 1, `${name}: the box ends above the buttons`);
-      // With one part the whole card is in sight. The short lines below a full box may need a scroll of the strip.
+      // With one part the whole card is in sight. The short lines below a full box have their own test below.
       if (!others.length) assert.ok(await cardFits(page), name);
       assert.ok(strip.height <= viewport.height * .5 + 1, "half of what is visible at most");
       assert.deepEqual(await page.evaluate(() => ["html", "#approvals", ".approval-text"].map(selector => {
@@ -360,6 +382,50 @@ for (const [view, viewport, options] of [
     }
   });
 }
+
+// The short lines below a box take their room from the box (approvals.css): on a phone the whole card of a long command
+// stands in the strip without a scroll of it.
+const twoRows = "Print what each step of the script does and where each one writes";
+test("phone: a long command with short lines below the box shows the whole card", async () => {
+  // How many rows of text stand in an element: its own height over the height of one row.
+  const room = page => page.evaluate(() => {
+    const rows = node => {
+      const style = getComputedStyle(node);
+      return (node.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom))
+        / parseFloat(style.lineHeight);
+    };
+    return { box: rows(document.querySelector("#approvals .approval-text")),
+      lines: [...document.querySelectorAll("#approvals .approval-detail")].map(rows) };
+  });
+  for (const [name, others, shortLines] of [
+    ["a description of two rows and a folder",
+      [{ name: "Description", text: twoRows }, { name: "Folder", text: "/srv/demo" }], [2, 1]],
+    ["one part", [], []],
+  ]) {
+    const { page, emit, buttons } = await open("claude", { width: 390, height: 844 });
+    await emit([request([command(script), ...others])]);
+    await scrolling(page).waitFor();
+    const space = await room(page);
+    assert.deepEqual(space.lines.map(count => Math.round(count)), shortLines, name);
+    // One part keeps all the rows of the box that is left; short lines below it take their room from it.
+    assert.equal(space.box >= 14, !shortLines.length, `${name}: ${space.box} rows of the box`);
+    assert.ok(await cardFits(page), `${name}: the strip does not scroll`);
+    const strip = await page.locator("#approvals").boundingBox();
+    const foot = await page.locator("#approvals .approval-foot").boundingBox();
+    assert.ok(strip.height <= 844 * .5 + 1, name);
+    for (const line of await page.locator("#approvals .approval-detail").all()) {
+      const place = await line.boundingBox();
+      assert.ok(place.y >= strip.y && place.y + place.height <= foot.y + 1, `${name}: above the buttons`);
+    }
+    for (const button of await buttons.all()) {
+      const place = await button.boundingBox();
+      assert.ok(place.y >= strip.y && place.y + place.height <= strip.y + strip.height + 1, `${name}: in sight`);
+      assert.ok(place.height >= 44, "a finger can hit it");
+    }
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/short-lines-${shortLines.length}.png` });
+    await page.close();
+  }
+});
 
 for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1280, height: 800 }]]) {
   test(`${view}: a long command of Gemini wraps in its box, and the whole of it is there`, async () => {
@@ -392,6 +458,18 @@ for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
     await page.close();
   });
 }
+
+test("phone: a shortened command with short lines shows the whole card", async () => {
+  const { page, emit } = await open("claude", { width: 390, height: 844 });
+  await emit([request([command(script), { name: "Description", text: twoRows },
+    { name: "Folder", text: "/srv/demo" }], { cut: true, choices: [deny] })]);
+  await scrolling(page).waitFor();
+  assert.ok(await cardFits(page), "the strip does not scroll");
+  const line = await page.locator("#approvals .approval-detail").last().boundingBox();
+  const foot = await page.locator("#approvals .approval-foot").boundingBox();
+  assert.ok(line.y + line.height <= foot.y + 1, "the last line ends above the buttons");
+  await page.close();
+});
 
 test("the keyboard stops at the box only while the size of the window makes it scroll", async () => {
   const { page, emit } = await open("claude", { width: 390, height: 844 });
