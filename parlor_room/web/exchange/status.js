@@ -1,5 +1,6 @@
-// The exchange room of the page: the link status above a shared room, the state of an own message, the held
-// banner, the habit stop and the cut (docs/designs/v05-exchange-room.md, section 7, task 26). The words below are
+// The exchange room of the page: the bar above a shared room, the state of an own message, the held banner, the habit
+// stop, and the cut and the removal at the end of the Exchange window (docs/designs/v05-exchange-room.md, section 7,
+// task 26). The words below are
 // the shared words of parlor_room/exchange/records.py; tests/test_exchange_status.js reads the real tuples from
 // that file, the removal words from parlor_room/exchange/api.py and the contract fixture from
 // tests/exchange_fakes.py, and compares them with the mirrors here, so a word added on one side alone turns
@@ -11,7 +12,7 @@
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
 import { useStore } from "../core/store.js";
-import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 // The mirrors of the tuples of records.py that this module draws.
 export const LINK_WORDS = ["current", "slow", "away", "held", "stopped", "cut", "pending"];
@@ -29,13 +30,22 @@ export const FETCH_PACK_MIB = 32;
 // The words of a removal (design 5.4, as api.py REMOVED_WORDS): "removed from the room" and never "erased".
 export const REMOVED_WORDS = "Removed from the room";
 
-const PARTNER = "the partner";
+// The other site while it has no label yet.
+export const PARTNER = "the other site";
 
-// The line of the link above the room (F6, F15): every word of LINK_WORDS, and `cut` said as the task words.
-// A word the contract does not have draws no line.
-export function linkLine(link) {
-  if (link === "cut") return "Cut off";
-  return typeof link === "string" && LINK_WORDS.includes(link) ? `Link: ${link}` : null;
+// The sentence of the link above the room and in the Exchange window (F6, F15): every word of LINK_WORDS but `current`,
+// because a link that works is not worth a line. A word the contract does not have draws no line either.
+const LINK_LINES = {
+  slow: partner => `The link to ${partner} is slow.`,
+  away: partner => `No answer from ${partner} now.`,
+  held: partner => `A message from ${partner} is held.`,
+  stopped: partner => `The link to ${partner} is stopped.`,
+  pending: partner => `The link to ${partner} is not confirmed yet.`,
+  cut: partner => `The link to ${partner} is cut off.`,
+};
+
+export function linkLine(link, partner = PARTNER) {
+  return typeof link === "string" && Object.hasOwn(LINK_LINES, link) ? LINK_LINES[link](partner) : null;
 }
 
 // The notice of one `link_reason` (F33, F37, F38, F39): the page shows the exact cause. `habit_broken` and
@@ -120,114 +130,147 @@ const errorText = error => {
   return typeof error?.message === "string" && error.message ? error.message : "The request did not go through.";
 };
 
-// The panel above the open shared room. `exchange` is the snapshot's `exchange` key — absent in a local room, so
-// the banner part draws nothing there — and `owner` is can("administer"). The owner's writes carry the key-file
-// revision (design 3.12), read from GET /api/exchange/status, owner only; a write button stays disabled until it
-// arrives, because the server refuses a write without it as stale.
-export function ExchangeStatus({ roomId, exchange, owner = false }) {
-  const [revision, setRevision] = useState(null);
-  const [asking, setAsking] = useState(false);
-  const [cut, setCut] = useState(false);
+// The owner's writes for the exchange of one room, for the bar and for the window. Each write carries the key-file
+// revision (design 3.12), and `readAgain` reads it again after each one, because a cut raises it and the removal after
+// the cut needs the new one. A write button stays disabled until the revision is there, because the server refuses a
+// write without it as stale. `sending` is a ref that is true while a write is out; the window shares it with its own
+// changes. `note` has the words that the last write came to, and its path.
+function useWrites({ roomId, revision, readAgain, sending }) {
+  const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
-  // `round` counts the ended writes, and `read` is the round of the last answered status: the buttons wait between.
-  const [round, setRound] = useState(0);
-  const [read, setRead] = useState(0);
-  const flow = useRef({ pending: false, token: 0 });
-  const link = exchange?.link ?? null;
-  const reason = exchange?.link_reason ?? null;
-  const held = exchange?.held ?? null;
-  const partner = exchange?.partner?.label ?? PARTNER;
-  const isCut = cut || link === "cut";
-  const ready = Number.isSafeInteger(revision) && read === round;
+  const token = useRef(0);
+  const ready = Number.isSafeInteger(revision) && !busy;
 
-  // The revision is read again after each write, because a cut raises it and the removal after the cut needs the new
-  // one, and when the snapshot shows another pairing or link. A failed read keeps the old number: the server refuses
-  // a stale write, and a cut must stay within reach.
-  useEffect(() => {
-    if (!owner) return undefined;
-    let live = true;
-    request(`/api/exchange/status?${new URLSearchParams({ room: roomId })}`).then(answer => {
-      if (live) setRevision(Number.isSafeInteger(answer?.revision) ? answer.revision : null);
-    }, () => {}).finally(() => { if (live) setRead(round); });
-    return () => { live = false; };
-  }, [roomId, owner, exchange?.pair, exchange?.state, link, round]);
-
-  // Another room takes the local words away: a note of one room is no word of another, and the revision of one
-  // room is no revision of another until its own GET answers. The token goes with them, so a write still out
-  // for the old room lands in no room (the pattern of hosts/host-list.js).
-  useEffect(() => {
-    flow.current.token += 1;
-    flow.current.pending = false;   // a write still out for the old room holds back no write of this one
-    setRevision(null);
-    setAsking(false);
-    setCut(false);
+  // Another room takes the note away: a note of one room is no word of another. The token goes with it, so a write
+  // still out for the old room lands in no room and holds back no write of the new one (the pattern of
+  // hosts/host-list.js).
+  useEffect(() => () => {
+    token.current += 1;
+    sending.current = false;
+    setBusy(false);
     setNote(null);
   }, [roomId]);
-  // The local "Cut off" word ends when the snapshot says another link: a new pairing after a cut is a new
-  // pairing (3.11). The answer of the cut shows the word until the next snapshot arrives.
-  const seenLink = useRef(link);
-  useEffect(() => {
-    if (seenLink.current === link) return;
-    seenLink.current = link;
-    setAsking(false);
-    if (link !== "cut") setCut(false);
-  }, [link]);
 
-  // One write at a time, so a double press sends one request (the pattern of hosts/host-list.js). A write that
-  // is still out when the room changes carries its token no more, so its answer and its error are dropped.
+  // One write at a time, so a double press sends one request. The answer is whether the write went out. `done` may
+  // give the words of the note.
   const write = (path, body, done) => {
-    if (flow.current.pending || !ready) return;
-    flow.current.pending = true;
-    const token = flow.current.token;
+    if (sending.current || !ready) return false;
+    const mine = token.current;
+    const say = words => { if (mine === token.current) setNote(words ? { path, words } : null); };
+    sending.current = true;
+    setBusy(true);
     setNote(null);
-    request(path, body).then(answer => {
-      if (token === flow.current.token) done(answer);
-    }, error => {
-      if (token === flow.current.token) setNote(errorText(error));
-    }).finally(() => {
-      if (token !== flow.current.token) return;
-      flow.current.pending = false;
-      setRound(count => count + 1);
-    });
+    request(path, { room: roomId, ...body, revision })
+      .then(answer => { if (mine === token.current) say(done?.(answer)); }, error => say(errorText(error)))
+      .then(() => mine === token.current ? readAgain() : undefined)
+      .finally(() => {
+        if (mine !== token.current) return;
+        sending.current = false;
+        setBusy(false);
+      });
+    return true;
   };
-  const streamBody = action => ({
-    room: roomId, pair: exchange?.pair ?? null, origin: held.origin, epoch: held.epoch,
-    held_n: held.n, action, revision,
-  });
-  const again = () => write("/api/exchange/hold", streamBody("again"), () => {});
-  const skip = () => write("/api/exchange/hold", streamBody("skip"), () => {});
-  const clearStop = () => write("/api/exchange/hold", {
-    room: roomId, pair: exchange?.pair ?? null, held_n: null, action: "resume_habit", revision,
-  }, () => {});
-  const cutOff = () => {
-    if (flow.current.pending) return;   // the question stays until its write can go
-    setAsking(false);
-    write("/api/exchange/cut", { room: roomId, revision }, answer => {
-      if (answer?.state === "cut") setCut(true);
-    });
-  };
-  const purge = () => write("/api/exchange/purge-external", { room: roomId, revision },
-    answer => setNote(purgeLine(answer?.removed, partner)));
+  return { ready, note, setNote, write };
+}
 
-  if (!exchange) return null;
-  const linkText = linkLine(isCut ? "cut" : link);
-  const notice = isCut ? null : reasonNotice(reason, partner);
+const HOLD = "/api/exchange/hold";
+const CUT = "/api/exchange/cut";
+const PURGE = "/api/exchange/purge-external";
+
+// The bar above the open shared room: what is wrong with the link, and for an owner the buttons that repair it. While
+// the link works it draws nothing. `exchange` is the snapshot's `exchange` key, absent in a local room, and `owner` is
+// can("administer").
+export function ExchangeStatus({ roomId, exchange, owner = false }) {
+  const [revision, setRevision] = useState(null);
+  const turns = useRef(0);
+  const sending = useRef(false);
+  const link = exchange?.link ?? null;
+  const held = exchange?.held ?? null;
+  const partner = exchange?.partner?.label || PARTNER;
+  const isCut = link === "cut";
+  const linkText = linkLine(link, partner);
+  const notice = isCut ? null : reasonNotice(exchange?.link_reason, partner);
   const heldText = isCut ? null : heldNotice(held, partner);
-  const stopped = reason === "habit_broken" && !isCut;
+  const stopped = exchange?.link_reason === "habit_broken" && !isCut;
+  const repairs = owner && (Boolean(heldText) || stopped);
+
+  // A failed read keeps the old number: the server refuses a stale write.
+  const read = () => {
+    const turn = ++turns.current;
+    return request(`/api/exchange/status?${new URLSearchParams({ room: roomId })}`).then(answer => {
+      if (turn === turns.current) setRevision(Number.isSafeInteger(answer?.revision) ? answer.revision : null);
+    }, () => {});
+  };
+  const { ready, note, setNote, write } = useWrites({ roomId, revision, readAgain: read, sending });
+
+  // The revision and the note belong to the repair of one room. They go with it.
+  useEffect(() => () => {
+    setRevision(null);
+    setNote(null);
+  }, [roomId, repairs]);
+  // Only a button needs the revision, so it is read while one is there, and again for another pairing or link.
+  useEffect(() => {
+    if (!repairs) return undefined;
+    void read();
+    return () => { turns.current += 1; };
+  }, [roomId, repairs, exchange?.pair, exchange?.state, link]);
+
+  if (!linkText && !notice && !heldText) return null;
+  const pair = exchange.pair ?? null;
+  const release = action => write(HOLD, { pair, origin: held.origin, epoch: held.epoch, held_n: held.n, action });
+  const clearStop = () => write(HOLD, { pair, held_n: null, action: "resume_habit" });
+  const button = (words, act) => html`
+    <button type="button" class="secondary" disabled=${!ready} onClick=${act}>${words}</button>`;
   return html`<section class="exchange-status" aria-label="Exchange">
     ${linkText ? html`<p class="exchange-note">${linkText}</p>` : null}
     ${notice ? html`<p class="exchange-note">${notice}</p>` : null}
-    ${heldText ? html`<p class="exchange-note">${heldText}${owner && held ? html`
-      <button type="button" class="secondary" disabled=${!ready} onClick=${again}>Fetch again</button>
-      ${heldSkippable(held.why) ? html`<button type="button" class="secondary" disabled=${!ready} onClick=${skip}>Skip</button>` : null}` : null}</p>` : null}
-    ${owner && stopped ? html`<p class="exchange-note"><button type="button" class="secondary" disabled=${!ready} onClick=${clearStop}>Clear the stop</button></p>` : null}
-    ${owner && !isCut ? (asking ? html`<p class="exchange-note">${cutQuestion(partner)}
-      <button type="button" class="secondary" disabled=${!ready} onClick=${cutOff}>Cut off</button>
-      <button type="button" class="secondary" onClick=${() => setAsking(false)}>Cancel</button></p>`
-      : html`<p class="exchange-note"><button type="button" class="secondary" disabled=${!ready} onClick=${() => setAsking(true)}>Cut off</button></p>`) : null}
-    ${owner ? html`<p class="exchange-note"><button type="button" class="secondary" disabled=${!ready} onClick=${purge}>Remove external messages</button></p>` : null}
-    ${note ? html`<p class="exchange-note" role="status">${note}</p>` : null}
+    ${heldText ? html`<p class="exchange-note">${heldText}${owner ? html`
+      ${button("Fetch again", () => release("again"))}
+      ${heldSkippable(held.why) ? button("Skip", () => release("skip")) : null}` : null}</p>` : null}
+    ${owner && stopped ? html`<p class="exchange-note">${button("Clear the stop", clearStop)}</p>` : null}
+    ${note ? html`<p class="exchange-note" role="status">${note.words}</p>` : null}
   </section>`;
+}
+
+// The end of the Exchange window, for an owner: the removal of the other site's messages and the cut, each with its note
+// beside it. After a cut only the removal stays. The window (exchange/people.js) has the revision and reads it again.
+export function ThisLink({ roomId, partner = PARTNER, isCut, revision, readAgain, sending, onCut }) {
+  const [asking, setAsking] = useState(false);
+  const part = useRef(null);
+  const asked = useRef(false);
+  const { ready, note, write } = useWrites({ roomId, revision, readAgain, sending });
+
+  // The pressed button goes when the question comes or goes, so the focus goes to the part.
+  useLayoutEffect(() => {
+    if (asked.current === asking) return;
+    asked.current = asking;
+    part.current.focus();
+  }, [asking]);
+
+  // The second press of a double click does nothing: another button can stand there by then.
+  const once = act => event => { if (!(event.detail > 1)) act(); };
+  const purge = () => write(PURGE, {}, answer => purgeLine(answer?.removed, partner));
+  const cutOff = () => {
+    const sent = write(CUT, {}, answer => {
+      if (answer?.state !== "cut") return null;
+      onCut();
+      return linkLine("cut", partner);
+    });
+    if (sent) setAsking(false);   // the question stays until its write can go
+  };
+  const noteOf = path => html`<p class="dialog-note" role="status">${note?.path === path ? note.words : ""}</p>`;
+  return html`<div class="exchange-link" ref=${part} role="group" aria-labelledby="exchange-link-title" tabindex="-1">
+    <h4 id="exchange-link-title">This link</h4>
+    <button type="button" class="secondary" disabled=${!ready} onClick=${once(purge)}>Remove their messages from this room</button>
+    ${noteOf(PURGE)}
+    ${isCut ? null : asking ? html`<div class="account-question">
+      <p>${cutQuestion(partner)}</p>
+      <button type="button" class="secondary" disabled=${!ready} onClick=${once(cutOff)}>Cut off</button>
+      <button type="button" class="secondary" onClick=${once(() => setAsking(false))}>Cancel</button>
+    </div>` : html`<button type="button" class="secondary" disabled=${!ready}
+      onClick=${once(() => setAsking(true))}>Cut off ${partner}</button>`}
+    ${noteOf(CUT)}
+  </div>`;
 }
 
 // The open shared room, read the way index.js reads it: the kind of the open room comes from its snapshot first
@@ -239,9 +282,9 @@ function openSharedId({ sessions = [], activeId = null, rooms = {} }) {
   return kind === "shared" ? entry.id : null;
 }
 
-// The part of the banner slot (task 25's slot "banner"): the status panel of the open shared room. It shows what
-// the person may read and offers what they may write. index.js draws it in the part of that slot, in place of the one
-// line of the room until the room's first snapshot carries its `exchange` key.
+// The part of the banner slot (task 25's slot "banner"): the bar of the open shared room. It shows what the person may
+// read and offers what they may write. index.js draws it in the part of that slot once the room's snapshot carries its
+// `exchange` key.
 export function ExchangeStatusBanner() {
   const roomId = useStore(openSharedId);
   const exchange = useStore(state => (roomId ? state.rooms?.[roomId]?.exchange ?? null : null));

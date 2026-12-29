@@ -29,8 +29,9 @@ const operator = { ...outside, crossing_id: "81f3c6d07a2e", member_id: "out.81f3
 
 const pendingOf = (kind, changes = {}) => ({ pair, epoch: kind === "rekey" ? 2 : 1, digits: DIGITS, partner_label: "South",
   partner_slug: "south", revision: REVISION, kind, distrust: false, ...changes });
-const siteOf = ({ state = "confirmed", pending = null, members = [], owner = true } = {}) => ({
-  status: { exchange: { ...snapshot, state }, carrier: {}, ...(owner && { revision: REVISION, pending_confirm: pending }) },
+const siteOf = ({ state = "confirmed", link = "current", pending = null, members = [], owner = true } = {}) => ({
+  status: { exchange: { ...snapshot, state, link }, carrier: {},
+    ...(owner && { revision: REVISION, pending_confirm: pending, repository: "both/record" }) },
   members: { pair, site_slug: "north", partner_slug: "south", takes: null,
     local: members.filter(row => row.site === "local"), outside: members.filter(row => row.site === "outside") },
 });
@@ -140,33 +141,75 @@ test("new digits need a new comparison, and digits that cannot be read cannot be
   });
 });
 
-test("the owner reads the plain notice about the sign-in and how a deploy key is removed", async () => {
-  await withPeople(siteOf({ state: "invited" }), async ({ part }) => {
-    await part.getByText("Parlor uses the GitHub sign-in of this computer.").waitFor();
-    await part.locator("summary").click();
-    const steps = await part.locator("details li").allTextContents();
-    assert.ok(steps.some(step => step.includes("Settings → Deploy keys")), steps.join());
-    assert.ok(steps.some(step => step.includes("SSH configuration")), steps.join());
+test("the window goes from the repository to the end of the link, with no text about a sign-in or a key", async () => {
+  const quiet = words => assert.doesNotMatch(words, /sign-in|deploy key|SSH|Warning:/i);
+  await withPeople(siteOf({ state: "invited", link: "pending" }), async ({ part }) => {
+    await part.getByText("Waiting for the other site.").waitFor();
+    quiet(await part.textContent());
+  });
+  const everything = siteOf({ link: "slow", pending: pendingOf("rekey"), members: [outside, local] });
+  await withPeople(everything, async ({ part }) => {
+    await part.getByText("This link", { exact: true }).waitFor();
+    const words = (await part.textContent()).trim();
+    quiet(words);
+    assert.ok(words.startsWith("Repository: both/record"), words);
+    const places = ["The link to South is slow.", "Confirm the key change", "Members of South", "Members of this site",
+      "This link", "Remove their messages from this room", "Cut off South"].map(text => words.indexOf(text));
+    assert.ok(places.every((place, index) => place > (places[index - 1] ?? 0)), places.join());
+  });
+  // A link that works needs no sentence.
+  await withPeople(siteOf({ members: [local] }), async ({ part, row }) => {
+    await row(local).waitFor();
+    assert.doesNotMatch(await part.textContent(), /The link to|No answer from/);
   });
 });
 
-test("each member has its address, its revision, its state and the real agent, and a name is text", async () => {
+test("the cut asks first, goes once at a double press, says its refusal, and leaves the removal alone", async () => {
+  const site = siteOf();
+  let refused = { status: 409, json: { error: "stale_revision" } };
+  await withPeople(site, async ({ part, sends, button, says }) => {
+    // The second press of a double click answers no question.
+    await button("Cut off South").dblclick();
+    await button("Cut off").waitFor();
+    assert.deepEqual(sends, []);
+    await button("Cut off").dblclick();
+    await says("Changed meanwhile");
+    assert.deepEqual(sends, [["cut", { room, revision: REVISION }]]);
+
+    refused = undefined;
+    await button("Cut off South").click();
+    await button("Cut off").click();
+    await says("The link to South is cut off.");
+    assert.equal(sends.length, 2);
+    assert.deepEqual(await part.locator("button").allTextContents(), ["Remove their messages from this room"]);
+  }, () => {
+    if (!refused) {
+      site.status = { ...site.status, revision: REVISION + 1,
+        exchange: { ...site.status.exchange, state: "cut", link: "cut" } };
+    }
+    return refused ?? { json: { state: "cut" } };
+  });
+});
+
+test("each member has its address, its state and the real agent, and a name is text", async () => {
   const hostile = { ...proposed, name: MARKUP };
   const clash = { ...proposed, crossing_id: "5d2e9a41c07d", handle: outside.handle, name: "Pebble" };
   await withPeople(siteOf({ members: [outside, hostile, clash, operator, local] }), async ({ part, row }) => {
     const cases = [
-      [outside, ["Juniper", "@south/review", "revision 1", "Confirmed", "claude", "claude-sonnet-5-6"]],
-      [hostile, [MARKUP, "@south/draft", "revision 2", "Not confirmed"]],
-      [clash, ["Pebble", "@south/review", "Taken here"]],
-      [operator, ["South desk", "Operator"]],
+      [outside, ["Juniper", "claude · claude-sonnet-5-6 · live (their word)"], "@south/review · Confirmed"],
+      [hostile, [MARKUP, "(their word)"], "@south/draft · Not confirmed"],
+      [clash, ["Pebble"], "@south/review · Taken here"],
+      [operator, ["South desk"], "Operator · Confirmed"],
       // Both sites may have the same short handle.
-      [local, ["Rivet", "@north/review", "Confirmed by South", "codex", "example-model"]],
+      [local, ["Rivet", "codex · example-model · live"], "@north/review · Confirmed"],
     ];
-    for (const [member, parts] of cases) {
+    for (const [member, parts, facts] of cases) {
       await row(member).waitFor();
       const words = await row(member).textContent();
       for (const part of parts) assert.ok(words.includes(part), `${part}: ${words}`);
+      assert.equal(await row(member).locator(".account-facts").textContent(), facts);
     }
+    assert.ok(!(await row(local).textContent()).includes("their word"), "this site knows its own agents");
     assert.equal(await part.locator("img").count(), 0);
     assert.equal(await part.evaluate(node => node.scrollWidth <= node.clientWidth), true, "nothing scrolls sideways");
   });
@@ -198,7 +241,23 @@ test("a decision names the revision of the proposal, and a refusal is words in i
   }
 });
 
-test("the asks switch is only at an agent of this site, warns before it is on, and goes back when refused", async () => {
+test("the line about asks stands once for three agents, and each switch names it", async () => {
+  const scout = { ...local, crossing_id: "3b7a0e94d1c6", member_id: "scout", handle: "scout", name: "Scout" };
+  const pebble = { ...local, crossing_id: "3b7a0e94d1c7", member_id: "pebble", handle: "pebble", name: "Pebble" };
+  await withPeople(siteOf({ members: [outside, local, scout, pebble] }), async ({ part, row }) => {
+    await row(pebble).waitFor();
+    const switches = part.getByRole("switch", { name: "South may ask this agent", exact: true });
+    assert.equal(await switches.count(), 3);
+    assert.equal(await part.getByText("works on your account").count(), 1);
+    assert.doesNotMatch(await part.textContent(), /Warning:/);
+    for (const box of await switches.all()) {
+      assert.match(await box.evaluate(node => document.getElementById(node.getAttribute("aria-describedby")).textContent),
+        /works on your account, within your limits/);
+    }
+  });
+});
+
+test("the asks switch is only at an agent of this site, says what it means, and goes back when refused", async () => {
   const site = siteOf({ members: [outside, operator, local] });
   let refused;
   await withPeople(site, async ({ part, sends, row, says }) => {
@@ -206,9 +265,8 @@ test("the asks switch is only at an agent of this site, warns before it is on, a
     await box.waitFor();
     assert.equal(await part.getByRole("switch").count(), 1);
     assert.equal(await box.isChecked(), false);
-    const warning = await box.evaluate(node => document.getElementById(node.getAttribute("aria-describedby")).textContent);
-    assert.match(warning, /Warning/);
-    assert.ok(warning.includes("@north/review"), warning);
+    const meaning = await box.evaluate(node => document.getElementById(node.getAttribute("aria-describedby")).textContent);
+    assert.match(meaning, /works on your account/);
 
     await box.click();
     await says("Asks are on");
@@ -226,10 +284,13 @@ test("the asks switch is only at an agent of this site, warns before it is on, a
 
 test("nobody but an owner of a pairing that is not cut gets a control, and a failure is said", async () => {
   const members = [outside, proposed, local];
-  for (const [what, site] of [["a viewer", siteOf({ members, owner: false })], ["a cut", siteOf({ members, state: "cut" })]]) {
+  // After a cut an owner can still remove what came from the other site, and nothing else.
+  for (const [what, site, controls] of [["a viewer", siteOf({ members, owner: false }), []],
+    ["a cut", siteOf({ members, state: "cut", link: "cut" }), ["Remove their messages from this room"]]]) {
     await withPeople(site, async ({ part, row }) => {
       await row(local).waitFor();
-      assert.equal(await part.locator("button, input").count(), 0, what);
+      assert.deepEqual(await part.locator("button, input").allTextContents(), controls, what);
+      assert.equal(await part.getByText("Repository:").count(), controls.length, what);
     });
   }
   const site = { ...siteOf({ state: "accepted", pending: pendingOf("pair") }), members: { refused: 503, error: "exchange_unavailable" } };
