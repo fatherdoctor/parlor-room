@@ -10,9 +10,10 @@ import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Asks, askWords } from "./asks.js";
 import { isDirect, roomLabel } from "./direct.js";
+import { externalOrigin } from "./external.js";
 import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
-import { MemberMenu } from "./member-menu.js";
+import { MemberMenu, SiteMark, siteWords } from "./member-menu.js";
 import { Face, agentsWords, formalName, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
@@ -226,8 +227,9 @@ function RoomDetails({ room, members, direct }) {
 }
 
 // The whole row is the target of its button. A name that opens nothing is no button: `opens(member)` says it for a member,
-// and `onPerson` is null for a person who changes nothing.
-function MemberList({ members, opens, onMember, onPerson }) {
+// and `onPerson` is null for a person who changes nothing. `siteOf(member)` is the label of the other site, or null for a
+// local member.
+function MemberList({ members, siteOf, opens, onMember, onPerson }) {
   const person = usePerson();
   return html`<div role="list">
     <div class="member" role="listitem" data-role="operator" data-color=${person.color}>
@@ -252,6 +254,7 @@ function MemberList({ members, opens, onMember, onPerson }) {
             ${open ? html`<button type="button" class="name" aria-haspopup="menu"
               onClick=${event => onMember(member, event.currentTarget)}>${name}</button>` : html`<span class="name">${name}</span>`}
             ${member.handle && html`<span class="handle">@${member.handle}</span>`}
+            <${SiteMark} site=${siteOf(member)} />
           </div>
           <small>${formal !== chat ? `${formal}${member.asleep ? ` · ${sleeping.sleepLine}` : ""}`
             : providerWords(sleeping)}</small>
@@ -333,7 +336,7 @@ function useBusyFirst(members) {
 // The place of a face that is no button, as large as the buttons beside it (room-feed.css).
 const FACE_PLACE = { display: "grid", placeItems: "center", minWidth: "40px", minHeight: "44px" };
 
-function HeadFaces({ members, opens, onMember, onList }) {
+function HeadFaces({ members, siteOf, opens, onMember, onList }) {
   const [ordered, holds] = useBusyFirst(members);
   const count = usePlaces();
   const cut = members.length > count;
@@ -345,14 +348,16 @@ function HeadFaces({ members, opens, onMember, onList }) {
         // The title holds both names when they differ, so a hover can read the formal name of the chat list.
         const chat = memberName(member);
         const formal = formalName(member);
-        const title = formal && formal !== chat ? `${chat} (${formal})` : chat;
+        const site = siteWords(siteOf(member));
+        const title = `${formal && formal !== chat ? `${chat} (${formal})` : chat}${site}`;
+        const label = `${chat}${site}${stateWords(member)}`;
         return opens(member) ? html`
         <button type="button" key=${member.id} title=${title} aria-haspopup="menu"
-          aria-label=${`${chat}${stateWords(member)}`} onClick=${event => onMember(member, event.currentTarget)}>
+          aria-label=${label} onClick=${event => onMember(member, event.currentTarget)}>
           <${Face} member=${member} state />
         </button>` : html`
         <span role="img" key=${member.id} title=${title} style=${FACE_PLACE}
-          aria-label=${`${chat}${stateWords(member)}`}><${Face} member=${member} state /></span>`;
+          aria-label=${label}><${Face} member=${member} state /></span>`;
       })}
       ${cut && html`<button type="button" class="open-members" key="more" aria-haspopup="dialog" title="Members"
         aria-label=${`All members: ${peopleWords(members.length)}`} onClick=${onList}>+${rest}</button>`}
@@ -457,8 +462,11 @@ function Room({ entry }) {
     places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
   });
   const offers = offersOf(snapshot).filter(word => word !== "remove" || !direct);
+  // The label of the other site for a member that belongs to it. The server changes nothing of such a member.
+  const siteOf = member => externalOrigin({}, snapshot.exchange, member)?.label ?? null;
+  const offersFor = member => siteOf(member) ? [] : offers;
   // For an owner the menu of a face always opens: with no entry it still says who the member is.
-  const opens = member => administers || offers.some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
+  const opens = member => administers || offersFor(member).some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
   const picked = members.find(member => member.id === menu?.id);
   const chosen = picked && opens(picked) ? picked : undefined;
   const renamed = administers ? members.find(member => member.id === renaming) : undefined;
@@ -497,7 +505,7 @@ function Room({ entry }) {
     ? { ...renamed, listName: formalFromSnapshot !== undefined ? formalFromSnapshot : (chatEntry?.given?.name ?? null) }
     : renamed;
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
-  const canRename = administers && chosen?.profile?.face !== undefined;
+  const canRename = administers && chosen?.profile?.face !== undefined && !siteOf(chosen);
   const listed = chatOf(chosen);
   const chat = listed?.id ?? null;
   // What a lost right closes does not come back by itself with the right.
@@ -525,13 +533,14 @@ function Room({ entry }) {
             ${stateWords && html`<span class="room-state">${stateWords}</span>`}
           </p>`}
         </div>
-        <${HeadFaces} members=${members} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
+        <${HeadFaces} members=${members} siteOf=${siteOf} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
       </header>
       ${nobody && silent ? html`<section class="feed" aria-label="Messages">${noAgents}</section>`
         : html`<${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
         direct=${mention ? null : members[0]} grouped=${!direct} writes=${writes} opens=${opens} onMember=${openMenu} onPerson=${onPerson}
         everybody=${everybody} onChoose=${writes ? member => {
-          if (mention) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
+          // A plain "@handle" would ask the local member with the same handle.
+          if (mention && !siteOf(member)) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
         } : null} onAsk=${administers ? () => {
           writeDraft(roomId, withRequest);
@@ -545,12 +554,12 @@ function Room({ entry }) {
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>
-        <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
+        <${MemberList} members=${members} siteOf=${siteOf} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
       ${!direct && administers && html`<${RoomActs} key="acts" roomId=${roomId} label=${label} members=${members} snapshot=${snapshot}
         act=${act} setAct=${setAct} />`}
       ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} opener=${menu.opener}
-        listName=${listed?.label}
-        offers=${offers} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
+        listName=${listed?.label} site=${siteOf(chosen)}
+        offers=${offersFor(chosen)} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
       ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${subject} members=${members} removed=${snapshot.removed}
@@ -567,7 +576,7 @@ function Room({ entry }) {
     </main>
     <aside class="room-side" aria-label="Members">
       <h2>Members</h2>
-      <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} />
+      <${MemberList} members=${members} siteOf=${siteOf} opens=${opens} onMember=${openMenu} onPerson=${onPerson} />
     </aside>
   `;
 }

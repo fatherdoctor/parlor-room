@@ -21,7 +21,8 @@ from .. import private
 MONOTONIC = time.monotonic
 
 HOUR = 3600
-FLOOR = 10  # seconds between two wakes of any cause
+FLOOR = 10  # seconds from a wake of any cause to an automatic one
+OPERATOR_FLOOR = 2  # seconds from a wake of any cause to one that the operator causes
 LIVE_AUTO = (2, 300)  # automatic wakes of a live session, in so many seconds
 RUNNER_AUTO = (1, 20)  # automatic starts of a runner, in so many seconds
 MAX_PER_HOUR = 336
@@ -135,7 +136,7 @@ class _StampFile:
         same = [cls.at(line) for line in lines if line[-1] == LETTERS[cause]]
         # Each rule: at most `count` of these times in `window` seconds. The last one keeps `take` from writing a
         # file that the next read refuses.
-        rules = [(every, 1, FLOOR), (every, MAX_LINES, HOUR)]
+        rules = [(every, 1, OPERATOR_FLOOR if cause == "operator" else FLOOR), (every, MAX_LINES, HOUR)]
         if kind == "runner":
             rules.append((every, limits.total_per_hour, HOUR))
             if cause == "auto":

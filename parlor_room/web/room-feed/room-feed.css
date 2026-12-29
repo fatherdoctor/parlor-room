@@ -274,6 +274,8 @@
 /* The head of a row holds the chat name and the "@ handle" beside it; on a narrow column the handle wraps below. */
 .member-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; min-width: 0; }
 .member-head .handle { color: var(--muted); font-size: .8125rem; }
+/* The mark of a member of the other site: the word and the label of the site, also on a narrow column. */
+.member-site { min-width: 0; margin-block: .15rem; padding: .1rem .4rem; border: 1px solid currentColor; font-size: .75rem; font-weight: 600; overflow-wrap: anywhere; }
 
 /* The menu of a face. member-menu.js puts it beside the face. */
 .member-menu {
@@ -403,4 +405,3 @@
 .room .external-sender summary { cursor: pointer; }
 .room .external-details { margin-block: .25rem; color: var(--muted); }
 /* A look can fill the body of an operator's message, and the quiet color is not made for that ground. */
-.room .message[data-role="operator"] :is(.external-verified, .external-details) { color: inherit; }

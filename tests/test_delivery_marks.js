@@ -257,6 +257,28 @@ async function test() {
     page.heartbeat();
     assert.equal(page.waits(), 1);
   }
+  // A message that arrives late stands above the one that was sent after it and failed, also after a reload.
+  for (const [match, arrived] of [["text", "A"], ["sent_as", "Recorded A"]]) {
+    const storage = new Map();
+    const page = openPage(storage);
+    const before = said("u0", "Before");
+    page.snapshot({ events: [before] });
+    await page.send("C", { status: 409 });
+    await page.send("A");
+    page.snapshot({ delivery: "unconfirmed" });
+    const mark = page.state.outbox.at(-1).mark;
+    await page.send("B", { status: 409 });
+    assert.deepEqual(page.marks(), [["Before", null], ["C", "Not sent"], ["A", "Not sure"], ["B", "Not sent"]], match);
+
+    const events = [before, said("u1", arrived), reply("a1", "Answer")];
+    const sent_as = match === "sent_as" ? { u1: mark } : {};
+    const pair = view => view.marks().filter(([text]) => ["A", arrived, "B"].includes(text));
+    page.snapshot({ events, sent_as, delivery: null });
+    assert.deepEqual(pair(page), [[arrived, "Received"], ["B", "Not sent"]], match);
+    const reloaded = openPage(storage);
+    reloaded.snapshot({ events, sent_as });
+    assert.deepEqual(pair(reloaded), [[arrived, null], ["B", "Not sent"]], `${match} after a reload`);
+  }
   {
     // The answer was lost, and the server knows better.
     const page = openPage();

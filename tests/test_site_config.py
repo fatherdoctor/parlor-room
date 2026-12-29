@@ -232,7 +232,7 @@ class ExchangeRoomTests(unittest.TestCase):
     def test_values_at_the_limits_are_taken(self):
         for field, values in {
             "site_slug": ("ab", "a" * 20, "north-2"),
-            "operator_name": ("N", "x" * 40),
+            "operator_name": ("N", "x" * 40, "North desk", "Operators", "Room 2"),
             "repository": (REMOTE, "https://git.example.org:8443/both/record", "ssh://git.example.org/both/record.git",
                            "ssh://git@git.example.org:2222/both/record.git", "git@git.example.org:both/record.git"),
         }.items():
@@ -309,6 +309,9 @@ class ExchangeRoomTests(unittest.TestCase):
             ("carrier_socket", "absolute path", ("carrier.sock", None)),
             ("carrier_uid", "unprivileged UID", (0, -1, True, "4250", None)),
             ("operator_name", "operator_name is", ("", " North", "x" * 41, "North\ndesk", None)),
+            ("operator_name", "operator_name cannot be",
+             ("Operator", "operator", "YOU", "Room", "All", "Everyone", "Notice")),
+            ("operator_name", "not only @ and spaces", ("@", "@@", "@ @ @")),
         ):
             cases += [(f"{field} {bad!r}", reason, [exchange_block(**{field: bad})], {}) for bad in values]
         for name, reason, rooms, fields in cases:
@@ -316,6 +319,15 @@ class ExchangeRoomTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason) as refused:
                     self.load(*rooms, **fields)
                 self.assertNotIn(value, str(refused.exception))
+
+    def test_a_direct_call_takes_a_name_and_refuses_a_reserved_word(self):
+        block = {"site_slug": "north", "repository": "git@git.example.org:both/record.git",
+                 "pair_file": "/srv/x/pair", "carrier_socket": "/srv/x/carrier.sock",
+                 "carrier_uid": 1234, "operator_name": "North desk"}
+        self.assertEqual(site_config.parse_exchange(block).operator_name, "North desk")
+        with self.assertRaisesRegex(ValueError,
+                                    "The exchange operator_name cannot be Operator, You, Room, All, Everyone or Notice"):
+            site_config.parse_exchange({**block, "operator_name": "Operator"})
 
     def test_a_pair_file_behind_a_link_into_a_grant_root_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:

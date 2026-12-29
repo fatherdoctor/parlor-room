@@ -83,6 +83,9 @@ const ROWS = [
   ["@all", "Asks 3 of 4", change("moss", { state: "offline" })], ["@everyone", "Asks 3 of 4", change("moss", { muted: true })],
   ["@kite", "Kite is offline", change("kite", { state: "offline" })], ["@kite", "Kite is muted", change("kite", { muted: true })],
   ["@kite and @moss", "Asks Moss", change("kite", { state: "offline" })],
+  // A member of the other site with the same handle never takes the place of the local one.
+  ["@kite hello", "Kite is muted", [...change("kite", { muted: true }), { ...kite, id: "out.3b7a0e94d1c5", site: "outside" }]],
+  ["@everyone", "Asks all 4", [...four, { ...kite, id: "out.3b7a0e94d1c5", site: "outside" }]],
   ["", null], ["  ", null],
 ];
 

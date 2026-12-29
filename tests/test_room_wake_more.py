@@ -170,9 +170,9 @@ class NudgeTests(WakeCase):
             self.assertEqual(self.press(), {"state": "busy"})
 
     def test_the_floor_and_a_closed_window_answer_later(self):
-        self.ledger_add("claude-a", after=-4)
+        self.ledger_add("claude-a", after=-1)
         self.ask()
-        self.assertEqual(self.press(), {"state": "later", "retry_after": 6})
+        self.assertEqual(self.press(), {"state": "later", "retry_after": 1})
         self.window_opens = self.now + 600
         self.assertEqual(self.press(), {"state": "later", "retry_after": 600})
         self.assertEqual(self.asked, [])

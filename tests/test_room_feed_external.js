@@ -82,7 +82,7 @@ test("external rows display stored identity and inert Markdown at phone width", 
   const { port, exchange, member, messages } = JSON.parse(value);
   const origin = `http://127.0.0.1:${port}`;
   const room = { ...fixture.room, kind: "shared" };
-  const outside = { ...member, id: messages[0].sender_id, site: "outside",
+  const outside = { ...member, name: "\u202eJuniper", id: messages[0].sender_id, site: "outside",
     profile: { name: member.name, look: member.look } };
   const snapshot = { ...fixture, room, exchange, earlier: null, members: [outside], images: {},
     messages: messages.map(({ body: text, ...row }, index) => ({
@@ -128,8 +128,12 @@ test("external rows display stored identity and inert Markdown at phone width", 
     for (const [index, ref] of rows.entries()) {
       const row = page.locator(`article[data-seq="${messages[index].seq}"]`);
       const copy = row.locator(".copy");
-      const name = row.getByText(member.name, { exact: true });
+      const name = row.getByText(outside.name, { exact: true });
       await name.click();
+      if (index === 0) {
+        assert.equal(await name.evaluate(node => getComputedStyle(node).unicodeBidi), "isolate");
+        assert.equal(await row.locator(".by time").first().evaluate(node => getComputedStyle(node).direction), "ltr");
+      }
       await row.getByText(`@${exchange.partner.slug}/${member.handle}`, { exact: true }).waitFor();
       await row.getByText(member.model, { exact: true }).waitFor();
       assert.ok(await row.getByText(/external.*information only/i).isVisible());
@@ -164,7 +168,7 @@ test("external rows display stored identity and inert Markdown at phone width", 
         chipBox.y + chipBox.height <= faceBox.y));
     }
 
-    // On a phone the look fills the body of an operator's message: the origin has the color of the text on it.
+    // An outside operator has the neutral bubble: the origin and the details are muted, as on any outside row.
     await page.evaluate(snapshot => window.testStream.dispatchEvent(
       new MessageEvent("snapshot", { data: JSON.stringify(snapshot) })), { ...snapshot,
       members: [{ ...outside, role: "operator", handle: null }],
@@ -173,7 +177,8 @@ test("external rows display stored identity and inert Markdown at phone width", 
     await operator.waitFor();
     const [ground, ...marks] = await operator.evaluate(node => [".body", ".external-verified", ".external-details"]
       .map(part => getComputedStyle(node.querySelector(part)).color));
-    assert.deepEqual(marks, [ground, ground]);
+    assert.equal(marks[0], marks[1]);
+    assert.notEqual(marks[0], ground);
 
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);

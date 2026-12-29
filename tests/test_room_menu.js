@@ -116,6 +116,54 @@ test("an entry stands in the menu only when the server offers it; with none the 
   });
 });
 
+for (const width of [360, 1280]) {
+  test(`at ${width} px a member of the other site differs from its local twin in the list, the faces, the picker and the menu`, async () => {
+    const local = { ...members[1], id: "rivet", handle: "rivet", handles: ["rivet"], label: "Rivet", list_name: "Rivet",
+      profile: { name: "Rivet", look: "teal", face: null } };
+    const outside = { ...local, id: "out.3b7a0e94d1c5", site: "outside" };
+    const exchange = { partner: { site: "5c0e8a7b6d4f3e21", slug: "north", label: "North desk" } };
+    const phone = width < 800;
+    await withRoom(async ({ page, menu, items }) => {
+      const marked = /External.*North desk/;
+      if (phone) {
+        const faces = page.locator(".face-row button");
+        for (const name of ["title", "aria-label"]) {
+          assert.doesNotMatch(await faces.nth(0).getAttribute(name), marked);
+          assert.match(await faces.nth(1).getAttribute(name), marked);
+        }
+        await page.locator("#open-menu").tap();
+        await page.getByRole("menuitem", { name: "Members" }).tap();
+      }
+      const rows = page.locator(`${phone ? ".room-dialog" : ".room-side"} .member:not([data-role])`);
+      await rows.nth(1).waitFor();
+      assert.doesNotMatch(await rows.nth(0).innerText(), marked);
+      assert.match(await rows.nth(1).innerText(), marked);
+      assert.ok(await rows.nth(1).evaluate(node => node.scrollWidth <= node.clientWidth), "the mark fits in the row");
+
+      for (const [index, expected] of [[0, ["Nudge", "Mute", "Name and icon", "Remove from room"]], [1, []]]) {
+        await rows.nth(index).locator("button.name").click();
+        await menu.waitFor();
+        assert.deepEqual(await items(), expected);
+        assert.equal(marked.test(await menu.innerText()), index === 1);
+        assert.equal(await menu.locator("[role=menu]").count(), index === 1 ? 0 : 1, "no empty list");
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "detached" });
+      }
+      if (phone) await page.keyboard.press("Escape");
+
+      await page.locator(".room .composer textarea").focus();
+      await page.keyboard.type("@rive");
+      const choice = page.locator(".picker [role=option]");
+      await choice.first().waitFor();
+      assert.equal(await choice.count(), 1);
+      assert.doesNotMatch(await choice.innerText(), marked);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".room .composer textarea").value === "@rivet ");
+    }, { snapshot: { ...quiet, room: { ...quiet.room, kind: "shared" }, exchange, members: [local, outside] },
+      viewport: { width, height: 740 }, touch: phone });
+  });
+}
+
 test("the menu works by keyboard, and Escape gives the focus back to the face", async () => {
   await withRoom(async ({ page, menu, focused }) => {
     const face = page.locator(".room-side").getByRole("button", { name: /^Reviewer ?, busy$/ });
