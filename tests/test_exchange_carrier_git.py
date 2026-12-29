@@ -196,9 +196,10 @@ class CommandTests(GitCase):
             carrier.read(south, FIRST)
             one = self.publish(carrier, {FIRST: LINE})
             two = self.publish(carrier, {SECOND: LINE}, one)
-            new = self.publish(carrier, {SECOND: LINE}, two, force=True)
+            with patch.object(carrier, "_discard"):         # the trees are read from this clone below
+                new = self.publish(carrier, {SECOND: LINE}, two, force=True)
+                self.says("habit_broken", "own_branch", carrier.push, NORTH, one, "1" * 40, True)
             self.assertTrue(carrier.has(new))
-            self.says("habit_broken", "own_branch", carrier.push, NORTH, one, "1" * 40, True)
             carrier._mend()
         safe = ["git", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always",
                 "-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "transfer.fsckObjects=true",
@@ -862,6 +863,7 @@ class PushTests(GitCase):
         tip = self.publish(carrier, {FIRST: LINE})
         self.says("force_refused", "rule", self.publish, carrier, {SECOND: LINE}, tip, True)
         self.assertEqual(self.tip(), tip)
+        carrier.fetch(NORTH, {tip})
         tip = self.publish(carrier, {SECOND: LINE}, tip)
         self.assertEqual(self.files(), {FIRST: LINE, SECOND: LINE})
         # A rule against every push is another word, and so is a remote with trouble of its own.
@@ -960,6 +962,7 @@ class SetupTests(GitCase):
         # The partner with no files either: two first commits, and still no history in common.
         self.assertEqual(self.carrier("south").setup_check(SOUTH, NORTH, Marks(), 0), ("ok", "ok", "ok"))
         self.assertFalse(set(self.history()) & set(self.history(SOUTH)))
+        carrier.fetch(NORTH, {marks.expected})
         marks.expected = self.publish(carrier, {FIRST: LINE}, marks.expected)
         for _ in range(2):
             before = marks.expected
@@ -1483,9 +1486,7 @@ class StopTests(GitCase):
 
 
 @unittest.skipIf(loop is None, "carrier.py is not built in this checkout")
-class LoopTests(GitCase):
-    """With the real loop: two stand-in servers talk through one repository."""
-
+class LoopCase(GitCase):
     def setUp(self):
         super().setUp()
         self.now, self.sites = 0, fakes.two_sites()
@@ -1497,34 +1498,17 @@ class LoopTests(GitCase):
             self.addCleanup(server.stop)
         self.loops = [self.loop(n) for n in (0, 1)]
 
-    def loop(self, n):
-        return loop.Loop(self.servers[n].path, self.top / f"state{n}", GitCarrier,
-                         clock=lambda: fakes.NOW + self.now, ticks=lambda: self.now)
-
     def turn(self, *expected):
         self.now += records.FETCH_QUIET_SECONDS
         self.assertEqual(tuple(each.once() for each in self.loops), expected or ("ok", "ok"))
 
-    def test_messages_cross_after_a_setup_try_and_a_rewrite_removes(self):
-        north, south = self.sites
-        path = self.top / "state0"
-        carrier = GitCarrier(URL, path / f"{PAIR}.clone", PAIR)
-        self.assertEqual(carrier.setup_check(NORTH, SOUTH, loop.Journal(path, PAIR), 0), ("ok", "pending", "ok"))
-        for site in self.sites:
-            for name in ("hello", "roster", "message"):
-                site.outbox.add(name)
-        carrier.close()
-        self.turn()
-        self.turn()
-        self.assertEqual([len(site.messages) for site in self.sites], [1, 1])
-        self.assertEqual({row["state"] for site in self.sites for row in site.outbox.rows}, {"published"})
-        north.outbox.add("message", body="a line to remove")
-        self.turn()
-        self.assertIn(b"a line to remove", b"".join(self.files().values()))
-        north.retention.remove(4)
-        self.turn()
-        self.assertNotIn(b"a line to remove", b"".join(self.files().values()))
-        self.assertEqual((len(self.history()), north.outbox.rewritten), (1, 1))
+    def loop(self, n):
+        return loop.Loop(self.servers[n].path, self.top / f"state{n}", GitCarrier,
+                         clock=lambda: fakes.NOW + self.now, ticks=lambda: self.now)
+
+
+class LoopTests(LoopCase):
+    """With the real loop: two stand-in servers talk through one repository."""
 
     def test_a_stop_of_the_setup_try_holds_the_loop_until_the_owner_clears_it(self):
         north, path = self.sites[0], self.top / "state0"

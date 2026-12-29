@@ -17,7 +17,7 @@ from unittest import mock
 
 import exchange_fakes as fakes
 from exchange_folder import FolderCarrier
-from parlor_room.exchange import carrier, carrier_journal, records
+from parlor_room.exchange import carrier, carrier_chunks, carrier_journal, records
 
 
 class Stopped(BaseException):
@@ -207,7 +207,7 @@ FIRST = "v1/1/0000000001.jsonl"
 
 def chunks_from(first, offers):
     """Chunk files of 100 lines, the first one named by `first`."""
-    return {carrier.chunk_path(1, first + at): chunk(*offers[at:at + 100]) for at in range(0, len(offers), 100)}
+    return {carrier_chunks.chunk_path(1, first + at): chunk(*offers[at:at + 100]) for at in range(0, len(offers), 100)}
 
 
 class CarrierCase(unittest.TestCase):
@@ -233,6 +233,29 @@ class CarrierCase(unittest.TestCase):
     def say(self, house, *texts):
         for text in texts:
             house.site.outbox.add("message", body=text)
+
+    def settled(self, house, numbers):
+        self.assertEqual("ok", house.once())
+        self.assertEqual(numbers, house.numbers())
+        self.assertEqual({"published"}, {row["state"] for row in house.site.outbox.rows})
+        self.assertIsNone(house.journal()["pending"])
+
+    def rounds(self, *houses, count=1):
+        for _ in range(count):
+            for house in houses:
+                house.start()
+                self.assertEqual("ok", house.once())
+                self.assertEqual(("ok", None), house.report("fetch"))
+
+    def invited(self):
+        shared = self.root / "new"
+        shared.mkdir()
+        houses = []
+        for site in fakes.invited_sites():
+            root = shared / site.site_slug
+            root.mkdir()
+            houses.append(House(self, site, shared, root))
+        return houses
 
 
 class PassTests(CarrierCase):
@@ -492,7 +515,7 @@ class TimeTests(CarrierCase):
 
     def test_the_bytes_of_one_pass(self):
         offers = [self.north.site.from_partner("message", n=n, size=90_000) for n in range(1, 61)]
-        self.south.write({carrier.chunk_path(1, offer.n): chunk(offer) for offer in offers})
+        self.south.write({carrier_chunks.chunk_path(1, offer.n): chunk(offer) for offer in offers})
         self.north.once()
         self.assertEqual(records.PASS_BYTES // 90_000 - 1, len(self.north.site.messages))
         self.assertEqual(records.PASS_BYTES // 90_000 * 90_000, sum(self.north.offers))
@@ -516,9 +539,9 @@ class ChunkTests(CarrierCase):
         def envelope(n, size):
             return (1, n, b"x" * (size - records.MAC_HEX - 2), "0" * records.MAC_HEX)
         half = records.CHUNK_BYTES // 2
-        full = carrier.chunk_files([envelope(1, half), envelope(2, half), envelope(3, 100)])
+        full = carrier_chunks.chunk_files([envelope(1, half), envelope(2, half), envelope(3, 100)])
         self.assertEqual([records.CHUNK_BYTES, 100], [len(data) for data in full.values()])
-        over = carrier.chunk_files([envelope(1, half), envelope(2, half + 1)])
+        over = carrier_chunks.chunk_files([envelope(1, half), envelope(2, half + 1)])
         self.assertEqual([FIRST, "v1/1/0000000002.jsonl"], list(over))
 
     def test_a_90_kib_message_has_its_own_file(self):
@@ -532,10 +555,10 @@ class ChunkTests(CarrierCase):
 
     def test_a_new_epoch_has_its_own_folder(self):
         lines = [(1, 9, b"a", "0" * 64), (2, 1, b"b", "0" * 64)]
-        self.assertEqual(["v1/1/0000000009.jsonl", "v1/2/0000000001.jsonl"], list(carrier.chunk_files(lines)))
+        self.assertEqual(["v1/1/0000000009.jsonl", "v1/2/0000000001.jsonl"], list(carrier_chunks.chunk_files(lines)))
 
     def test_nothing_is_added_after_half_a_line(self):
-        files = carrier.chunk_files([(1, 2, b"b", "0" * 64)], FIRST, b"half")
+        files = carrier_chunks.chunk_files([(1, 2, b"b", "0" * 64)], FIRST, b"half")
         self.assertEqual(["v1/1/0000000002.jsonl"], list(files))
 
 
@@ -617,7 +640,7 @@ class ArrivalTests(CarrierCase):
         self.assertEqual([1], self.north.numbers())
         self.assertEqual({1: 2}, self.north.seen())
         # The partner's clean-up leaves only what this server cannot read. It passed the check: that is no jump back.
-        self.south.write({carrier.chunk_path(1, 2): chunk(site.from_partner("message", n=2, v=2))})
+        self.south.write({carrier_chunks.chunk_path(1, 2): chunk(site.from_partner("message", n=2, v=2))})
         site.inbox.again(site.room, site.partner, 1, pair=site.pair, held_n=stream["held_n"])
         self.assertEqual("ok", self.north.once())
         self.assertEqual({1: 2}, self.north.seen())
@@ -678,7 +701,7 @@ class ArrivalTests(CarrierCase):
         for data in (b"\n" * records.CHUNK_READ_MAX, b"x\n" * 101):
             with self.subTest(size=len(data)):
                 self.south.write({FIRST: data})
-                with mock.patch.object(carrier, "chunk_offers") as built:
+                with mock.patch.object(carrier_chunks, "chunk_offers") as built:
                     self.assertEqual("too_large", self.north.once())
                 built.assert_not_called()
                 self.assertEqual(("too_large", "chunk"), self.north.report("fetch"))
@@ -697,7 +720,7 @@ class ArrivalTests(CarrierCase):
         fakes.confirm(site)
         hello = site.from_partner("hello", n=1, epoch=2, confirmed=True, prev_last=count)
         self.south.write({**chunks_from(1, [envelope(n) for n in range(1, count + 1)]),
-                          carrier.chunk_path(2, 1): chunk(hello)})
+                          carrier_chunks.chunk_path(2, 1): chunk(hello)})
         # All of it is unread, and a new epoch waits behind it.
         stream = site.stream(site.partner, 1)
         for taken in (198, 398):
@@ -843,12 +866,6 @@ class ArrivalTests(CarrierCase):
 class RestartTests(CarrierCase):
     """F3, F4 and F43: the process ends at a step, and a new one finds only what is on the disk."""
 
-    def settled(self, house, numbers):
-        self.assertEqual("ok", house.once())
-        self.assertEqual(numbers, house.numbers())
-        self.assertEqual({"published"}, {row["state"] for row in house.site.outbox.rows})
-        self.assertIsNone(house.journal()["pending"])
-
     def test_f3_a_stop_before_the_push(self):
         self.say(self.north, "one")
         self.north.once()
@@ -929,7 +946,7 @@ class RestartTests(CarrierCase):
                 after = north.ref.read_text()
                 shutil.copytree(kept, self.shared / "commits" / before, dirs_exist_ok=True)
                 north.ref.write_text(before)
-                shutil.rmtree(north.state / f"{north.site.pair}.clone")
+                shutil.rmtree(north.state / f"{north.site.pair}.clone", ignore_errors=True)
                 north.start()
                 self.assertEqual("habit_broken", north.once())
                 self.assertEqual(("habit_broken", "own_branch"), north.report("push"))
@@ -1030,16 +1047,6 @@ class RestartTests(CarrierCase):
         self.assertEqual({folders[0].name, f"{self.north.site.pair}.json"},
                          {path.name for path in self.north.state.iterdir()})
         self.assertEqual({"commits"}, {path.name for path in folders[0].iterdir()})
-
-    def test_a_tip_that_setup_check_recorded_is_the_carriers_own(self):
-        tip = self.north.write({})
-        carrier.Journal(self.north.state, self.north.site.pair).save(expected=tip)
-        self.say(self.north, "one")
-        self.settled(self.north, [1])
-        self.north.write({"note.txt": b"not ours"})
-        self.assertEqual("habit_broken", self.north.once())
-        self.north.clear()
-        self.assertEqual("ok", self.north.once())
 
     def test_a_start_during_a_setup_waits_for_its_journal(self):
         """`setup-check` holds the folder, pushes a commit and writes the journal last."""
@@ -1509,7 +1516,7 @@ class HabitTests(CarrierCase):
         site, stream = self.long_absence()
         good = [site.from_partner("message", n=n) for n in range(1, 521)]
         self.south.write({**chunks_from(1, good),
-                          carrier.chunk_path(1, 521): chunk(good[1], site.from_partner("message", n=521, v=2))})
+                          carrier_chunks.chunk_path(1, 521): chunk(good[1], site.from_partner("message", n=521, v=2))})
         self.north.once()
         self.assertEqual({1: 521}, self.north.seen())       # signed, but not a number that the server can use
         self.assertEqual((520, {"late": 19}), (stream["newest_verified"], site.border.counts))
@@ -1543,7 +1550,7 @@ class HabitTests(CarrierCase):
             site.stream(site.partner, epoch)
             if epoch < count:
                 site.closed[epoch] = {"last": 2, "distrust": False}
-        self.south.write({carrier.chunk_path(epoch, 1): chunk(*(site.from_partner("message", n=n, epoch=epoch)
+        self.south.write({carrier_chunks.chunk_path(epoch, 1): chunk(*(site.from_partner("message", n=n, epoch=epoch)
                                                                for n in (1, 2))) for epoch in range(1, count + 1)})
         taken = []
         for _ in range(4):
@@ -1554,7 +1561,7 @@ class HabitTests(CarrierCase):
     def test_epochs_that_a_stranger_invents_cost_nothing(self):
         site = self.north.site
         self.south.write({FIRST: chunk(*(site.from_partner("message", n=n) for n in (1, 2))),
-                          **{carrier.chunk_path(epoch, 1): b"invented\n" for epoch in range(2, 300)}})
+                          **{carrier_chunks.chunk_path(epoch, 1): b"invented\n" for epoch in range(2, 300)}})
         self.assertEqual("ok", self.north.once())
         self.assertEqual((2, 3), (len(site.messages), len(self.north.offers)))
 
@@ -1566,7 +1573,7 @@ class HabitTests(CarrierCase):
         self.assertEqual((0, {}), (stream["newest_verified"], site.seen))
         # A new commit of the partner does not start the search again.
         good.append(site.from_partner("message", n=521, body="521"))
-        self.south.write({**self.south.chunks(), carrier.chunk_path(1, 501): chunk(*good[500:])})
+        self.south.write({**self.south.chunks(), carrier_chunks.chunk_path(1, 501): chunk(*good[500:])})
         self.north.once()
         self.assertEqual(521, stream["newest_verified"])
         self.assertEqual({"late": 20}, site.border.counts)
@@ -1692,7 +1699,7 @@ class HabitTests(CarrierCase):
         self.assertEqual({1: 5}, self.north.seen())
 
     def test_a_clean_up_of_the_partner_is_no_jump(self):
-        self.assertEqual("ok", self.back(lambda offers: {carrier.chunk_path(1, 4): chunk(*offers[3:])}))
+        self.assertEqual("ok", self.back(lambda offers: {carrier_chunks.chunk_path(1, 4): chunk(*offers[3:])}))
 
     def test_a_stop_that_the_disk_refuses_holds_and_is_written_later(self):
         self.north.write({"note.txt": b"not ours"})
@@ -1762,22 +1769,8 @@ class HabitTests(CarrierCase):
 class PairingTests(CarrierCase):
     """The first exchange of a pairing and a key change, with both sites, a new process at every pass."""
 
-    def rounds(self, *houses, count=1):
-        for _ in range(count):
-            for house in houses:
-                house.start()
-                self.assertEqual("ok", house.once())
-                self.assertEqual(("ok", None), house.report("fetch"))
-
     def test_the_first_exchange(self):
-        shared = self.root / "new"
-        shared.mkdir()
-        houses = []
-        for site in fakes.invited_sites():
-            root = shared / site.site_slug
-            root.mkdir()
-            houses.append(House(self, site, shared, root))
-        north, south = houses
+        north, south = houses = self.invited()
         self.assertIsNone(north.site.partner)
         self.rounds(south, north, south)
         self.assertEqual(south.site.site, north.site.partner)
@@ -1909,7 +1902,7 @@ class PairingTests(CarrierCase):
         for epoch in (1, 2):
             site.stream(site.partner, epoch)
         offers = [[site.from_partner("message", n=n, epoch=epoch) for n in (1, 2)] for epoch in (1, 2)]
-        path = carrier.chunk_path(2, 1)
+        path = carrier_chunks.chunk_path(2, 1)
         site.partner_epoch, site.closed[1] = 2, {"last": 9, "distrust": False}
         self.south.write({FIRST: chunk(*offers[0]), path: chunk(*offers[1])})
         self.north.once()

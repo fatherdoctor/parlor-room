@@ -19,7 +19,9 @@ and a shared folder in the tests. The loop makes one with `make(repository, fold
     build(parent, files) -> tip         a local commit: `files` over the files of `parent`, or only `files`, and
                                         no history, when `parent` is None
     push(site, tip, expected, force)    the remote branch moves from `expected` (None: no branch) to `tip`; a
-                                        repeat of an accepted push succeeds
+                                        repeat of an accepted push succeeds. After `force` nothing of the
+                                        replaced branch stays in `folder`
+    remove(ended)                       `folder` goes if `ended()` is true under the hold; the object is not used again
 
 A tip is an opaque text, and `known` is any container. Each method raises `CarrierError` with a word of
 `records.CARRIER_RESULTS`. `fetch` says `habit_broken` at once for an own tip that is not known: one that is seen
@@ -29,19 +31,19 @@ a forced push.
 """
 
 import base64
-import hashlib
 import heapq
 import json
 import os
 import random
-import re
 import socket
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import module, records
+from .carrier_chunks import MAX_NUMBER, Branch, CarrierError, chunk_files, chunk_path
 from .carrier_journal import Journal, matches, whole
 
 
@@ -51,8 +53,6 @@ ANSWER_SECONDS = 10
 # What `tip` says of one envelope and not of its epoch: a lower number may still pass.
 TIP_REFUSED = ("bad_mac", "shape", "too_large", "newer_format", "epoch_closed", "distrusted", "unpaired")
 TIP_FINAL = TIP_REFUSED[:4]     # of the bytes alone; the others can change with the state of the pairing
-CHUNK_PATH = re.compile(rf"{records.CHUNK_ROOT}/([1-9][0-9]{{0,9}})/([0-9]{{{records.CHUNK_NAME_DIGITS}}})"
-                        + re.escape(records.CHUNK_SUFFIX))
 WINDOW = records.PASS_ENVELOPES + 1      # of a long branch, one pass remembers one line more than it can offer
 # What `out` may give in one pass, for all its commits. 14 days, the age of a clean-up, are 80,640 envelopes when
 # messages and receipts both come at the highest rate that an owner can set.
@@ -62,16 +62,6 @@ PUSH_BYTES = 64 * 1024 * 1024
 # other push can take its place. The clone of the partner holds no more.
 WHOLE_PARTS = records.CLONE_BYTES // PUSH_BYTES
 PASS_BUILDS = 3                 # commits built in one pass while removals change what is staged
-MAX_NUMBER = 10 ** records.CHUNK_NAME_DIGITS - 1
-
-
-class CarrierError(Exception):
-    """A fetch or a push that did not work: a word of `records.CARRIER_RESULTS` and a short machine word."""
-
-    def __init__(self, result, detail=None):
-        super().__init__(result)
-        self.result = result if result in records.CARRIER_RESULTS else "error"
-        self.detail = detail if isinstance(detail, str) and records.STATUS_DETAIL.fullmatch(detail) else None
 
 
 class ServerError(Exception):
@@ -162,99 +152,6 @@ def _place(position):
     return {"epoch": position[0], "n": position[1]}
 
 
-# --- Chunk files (3.2, 3.10) ---
-
-def chunk_path(epoch, first):
-    return f"{records.CHUNK_ROOT}/{epoch}/{first:0{records.CHUNK_NAME_DIGITS}d}{records.CHUNK_SUFFIX}"
-
-
-def chunk_files(envelopes, path=None, data=b""):
-    """`{path: bytes}` of the chunk files that change when `envelopes`, each `(epoch, n, line, mac)`, are added
-    after the chunk file `path` with the bytes `data`."""
-    files = {}
-    epoch = int(CHUNK_PATH.fullmatch(path)[1]) if path else None
-    # Nothing is added to a file that ends in half a line.
-    count = data.count(b"\n") if data.endswith(b"\n") else records.CHUNK_ENVELOPES
-    for place, n, line, mac in envelopes:
-        added = mac.encode("ascii") + b" " + line + b"\n"
-        if (place != epoch or count >= records.CHUNK_ENVELOPES
-                or len(data) + len(added) > records.CHUNK_BYTES):
-            path, epoch, data, count = chunk_path(place, n), place, b"", 0
-        data += added
-        count += 1
-        files[path] = data
-    return files
-
-
-def chunk_offers(origin, epoch, first, data):
-    """The envelopes of one chunk file, line by line. An empty line and a tail with no line end are dropped.
-
-    The number is the one that the line states, else the place of the line in the file. The server settles a
-    line under a number that is not its own for good, so a line that somebody moved must not take the number of
-    the place where it now stands. What cannot be right is offered all the same: the server holds the stream."""
-    offers = []
-    for index, raw in enumerate(data.split(b"\n")[:-1]):
-        if not raw:
-            continue
-        mac, line, n = raw[:records.MAC_HEX].decode("latin-1"), raw[records.MAC_HEX + 1:], first + index
-        if raw[records.MAC_HEX:records.MAC_HEX + 1] != b" " or not records.MAC.fullmatch(mac):
-            mac, line = "0" * records.MAC_HEX, raw
-        try:
-            stated = json.loads(line)
-        except (ValueError, RecursionError):
-            stated = None
-        if (isinstance(stated, dict) and stated.get("epoch") == epoch and whole(stated.get("n"), 1)
-                and stated["n"] <= MAX_NUMBER):
-            n = stated["n"]
-        # One byte over the limit has the same verdict as many, and always fits a line of the socket.
-        offers.append(records.Offer(origin, epoch, n, line[:records.MAX_LINE + 1], mac))
-    return offers
-
-
-class Branch:
-    """The chunk files of one commit. A file with any other name or place is passed over."""
-
-    def __init__(self, carrier, tip, origin):
-        self.carrier, self.tip, self.origin = carrier, tip, origin
-        self.epochs, self.chunk = {}, (None, None)
-        for path, size in (carrier.files(tip) if tip else {}).items():
-            found = CHUNK_PATH.fullmatch(path)
-            if found and int(found[1]) <= records.MAX_EPOCH and int(found[2]) >= 1:
-                self.epochs.setdefault(int(found[1]), []).append((int(found[2]), path, size))
-
-    def last(self):
-        """`(path, bytes)` of the newest chunk file, or nothing."""
-        if not self.epochs:
-            return ()
-        _, path, size = max(self.epochs[max(self.epochs)])
-        return path, self._read(path, size)
-
-    def _read(self, path, size):
-        if size > records.CHUNK_READ_MAX:
-            raise CarrierError("too_large", "chunk")
-        return self.carrier.read(self.tip, path)
-
-    def _offers(self, epoch, chunk):
-        if self.chunk[0] != chunk:          # one chunk file at a time is in memory
-            first, path, size = chunk
-            data = self._read(path, size)
-            if data.count(b"\n") > records.CHUNK_ENVELOPES:
-                raise CarrierError("too_large", "chunk")
-            self.chunk = chunk, chunk_offers(self.origin, epoch, first, data)
-        return self.chunk[1]
-
-    def lines(self, epoch, least=1):
-        """`[n, digest, chunk, place]` of each envelope from number `least` on, one after another, in no order:
-        anybody who can write the branch can name a file. A branch may be long, so a caller keeps few of them."""
-        for chunk in sorted(self.epochs.get(epoch, ())):
-            for place, offer in enumerate(self._offers(epoch, chunk)):
-                if offer.n >= least:
-                    yield [offer.n, hashlib.sha256(offer.mac.encode("ascii") + offer.line).hexdigest(), chunk, place]
-
-    def offer(self, epoch, line):
-        return self._offers(epoch, line[2])[line[3]]
-
-
 # --- The loop ---
 
 class Loop:
@@ -281,11 +178,14 @@ class Loop:
         try:
             need = self._need()
             if need["state"] == "cut":
+                self.opened = self.carrier = None
+                self._remove_ended(need)
                 return "cut"
             try:
                 word = self._open(need)
                 if word:
                     return word         # the status belongs to the carrier that has the hold
+                self._remove_ended(need)
                 word = self._pass(need)
             except ServerError:
                 word = "no_server"
@@ -356,19 +256,32 @@ class Loop:
         self.settled = False                    # the evidence of each epoch is confirmed for the fetched branch
         self.tipped, self.about = {}, None      # what `tip` said of a line, and the state it was said in
         self.unsaved = False                    # a stop that the journal could not take yet
-        self.queue = []                         # while nobody is pinned: the other branches, the next one first
+        self.queue = []                         # until Confirm: the other branches, the next one first
         self.checked = False                    # a pending push was compared with the remote and may go again
-        never = {"at": 0, "result": "ok", "detail": "not_yet"}
-        self.reports = {"fetch": never, "push": dict(never)}
+        self.reports = {name: {"at": 0, "result": "ok", "detail": "not_yet"} for name in ("fetch", "push")}
         try:
             carrier = self.make(need["repository"], self.folder / f"{self.pair}.clone", self.pair)
             carrier.hold()
             self.journal = Journal(self.folder, self.pair)
         except Exception as error:              # a full disk, or an address that git does not take
             return self._tell("cannot start", error)
-        self.told = None
-        self.carrier, self.opened = carrier, opened
+        self.told, self.carrier, self.opened = None, carrier, opened
         return None
+
+    def _remove_ended(self, need):
+        """The local copies of ended pairings go: that of any other pair, and of this one after its cut. The server is
+        asked again under the hold of each, so a pairing that began meanwhile keeps its own. The journals stay."""
+        def ended(folder, now):
+            return folder.stem != now["pair"] or now["state"] == "cut"
+        for folder in self.folder.glob("*.clone"):
+            if matches(records.PAIR_ID, folder.stem) and ended(folder, need):
+                try:
+                    old = self.make(need["repository"], folder, folder.stem)
+                    old.remove(lambda: ended(folder, self._need()))
+                except UnsupportedApi:
+                    raise
+                except Exception as error:
+                    self._tell("cannot remove an old copy", error)
 
     def _tell(self, what, error):
         """Name a trouble on the error output, and not twice in a row. Its own text may hold a path or an address."""
@@ -378,10 +291,8 @@ class Loop:
         told = f"The carrier {what}: {word} ({detail})"
         if told != self.told:
             self.told = told
-            try:
+            with suppress(OSError, ValueError):
                 print(told, file=sys.stderr, flush=True)
-            except (OSError, ValueError):
-                pass
         return word
 
     # What it says to the server.
@@ -508,11 +419,9 @@ class Loop:
 
     def _say_stopped(self):
         if self.unsaved:
-            try:
+            with suppress(OSError):
                 self.journal.save()
                 self.unsaved = False
-            except OSError:
-                pass
         stopped = self.journal.stopped
         for name in self.reports:
             self.reports[name] = {"at": stopped["at"], "result": "habit_broken", "detail": stopped["why"]}
@@ -572,6 +481,8 @@ class Loop:
         if need["partner"] is None:
             self.settled = True
             return self._introduce(need, tips)
+        if need["state"] == "invited":
+            self._introduce(need, tips)         # until Confirm the owner has to see a second site
         branch = Branch(self.carrier, tips.get(need["partner"]), need["partner"])
         try:
             proven = self._settle(need, branch)
@@ -586,11 +497,11 @@ class Loop:
             raise CarrierError("error", "gap")
 
     def _introduce(self, need, tips):
-        """Nobody is pinned yet: the first envelope of the other branches, for the server to choose from. They take
+        """Before Confirm: the first envelope of the other branches, for the server to choose from. They take
         turns: one that was looked at waits behind all that were not, like a new one. So none can keep another one
         waiting for more than its own turn, whatever it holds. Chance orders those that join together, so that also
         a carrier that starts often gets to each."""
-        others = set(tips) - {need["site"]}
+        others = set(tips) - {need["site"], need["partner"]}
         self.queue = [site for site in self.queue if site in others]
         new = sorted(others - set(self.queue))
         self.queue += random.sample(new, len(new))
@@ -601,12 +512,11 @@ class Loop:
                 branch = Branch(self.carrier, tips[site], site)
                 epoch = min(branch.epochs, default=1)
                 offer = next((branch.offer(epoch, line) for line in branch.lines(epoch)), None)
+                if offer and offer.n == 1:
+                    self._in(offer)
             except CarrierError as error:
-                trouble = error         # one bad branch does not hide the partner
-                continue
-            if offer and offer.n == 1:
-                self._in(offer)
-        if trouble:
+                trouble = error         # one bad branch, or a full inbox, does not hold up the partner
+        if trouble and need["partner"] is None:
             raise trouble
 
     def _settle(self, need, branch):
@@ -702,6 +612,8 @@ class Loop:
             raise CarrierError("error", "full")
         if verdict == "taken":
             self.busy_until = self.ticks() + records.FETCH_BUSY_FOR
+            # It may be the `hello` that opens the stream for those behind it.
+            self.tipped = {key: word for key, word in self.tipped.items() if word != "unpaired"}
         return verdict
 
     def _hand_in(self, need, branch, proven):
