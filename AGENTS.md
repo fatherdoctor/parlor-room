@@ -62,6 +62,8 @@ Run every command from the repository root.
 
 - New code goes into the module that owns it. A change that fits no module changes the design first; do not add a
   shared catch-all file.
+- A `.py`, `.js` or `.css` file has at most 600 lines without blanks, comments and docstrings (`tests/test_line_ceilings.py`).
+  Over it, move a part into its own file; a number in `tests/line-ceilings.txt` only goes down, never by joining lines.
 - The page has no build step. Today it is plain ES modules; new UI from v0.2 on uses Preact with htm, loaded as
   files in the repository, still with no build step. A new script or stylesheet needs no table row: put it in the
   folder of its module under `parlor_room/web/`, one level deep, and `parlor_room/assets.py` serves it from the
