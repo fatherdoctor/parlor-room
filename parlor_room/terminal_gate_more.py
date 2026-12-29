@@ -1,10 +1,6 @@
 """The part of the terminal gate that reads the last look: screen hints, the Stop test and the menu keys."""
 
-import re
-import subprocess
-
-from .terminal_gate_parts import CURSOR_FORMAT, NEVER_PRESSED, NUMBER_ROW, SIZE_FORMAT, VIM_BADGES, rows_condition
-from .terminal_readiness import classify_terminal, on_empty_prompt, on_question
+from . import terminal_gate
 
 
 class GateScreen:
@@ -36,7 +32,7 @@ class GateScreen:
 
     def classify_screen(self, lines, cursor_x, cursor_y):
         markers, empty_rows, prompt_cursor_x = self.screen_hints()
-        return classify_terminal(
+        return terminal_gate.classify_terminal(
             lines, cursor_x, cursor_y,
             modal_markers=markers, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x,
         )
@@ -53,7 +49,7 @@ class GateScreen:
         if self.look is None:
             return False
         reason, lines, cursor_x, cursor_y, steady = self.look
-        return reason in ("dialog", "busy") and steady is True and on_question(lines, cursor_x, cursor_y)
+        return reason in ("dialog", "busy") and steady is True and terminal_gate.on_question(lines, cursor_x, cursor_y)
 
     def stop_word(self):
         """None when the last look allows one Escape for the turn at work, else the word of the refusal.
@@ -81,20 +77,20 @@ class GateScreen:
         if reason != "busy":
             return reason if reason in ("dialog", "draft") else "unknown"
         _, empty_rows, prompt_cursor_x = self.screen_hints()
-        if not on_empty_prompt(lines, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
+        if not terminal_gate.on_empty_prompt(lines, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
             return "dialog"
         # The rows where `classify_terminal` looks for a dialog. In vim INSERT, Escape changes only the mode.
         band = lines[max(0, cursor_y - 3):]
-        if any(badge in row for row in band for badge in VIM_BADGES):
+        if any(badge in row for row in band for badge in terminal_gate.VIM_BADGES):
             return "unknown"
         if any("compacting" in row.casefold() for row in band):
             return "unknown"
         return None
 
     def guarded_key(self, state, x, y, key, deadline, *, enable=False, rows=None):
-        condition = self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
+        condition = self.pane_condition(terminal_gate.CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
         if rows is not None:
-            prompt = rows_condition(rows, (y,))
+            prompt = terminal_gate.rows_condition(rows, (y,))
             if prompt is None:
                 return b"stale"
             condition = f"#{{&&:{condition},{prompt}}}"
@@ -108,8 +104,8 @@ class GateScreen:
 
     def pane_size(self):
         """`(columns, rows)` of the pane, or None."""
-        found = re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,4})",
-                             self.call("display-message", "-p", "-t", self.pane, SIZE_FORMAT).decode().strip())
+        found = terminal_gate.re.fullmatch(r"([1-9][0-9]{0,4}):([1-9][0-9]{0,4})",
+                             self.call("display-message", "-p", "-t", self.pane, terminal_gate.SIZE_FORMAT).decode().strip())
         return (int(found[1]), int(found[2])) if found else None
 
     def menu_condition(self, state, size, places):
@@ -118,10 +114,10 @@ class GateScreen:
         if self.look is None or not self.look[4]:
             return None
         _, rows, x, y, _ = self.look
-        shown = rows_condition(rows, places)
+        shown = terminal_gate.rows_condition(rows, places)
         if shown is None:
             return None
-        pane = self.pane_condition(f"{CURSOR_FORMAT}:{SIZE_FORMAT}", f"{state[0]}:{x}:{y}:{size[0]}:{size[1]}", state[2])
+        pane = self.pane_condition(f"{terminal_gate.CURSOR_FORMAT}:{terminal_gate.SIZE_FORMAT}", f"{state[0]}:{x}:{y}:{size[0]}:{size[1]}", state[2])
         return f"#{{&&:{pane},{shown}}}"
 
     def menu_stands(self, state, size, places):
@@ -139,12 +135,12 @@ class GateScreen:
         another number, with "always" or with "Persist", and every text that is not one digit from 1 to 9, gets no key.
         `places` are the other rows of the menu. One tmux command compares all of them and types the digit. No other
         place types a number, and nothing here does it twice."""
-        if self.look is None or not isinstance(number, str) or not re.fullmatch("[1-9]", number):
+        if self.look is None or not isinstance(number, str) or not terminal_gate.re.fullmatch("[1-9]", number):
             return "stale"
         rows = self.look[1]
         row = rows[place] if 0 <= place < len(rows) else ""
-        found = NUMBER_ROW.fullmatch(row)
-        if found is None or found[1] != number or any(word in row.casefold() for word in NEVER_PRESSED):
+        found = terminal_gate.NUMBER_ROW.fullmatch(row)
+        if found is None or found[1] != number or any(word in row.casefold() for word in terminal_gate.NEVER_PRESSED):
             return "stale"
         condition = self.menu_condition(state, size, (*places, place))
         if condition is None:
@@ -157,6 +153,6 @@ class GateScreen:
             result = self.call("if-shell", "-F", "-t", self.pane, condition,
                                f"send-keys -l -t {self.pane} {number} ; display-message -p pressed",
                                "display-message -p stale", timeout=timeout).strip()
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, terminal_gate.subprocess.SubprocessError):
             return "unclear"
         return {b"pressed": "pressed", b"stale": "stale"}.get(result, "unclear")

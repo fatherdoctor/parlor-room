@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from parlor_room import terminal_gate, terminal_gate_more, terminal_gate_parts, terminal_readiness
 
@@ -24,6 +25,23 @@ class TerminalGateNamesTests(unittest.TestCase):
         for name in MOVED_METHODS:
             with self.subTest(name):
                 self.assertIs(getattr(terminal_gate.Gate, name), getattr(terminal_gate_more.GateScreen, name))
+
+    def test_moved_methods_use_replacements_on_original_module(self):
+        gate = terminal_gate.Gate.__new__(terminal_gate.Gate)
+        gate.automatic = {}
+        with patch.object(terminal_gate, "classify_terminal", return_value="value") as classify:
+            self.assertEqual(gate.classify_screen([], 0, 0), "value")
+            classify.assert_called_once()
+        gate.look = ("dialog", [], 0, 0, True)
+        with patch.object(terminal_gate, "on_question", return_value=True):
+            self.assertTrue(gate.at_question())
+        gate.look = ("busy", [], 0, 0, True)
+        with patch.object(terminal_gate, "on_question", return_value=False), \
+             patch.object(terminal_gate, "on_empty_prompt", return_value=False):
+            self.assertEqual(gate.stop_word(), "dialog")
+        gate.look = ("ready", ["row"], 0, 0, True)
+        with patch.object(terminal_gate, "rows_condition", return_value=None):
+            self.assertIsNone(gate.menu_condition((0, 0, 0), (1, 1), (0,)))
 
 
 if __name__ == "__main__":
