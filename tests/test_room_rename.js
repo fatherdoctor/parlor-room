@@ -44,12 +44,15 @@ async function withRoom(run, { list = members, removed = [], sessions = [desk], 
       };
     });
     const sends = [];
+    let person; // the server sends a saved name with every list of chats
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site", ...(person && { person }) }, sessions } });
       if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
         sends.push([pathname, route.request().postDataJSON()]);
-        return route.fulfill(await answer(sends.length));
+        const given = await answer(sends.length);
+        if (pathname === "/api/room/person") person = given.json?.person ?? person;
+        return route.fulfill(given);
       }
       return serveApp(route, pathname);
     });

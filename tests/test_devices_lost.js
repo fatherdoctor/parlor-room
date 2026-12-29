@@ -73,6 +73,8 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
     if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
     await page.locator("#rail-settings").click();
     const dialog = page.locator("#settings-dialog");
+    const nav = dialog.getByRole("navigation", { name: "Settings sections" });
+    if (page.viewportSize().width > 704) await nav.getByRole("button", { name: "Devices" }).click();
     await dialog.locator(".dv").first().waitFor();
     const rows = dialog.getByRole("list", { name: "Devices" }).locator(":scope > li");
     await run({
