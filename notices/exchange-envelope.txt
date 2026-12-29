@@ -30,7 +30,7 @@ Changes made for Parlor Room:
 
 Not from this source, written new for Parlor Room from the design (docs/designs/v05-exchange-room.md, sections
 3.2, 3.6 and 3.10): the build of line 1, the parse and the shape of an envelope, the forbidden names, the words
-of the verdicts and the chunk line format. The field checks follow tests/exchange_fakes.py of this repository.
+of the verdicts and the chunk line format. The field checks follow tests/exchange_shapes.py of this repository.
 
 Learned from, no code taken: the Python documentation of hmac (PSF), for hmac.new and hmac.compare_digest.
 
