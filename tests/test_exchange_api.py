@@ -530,11 +530,22 @@ class DeleteTests(ApiCase):
         self.write(api.cut)
         self.assert_local_removal(row)
 
+    def test_delete_after_a_new_pairing(self):
+        self.ready()
+        row = self.local()
+        self.write(api.cut)
+        self.other = keys.Keys(self.site.keys.file.path.parent / "third", ROOM, "west", "Juniper")
+        self.other.accept(self.site.keys.invite())
+        self.ready()
+        self.assertNotEqual(self.site.pair, row["pair"])
+        self.assert_local_removal(row)
+
     def assert_local_removal(self, row):
         answer = call(api.delete, {"seq": row["seq"]}, role="operator")
         self.assertEqual((answer.code, answer.data), (200, {"removed": True, "partner": "here_only"}))
         self.assertEqual(self.messages()[-1]["body"], retention.REMOVED)
         self.assertNotIn("tombstone", [item["type"] for item in self.outgoing()])
+        self.assertFalse(any(b"An answer" in item["line"] for item in self.outgoing()))
         self.assertEqual(self.status()["outbound"][str(row["seq"])], {"state": "removed", "why": "here_only"})
         self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "not_own_message")
 

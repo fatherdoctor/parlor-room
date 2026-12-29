@@ -475,6 +475,23 @@ class CarrierTests(OutboxCase):
         self.assertEqual(len(self.outbound()), 1)
         self.assert_south_takes(self.rows())
 
+    def test_an_outbox_of_an_earlier_build_is_upgraded_once(self):
+        self.pair_up()
+        seq = self.post("One.")
+        self.export()
+        with self.tx() as tx:
+            for name in ("gone_line", "gone_mac"):
+                tx.execute(f"ALTER TABLE exchange_outbox DROP COLUMN {name}")
+            tx.execute("UPDATE exchange_cursor SET value = ? WHERE key = 'oldest'",
+                       (json.dumps({"epoch": 1, "n": 2}),))
+        self.start()
+        self.post("Two.")
+        self.export()
+        self.start()
+        rows, marks = self.stored()
+        self.assertEqual([row["gone_line"] is not None for row in rows], [False, True])
+        self.assertEqual({row["key"]: row["value"] for row in marks}["legacy_exported_through"], seq)
+
     def test_the_envelopes_after_one_place_come_in_order(self):
         self.pair_up()
         for _ in range(3):

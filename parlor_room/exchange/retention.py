@@ -82,6 +82,11 @@ def delete(tx, seq, *, pair, site, epoch, seal, may_send=lambda: True):
         raise ValueError("the message was already removed")
 
     tx.execute("UPDATE messages SET body = ? WHERE seq = ?", (REMOVED, seq))
+    # An earlier pairing is never sent again and has no clean-up, so its row must lose the text here. A row without
+    # a twin gets an empty seal: no carrier can ask for it.
+    for old in tx.execute("SELECT pair, epoch, n FROM exchange_outbox WHERE pair != ? AND seq = ?",
+                          (pair, seq)).fetchall():
+        outbox._remove(tx, old["pair"], records.Position(old["epoch"], old["n"]), lambda epoch, line: "")
     row = tx.execute("SELECT epoch, n FROM exchange_outbox WHERE pair = ? AND seq = ?", (pair, seq)).fetchone()
     if row is None:
         numbered = (local is not None or _was_numbered(tx, pair, seq, message["kind"])

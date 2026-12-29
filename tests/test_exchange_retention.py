@@ -204,6 +204,23 @@ class RetentionCase(unittest.TestCase):
             for row in (queued, crossed, kept):
                 self.assertEqual(self.body_of(tx, row.seq), retention.REMOVED)
 
+    def test_a_row_without_a_twin_or_a_seal_keeps_its_envelope_and_the_partner_is_asked(self):
+        def seal(epoch, line):
+            if epoch == 1:
+                raise ValueError("The seal of this epoch is gone")
+            return "0" * records.MAC_HEX
+
+        with store.transaction(ROOM) as tx:
+            stored = self.post(tx, "An invented line of an earlier build.")
+            self.numbered(tx, 2, stored.seq, body="An invented line of an earlier build.")
+            before = self.outbox_rows(tx, "message")
+            partner = retention.delete(tx, stored.seq, pair=self.north.pair, site=self.north.site, epoch=2, seal=seal)
+            self.assertEqual(partner, "asked")
+            self.assertEqual(self.body_of(tx, stored.seq), retention.REMOVED)
+            self.assertEqual(self.outbox_rows(tx, "message"), before)
+            stone, = self.outbox_rows(tx, "tombstone")
+            self.assertEqual((stone["epoch"], json.loads(stone["line"])["target"]), (2, {"epoch": 1, "n": 2}))
+
     def test_a_message_removed_before_the_partner_took_it(self):
         """Task 12: a `gone` envelope and no gap (section 5.4, F13): the partner settles the number through
         its real inbox rules and its stream goes on."""
