@@ -104,7 +104,7 @@ test("a pairing and a key change show two groups with the partner, and Confirm w
       await pairing.waitFor();
       assert.deepEqual(await pairing.locator("[data-digits] code").allTextContents(), DIGITS.split(" "), kind);
       const words = await pairing.textContent();
-      assert.ok(words.includes("South") && words.includes("south"), words);
+      assert.ok(words.includes("South") && !words.includes("south"), words);
 
       assert.equal(await button("Confirm").isDisabled(), true, kind);
       await part.getByLabel(BOX).check();
@@ -202,16 +202,20 @@ test("partner rows show member roles and blocked members have a reason", async (
   const hostile = { ...proposed, name: MARKUP, no_free_place: true };
   const clash = { ...proposed, crossing_id: "5d2e9a41c07d", handle: outside.handle, name: "Pebble", taken_here: true };
   await withPeople(siteOf({ members: [outside, hostile, clash, operator, local] }), async ({ part, row, sends }) => {
-    for (const [member, role, reason] of [[outside, /Agent.*claude/, null], [hostile, /Agent/, /No free place/],
-      [clash, /Agent/, /Taken here/], [operator, /Person/, null]]) {
+    for (const [member, role, reason] of [[outside, /^@review · Agent$/, null], [hostile, /Agent/, /No free place/],
+      [clash, /Agent/, /Taken here/], [operator, /^Person$/, null]]) {
       await row(member).waitFor();
-      assert.match(await row(member).locator(".account-facts").textContent(), role);
+      const facts = await row(member).locator(".account-facts").textContent();
+      assert.match(facts, role);
+      assert.doesNotMatch(facts, /claude/);
       assert.ok((await row(member).textContent()).includes(member.name));
       assert.equal(await row(member).getByRole("button").count(), 0);
       if (reason) assert.match(await row(member).textContent(), reason);
       else assert.doesNotMatch(await row(member).textContent(), /Taken here|No free place/);
     }
-    assert.match(await row(local).locator(".account-facts").textContent(), /@north\/review/);
+    const localFacts = await row(local).locator(".account-facts").textContent();
+    assert.match(localFacts, /@review/);
+    assert.doesNotMatch(localFacts, /north/);
     assert.match(await row(local).textContent(), /codex.*example-model/);
     assert.deepEqual(sends, []);
     assert.equal(await part.locator("img").count(), 0);

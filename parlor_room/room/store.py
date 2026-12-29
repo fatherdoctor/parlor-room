@@ -22,11 +22,10 @@ from importlib import import_module
 from pathlib import Path
 from urllib.parse import quote
 
-from ..exchange.records import MEMBER_SITES
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
-from .pipeline import Refusal, Stored, outside_id
+from .pipeline import Refusal, Stored
 
 
 # The clock of this file. Tests replace it.
@@ -568,20 +567,7 @@ def append(tx, message):
         roster = import_module(f"{__package__}.members").roster(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
-        mentions = import_module(f"{__package__}.mentions")
-        block = getattr(tx.room, "exchange", None)
-        if block is not None:
-            from ..exchange.keys import Keys
-
-            # The inbox can already hold the pairing lock, so this is the read that takes none.
-            try:
-                pairing = Keys(block.pair_file, tx.room.id, block.site_slug, block.operator_name).peek()
-            except (OSError, ValueError):
-                pairing = None
-            local, outside = MEMBER_SITES
-            origin = outside if outside_id(tx.room, message.sender_id) else local
-            others.append(mentions.Sites(block.site_slug, pairing["partner_slug"] if pairing else None, origin))
-        named = mentions.parse(message.body, others)
+        named = import_module(f"{__package__}.mentions").parse(message.body, others)
     msg_id = secrets.token_hex(16)
     cursor = tx.execute(
         "INSERT INTO messages (msg_id, sender_id, sender_role, client_msg_id, kind, body, mentions, trigger_id,"

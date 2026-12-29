@@ -301,7 +301,7 @@ All six keys are required. The block may also hold `secret_files`, and any other
 
 | Key | Type | Rule | Example |
 | --- | --- | --- | --- |
-| `site_slug` | text | The short name of this site in `@site/handle`: 2 to 20 characters of `a-z`, `0-9` and `-`, with a letter or digit at both ends. The reserved handles below are refused. | `"north"` |
+| `site_slug` | text | The internal short name of this site on the link (kept in the configuration, key file and greeting, and shown nowhere on the page): 2 to 20 characters of `a-z`, `0-9` and `-`, with a letter or digit at both ends. The reserved handles below are refused. | `"north"` |
 | `repository` | text | The git repository that both sites share: an `https://` address with no user name, an `ssh://` address, or `git@host:owner/repo.git`. A password, a `?` or a `#` in it is refused. Git signs in with what the computer already has. | `"https://git.example.org/both/record.git"` |
 | `pair_file` | text | The absolute path of the key file of the pairing, in the folder of `access_file`. It is outside the checkout, every grant root and registration folder, and the folder of every configured transcript. | `"/var/lib/parlor-room/access/exchange.pair.json"` |
 | `carrier_socket` | text | The absolute path of the local socket for the process that moves the messages. | `"/run/parlor-room/exchange-carrier.sock"` |

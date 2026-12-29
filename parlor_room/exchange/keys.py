@@ -20,6 +20,8 @@ from . import records as r
 
 _VALUE, _LOCAL = r.PAIR_FILE_PRIVATE
 _INVITED, _ACCEPTED, _CONFIRMED, _CUT = r.PAIR_STATES
+# `accepted` remembers which site accepted the first invitation and stays across a key change; older files omit it.
+_OPTIONAL = (*r.PAIR_FILE_OPTIONAL, "accepted")
 
 
 def _require(ok):
@@ -55,11 +57,13 @@ def _identity(row):
 
 def _validate(row):
     fields = set(r.PAIR_FILE_FIELDS)
-    _require(isinstance(row, dict) and fields <= row.keys() <= fields.union(r.PAIR_FILE_OPTIONAL))
+    _require(isinstance(row, dict) and fields <= row.keys() <= fields.union(_OPTIONAL))
     _require(_number(row["schema"]) and row["schema"] == r.PAIR_FILE_SCHEMA and _identity(row)
              and _matches(r.MAC, row[_LOCAL]) and row[_LOCAL] != row[_VALUE]
              and row["state"] in r.PAIR_STATES and _number(row["revision"], 1)
              and _number(row["invited"]) and isinstance(row["closed"], list))
+    if "accepted" in row:
+        _require(type(row["accepted"]) is bool)
     if row["partner"] is None:
         _require(row["state"] in (_INVITED, _CUT) and row["partner_slug"] is row["partner_label"] is None)
     else:
@@ -272,6 +276,8 @@ class Keys:
                    state=_ACCEPTED if invitation else _INVITED, epoch=1, closed=[], invited=now, revision=0)
         row[_VALUE] = other.get(_VALUE) or secrets.token_hex(r.PAIRING_BYTES)
         row[_LOCAL] = secrets.token_hex(r.PAIRING_BYTES)
+        if invitation:
+            row["accepted"] = True
         return row
 
     def invite(self):

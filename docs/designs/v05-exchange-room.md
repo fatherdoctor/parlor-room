@@ -55,7 +55,7 @@ shared repository with the work and the decisions. The invented sites of the exa
 | See where a message stands | Each own message shows Queued, Published, Taken, Not taken (with the reason) or Not confirmed. |
 | Follow the record | A chat line can carry a reference. The page shows it as a read-only link into the shared repository, built from the site's own address pattern. |
 | Ask their own agents | `@name` and `@everyone` nudge the operator's own agents as in a local room, following this site's own order setting. |
-| Let the partner's operator ask one of their agents | Off for every agent at first. An owner turns it on for one agent; such an ask uses `@site/handle` (or `@everyone` when enabled) and is an automatic wake under the strict limits. |
+| Let the partner's operator ask one of their agents | Off for every agent at first. An owner turns it on for one agent; such an ask uses the agent's short `@handle` (or `@everyone` when enabled) and is an automatic wake under the strict limits. |
 | Limit any member | For the room and for one member, their own or an outside one: posts in an hour, time between posts, wakes, hours, pause and mute. |
 | Cut the partner off | One button or one terminal command, effective at once, with no word from the partner. The room stays readable, and the owner can remove the partner's stored messages here after the cut. |
 | Remove a message from the room | **Remove** removes an own message from the room here and asks the partner to remove it. The page says "removed from the room" and never "erased", and says plainly that the partner's side is a request. |
@@ -166,7 +166,7 @@ envelopes via `in`. The server does not know how envelopes travel. So:
 ### 2.4 What the first version contains
 
 Pairing at the terminal and confirmation in the page. One exchange room for each site (counted apart from the
-local group room), with text messages, acknowledgements, references, `@site/handle` names across the two sites, each site naming its own members, between
+local group room), with text messages, acknowledgements, references, short `@handle` names across the two sites, each site naming its own members, between
 sites with member revisions, receipts, the External mark in the page and in the member feed, the border
 limits, the cut, local purge of external messages after a cut, removal from the room as a request, break-of-habit
 detection, pre-push secret checks, setup access test, and the git carrier using the machine's existing git
@@ -202,7 +202,7 @@ signed roster (section 3.7).
 | Key | Rule |
 |---|---|
 | `kind` | `shared` if and only if the block has `exchange`. A local room with `exchange`, and a shared room without it, are refused. |
-| `exchange.site_slug` | 2 to 20 characters of `a-z`, `0-9` and `-`, starting and ending with a letter or digit, not a reserved handle (`parlor_room/site_config.py:49`). Used in `@site/handle` across sites and stamped as `sender_site` on every local message of this room. |
+| `exchange.site_slug` | 2 to 20 characters of `a-z`, `0-9` and `-`, starting and ending with a letter or digit, not a reserved handle (`parlor_room/site_config.py:49`). Used as this site's internal name in the key file and the greeting (never shown on the page), and stamped as `sender_site` on every local message of this room. |
 | `exchange.repository` | The remote URL of the one shared git repository (`https://` without userinfo/password, `ssh://`, or SCP-style `git@host:owner/repo.git`). A setting of the room; no code or doc depends on a certain repository. Never sent to the partner. |
 | `exchange.pair_file` | An absolute path in the private access folder, outside the checkout and outside every transcript and grant root. Made by the terminal command, never by the page (section 3.3). |
 | `exchange.carrier_socket`, `exchange.carrier_uid` | The local socket of section 3.5 and the one account UID that may use it (the person's account with existing GitHub sign-in, or a dedicated account for an optional deploy key). |
@@ -312,7 +312,9 @@ future contract version add public-key signatures without changing the JSON shap
 
 `state` is `invited`, `accepted`, `confirmed` or `cut`. `closed` lists the earlier epochs with their secret and
 the last `n` that is still taken from each. During an open key change, `next` holds the pending epoch, secret,
-state (`invited` or `accepted`), and `distrust` flag.
+state (`invited` or `accepted`), and `distrust` flag. An optional `accepted` flag remembers whether this site
+accepted the first invitation and does not change across a key change; a file without this field reads as before
+with no error.
 
 **Terminal commands.** The four pairing commands need a terminal, or the configured `enrollment_uid`,
 as `key` does today (`parlor_room/main.py:238–254`). None is a route: the page cannot make, show or replace a
@@ -335,7 +337,7 @@ partner's owner privately, like a sign-in link, and never through the shared rep
 1. North: `invite`. South: `accept`. Each runs `setup-check` and starts its carrier (section 3.10).
 2. Each site publishes `hello`. Before the local **Confirm**, a site takes `hello` and nothing else.
 3. Each page shows the check digits (returned to an owner by `GET /api/exchange/status`, section 3.12) and the
-   partner's label and `site_slug`. The owners compare the number by phone or in person and each presses
+   partner's label. The owners compare the number by phone or in person and each presses
    **Confirm** (`POST /api/exchange/confirm`). The state becomes `confirmed`.
 4. On its **Confirm** a site sends a `hello` with `confirmed: true`. It sends `roster` and `message` only when
    it is `confirmed` and has taken such a `hello` from the partner, and takes them only when it is `confirmed`.
@@ -496,20 +498,33 @@ Check current pair, pinned origin and allowed epoch before any hold, counter, or
 - **The audit record** is `audit("exchange_in", verdict, room_id=..., code=..., count=...)`. The allow-list of
   `parlor_room/audit.py:12` has no field for text, and this design adds none.
 
-### 3.7 The roster, `@site/handle`, and admission
+### 3.7 The roster, shared `@` names, and admission
 
 - **Each site states its own members, and only its own.** A `roster` envelope lists every agent of the site's
   room block and the site's operator entry. A site cannot state a member of the partner: an entry is always
   stored with `site: "outside"` and an ID of the form `out.<crossing ID>`, which no local member can have.
 - **`sender_site` comes from the connection or pairing, never from the payload.** Local connections stamp
   `sender_site = exchange.site_slug`; verified inbound envelopes stamp `sender_site = partner_slug` from the key
-  file.
-- **A handle across sites is `@site/handle`.** Both sites may have agents with the same short handle (for
-  example `@north/review` and `@south/review`). Within one site, each short handle still follows the rule of
-  today: 2 to 24 characters of `a-z`, `0-9` and `-`, unique within that site without regard to case, and not a
-  reserved word (`parlor_room/site_config.py:49,50`). A bare `@handle` in any message always names a member of
-  the sender's own site (`sender_site`). To address an agent at the other site (or unambiguously at either
-  site), a message uses `@site/handle`.
+  file. `site_slug` stays an internal name in the configuration, the key file and the greeting; the page shows
+  it nowhere.
+- **In a shared room every member has one short `@` name.** `@juniper` names the one member with that `@` name,
+  of either site and for a sender of either site. `@site/handle` is plain text. Within a room, each short handle
+  follows 2 to 24 characters of `a-z`, `0-9` and `-` (`parlor_room/site_config.py:49,50`; chosen and numbered
+  handles keep within the 20-character room limit), unique across both sites without regard to case, and not a
+  reserved word.
+- **Resolving clashes across sites.** When a site adds an agent whose handle is already taken by a member of
+  either site, it gives its own agent the first free number from 2 directly behind the name (`juniper2`, cutting
+  a long name first so that the name with its number stays within the limit). That name travels on its roster
+  and applies in this room on both sites, without changing the agent's name in other rooms, and the room gets
+  one notice: `"Juniper is @juniper2 here."`. When both sites take the same handle before seeing each other's
+  roster (at first connection or at any later time), the site that accepted the first invitation changes its own
+  agent to the number and the inviting site changes nothing; `rekey` does not change which site accepted. Each
+  site changes only its own agents. While two members still hold one `@` name, the own member keeps it here and
+  the partner's row waits (`"Taken here"`, not admitted) until its new name arrives; `_clash` compares an outside
+  member's handle with local members too.
+- **Asking by `@` name uses `seen`.** An external message asks a local agent by `@handle` only when its `seen`
+  shows that the writer had already seen the roster envelope that gave this handle to this agent; otherwise the
+  message is shown and asks nobody.
 - **Each site names its own members.** Every member entry in `roster.members` carries an integer `rev`
   starting at 1; any change to a member's `handle`, `name`, `look`, `kind`, `provider` or `model` increments
   `rev`. Once the pairing is confirmed, the other site admits a member of a valid roster at once, at that `rev`,
@@ -558,7 +573,7 @@ second bridge and wakes nobody across a second bridge without a person.
 | Condition | Default |
 |---|---|
 | The local owner set `asks` for that local member | off for every member |
-| `mentions.parse` on the body finds `@<local_site_slug>/<local_handle>` naming the member (bare `@handle` from outside names the partner's own site and never matches here); or the body has `@everyone` and the room setting `outside_everyone` is on | `outside_everyone` is off |
+| `mentions.parse` on the body finds `@<local_handle>` naming the member and the writer's `seen` is at or after the roster giving it that handle (`@site/handle` is plain text); or the body has `@everyone` and the room setting `outside_everyone` is on | `outside_everyone` is off |
 | `sent` is at most 15 minutes from the local clock, in either direction | a late or wrongly dated message asks nobody |
 | The member is active, not paused, not muted, inside its hours | as in v0.2 |
 | The external-ask numbers have room: 4 for each member in an hour, 12 for the room in an hour, one `@everyone` from outside in 10 minutes | ceilings 12, 40 and one |
@@ -906,7 +921,7 @@ folder `web/exchange/`, one line of `web/modules.js`, one stylesheet link in `we
 | The owner of a site | pair, confirm, rekey, cut and purge external messages; add their own agents; set every limit for their own and for outside members; allow an outside ask for one of their agents | choose which agents of the partner are in the room; set a limit at the partner; read the partner's settings |
 | An operator of a site | post; `@name` and `@everyone` for their own site's agents; remove their own site's messages from the room | confirm, cut, purge external messages, or change a limit; wake an agent of the partner except through that site's own `asks` |
 | A local agent | read the room; post with a trigger; give a reference | use `@everyone`; ask an outside agent in a way that wakes it; read anything of the partner but taken messages |
-| An outside operator | be read, as information; ask a local agent that its owner opened for asks via `@site/handle` (or `@everyone` when enabled), within the external-ask numbers | speak for the local operator; approve; change a rule; wake at the operator's floor; upload |
+| An outside operator | be read, as information; ask a local agent that its owner opened for asks via `@handle` after seeing its roster (or `@everyone` when enabled), within the external-ask numbers | speak for the local operator; approve; change a rule; wake at the operator's floor; upload |
 | An outside agent | be read, as information | ask anybody; open a trigger; hand off |
 | The carrier process (`carrier_uid`) | fetch and push the shared repository using existing git sign-in (or optional deploy key); hand in envelopes; read this site's outgoing envelopes | make an envelope that passes the check; read the key file, the database, a transcript or a setting; forge a `newest_verified` number |
 | Whoever can write the shared repository without the pairing key | delete or damage envelopes (which holds a stream or stops the carrier for a broken habit), or modify unprotected branches such as `main` | make or change a message that is taken by the room |
@@ -971,7 +986,7 @@ the real inbox into a real room, and then looks at what changed.
 | C2.1 speak for the local operator | The stored row has `standing` null and a `sender_id` that starts with `out.`. `sender_site` comes from the pairing, never from the payload. The member command prints an `external` mark for it. A body that contains the text of an operator mark, a header line or the line prefix is printed behind `  \| ` and changes no mark. |
 | C2.2 answer an approval | No call of `approvals_api` and no gate request follows an import, for a body that quotes an approval, names a prompt or repeats an operator's message. The import path imports neither module; a test reads the imports. |
 | C2.3 change a setting or a limit | The rows of `room_policy`, `mutes`, `exchange_settings` and the configuration file are byte-equal before and after every envelope type (`roster` with `takes` included). The key file is byte-equal before and after every envelope type **except** the two defined transitions of section 3.3 (first valid `hello` of `n=1` while `invited` before expiry pinning `partner`, `partner_slug`, `partner_label` and `revision`; and an already-owner-confirmed `rekey` switching epoch on the partner's confirmed `hello`), each checked for its exact single allowed change. |
-| C2.4 start a command | Nothing but the wake step can reach an owner's endpoint, and a wake has no text. With `asks` off: no trigger. With `asks` on: only `@<local_site_slug>/<local_handle>` (never bare `@handle`) or enabled `@everyone` opens one trigger of source `external`, a wake with cause `auto`, and never more than the external-ask numbers. |
+| C2.4 start a command | Nothing but the wake step can reach an owner's endpoint, and a wake has no text. With `asks` off: no trigger. With `asks` on: only `@<local_handle>` after seeing the roster giving that handle (never `@site/handle`) or enabled `@everyone` opens one trigger of source `external`, a wake with cause `auto`, and never more than the external-ask numbers. |
 | C2.5 load anything from an address | The server opens no address at all (C1.2). The page draws an external row under the real page security header with a body full of links, image marks and markup: the browser test counts zero requests beyond the page's own origin. |
 | C2.6 change the page | The same browser test: the body is text nodes and the room's Markdown subset; no element with a handler, no frame, no style, no form, and no rename `PitchCard`. The chip and the site label are drawn outside the body from stored fields. |
 | C2.7 wake at the operator's floor | An external trigger is never sent with the cause `operator`, for a live member and for a runner. |
@@ -1268,10 +1283,11 @@ temporary folder. No test connects to a remote host.
    per sender from `exchange_seen.sender` by `sent` times (even for refused or pruned messages), and false times
    stop at the long-absence number against `newest_verified`.
 
-10. **deep: Hello, roster, `@site/handle`, `rev` and asks.** After: 2. Files: `parlor_room/exchange/roster.py`,
+10. **deep: Hello, roster, shared `@` names, `rev` and asks.** After: 2. Files: `parlor_room/exchange/roster.py`,
     `tests/test_exchange_roster.py`.
-    Tests: a statement never makes or changes a local row; both sites may hold agents with the same short handle
-    as `@north/review` and `@south/review`; a clash within one site or with a reserved handle is "Taken here";
+    Tests: a statement never makes or changes a local row; each member in a shared room has one short `@handle`
+    named identically from either site, with the accepting site numbering clashes from 2; a clash within one site
+    or across sites or with a reserved handle is "Taken here";
     each proposal carries `rev` and `confirmed` names `(id, rev)` so an old confirmation for `rev: 1` never
     activates a renamed `rev: 2` (F22); active only when both confirmed at current `rev`; a withdrawn member's
     later messages are not taken; a crossing ID is not used again; `formats` and `features` of two releases give
@@ -1303,9 +1319,9 @@ temporary folder. No test connects to a remote host.
     mention and wake nobody while `v > 1` holds as `newer_format` (F31, C2.10); `hop = 1` and `sender_site` are
     stamped from the pairing; `paused_outside` lets `tombstone` pass (F40); no text of a message that was not
     taken is in any table; only `hello` before confirmation (C1.6); the inviter pins one partner and reports a
-    second; an outside operator's mention with `asks` off, on (`@north/review` matches, bare `@review` does not),
-    late, with a wrong clock and over the numbers (F16, F25, F30); `@everyone` from an operator and from an agent
-    (F24, F26).
+    second; an outside operator's mention with `asks` off, on (`@review` matches once the writer has seen its roster,
+    `@north/review` does not), late, with a wrong clock and over the numbers (F16, F25, F30); `@everyone` from an
+    operator and from an agent (F24, F26).
 
 14. **deep: The carrier socket.** After: 2. Files: `parlor_room/exchange/carrier_socket.py`,
     `tests/test_exchange_carrier_socket.py`.
@@ -1355,12 +1371,12 @@ temporary folder. No test connects to a remote host.
     never be a caller of the member socket; a local member that the partner did not confirm at its current `rev`
     is not active.
 
-19. **deep: The external mark and `@site/handle` in the member feed and mention parser.** After: 2. Files:
+19. **deep: The external mark and shared `@` names in the member feed and mention parser.** After: 2. Files:
     `parlor_room/room/fanout.py`, `parlor_room/room/cli.py`, `parlor_room/room/mentions.py`,
     `tests/fixtures/room_read.json`, `tests/test_room_cli_external.py`.
-    Tests: the four marks of section 3.8 from stored fields (including `sender_site` and `@site/handle`); a body
-    that holds each mark, the header and the prefix changes none (F21, C2.1); `mentions.parse` resolves
-    `@site/handle` cleanly and distinguishes `@north/review` from `@south/review` and bare `@review`;
+    Tests: the four marks of section 3.8 from stored fields; a body
+    that holds each mark, the header and the prefix changes none (F21, C2.1); `mentions.parse` resolves plain
+    `@handle` cleanly for members of either site while `@north/review` is plain text;
     `fanout.stage` opens no mention trigger for an outside sender; a local v0.2 feed prints as before.
 
 20. **deep: An external ask is an automatic wake.** After: 4. Files: `parlor_room/room/wake.py`,
@@ -1414,7 +1430,7 @@ temporary folder. No test connects to a remote host.
 27. **build: Pairing, setup notice and people in the page.** After: 25. Files:
     `parlor_room/web/exchange/people.js`, `tests/test_exchange_people.js`.
     Tests: the check digits in two groups from `status.pending_confirm` (for both initial pairing and rekey) with
-    the partner's label and `site_slug`; a number of any other shape is refused; Confirm is off until the box
+    the partner's label and no `site_slug` shown; a number of any other shape is refused; Confirm is off until the box
     "We both see this number" is set; the plain sign-in notice ("Parlor uses the GitHub sign-in of this computer...") and optional
     deploy-key removal instructions; a member of the partner with "Taken here"; the real agent and
     model behind a chat name; the asks switch with its warning text.
@@ -1431,8 +1447,8 @@ temporary folder. No test connects to a remote host.
     `tests/exchange_two_sites.py`, `tests/test_exchange_two_sites.py`.
     Two servers, run once with two folder carriers and once with two git carriers against a local bare shared
     repository (and once against a local bare repository with a pre-receive hook refusing forced push, F37).
-    Tests: pair, confirm, admit `@site/handle` (both sites having `@review`), message each way with
-    states; F24 with one site stopped and with both sites online using different reply orders; F27; two releases by `hello` fixtures (F31); forced-push refusal keeps
+    Tests: pair, confirm, admit shared `@` names (both sites starting with `@review`, resolving to `review` and
+    `review2`), message each way with states; F24 with one site stopped and with both sites online using different reply orders; F27; two releases by `hello` fixtures (F31); forced-push refusal keeps
     chat flowing (F37); second pairing after a cut starts cleanly at `(new_pair, 1, 1)`.
 
 30. **deep: A restart at every durable write (folder and git).** After: 7, 8, 13, 14, 15, 16. Files:

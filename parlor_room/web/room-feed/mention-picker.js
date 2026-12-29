@@ -4,6 +4,7 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { SiteName, externalOrigin } from "./external.js";
 import { Face, formalName, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
 import { takesMention } from "./row.js";
 
@@ -41,11 +42,10 @@ function memberOrder(snapshot, sessions) {
   return new Map([...order].map((id, rank) => [id, rank]));
 }
 
-// A row is { handle, member }, and Everyone has no member. A member of the other site is not offered: a plain "@handle" is
-// always the local member, and the snapshot does not say whether the other site lets our people ask its agent.
+// A row is { handle, member }, and Everyone has no member. Members of both sites are offered with their short "@handle".
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
   if (!mention || !takesMention(null, snapshot)) return [];
-  const members = roster(snapshot).filter(member => member.site !== "outside" && member.state !== "offline"
+  const members = roster(snapshot).filter(member => member.state !== "offline"
     && HANDLE.test(member.handle ?? "") && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
   if (!members.length) return [];
   const { query, token } = mention;
@@ -66,18 +66,19 @@ export function choicesFor(mention, snapshot, sessions = [], order = null) {
 const isRow = ({ handle, member }, word) => member ? handle.toLowerCase() === word : WHOLE_ROOM.includes(word);
 const rowId = row => `mention-${row.handle}`;
 
-function Choice({ row, selected, onChoose }) {
+function Choice({ row, selected, onChoose, site }) {
   const { member, handle } = row;
   const look = useStore(currentLook);
   // The first line is the chat name; the second says the formal name when it differs, and the provider words otherwise.
   const chat = member ? memberName(member) : "Everyone";
   const formal = member && formalName(member);
+  const state = member && html`<span class="visually-hidden">${stateWords(member)}</span>`;
   // The press must not take the focus from the text, or the phone keyboard would close.
   return html`
     <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)} data-color=${member?.color}
       onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
       ${member ? html`<${Face} member=${member} state />` : html`<${Face} member=${{ face: groupFace(look) }} />`}
-      <span class="name">${chat}${member && html`<span class="visually-hidden">${stateWords(member)}</span>`}</span>
+      <span class="name">${member ? html`<${SiteName} name=${chat} site=${site}>${state}</${SiteName}>` : chat}</span>
       <small><span class="handle">@${handle}</span> · <span class="provider">${member ? (formal && formal !== chat
         ? formal : providerWords(member)) : "all at once"}</span></small>
     </li>
@@ -179,10 +180,13 @@ export function MentionPicker({ viewId, text, field }) {
     return () => { for (const name of Object.keys(state)) node.removeAttribute(name); };
   }, [activeId]);
 
+  const siteOf = member => member && externalOrigin({}, room?.exchange, member)?.label ?? null;
+
   if (!active) return null;
   return html`
     <ul class="picker" id="mention-picker" role="listbox" aria-label="Members to mention">
-      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active} onChoose=${choose} />`)}
+      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active}
+        site=${siteOf(row.member)} onChoose=${choose} />`)}
     </ul>
   `;
 }

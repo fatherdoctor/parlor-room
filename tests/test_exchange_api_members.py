@@ -425,7 +425,7 @@ class HandleTests(MembersCase):
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR]), "taken")
         row = self.rows()[OUT]
         self.assertEqual((row["name"], row["rev"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("Moss", 2, 2, True, "@south/draft"))
+                         ("Moss", 2, 2, True, "@draft"))
         self.assertEqual(self.post(north), "taken")
         # The same for a member of this site: the partner's confirmation names `(id, rev)`.
         first = self.local(north, LOCAL)[0]
@@ -434,13 +434,13 @@ class HandleTests(MembersCase):
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR], confirmed=said), "taken")
         row = self.rows()["moss"]
         self.assertEqual((row["state"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("confirmed", 1, True, "@north/review"))
+                         ("confirmed", 1, True, "@review"))
         second = self.local(north, {**LOCAL, "handle": "notes"})[0]
         self.assertEqual((second["id"], second["rev"]), (first["id"], 2))
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR], confirmed=said), "taken")
         row = self.rows()["moss"]
         self.assertEqual((row["state"], row["rev"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("proposed", 2, None, False, "@north/notes"))
+                         ("proposed", 2, None, False, "@notes"))
 
 
 class HeldRosterTests(ApiCase):

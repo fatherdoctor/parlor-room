@@ -330,7 +330,7 @@ class OutsideMentionTests(unittest.TestCase):
                 tx.execute("INSERT INTO room_policy (member_id,key,value) VALUES (?,?,?)",
                            (policy.ROOM, key, json.dumps(value)))
         # The first message makes `review` busy. The second one asks everybody and names `review` once more.
-        for n, body in ((3, "@north/review"), (4, "@everyone @north/review")):
+        for n, body in ((3, "@review"), (4, "@everyone @review")):
             offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body)
             self.assertEqual(self.take(offer), "taken")
         with store.transaction(ROOM) as tx:
@@ -352,7 +352,7 @@ class OutsideMentionTests(unittest.TestCase):
             with self.subTest(sender=name):
                 with store.transaction(ROOM) as tx:
                     stored = store.append(tx, Message(sender.member_id, sender.role, secrets.token_hex(16),
-                                                      "@north/review please look", standing=standing))
+                                                      "@review please look", standing=standing))
                     deliveries = fanout.stage(tx, stored, sender)
                     named = store.get(tx, stored.seq)["mentions"]
                     opened = [(row["member_id"], row["source"]) for row in tx.execute(
@@ -362,6 +362,10 @@ class OutsideMentionTests(unittest.TestCase):
                 self.assertLessEqual({"rivet", "moss"}, {row.member_id for row in deliveries})
                 self.assertEqual([row.member_id for row in deliveries if row.mentioned], marked)
                 self.assertEqual(opened, [(member_id, "mention") for member_id in marked])
+        with store.transaction(ROOM) as tx:
+            stored = store.append(tx, Message(OPERATOR.member_id, OPERATOR.role, secrets.token_hex(16),
+                                              "@north/review please look", standing="shared"))
+            self.assertEqual(store.get(tx, stored.seq)["mentions"], [])
 
 
 class SnapshotKeyTests(unittest.TestCase):

@@ -41,8 +41,7 @@ function refusal(error) {
 }
 
 const isConfirmed = row => row.state === "confirmed" && row.confirmed_rev === row.rev;
-// The slug is the one of the pairing, never a word of the member.
-const addressOf = (row, slug) => row.handle ? `@${slug}/${row.handle}` : null;
+const addressOf = row => row.handle ? `@${row.handle}` : null;
 const openOne = pending => JSON.stringify([pending.pair, pending.epoch, pending.kind]);
 
 // One open confirmation. The caller gives it a new `key` with other digits, so the box is never set for digits that the
@@ -54,7 +53,7 @@ function Pairing({ pending, given, busy, onConfirm }) {
   return html`
     <div class="account-question" data-pairing=${pending.kind}>
       <h4>${rekey ? "Confirm the key change" : "Confirm the pairing"}</h4>
-      <p>With <strong><bdi>${pending.partner_label}</bdi></strong> (${pending.partner_slug})</p>
+      <p>With <strong><bdi>${pending.partner_label}</bdi></strong></p>
       ${given ? html`<p>You confirmed. The change is complete when the other site confirmed too.</p>` : !readable ? html`
         <p>The number cannot be shown, so there is nothing to confirm.</p>
       ` : html`
@@ -73,8 +72,8 @@ function Pairing({ pending, given, busy, onConfirm }) {
   `;
 }
 
-function Member({ row, slug, state, note, children }) {
-  const facts = [addressOf(row, slug) ?? "Operator", state].join(" · ");
+function Member({ row, state, note, children }) {
+  const facts = [addressOf(row) ?? "Operator", state].join(" · ");
   const agent = [row.provider, row.model, row.kind].filter(Boolean).join(" · ");
   return html`
     <div data-member=${row.crossing_id} role="group" aria-label=${row.name} tabindex="-1">
@@ -87,7 +86,7 @@ function Member({ row, slug, state, note, children }) {
 }
 
 function OutsideMember({ row }) {
-  const facts = row.role === "agent" ? ["Agent", row.provider].filter(Boolean).join(" · ") : "Person";
+  const facts = row.role === "agent" ? [addressOf(row), "Agent"].filter(Boolean).join(" · ") : "Person";
   const blocked = row.taken_here ? "Taken here" : row.no_free_place ? "No free place" : null;
   return html`
     <div data-member=${row.crossing_id} role="group" aria-label=${row.name}>
@@ -263,7 +262,7 @@ function People({ room }) {
         <p class="dialog-note" id=${ASKS_NOTE}>An agent that they may ask works on your account, within your limits.</p>
       ` : null}
       ${local.map(row => html`
-        <${Member} key=${row.crossing_id} row=${row} slug=${link.site_slug}
+        <${Member} key=${row.crossing_id} row=${row}
                    state=${isConfirmed(row) ? "Confirmed" : "Not confirmed"} note=${noteAt(row.crossing_id)}>${asks(row)}<//>
       `)}
       ${owner ? html`<${ThisLink} roomId=${room} partner=${partner} isCut=${isCut} revision=${status.revision}

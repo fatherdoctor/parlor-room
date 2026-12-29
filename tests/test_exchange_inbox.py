@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import inbox, keys, records, roster
+from parlor_room.exchange import inbox, keys, outbox, records, roster
 from parlor_room.room import members, mentions, pipeline, policy, store, triggers, wake
 from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
 
@@ -19,7 +19,7 @@ from exchange_fakes import FakeSite, FIXTURE, NOW, ROOM
 
 AGENT, OPERATOR = FIXTURE["envelopes"]["roster"]["members"]
 LOCAL = "rivet"
-TEXT = "Check the draft @north/review"
+TEXT = "Check the draft @review"
 
 
 class InboxTests(unittest.TestCase):
@@ -297,8 +297,10 @@ class InboxTests(unittest.TestCase):
         cases = [
             (TEXT, OPERATOR, 0, False),
             (TEXT, OPERATOR, 0, True),
-            ("@review", OPERATOR, 0, False),
-            ("`@north/review`", OPERATOR, 0, False),
+            ("@north/review", OPERATOR, 0, False),
+            ("`@review`", OPERATOR, 0, False),
+            ("> @review", OPERATOR, 0, False),
+            ("\\@review", OPERATOR, 0, False),
             (TEXT, OPERATOR, -1200, False),
             (TEXT, OPERATOR, 3600, False),
             ("@everyone", OPERATOR, 0, False),
@@ -317,7 +319,7 @@ class InboxTests(unittest.TestCase):
                         roster.Roster(tx, self.pair).asks(LOCAL, True)
                     if sender == AGENT and body == TEXT:
                         roster.Roster(tx, self.pair).asks(LOCAL, False)
-                    if n == 10:
+                    if n == 12:
                         tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
                 offer = self.offer(n=n, msg_id=secrets.token_hex(16), sender=sender["id"], sent=NOW + offset, body=body)
                 self.assertEqual(self.take(offer), "taken")
@@ -368,7 +370,7 @@ class InboxTests(unittest.TestCase):
             for key, value in (("order", ["moss", LOCAL]), ("preset", "scheduled")):
                 tx.execute("INSERT INTO room_policy (member_id,key,value) VALUES (?,?,?)",
                            (policy.ROOM, key, json.dumps(value)))
-        for n, body in ((3, "@north/check"), (4, "@everyone")):
+        for n, body in ((3, "@check"), (4, "@everyone")):
             self.assertEqual(self.take(self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
                                                   body=body)), "taken")
         first, second = (row["seq"] for row in self.posts())
@@ -384,7 +386,7 @@ class InboxTests(unittest.TestCase):
             for key, value in (("order", [LOCAL, "moss"]), ("preset", "scheduled")):
                 tx.execute("INSERT INTO room_policy (member_id,key,value) VALUES (?,?,?)",
                            (policy.ROOM, key, json.dumps(value)))
-        for n, body in ((3, "@north/check"), (4, "@everyone")):
+        for n, body in ((3, "@check"), (4, "@everyone")):
             self.assertEqual(self.take(self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
                                                   body=body)), "taken")
         with store.transaction(ROOM) as tx:
@@ -423,3 +425,25 @@ class InboxTests(unittest.TestCase):
                     self.file.file.path.write_bytes(saved)
                     self.assertEqual(self.streams(), before)
         self.assertFalse(self.posts())
+
+    def test_seen_must_cover_the_roster_giving_the_handle(self):
+        self.assertEqual(self.take(self.offer("hello")), "taken")
+        self.confirm()
+        with store.transaction(ROOM) as tx:
+            book = roster.Roster(tx, self.pair)
+            book.sync_local([dict(AGENT, member_id=LOCAL, name="Rivet", handle="juniper")])
+            outbox.number(tx, self.file.record(), "roster", book.statement())
+            book.sync_local([dict(AGENT, member_id=LOCAL, name="Rivet", handle="rivet")])
+            outbox.number(tx, self.file.record(), "roster", book.statement())
+            book.asks(LOCAL, True)
+            confirmed = [{k: m[k] for k in records.ROSTER_CONFIRMED_FIELDS} for m in book.statement()["members"]]
+        self.assertEqual(self.take(self.offer("roster", n=2, confirmed=confirmed)), "taken")
+        for n, seen_n, expected in ((3, 1, []), (4, 2, [(LOCAL, records.TRIGGER_SOURCE)])):
+            with self.subTest(seen_n=seen_n):
+                offer = self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
+                                   body="@rivet, go on", seen={"epoch": 1, "n": seen_n})
+                self.assertEqual(self.take(offer), "taken")
+                seq = self.rows("messages")[-1]["seq"]
+                actual = [(r["member_id"], r["source"]) for r in self.rows("reply_triggers") if r["trigger_seq"] == seq]
+                self.assertEqual(actual, expected)
+        self.assertEqual([m["body"] for m in self.posts()], ["@rivet, go on", "@rivet, go on"])

@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 from contextlib import ExitStack, contextmanager
 
 from .. import exchange
@@ -97,6 +96,7 @@ class _Session:
         self.switch = None
         self.drained = []
         self.wake = None
+        self._seen = None
 
     def stream(self, epoch):
         found = self.tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? AND epoch=?",
@@ -332,7 +332,7 @@ class _Session:
                         old.update(state=CLOSED, held_n=None, held_why=None)
                     self.save(old)
         elif kind == "roster":
-            self.roster.receive(data)
+            self.roster.receive(data, pairing=self.row)
         elif kind == "receipt":
             rows = [dict(row) for row in tx.execute(
                 "SELECT epoch,n,state,why FROM exchange_outbox WHERE pair=? AND epoch=?",
@@ -372,6 +372,7 @@ class _Session:
         gates = pipeline.real_gates()
         gates.exchange_asks = self.exchange_asks
         self.ordered = False
+        self._seen = data["seen"]
         stored = pipeline.external_post(gates, self.tx, ctx)
         if self.ordered:
             first = self.tx.execute("SELECT trigger_id FROM reply_triggers WHERE trigger_seq=? AND source=?",
@@ -380,6 +381,29 @@ class _Session:
                 triggers.Steps.begin(self.tx, first[0], 1)
         self.wake = (gates, ctx, stored)
         return None, stored.seq
+
+    def _saw_roster(self, tx, member):
+        """True when the writer's `seen` is at or after the roster envelope that gave `member` its handle."""
+        if self._seen is None:
+            return True
+        if not tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='exchange_outbox'").fetchone():
+            return True
+        rows = tx.execute(
+            "SELECT epoch, n, line FROM exchange_outbox WHERE pair=? AND type='roster' ORDER BY epoch, n",
+            (self.pair,)).fetchall()
+        if not rows:
+            return True
+        crossing, handle = member["crossing_id"], member["handle"]
+        since = None
+        for row in rows:
+            found = next((m.get("handle") for m in json.loads(row["line"])["members"]
+                          if m["id"] == crossing), None)
+            if found == handle:
+                if since is None:
+                    since = (row["epoch"], row["n"])
+            else:
+                since = None
+        return since is not None and (self._seen["epoch"], self._seen["n"]) >= since
 
     def exchange_asks(self, tx, stored, sender, sent):
         """The pipeline checks operator, kind and freshness before calling this gate."""
@@ -390,18 +414,17 @@ class _Session:
             handle.lower() == "everyone" for block in mentions.Block.split(body) for handle in block.handles())
         visible = {row[0] for row in tx.execute(
             "SELECT member_id FROM deliveries WHERE seq=? AND state='staged' AND offline=0", (stored.seq,))}
-        local = [RoomMember(m["member_id"], m["handle"], "") for m in self.roster.members()
-                 if m["site"] == LOCAL and m["role"] == AGENT and m["asks"] and m["handle"]
-                 and m["member_id"] in visible and self.roster.active(m["member_id"])]
+        active_rows = [m for m in self.roster.members()
+                       if m["site"] == LOCAL and m["role"] == AGENT and m["asks"] and m["handle"]
+                       and m["member_id"] in visible and self.roster.active(m["member_id"])]
         if everyone:
+            local = [RoomMember(m["member_id"], m["handle"], "") for m in active_rows]
             order = policy.summary(tx).get("order") or ()
             targets = [m.member_id for m in in_order.Order.arranged(local, order)]
         else:
-            # Keep the room parser's code, quote, escape and boundary rules. A bare
-            # handle never becomes local, even if the two sites share that handle.
-            prefix = re.escape(self.row["site_slug"])
-            text = re.sub(f"@({prefix}/)?", lambda m: "@" if m[1] else "_", body, flags=re.I | re.ASCII)
-            targets = mentions.parse(text, local)
+            local = [RoomMember(m["member_id"], m["handle"], "") for m in active_rows
+                     if self._saw_roster(tx, m)]
+            targets = mentions.parse(body, local)
         eligible = [m for m in targets if policy.reply_allowed(tx, m, records.TRIGGER_SOURCE).allowed]
         busy = set()
         if everyone and triggers.Room.attaches(tx):

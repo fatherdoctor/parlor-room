@@ -265,14 +265,12 @@ def confirm(request):
 # --- GET /api/exchange/members ---
 
 def shown(book, site, row, blocked=None):
-    """One member row as the page reads it: the stored columns, the `@site/handle` from the two slugs of the
-    pairing, whether the member is active in the exchange, and for a proposal of the partner whether its
+    """One member row as the page reads it: the stored columns, the `@handle` of the shared room,
+    whether the member is active in the exchange, and for a proposal of the partner whether its
     handle or chat name is taken here."""
-    local = row["site"] == LOCAL
-    slug = site.site_slug if local else site.partner_slug
     answer = {name: row[name] for name in ROW_FIELDS}
     answer["asks"] = bool(row["asks"])
-    answer["address"] = roster.address(slug, row["handle"]) if slug and row["handle"] else None
+    answer["address"] = f"@{row['handle']}" if row["handle"] else None
     # After a cut, no member is active (section 3.11).
     answer["active"] = site.state == "confirmed" and book.active(row["member_id"])
     answer["taken_here"] = blocked == "handle_taken"

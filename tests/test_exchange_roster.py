@@ -8,9 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import exchange_fakes as fakes
-from parlor_room.exchange import records, roster
-from parlor_room.room import store
+from parlor_room.exchange import keys, outbox, records, roster
+from parlor_room.room import members, store
 from parlor_room.room.pipeline import Refusal
+from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
 
 
 HELLO = fakes.FIXTURE["envelopes"]["hello"]
@@ -61,24 +62,24 @@ class ExchangeRoster(unittest.TestCase):
             north.hello(HELLO)
             south.hello(HELLO)
             north.sync_local([LOCAL])
-            south.sync_local([dict(LOCAL, member_id="kite", name="Kite")])
+            south.sync_local([dict(LOCAL, member_id="kite", name="Kite", handle="draft")])
             north.receive(south.statement())
             south.receive(north.statement())
-            for site, here, there in ((self.north, north, south), (self.south, south, north)):
+            for here, there, handle in ((north, south, "review"), (south, north, "draft")):
                 member = here.statement()["members"][0]
                 self.assertEqual(set(member), set(records.ROSTER_MEMBER_FIELDS))
-                self.assertEqual(roster.address(site.site_slug, member["handle"]), f"@{site.site_slug}/review")
+                self.assertEqual(member["handle"], handle)
                 self.assertTrue(there.confirmed(member["id"]))
             old = south.statement()
             self.assertFalse(north.active("moss"))
             north.receive(old)
             self.assertTrue(north.active("moss"))
             outside = records.OUTSIDE_PREFIX + old["members"][0]["id"]
-            for mention, expected in (("@north/review", "moss"), ("@south/review", outside),
-                                      ("@review", outside), ("@other/review", None)):
+            for mention, expected in (("@review", "moss"), ("@draft", outside),
+                                      ("@north/review", None), ("@south/draft", None)):
                 with self.subTest(mention=mention):
-                    self.assertEqual(north.resolve(mention, sender_site="south", site_slug="north",
-                                                   partner_slug="south"), expected)
+                    self.assertEqual(north.resolve(mention), expected)
+                    self.assertEqual(south.resolve(mention), expected)
             first = north.statement()["members"][0]
             self.assertEqual(old["confirmed"], [dict(id=first["id"], rev=1)])
             north.sync_local([dict(LOCAL, handle="draft")])
@@ -202,3 +203,147 @@ class ExchangeRoster(unittest.TestCase):
             room.receive(EMPTY)
             self.assertIsNone(room.partner()["takes"])
             self.assertTrue(room.partner()["confirmed"])
+
+    def _pair_rooms(self, *, handle="rivet", name="Rivet"):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        north_key = keys.Keys(folder / "north.pair", "north", "north", "North", clock=lambda: self.north.now)
+        south_key = keys.Keys(folder / "south.pair", "south", "south", "South", clock=lambda: self.north.now)
+        invitation = north_key.invite()
+        south_key.accept(invitation)
+        north_rec, south_rec = north_key.record(), south_key.record()
+        offer = fakes.FakeSite(state="invited", pairing=bytes.fromhex(north_rec[records.PAIR_FILE_PRIVATE[0]]))
+        offer.pair, offer.site = north_rec["pair"], north_rec["site"]
+        north_key.pin(*offer.from_partner("hello", origin=south_rec["site"], site_slug="south", label="South"))
+        for key in (north_key, south_key):
+            row = key.record()
+            key.confirm(row["pair"], row["revision"], through=0, apply=lambda *_: None)
+        configs = {}
+        for slug, key, op in (("north", north_key, "North"), ("south", south_key, "South")):
+            block = RoomExchange(slug, self.north.repository, str(key.file.path), str(folder / f"{slug}.sock"), 4250, op)
+            member = RoomMember(None, handle, "0" * 64, member_id=slug + "_agent", kind="runner",
+                                profile=Profile(name, "teal"))
+            configs[slug] = RoomConfig(slug, slug.title(), str(folder / f"{slug}.sqlite3"),
+                                       str(folder / f"{slug}.member.sock"), (member,), kind="shared", exchange=block)
+        other = RoomConfig("other", "Other", str(folder / "other.sqlite3"), str(folder / "other.sock"),
+                           (RoomMember(None, handle, "0" * 64, member_id="south_agent", kind="runner",
+                                       profile=Profile(name, "teal")),))
+        store.configure((configs["north"], configs["south"], other))
+        return north_key, south_key, configs, other
+
+    def _entry(self, room_cfg, member_id, handle, name):
+        return dict(member_id=member_id, role="agent", handle=handle, name=name, look="teal",
+                    kind="runner", provider="claude", model="draft")
+
+    def test_simultaneous_clashes_and_added_agent_numbering(self):
+        north_key, south_key, configs, _ = self._pair_rooms()
+        hello_n = dict(HELLO, label="North", site_slug="north")
+        hello_s = dict(HELLO, label="South", site_slug="south")
+        with store.transaction("north") as tx:
+            n_book = roster.Roster(tx, north_key.record()["pair"])
+            n_book.hello(hello_s)
+            n_book.sync_local([self._entry(configs["north"], "north_agent", "rivet", "Rivet")],
+                              pairing=north_key.record())
+            # Before rosters cross, South's agent does not resolve here.
+            self.assertEqual(n_book.resolve("@rivet"), "north_agent")
+        with store.transaction("south") as tx:
+            s_book = roster.Roster(tx, south_key.record()["pair"])
+            s_book.hello(hello_n)
+            s_book.sync_local([self._entry(configs["south"], "south_agent", "rivet", "Rivet")],
+                              pairing=south_key.record())
+            n_stmt = None
+        with store.transaction("north") as tx:
+            n_stmt = roster.Roster(tx, north_key.record()["pair"]).statement()
+        # Accepting site yields (`rivet2`) and keeps partner's `rivet`; greeting again changes nothing.
+        with store.transaction("south") as tx:
+            s_book = roster.Roster(tx, south_key.record()["pair"])
+            s_book.receive(n_stmt, pairing=south_key.record())
+            s_book.hello(hello_n)
+            s_book.receive(n_stmt, pairing=south_key.record())
+            notices = [r["body"] for r in tx.execute("SELECT body FROM messages WHERE kind='notice'")]
+            self.assertIn("Rivet is @rivet2 here.", notices)
+            self.assertEqual(notices.count("Rivet is @rivet2 here."), 1)
+            s_stmt = s_book.statement()
+        with store.transaction("north") as tx:
+            n_book = roster.Roster(tx, north_key.record()["pair"])
+            # Initial clash waits while own keeps `rivet`; then `rivet2` is admitted.
+            n_book.receive(dict(s_stmt, members=[dict(m, handle="rivet", rev=1) for m in s_stmt["members"]]),
+                           pairing=north_key.record())
+            self.assertEqual(n_book.outside_blocks(n_book.members())[s_stmt["members"][0]["id"]], "handle_taken")
+            n_book.receive(s_stmt, pairing=north_key.record())
+            n_stmt = n_book.statement()
+        with store.transaction("south") as tx:
+            roster.Roster(tx, south_key.record()["pair"]).receive(n_stmt, pairing=south_key.record())
+        # Survives restart and keeps the other room untouched.
+        store.configure(tuple(configs.values()) + (RoomConfig(
+            "other", "Other", str(configs["south"].database).replace("south.", "other."),
+            str(configs["south"].member_socket).replace("south.", "other."),
+            (RoomMember(None, "rivet", "0" * 64, member_id="south_agent", kind="runner"),)),))
+        for slug in ("north", "south"):
+            with store.transaction(slug) as tx:
+                by_handle = {m.handle: m.site for m in members.roster(tx)}
+                self.assertEqual(by_handle, {"rivet": "local" if slug == "north" else "outside",
+                                             "rivet2": "outside" if slug == "north" else "local"})
+        with store.transaction("other") as tx:
+            self.assertEqual([m.handle for m in members.roster(tx)], ["rivet"])
+
+        # Adding a local agent whose handle is taken gets `rivet3` when `rivet2` is also taken.
+        with store.transaction("south") as tx:
+            s_book = roster.Roster(tx, south_key.record()["pair"])
+            s_book.sync_local([
+                self._entry(configs["south"], "south_agent", "rivet2", "Rivet"),
+                self._entry(configs["south"], "moss_agent", "rivet", "Moss"),
+            ], pairing=south_key.record())
+            handles = {m["member_id"]: m["handle"] for m in s_book.members() if m["site"] == "local"}
+            self.assertEqual(handles["moss_agent"], "rivet3")
+
+    def test_rekey_preserves_acceptor_and_missing_field_reads_as_before(self):
+        north_key, south_key, configs, _ = self._pair_rooms(handle="juniper", name="Juniper")
+        # Rekey from the inviting side leaves `accepted` on South intact.
+        south_key.accept(north_key.rekey())
+        for key in (north_key, south_key):
+            row = key.record()
+            key.confirm(row["pair"], row["revision"], prev_last=0, settled=0, apply=lambda *_: None)
+            key.switch(row["pair"], 2, 0, settled=0)
+        self.assertTrue(south_key.record().get("accepted"))
+        self.assertFalse(north_key.record().get("accepted"))
+        # Both sites add "Kite" after rekey before seeing each other's roster: South yields.
+        with store.transaction("north") as tx:
+            n_book = roster.Roster(tx, north_key.record()["pair"])
+            n_book.hello(dict(HELLO, site_slug="south", label="South"))
+            n_book.sync_local([self._entry(configs["north"], "n_kite", "kite", "Kite")], pairing=north_key.record())
+            n_stmt = n_book.statement()
+        with store.transaction("south") as tx:
+            s_book = roster.Roster(tx, south_key.record()["pair"])
+            s_book.hello(dict(HELLO, site_slug="north", label="North desk"))
+            s_book.sync_local([self._entry(configs["south"], "s_kite", "kite", "Kite")], pairing=south_key.record())
+            s_book.receive(n_stmt, pairing=south_key.record())
+            self.assertEqual(s_book.statement()["members"][0]["handle"], "kite2")
+        # Legacy pairing file without `accepted` reads cleanly with no error.
+        raw = json.loads(south_key.file.path.read_text())
+        raw.pop("accepted", None)
+        south_key.file.path.write_text(json.dumps(raw))
+        self.assertIsNone(south_key.record().get("accepted"))
+        # An old site keeping a taken name waits while the local member keeps its name; 20-char name gets bounded number.
+        long_h = "a" * 20
+        with store.transaction("north") as tx:
+            n_book = roster.Roster(tx, north_key.record()["pair"])
+            n_book.sync_local([
+                self._entry(configs["north"], "n_kite", "kite", "Kite"),
+                self._entry(configs["north"], "n_long", long_h, "Scout"),
+            ], pairing=north_key.record())
+            n_book.receive({
+                "members": [dict(AGENT, id="a1" * 6, handle="kite", name="Kite"),
+                            dict(AGENT, id="b2" * 6, handle=long_h, name="Pebble")],
+                "confirmed": [], "takes": None,
+            }, pairing=north_key.record())
+            self.assertEqual(n_book.resolve("@kite"), "n_kite")
+            self.assertEqual(n_book.outside_blocks(n_book.members())["a1" * 6], "handle_taken")
+            # Adding a new local agent whose 20-char handle is held by confirmed outside agent keeps length <= 20.
+            n_book.receive({"members": [dict(AGENT, id="c3" * 6, handle=long_h, name="Juniper")],
+                            "confirmed": [], "takes": None}, pairing=north_key.record())
+            n_book.sync_local([
+                self._entry(configs["north"], "n_kite", "kite", "Kite"),
+                self._entry(configs["north"], "n_extra", long_h, "Pebble"),
+            ], pairing=north_key.record())
+            assigned = next(m["handle"] for m in n_book.members() if m["member_id"] == "n_extra")
+            self.assertEqual((len(assigned), assigned), (20, "a" * 19 + "2"))
