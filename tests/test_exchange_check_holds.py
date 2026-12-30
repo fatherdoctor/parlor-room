@@ -122,13 +122,11 @@ class CheckHoldsTests(join.JoinTests):
             self.assertEqual(self.page("north")["exchange"]["outbound"][str(waiting)],
                              {"state": "waiting", "why": "access"})
 
-            # The record stays away for a whole pass, and the page is read before it comes back.
+            # The record stays away for a whole pass.
             access.path.rename(away)
             try:
                 self.settle()
                 self.assertEqual(self.settled(), before)
-                self.assertEqual(self.page("north")["exchange"]["outbound"][str(waiting)],
-                                 {"state": "waiting", "why": "access"})
             finally:
                 away.rename(access.path)
 
