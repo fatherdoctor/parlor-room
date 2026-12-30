@@ -142,6 +142,24 @@
 .receipt .says { display: block; padding: 3px calc(.75rem + 26px) 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.35; text-align: end; }
 .receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .receipt .more { text-decoration: underline; }
+/* Edit and Remove of a message that waits in the queue, or its editor, which stands in the place of the bubble (row.js). */
+.waiting-change { display: flex; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.waiting-change > textarea {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-height: 20rem;
+  margin-block: .25rem;
+  field-sizing: content;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--panel);
+  color: var(--text);
+  line-height: 1.4;
+}
+.waiting-change > textarea:read-only { color: var(--muted); }
+.waiting-change > button { font-size: .8125rem; }
+.waiting-change > button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.message[data-editing] > .body, .message[data-editing] > .receipt > .sign { display: none; }
 /* The head of the menu of a message that was not sent (not-sent.js). The rest of it is the menu of a face (room-feed/room-feed.css). */
 .menu-why { padding-block: .5rem; font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
 .menu-why > strong { display: block; color: var(--error); }
@@ -284,6 +302,7 @@
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
+  .message > .waiting-change { grid-area: 3 / 1; }
   /* The text column of a chat and of a room (room-feed/room-feed.css) is the same: 46.25rem without the space at its sides. */
   .conversation-footer { width: min(100%, 46.25rem + 2 * var(--room-side)); }
   .events, .status-row:not(.visually-hidden) { width: min(100%, 46.25rem + 2 * var(--room-side) - 2 * var(--scrollbar)); }

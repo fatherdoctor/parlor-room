@@ -31,6 +31,12 @@ export const UNREAD_FILES_GONE = "Its files are gone.";
 export const UNREAD_FILE = "Add the file again.";
 // A message of pictures alone has no text to bring back; its line says so instead of claiming a text.
 export const UNREAD_PICTURES = "Nobody read it. It was pictures alone, and its files are gone.";
+// A message that waits in the queue of Codex can be changed there. These lines stand in the menu of a row when it is not
+// known what became of the message: after a lost answer to the change, or when it left the queue and no entry shows it.
+export const LEFT_QUEUE = "It left the queue";
+export const LEFT_LOOKING = "It left the queue. Looking for it in the conversation.";
+export const LEFT_BACK = "It left the queue, and the conversation does not show it. The text is back in the box.";
+export const CHANGE_DOUBT = { edit: "Not sure it was changed", remove: "Not sure it was removed" };
 // A message that nobody confirmed and an entry with the same text belong together only when the entry came soon after it.
 // Another device can send the same words. The clocks of the device and the server can differ.
 const LATE_ENTRY_S = 600;
@@ -60,7 +66,10 @@ export function saveOutbox(state) {
     if (!copies.length) browserSession()?.removeItem(outboxKey(state.id));
     else {
       browserSession()?.setItem(outboxKey(state.id), JSON.stringify(copies.map(({ text, mark, at, generation, delivery, stage, line, before,
-        pictures, file, repeats, messageId }) => ({ text, mark, at, generation, delivery, stage, line, before: [...before],
+        pictures, file, repeats, messageId, edit, change, tried, doubt, leftAt }) => ({ text, mark, at, generation, delivery, stage,
+        line, before: [...before],
+        ...(edit ? { edit } : {}), ...(change ? { change } : {}), ...(tried ? { tried } : {}), ...(doubt ? { doubt } : {}),
+        ...(leftAt ? { left: true } : {}),
         // The file itself is too large for this storage.
         ...(pictures.length ? { repeats, messageId, pictures: pictures.map(({ clientId, id, at: since, width, height }) =>
           ({ clientId, id, at: since, width, height })) } : {}),
@@ -104,6 +113,13 @@ export function restoreOutbox(state, snapshot) {
     } else if (item.stage === "asked") settle(copy, "unsure");
     else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure",
       item.delivery === "unsent" ? unsentReason(item.line) : item.line);
+    copy.edit = editReference(item.edit);
+    if (typeof item.tried === "string") copy.tried = item.tried;
+    if (typeof item.doubt === "string") copy.doubt = item.doubt;
+    // The transcript gets its first chance again.
+    if (item.left === true) copy.leftAt = Date.now();
+    // The answer to this change is lost with the page that asked for it.
+    if (Object.hasOwn(CHANGE_DOUBT, item.change ?? "")) doubtChange(copy, CHANGE_DOUBT[item.change]);
     return copy;
   });
   if (!copies.length) return;
@@ -146,6 +162,29 @@ export function settle(copy, delivery, line = "", stage = "answered") {
   copy.stage = stage;
   copy.delivery = delivery;
   copy.line = { sent: line, unsent: line || UNSENT, unsure: UNSURE, delivered: line }[delivery] ?? "";
+}
+
+// --- The change of a message that waits in the queue of Codex ---
+// `edit` is the reference from the receipt of the send, and the only name by which the server changes the message. `change`
+// is "edit" or "remove" while its request runs, `tried` the text that such an edit asked for, and `editor` { text } the open
+// editor of the row. `doubt` says why nobody knows what became of the message, and `leftAt` is there while the transcript
+// gets its first chance to show a message that left the queue.
+
+export const editReference = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value) ? value : null;
+
+// Without a connection no new change starts. An open editor stays, because a stream that is replaced for a moment would
+// else close the keyboard of a phone.
+export function canChange(state, copy) {
+  return Boolean(copy.edit) && copy.delivery === "delivered" && copy.stage === "answered" && Boolean(copy.text.trim())
+    && !attached(copy).length && state.canSend === true && Boolean(state.generation) && copy.generation === state.generation
+    && (state.connection === "connected" || Boolean(copy.editor || copy.change));
+}
+
+// No second change follows, and the row offers what each uncertain message offers.
+export function doubtChange(copy, words) {
+  copy.edit = copy.change = copy.editor = null;
+  copy.doubt = words;
+  settle(copy, "unsure");
 }
 
 // True for a picture or a file that neither the server nor this page has any more.
@@ -216,13 +255,13 @@ function release(state) {
   if (lost.length) state.recoveredDrafts = [...(state.recoveredDrafts ?? []), ...lost];
 }
 
-// One entry of the transcript can bring several messages, joined with a line break.
-function broughtBy(item, copies) {
+// One entry of the transcript can bring several messages, joined with a line break. `words` gives the text of a copy.
+function broughtBy(item, copies, words = copy => copy.text) {
   const target = sameText(item.text);
   for (let start = 0; start < copies.length; start++) {
     let combined = "";
     for (let end = start; end < copies.length && !copies[end].before.has(item.id); end++) {
-      combined = end === start ? copies[end].text : `${combined}\n${copies[end].text}`;
+      combined = end === start ? words(copies[end]) : `${combined}\n${words(copies[end])}`;
       if (sameText(combined) === target) return copies.slice(start, end + 1);
     }
   }
@@ -325,9 +364,13 @@ export function reconcileOutbox(state) {
     // its way comes before the uncertain one.
     const waiting = state.outbox.filter(copy => copy.stage === "answered" && copy.delivery !== "unsent"
       && !attached(copy).length);
+    // A message with a `doubt` was in the queue, where it can wait for the whole of a long turn.
     const soon = copy => copy.delivery !== "unsure" || !item.timestamp
-      || (item.timestamp > copy.at - CLOCKS_S && item.timestamp < copy.at + LATE_ENTRY_S);
-    const brought = broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure")) ?? broughtBy(item, waiting.filter(soon));
+      || (item.timestamp > copy.at - CLOCKS_S && (copy.doubt || item.timestamp < copy.at + LATE_ENTRY_S));
+    const find = words => broughtBy(item, waiting.filter(copy => copy.delivery !== "unsure"), words)
+      ?? broughtBy(item, waiting.filter(soon), words);
+    // After an edit without an answer the agent can have read either text.
+    const brought = find() ?? find(copy => copy.tried ?? copy.text);
     if (!brought) continue;
     matched.add(item.id);
     state.outbox = state.outbox.filter(copy => !brought.includes(copy));
@@ -337,13 +380,24 @@ export function reconcileOutbox(state) {
   return changed;
 }
 
-// NOT_REPEATED stays a status line because the first send may have arrived.
-export function outboxRows(state, again) {
+// The press on a waiting row names the chat, the generation and the reference that the row was drawn with.
+function changeOf(state, copy, change) {
+  const asked = { edit: copy.edit, generation: copy.generation };
+  return (action, text) => change(state, copy, asked, action, text);
+}
+
+// NOT_REPEATED stays a status line because the first send may have arrived. A row has the keys `change`, `editor` and `busy`
+// only while its message can be changed.
+export function outboxRows(state, again, change) {
   return (state.outbox ?? []).map(copy => ({
-    id: copy.id, role: "user", text: copy.text, sent: copy.delivery === "sent", delivery: copy.delivery, line: copy.line,
-    again: copy.line && copy.line !== NOT_REPEATED && !["sent", "delivered"].includes(copy.delivery)
+    id: copy.id, role: "user", text: copy.text, sent: copy.delivery === "sent", delivery: copy.delivery,
+    line: copy.leftAt ? LEFT_LOOKING : copy.line,
+    again: copy.line && !copy.leftAt && copy.line !== NOT_REPEATED && !["sent", "delivered"].includes(copy.delivery)
       ? copy.again ??= (action) => again(state, copy, action) : undefined,
     canResend: !picturesLost(copy),
+    ...(copy.doubt ? { doubt: copy.doubt } : {}),
+    ...(change && canChange(state, copy) ? { change: copy.onChange ??= changeOf(state, copy, change),
+      editor: copy.editor ?? null, busy: copy.change ?? null } : {}),
     ...(copy.pictures.length ? { pictures: copy.pictures, session: state.id } : {}),
     ...(copy.file ? { file: copy.file } : {}),
   }));

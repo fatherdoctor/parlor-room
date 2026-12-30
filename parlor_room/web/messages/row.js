@@ -137,9 +137,65 @@ function measureRows(entries) {
   });
 }
 
+// --- The inline editor and the Edit and Remove of a message that waits in the queue ---
+// Adapted from `renderQueued`, `startEdit`, `cancelEdit`, `saveEdit` and `removeQueued`.
+// Source: https://github.com/fatherdoctor/ha_codex, codex-cli-worker/web/assets/chat-thread.js
+// Revision: c2d381147c03
+// License: MIT, its full text is in NOTICE.
+// Copyright (c) 2026 Yoav Mor
+// Copyright (c) 2026 The Backshop
+// Changed: a Preact component. The text of the editor lives with the message in the outbox (ui-outbox.js), the requests are
+// in composer/ui-composer.js, and Enter saves on a phone too.
+
+// `editor` is { text } while the editor is open, and `busy` is "edit" or "remove" while the request runs. A locked button
+// keeps the focus, so it is not `disabled`.
+function WaitingChange({ item: { change, editor, busy } }) {
+  const [blank, setBlank] = useState(Boolean(editor) && !editor.text.trim());
+  const locked = busy ? "true" : undefined;
+  const save = () => {
+    if (!busy && editor.text.trim()) change("edit", editor.text);
+  };
+  const press = action => onPress(() => {
+    if (!busy) change(action);
+  });
+  if (!editor) {
+    return html`<div class="waiting-change" role="group" aria-label="Waiting message">
+      <button type="button" class="secondary" data-action="open" aria-disabled=${locked} onMouseDown=${keepFocus}
+        onClick=${press("open")}>Edit</button>
+      <button type="button" class="secondary" data-action="remove" aria-disabled=${locked} onMouseDown=${keepFocus}
+        onClick=${press("remove")}>${busy === "remove" ? "Removing…" : "Remove"}</button>
+    </div>`;
+  }
+  const edit = ({ currentTarget }) => {
+    editor.text = currentTarget.value;
+    setBlank(!editor.text.trim());
+  };
+  // A key in the middle of an input method's word is left alone.
+  const key = event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!busy) change("cancel");
+    } else if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      save();
+    }
+  };
+  return html`<div class="waiting-change" role="group" aria-label="Edit the waiting message" aria-busy=${locked}>
+    <textarea data-action="text" aria-label="Text of the waiting message" enterkeyhint="done" readOnly=${Boolean(busy)}
+      rows=${Math.min(8, Math.max(2, editor.text.split("\n").length))} value=${editor.text} onInput=${edit} onKeyDown=${key} />
+    <button type="button" class="secondary" data-action="cancel" aria-disabled=${locked} onMouseDown=${keepFocus}
+      onClick=${press("cancel")}>Cancel</button>
+    <button type="button" class="primary" data-action="save" aria-disabled=${busy || blank ? "true" : undefined}
+      onMouseDown=${keepFocus} onClick=${onPress(save)}>${busy ? "Saving…" : "Save"}</button>
+  </div>`;
+}
+
 // `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp`, `file` and `pictures`, and then the
 // `session` of its pictures. The text of a `picture` is its caption, and never markup. A message that the user
-// sent in this page can have `delivery` and a status `line` (ui-outbox.js). Failed sends can also have options.
+// sent in this page can have `delivery` and a status `line` (ui-outbox.js). Failed sends can also have options, and one that
+// waits in the queue has `change` while it can be edited or removed there.
 export function MessageRow({ item }) {
   const text = typeof item.text === "string" ? item.text : "";
   const role = item.role === "user" ? "user" : "assistant";
@@ -150,7 +206,7 @@ export function MessageRow({ item }) {
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
-  const title = delivery === "unsure" ? "Not sure it arrived" : "Not sent";
+  const title = delivery === "unsure" ? item.doubt ?? "Not sure it arrived" : "Not sent";
   function openOptions(opener) {
     const reason = delivery === "unsure" ? "Look before you send it again." : item.line;
     const entries = [
@@ -163,8 +219,9 @@ export function MessageRow({ item }) {
   }
   const options = item.line && item.again ? openOptions : undefined;
   const line = options ? `${title}.` : item.line;
-  const after = marked && html`<${Receipt} delivery=${delivery} line=${line} again=${options}
+  const receipt = marked && html`<${Receipt} delivery=${delivery} line=${line} again=${options}
     more=${options ? "Check options" : undefined} />`;
+  const after = item.change ? [receipt, html`<${WaitingChange} item=${item} />`] : receipt;
   const bubble = useRef(null);
   useLayoutEffect(() => {
     if (!globalThis.ResizeObserver) return;
@@ -176,7 +233,8 @@ export function MessageRow({ item }) {
     <${Bubble} ref=${bubble} id=${item.id != null ? String(item.id) : undefined} 
       role=${role === "user" ? "operator" : "agent"} name=${`${role}${sent ? " sent" : ""}`} after=${after}
       foot=${(time || duration) && html`<${Stamp} time=${time} duration=${duration} />`}
-      data-sent=${sent ? "true" : undefined} data-raw-text=${text}>
+      data-sent=${sent ? "true" : undefined} data-raw-text=${text} data-waiting=${item.change ? "true" : undefined}
+      data-editing=${item.editor ? "true" : undefined}>
       ${item.pictures?.length ? html`<${Pictures} pictures=${item.pictures} session=${item.session}
         from=${role === "user" ? "you" : "the agent"} />` : null}
       ${item.kind === "picture" ? html`<div class="copy">${text}</div>`
