@@ -641,6 +641,21 @@ class LegacyComparison(PairedHistory, unittest.TestCase):
                 self.assertEqual(expected, self.expected)
 
 
+    def test_windows_without_a_path_uses_the_read_only_rpc_fallback(self):
+        from parlor_room.windows_codex import WindowsCodexAdapter, answer
+        from test_codex_rollout import THREAD as registered, shown
+        wire = ScriptedWebSocket(None)
+        wire.return_thread, wire.history, wire.turns = registered, self.items, self.turns
+        with contextlib.closing(WindowsCodexAdapter(self.address, registered)) as owner:
+            owner._open = lambda: wire
+            first = json.loads(answer(owner, b"snapshot\n"))
+            request = dict(type="history", generation=first["generation"], before=first["earlier"])
+            second = json.loads(answer(owner, wire_json(request) + b"\n"))
+            self.assertFalse(first["send"])
+            self.assertIsNone(second["earlier"])
+            self.assertEqual([shown(first), shown(second)], self.expected)
+
+
 class BridgeFileTests(unittest.TestCase):
     def test_the_bridge_starts_only_from_an_owner_only_file_that_is_no_link(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="parlor-room-bridge-file-")))

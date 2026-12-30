@@ -21,8 +21,7 @@ from unittest.mock import Mock, patch
 from parlor_room import windows_codex, windows_pipe
 from parlor_room.codex_adapter import WEBSOCKET_GUID
 from parlor_room.windows_codex import PipeCodexAdapter, ReadOnlyWebSocket, WindowsCodexAdapter, serve_one
-from test_codex_adapter import THREAD
-from test_windows_codex import GENERATION, HISTORY, TOKEN, conversation
+from test_windows_codex import GENERATION, HISTORY, THREAD, TOKEN, conversation
 from test_windows_pipe import OTHER_ACCOUNT, unanswered
 
 NAMES = iter(range(10 ** 6))
@@ -87,6 +86,7 @@ class WindowsLinkTests(unittest.TestCase):
     def setUp(self):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=holder.name))
         self.sid = windows_pipe.process_identity(os.getpid()).sid
         self.folder = Path(holder.name) / "control"
         self.make_folder(self.folder)
@@ -141,7 +141,11 @@ class WindowsLinkTests(unittest.TestCase):
         self.assertNotIn("controls", state)
         page = room.earlier_page(state["generation"], "two")
         self.assertEqual([event["text"] for event in page["events"]], ["Sample question"])
-        self.assertLessEqual({message["method"] for message in server.server.writes}, windows_codex.READ_METHODS)
+        self.assertEqual({message["method"] for message in server.server.writes},
+                         {"initialize", "initialized", "thread/read"})
+        for message in server.server.writes:
+            if message["method"] == "thread/read":
+                self.assertIs(message["params"]["includeTurns"], False)
 
     def test_the_room_refuses_to_write_before_it_connects(self):
         room = PipeCodexAdapter(r"\\.\pipe\parlor-room-sample")
