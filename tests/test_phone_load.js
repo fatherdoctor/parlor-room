@@ -55,10 +55,11 @@ test("phone loads a real session and reconnects with its cookie", async t => {
       page.off("response", record);
       assert.equal(new URL(page.url()).hash.includes("key="), false);
       assert.equal(responses.get("/api/enroll"), first ? 200 : undefined);
-      for (const path of ["/", "/app.js", "/messages/ui-messages.js", "/core/stream.js",
-                          "/api/sessions", "/api/events"]) {
-        assert.equal(responses.get(path), 200, path);
+      // On the second visit a page file may be answered with 304, "not changed". An answer of the API is always a new one.
+      for (const path of ["/", "/app.js", "/messages/ui-messages.js", "/core/stream.js"]) {
+        assert.ok((first ? [200] : [200, 304]).includes(responses.get(path)), `${path}: ${responses.get(path)}`);
       }
+      for (const path of ["/api/sessions", "/api/events"]) assert.equal(responses.get(path), 200, path);
       assert.deepEqual(errors, []);
     }
   });

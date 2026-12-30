@@ -322,13 +322,17 @@ class Handler(SignIn, BaseHTTPRequestHandler):
     def settings(self):
         return self.server.settings
 
-    def headers_for(self, code, kind, length=None):
+    def headers_for(self, code, kind, length=None, cache="no-store", etag=None, vary=None):
         self.send_response(code)
         self.send_header("Content-Type", kind)
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; manifest-src 'self'")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if etag is not None:
+            self.send_header("ETag", etag)
+        if vary is not None:
+            self.send_header("Vary", vary)
         if length is not None:
             self.send_header("Content-Length", str(length))
 
@@ -458,13 +462,18 @@ class Handler(SignIn, BaseHTTPRequestHandler):
         if url.path in assets.TABLE:
             name, content_type = assets.TABLE[url.path]
             try:
-                raw = (WEB / name).read_bytes()
+                body, etag, gzipped = assets.payload(WEB / name, ",".join(self.headers.get_all("Accept-Encoding", [])))
             except FileNotFoundError:
                 self.json_response(404, {"error": "Asset unavailable"})
                 return
-            self.headers_for(200, content_type, len(raw))
+            if assets.matches_etag(",".join(self.headers.get_all("If-None-Match", [])), etag):
+                self.headers_for(304, content_type, cache="no-cache", etag=etag, vary="Accept-Encoding")
+                return self.end_headers()
+            self.headers_for(200, content_type, len(body), cache="no-cache", etag=etag, vary="Accept-Encoding")
+            if gzipped:
+                self.send_header("Content-Encoding", "gzip")
             self.end_headers()
-            self.wfile.write(raw)
+            self.wfile.write(body)
         elif not route:
             self.json_response(404, {"error": "Unknown route"})
         else:
