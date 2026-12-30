@@ -49,19 +49,19 @@ function showDetails(field) {
   const state = active && getState().chats?.[active.id];
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
     : [["Status", element("session-status-text").textContent]];
-  startSettingsDetails(active, state, field);
-  render(html`<${DetailRows} rows=${rows} session=${active?.id}
-    choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
-  const wrapper = field && element("connection-details").querySelector(`[data-field="${field}"]`);
+  const narrow = matchMedia("(max-width: 44rem)").matches;
+  startSettingsDetails(active, state, narrow ? field : null);
+  render(html`<${DetailRows} rows=${rows} session=${active?.id} choices=${narrow} />`, element("connection-details"));
+  const wrapper = narrow && field && element("connection-details").querySelector(`[data-field="${field}"]`);
   const control = wrapper?.querySelector("button");
-  detailsOpener = field ?? null;
+  detailsOpener = field === null ? "summary" : field ?? null;
   // The dialog gives the focus back where it stood when it opened: the target of the bar, or the More button.
-  closeTarget().focus();
+  closeTarget()?.focus();
   element("details-dialog").showModal();
   if (control) {
     // The list a tap asked for has the focus and stands in view, also when the rows above it are tall.
     control.focus();
-    wrapper.scrollIntoView({ block: "nearest" });
+    wrapper.scrollIntoView?.({ block: "nearest" });
   }
 }
 
@@ -73,7 +73,7 @@ function closeTarget() {
 }
 
 function closeDetails() {
-  closeTarget().focus();
+  closeTarget()?.focus();
 }
 
 // The part above the page's own entries: the entries of the open room (rooms/room-menu.js). It draws nothing without such a
@@ -145,7 +145,7 @@ export function initMenu() {
   provide("menu:all", { id: "details", order: -10, component: Details });
   // The bar of a phone opens the dialog with the field a tap asked for (session-details.js).
   setPhoneOpener(showDetails);
-  element("details-dialog").addEventListener("close", closeDetails);
+  element("details-dialog")?.addEventListener("close", closeDetails);
   render(html`<${Menu} />`, document.querySelector(".menu-anchor"));
   document.addEventListener("click", event => {
     if (menuOpen(getState()) && !event.target.closest(".menu-anchor")) setMenuOpen(false);

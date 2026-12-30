@@ -240,17 +240,22 @@ test("on a phone each offered field has its own target on the bar, and one tap o
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
     try {
       const view = { viewport: { width: 390, height: 844 } };
-      // One table. Each row: what the session offers, the targets of the bar in order, and the quiet summary of the rest.
-      for (const [offers, targets, summary] of [
-        [OFFERS, ["model", "permission_mode"], null],
-        [{ model: OFFERS.model }, ["model"], null],
-        [{ permission_mode: OFFERS.permission_mode }, ["permission_mode", "summary"], "example-1"],
-        [null, ["summary"], "example-1"],
+      // One table. Each row: context patch, what the session offers, the targets, their labels, and the quiet summary.
+      for (const [extra, offers, targets, labels, summary] of [
+        [{}, OFFERS, ["model", "permission_mode"], ["Model: example-1", "Permissions: Asks first"], null],
+        [{ context: { model: "example-1" } }, { permission_mode: OFFERS.permission_mode },
+          ["permission_mode", "summary"], ["Permissions: Not known", "example-1"], "example-1"],
+        [{}, { model: OFFERS.model }, ["model"], ["Model: example-1"], null],
+        [{}, { permission_mode: OFFERS.permission_mode },
+          ["permission_mode", "summary"], ["Permissions: Asks first", "example-1"], "example-1"],
+        [{}, null, ["summary"], ["example-1"], "example-1"],
       ]) {
-        const { page } = await openWithOffers(browser, view, offers);
+        const { page, emit } = await openWithOffers(browser, view, offers);
+        if (Object.keys(extra).length) await emit(extra);
         const bar = page.locator(".phone-context");
         assert.deepEqual(await bar.locator("button").evaluateAll(all => all.map(node => node.dataset.field)), targets,
           `the offers: ${JSON.stringify(offers)}`);
+        assert.deepEqual(await bar.locator("button").allTextContents(), labels, `labels: ${JSON.stringify(offers)}`);
         const quiet = bar.locator('[data-field="summary"]');
         assert.equal(await quiet.count(), summary ? 1 : 0);
         if (summary) assert.equal(await quiet.textContent(), summary);
@@ -306,7 +311,8 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       assert.equal(await dialog.evaluate(node => node.open), true, "Escape backs out of the list, not the dialog");
       assert.equal(await permissions.getAttribute("aria-expanded"), "false");
 
-      // The confirmation sends, and closing gives the focus back to the target of the bar.
+      // The confirmation sends, an offer withdrawn mid-change closes the list while keeping the status, and the report
+      // still lands before closing gives the focus back to the target of the bar.
       await permissions.click();
       await rows.getByRole("button", { name: "Everything" }).click();
       await rows.getByText("Full access:").waitFor();
@@ -314,6 +320,13 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       await rows.getByText("Asked the session.").waitFor();
       assert.deepEqual((await asked()).at(-1),
         { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });
+      await emit({ setting_offers: { model: OFFERS.model } });
+      assert.equal(await rows.locator(".live-setting-options").count(), 0, "withdrawing the offer closes the list");
+      assert.equal(await rows.locator('[data-field="permission_mode"] [role="status"]').textContent(),
+        "Asked the session. Waiting for its answer.");
+      await emit({ context: { ...context, permission_mode: "open" }, setting_offers: OFFERS });
+      await rows.getByText("Now: open").waitFor();
+      assert.equal(await permissions.textContent(), "open");
       await page.getByRole("button", { name: "Done" }).click();
       assert.equal(await dialog.evaluate(node => node.open), false);
       assert.equal(await page.evaluate(() => document.activeElement?.dataset?.field), "permission_mode",

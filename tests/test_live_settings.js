@@ -620,6 +620,10 @@ test("the bar of a phone stands after the list, gives each offered field a targe
       renderContextChips(list, session, state);
       assert.equal(layer.kids[0].textContent, "Model: Sonnet 4");
       assert.equal(doc.activeElement, layer.kids[0], "the target under the finger keeps the focus");
+      // An offered permission whose value is unknown still gets its own target on the bar.
+      delete state.context.permission_mode;
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[1].textContent, "Permissions: Not known");
     } finally {
       global.CSSStyleSheet = hadSheets;
       setPhoneOpener(null);

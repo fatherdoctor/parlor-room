@@ -205,10 +205,10 @@ subscribe(() => {
 export function startSettingsDetails(session, state, field) {
   followSettings(session, state);
   slice.update(ui => {
-    if (field && settingOpens(field)) {
+    if (field && Object.hasOwn(LABELS, field) && ui.fields[field]?.offer) {
       return withNotice({ ...ui, open: field, above: false, question: null }, field, unseen(ui, field));
     }
-    return ui.open || ui.above ? { ...ui, open: null, above: false, question: null } : ui;
+    return ui.open || ui.above || ui.question ? { ...ui, open: null, above: false, question: null } : ui;
   });
 }
 
