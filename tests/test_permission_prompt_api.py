@@ -107,6 +107,10 @@ class CodexFake:
 class PromptCase(unittest.TestCase):
     provider, approvals = "claude", True
 
+    def make_adapter(self):
+        """The stand-in that a session of a provider gets. A `codex` session gets `CodexFake`."""
+        return CodexFake()
+
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.transcript, self.other = folder / "one.jsonl", folder / "two.jsonl"
@@ -119,7 +123,8 @@ class PromptCase(unittest.TestCase):
                 "input_uid": os.geteuid()}
         if self.approvals:
             demo["approvals"] = True
-        with patch.dict(sessions.ADAPTERS, {"codex": lambda config: CodexFake()}):
+        stand_in = self.make_adapter()
+        with patch.dict(sessions.ADAPTERS, {"codex": lambda config: stand_in}):
             self.settings = Settings({"bind": "127.0.0.1", "port": 0, "hosts": ["parlor-room.test"],
                                       "clients": ["127.0.0.1/32"], "access_file": str(folder / "access.json"),
                                       "sessions": [demo]})
@@ -133,11 +138,13 @@ class PromptCase(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
 
-    def decide(self, identifier, decision="allow", cookie=None, headers=None):
+    def decide(self, identifier, decision="allow", cookie=None, headers=None, values=None):
+        body = {"session": "demo", "id": identifier, "decision": decision}
+        if values is not None:
+            body["values"] = values
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=8)
         try:
-            connection.request("POST", "/api/decision",
-                               json.dumps({"session": "demo", "id": identifier, "decision": decision}),
+            connection.request("POST", "/api/decision", json.dumps(body),
                                {"Host": "parlor-room.test", "Origin": ORIGIN, "Content-Type": "application/json",
                                 "Cookie": self.cookie if cookie is None else cookie, **(headers or {})})
             response = connection.getresponse()
@@ -330,6 +337,15 @@ class DecisionTests(PromptCase):
         view = json.loads(next(sessions_api.snapshots(self.session, whole=False)))
         self.assertEqual((view["pending"], "answered" in view), ([], False))
 
+    def test_no_line_of_an_answer_and_no_text_of_the_entry_reach_a_viewer(self):
+        item = entry(text="touch notes-of-kite.md")
+        self.shown(item)
+        self.decide(item["id"])
+        self.assertTrue(self.shown()["answered"])
+        view = json.dumps(json.loads(next(sessions_api.snapshots(self.session, whole=False))))
+        for text in ("answered", item["id"], "notes-of-kite.md", "touch notes-of-kite.md"):
+            self.assertNotIn(text, view)
+
 
 class LineTests(PromptCase):
     def test_a_line_has_the_time_of_the_answer_and_not_of_its_confirmation(self):
@@ -425,9 +441,14 @@ class CodexTests(PromptCase):
 
     def test_codex_keeps_its_two_words(self):
         CODEX_CALLS.clear()
-        self.assertEqual(self.decide("call-1", "accept"), (200, {"ok": True}))
-        self.assertEqual(self.decide("call-1", "allow")[0], 409)
-        self.assertEqual(CODEX_CALLS, [("call-1", "accept")])
+        # The route takes the five words; the adapter of today still refuses the three new ones itself, with the
+        # same 409. This stand-in takes everything, so the five words all reach it.
+        for word in ("accept", "decline", "allow", "deny", "answer"):
+            with self.subTest(word):
+                self.assertEqual(self.decide("call-1", word), (200, {"ok": True}))
+        self.assertEqual(self.decide("call-1", "approve")[0], 409)
+        self.assertEqual(CODEX_CALLS, [("call-1", word) for word in
+                                       ("accept", "decline", "allow", "deny", "answer")])
 
 
 class GeminiTests(PromptCase):

@@ -64,17 +64,26 @@ class Approval(TypedDict):
     choices: NotRequired[list[dict]]
     parts: NotRequired[list[dict]]
     cut: NotRequired[bool]
+    # Of an ask that is not a tool permission: `question` or `plan`. Without it the row is a permission, as today.
+    kind: NotRequired[str]
+    # The controls of a form (`parlor_room/questions.py`); an entry has fields or a link, never both.
+    fields: NotRequired[list[dict]]
+    # An address to show, with no text to answer: `address` and `host`.
+    link: NotRequired[dict]
 
 
 class Answered(TypedDict):
     """What became of a permission request that the page showed."""
 
     id: str
-    word: Literal["allowed", "denied", "expired", "unsure"]
+    # Of a question or of a plan: `answered`, `approved` and `declined`. The others are the words of a permission.
+    word: Literal["answered", "approved", "declined", "allowed", "denied", "expired", "unsure"]
     summary: str
     short: str
     parts: list[dict]
     cut: NotRequired[bool]
+    # The label of the account that answered, when the adapter that answered takes a name.
+    by: NotRequired[str]
     at: int
 
 
@@ -187,8 +196,11 @@ class Adapter(Protocol):
     multiline: bool
     queued_input: bool
     supports_approvals: bool
+    # `names_answer` says that the adapter takes the label of the account that answered, as `by`. An adapter without
+    # it is called `decide(id, decision)`, as it always was; `Session.decide` reads the attribute with `getattr`.
 
     def snapshot(self) -> Snapshot: ...
     def send(self, message: str, generation: str, message_id: str | None = None) -> str | None: ...
-    def decide(self, approval_id: str, decision: str) -> None: ...
+    def decide(self, approval_id: str, decision: str, values: dict | None = None,
+               by: str | None = None) -> None: ...
     def control(self, action: str, token: str, generation: str, message: str | None = None) -> None: ...

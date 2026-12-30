@@ -559,11 +559,24 @@ class Session:
             self.adapter.control(action, token, generation)
             self.refreshed = 0
 
-    def decide(self, request_id, decision):
+    def decide(self, request_id, decision, values=None, by=None):
+        """One decision for one request that the last snapshot offered.
+
+        `values` answer the fields of the entry and `by` is the label of the account that answered. Both go on only to
+        an adapter that has `names_answer`: only such an adapter checks the values of a form and takes a name. An
+        adapter without that attribute is called `decide(id, decision)`, as it always was, and takes nothing else, so
+        the values and the name of the request do not reach it.
+        """
         if not self.approvals_enabled:
             raise ValueError("Answer in the terminal")
+        extra = {}
+        if getattr(self.adapter, "names_answer", False) is True:
+            if values:
+                extra["values"] = values
+            if by is not None:
+                extra["by"] = by
         with self.lock:
-            self.adapter.decide(request_id, decision)
+            self.adapter.decide(request_id, decision, **extra)
             self.refreshed = 0
 
 
