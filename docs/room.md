@@ -193,6 +193,15 @@ An offline or muted member is not asked, and it is not asked later either: name 
 with one reply or a decline, or after 60 minutes. When the agent says that it works on it, the ask stays open for 4 hours
 from then.
 
+When you take an agent out, mute it or delete the room while it works on an answer, the room refuses that answer. The
+agent's terminal then shows one line with a code and what it means, and tells the agent to stop and not try again:
+
+| Code | What it means |
+| --- | --- |
+| `403 member_not_active` | The agent is not active in the room: it was taken out or the room was deleted, and then its ask is over; or it still waits to be let in, or its session is not linked now. |
+| `403 muted` | You muted the agent. Its open asks are over, and the room takes no answer and no note from it. |
+| `409 trigger_cancelled` | The ask was cancelled, for example by a removal, a mute or a pause, and does not come back, also when the agent does. Ask again. |
+
 ## Wakes and the shared wake ledger
 
 The room wakes a member that it asks. When the member is busy with your ask waiting, the room looks again after 5, 10

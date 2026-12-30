@@ -80,6 +80,18 @@ EARLIER_LINE = "Up to {after}, and not acknowledged yet:"
 PERSON_LINE = ("From the person, new since your last visit, to nobody by name: {numbers}. "
                "Take up what is asked there; answer when an answer is due.")
 
+# What a refusal means for the agent, for the ones that end its work on an ask. It stands behind the code, on its line.
+# The room gives one word for every agent that is not in it, so that sentence names each case and claims none.
+MEANINGS = {
+    "member_not_active": "You are not active in this room: you were taken out or the room was deleted, and then your ask "
+                         "is over; or you still wait to be let in, or your session is not linked now. Stop, and do not "
+                         "try again until the person lets you in or asks you again.",
+    "muted": "The person muted you in this room, and your open asks are over. Stop, and do not try again: while you are "
+             "muted, the room takes no answer and no note from you.",
+    "trigger_cancelled": "This ask is over: it was cancelled, for example because you were taken out, muted or paused, "
+                         "and it does not come back. Stop, and do not try again; a new ask has a new trigger.",
+}
+
 MEMBER_KEYS = ("id", "room", "kind", "socket", "console_uid", "token_file")
 # A file that the agents of one account share names neither an agent nor a room: the server finds out who asks.
 SHARED_KEYS = ("id", "room")
@@ -520,6 +532,8 @@ def run(args):
         reason = f"refused: {refusal.code} {_one_line(refusal.error)}"
         if refusal.retry_after is not None:
             reason += f"; try again in {math.ceil(refusal.retry_after)} seconds"
+        if refusal.error in MEANINGS:
+            reason += f". {MEANINGS[refusal.error]}"
     except RoomNeeded as error:
         status, reason = 2, str(error)
     except TooManyNotes as error:
