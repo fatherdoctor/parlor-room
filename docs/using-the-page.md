@@ -37,7 +37,7 @@ Where the owner of a Claude Code agent has [turned this on](linking-agents.md#an
 
 Only **Deny** is there when the card cannot show exactly what will run: the input is too long, holds a token that the page hides or an invisible character, or has a field that the page does not know. Read it in the terminal.
 
-These stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool, and all questions of Gemini. The page shows one question of an agent at a time: the next one comes when the first is closed.
+These stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool. For Gemini, see the next section: a menu that the page does not support stays in the terminal, and so does every question while page answers are off. The page shows one question of an agent at a time: the next one comes when the first is closed.
 
 A question waits on the page for just under 10 minutes. Then its line says "Expired", and the terminal still asks. No time limit and no fault ever allows anything.
 

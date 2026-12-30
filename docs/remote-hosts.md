@@ -44,8 +44,10 @@ reads the new entry without a restart.
 
 ### Enroll and start the connector
 
-Get a link at the console with `parlor-room host code CONFIG --host ID --provider PROVIDER`; here `ID` is the ID of the
-computer. The link is valid for ten minutes and for one chat. On the agent's computer, run the commands below as the account that owns the chat. Enter the link at the enrollment prompt.
+Get a link at the console with
+`parlor-room host code CONFIG --host ID --provider PROVIDER --url https://CONSOLE_IP:PORT`. Here `ID` is the ID of the
+computer, and the address is one of `binds` in the `remote` block that the computer can reach. Without `--url` the link
+has the first address of `binds`, and another computer cannot connect to `127.0.0.1`. The link is valid for ten minutes and for one chat. On the agent's computer, run the commands below as the account that owns the chat. Enter the link at the enrollment prompt.
 
 ```sh
 parlor-room connector enroll FOLDER --session ID --root PATH
@@ -64,6 +66,7 @@ at the console:
 
 | What you see | What to do |
 |---|---|
+| `status` says `Connector command refused.`, and there is no `FOLDER/connector.json` | The enrollment ended before it wrote the file. Run `enroll` again with a fresh link. |
 | The link is less than ten minutes old | Run the same `enroll` command again with the same link. |
 | The link expired, and the console shows `key_enrolled: false` | Get a new link for the same computer and use the same folder. |
 | The link expired, the console shows `key_enrolled: true`, and `status` shows `enrolled: false` | Remove the computer. Make a new grant, which has a new ID, and enroll with its link. |

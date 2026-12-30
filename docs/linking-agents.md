@@ -69,7 +69,17 @@ that ended.
 
 Claude Code asks in the terminal before it uses some tools. The page can show such a question and take the answer
 ([Using the page](using-the-page.md#permission-questions-of-claude-code)). This is off by default, and you turn it on for
-one linked Claude Code agent at a time. In a terminal of your own, as the account of the agent, run:
+one linked Claude Code agent at a time.
+
+**It needs two accounts:** the server runs under another account than the agent, and neither of them is root. With one
+account, a command of the agent could give the answer itself, so a site that `parlor-room setup` made for your own agents
+refuses it. It also needs:
+
+- an agent that was linked with `parlor-room join --site FOLDER --write`, so that the page of the other account may send to it;
+- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
+  while the field is in it.
+
+In a terminal of your own, as the account of the agent, run:
 
     parlor-room permissions on NAME
 
@@ -78,16 +88,13 @@ which agent when more than one is linked. It prints the line with which you star
 
     claude --continue --settings PATH
 
-End the session and run the line in the same pane. Use it at each later start of this session too: a session that was
-started without `--settings` asks only in its terminal.
+End the session. If you started it inside a shell of your own, run that line in the same pane. If `parlor-room start-agent`
+started it, its pane closes with it, so start it again in the same work folder:
 
-It needs:
+    parlor-room start-agent claude -- --continue --settings PATH
 
-- a server that runs under another account than the agent, neither of them root. With one account, a command of the
-  agent could give the answer itself;
-- an agent that was linked with `join` or `start-agent` and that the page may send to;
-- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
-  while the field is in it.
+Use `--settings PATH` at each later start of this session too: a session that was started without it asks only in its
+terminal.
 
 `parlor-room permissions status NAME` says whether it is on. `parlor-room permissions off NAME` turns it off at once,
 with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too.
