@@ -302,6 +302,36 @@ class BoxAndReceiptDelivery(DeliveryRig):
                     self.assertEqual((box.entered, box.draft, box.off), (entered, end, False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_slow_picture_after_another_or_in_a_moving_pane(self):
+        for count, delay, moves, keys, reason in (
+                (2, None, [], "path path clear", "attached"), (2, 6, [], "path path clear clear", ""),
+                (1, 7.9, [], "path", "attached"), (1, 9, [1, 2], "path", "attached")):
+            with self.subTest(count=count, delay=delay):
+                gate, _ = self.gate()
+                clock, moves = SleepClock(), list(moves)
+                box = LatePicture(gate, clock, 0 if count == 2 else delay)
+                values = box.values
+                box.values = lambda: dict(values(), history_size=len(moves))
+
+                def call(command, *args, **kwargs):
+                    if box.paths:
+                        box.delay = delay
+                    if command == "capture-pane" and moves and clock.now >= moves[0]:
+                        moves.pop(0)
+                    if delay == 7.9 and command == "if-shell" and "select-pane -d" in args[4]:
+                        clock.sleep(0.2)  # The terminal answers after the deadline.
+                    return box.call(command, *args, **kwargs)
+
+                gate.call = call
+                with (patch("parlor_room.claude_terminal_parts.time", clock),
+                      patch("parlor_room.claude_terminal.time", clock), patch("parlor_room.terminal_gate.time", clock)):
+                    answer = self.send(gate, batch(count), "")
+                    self.assertEqual((answer.get("reason", ""), box.keys), (reason, keys.split()))
+                    clock.sleep(1.1)
+                    delay = 0
+                    self.assertEqual(self.send(gate, batch(), "")["state"], "delivered")
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_later_picture_is_left_as_a_draft(self):
         for delay in (0, 11):
             with self.subTest(delay=delay):

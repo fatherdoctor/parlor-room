@@ -19,6 +19,7 @@ from .transcript import HistoryScan, MAX_HISTORY_SCAN, NEW, complete_lines_backw
 TEXT_WAIT = 1.5
 SIGN_WAIT = 5
 LATE_SIGN_GRACE = 10
+CLEAR_RESERVE = 1  # Kept from the wait for a further picture, to take out the signs before it.
 # The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
 # life, also those that were never sent, so the number says nothing about this message.
 LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
@@ -48,6 +49,10 @@ class PictureBoxRedrawing(ValueError):
     """The composer is visible but its cursor does not agree with its text."""
 
 
+class PictureBoxMoving(ValueError):
+    """The pane changed during the look, as it does while the agent writes."""
+
+
 class PictureWaitExpired(ValueError):
     """The expected composer did not become readable and ready in time."""
 
@@ -71,7 +76,8 @@ class PictureSend:
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
         self.ours = ""
         self.pasted = False
-        self.unseen_picture = False
+        self.unseen_picture = self.late = False
+        self.picture_number = None
         self.wait_until = deadline
         self.pane = gate.pane
 
@@ -107,7 +113,7 @@ class PictureSend:
                 raise PictureBoxRedrawing
             raise ValueError
         if not steady:
-            raise ValueError
+            raise PictureBoxMoving
         return box, (marker, *self.state[1:]), x, y
 
     def whole_box(self, until, *, off=False):
@@ -184,6 +190,7 @@ class PictureSend:
                 raise ValueError
             self.pasted = True
             self.unseen_picture = picture_number is not None
+            self.picture_number = picture_number
         finally:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
@@ -193,15 +200,6 @@ class PictureSend:
             self.expect(wanted, previous, wait)
             self.unseen_picture = False
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            if picture_number is not None and isinstance(error, PictureWaitExpired):
-                # An empty composer can still be waiting for Claude Code to turn the path into a sign.
-                self.ours = None
-                try:
-                    self.expect(wanted, previous, max(0, self.deadline - time.monotonic()))
-                    self.unseen_picture = False
-                except PictureWaitExpired:
-                    gate.late_picture = (self.pane, self.state, picture_number, time.monotonic(), self.attempt.aside)
-                raise
             # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
             # can add white space, and a path can stay a path. The one sign of a pasted picture is ours with any number.
             # Any other box is not ours, and `cleanup` leaves it alone.
@@ -215,8 +213,8 @@ class PictureSend:
                 stale_sign = picture_number is not None and self.new_sign(-1)(box)
                 if fits or bare(box) in (bare(self.ours), bare(plain)) or stale_sign:
                     seen = box
-                    if fits or stale_sign or bare(box) == bare(plain):
-                        self.unseen_picture = False
+                if bare(box) != bare(self.ours):
+                    self.unseen_picture = False
             finally:
                 self.ours = seen
             raise
@@ -294,7 +292,8 @@ class PictureSend:
             for path in pictures.checked_paths(attempt):
                 if not path.isprintable():
                     return False
-                self.paste(path, self.new_sign(number), SIGN_WAIT, picture_number=number)
+                left = self.deadline - time.monotonic() - (CLEAR_RESERVE if self.ours else 0)
+                self.paste(path, self.new_sign(number), min(SIGN_WAIT, left), picture_number=number)
                 number = shown_number(self.ours)
             if message:
                 before = self.ours
@@ -309,14 +308,26 @@ class PictureSend:
                     self.cleanup()
                 finally:
                     if self.pasted:
+                        if self.unseen_picture or self.late:
+                            self.gate.late_picture = (self.pane, self.state, self.picture_number,
+                                                      time.monotonic(), attempt.aside)
                         with contextlib.suppress(Exception):
                             if self.gate.program() == self.state[2]:
                                 attempt.reason = "attached"
 
-    def cleanup(self):
-        self.wait_until = self.deadline
-        if time.monotonic() >= self.deadline or (not self.pasted and not self.attempt.aside):
-            return
+    def look_on(self):
+        """Wait in the empty box until the deadline for the sign of a picture that was pasted."""
+        self.ours, self.late = "", True
+        while True:
+            try:
+                self.expect(self.new_sign(self.picture_number), ("",), self.deadline - time.monotonic())
+                self.unseen_picture = False
+                return
+            except PictureBoxMoving:
+                time.sleep(0.025)
+
+    def emptied(self):
+        """Take out what is ours, and say whether the box is empty."""
         if self.ours is None:
             # Without an identified paste, only an already empty box permits restoring a draft.
             box = self.look()[0]
@@ -324,15 +335,25 @@ class PictureSend:
             box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
         while box and box == self.ours and time.monotonic() < self.deadline:
             if not self.guarded("C-u"):
-                return
+                return False
             previous = box
             self.expect(lambda seen: seen != previous, (previous,))
             box = self.ours
             if not bare(previous).startswith(bare(box)):
                 self.ours = None
-                return
-        if box or self.unseen_picture:
+                return False
+        return not box
+
+    def cleanup(self):
+        self.wait_until = self.deadline
+        if time.monotonic() >= self.deadline or (not self.pasted and not self.attempt.aside):
             return
+        if not self.emptied():
+            return
+        if self.unseen_picture:
+            self.look_on()
+            if not self.emptied():
+                return
         self.pasted = False
         if self.attempt.aside:
             box, state, x, y = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))

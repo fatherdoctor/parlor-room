@@ -160,10 +160,10 @@ class ClaudeGate(RegisteredGate):
         try:
             sent = PictureSend(self, state, deadline, attempt).type_message(message, text_only=True)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if attempt.state == "unsure":
+            if attempt.state == "unsure" or attempt.reason == "attached":
                 raise DeliveryUnconfirmed from error
             return self.refused()
-        if not sent and attempt.state == "unsure":
+        if not sent and (attempt.state == "unsure" or attempt.reason == "attached"):
             raise DeliveryUnconfirmed
         return sent
 
