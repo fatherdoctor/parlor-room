@@ -189,7 +189,10 @@ test("a history request that stalls says so, the hit opens on a retry, and the l
   const CASES = [["demo", "old-5", "#events", "#notice"], ["desk", "m55", ".feed", ".found-note"]];
   for (const [kind, id, list, line] of CASES) {
     await opened(async (page, { asked, history }) => {
-      // The deadline of the first request comes after one second, and every other timer keeps its time.
+      // The search has the same deadline, so its answer is here before the clock of the page changes.
+      await place(page, 1280).locator("input").fill("on the water");
+      await place(page, 1280).locator(".search-result").first().waitFor();
+      // The deadline of the first history request comes after one second, and every other timer keeps its time.
       await page.evaluate(async () => {
         const { DEADLINE_MS } = await import("/search/find.js");
         const timer = window.setTimeout.bind(window);
