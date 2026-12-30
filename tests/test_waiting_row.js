@@ -96,6 +96,19 @@ const CASES = [
     await until(async () => await field(page).inputValue() === SAID, "the text is in the box");
   }, [OTHER]],
 
+  ["a reload keeps the time of the refusal", async ({ page, emit, ready, act, replies, actions }) => {
+    await field(page).fill("Half a thought");
+    replies.push([409, { error: "gone" }]);
+    await act("remove").click();
+    await until(async () => await actions().count() === 2, "the refusal arrived");
+    await pause(3500);
+    await page.reload();
+    await ready("moss");
+    await emit(live());
+    await mine(page).nth(0).locator(".receipt .again").waitFor({ timeout: 4000 });
+    assert.equal(await field(page).inputValue(), "Half a thought");
+  }, [SAID, OTHER]],
+
   ["a departed message leaves an open draft alone and offers its text", async ({ page, emit, act, replies, menu, actions }) => {
     await field(page).fill("Half a thought");
     replies.push([409, { error: "gone" }]);

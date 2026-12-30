@@ -68,7 +68,7 @@ export function saveOutbox(state) {
         pictures, file, repeats, messageId, edit, change, tried, doubt, leftAt }) => ({ text, mark, at, generation, delivery, stage,
         line, before: [...before],
         ...(edit ? { edit } : {}), ...(change ? { change } : {}), ...(tried ? { tried } : {}), ...(doubt ? { doubt } : {}),
-        ...(leftAt ? { left: true } : {}),
+        ...(leftAt ? { leftAt } : {}),
         // The file itself is too large for this storage.
         ...(pictures.length ? { repeats, messageId, pictures: pictures.map(({ clientId, id, at: since, width, height }) =>
           ({ clientId, id, at: since, width, height })) } : {}),
@@ -115,8 +115,9 @@ export function restoreOutbox(state, snapshot) {
     copy.edit = editReference(item.edit);
     if (typeof item.tried === "string") copy.tried = item.tried;
     if (typeof item.doubt === "string") copy.doubt = item.doubt;
-    // The transcript gets its first chance again.
-    if (item.left === true) copy.leftAt = Date.now();
+    // The wait is measured from the refusal, including across a reload.
+    if (Number.isFinite(item.leftAt) && item.leftAt > 0) copy.leftAt = item.leftAt;
+    else if (item.left === true) copy.leftAt = Date.now();
     // The answer to this change is lost with the page that asked for it.
     if (Object.hasOwn(CHANGE_DOUBT, item.change ?? "")) doubtChange(copy, CHANGE_DOUBT[item.change]);
     return copy;
