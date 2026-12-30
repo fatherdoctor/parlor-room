@@ -37,6 +37,7 @@ from pathlib import Path
 
 from .. import registry, sessions
 from ..config_store import ConfigError, read_served_config, validated
+from ..permission_relay import separated
 from ..registry import at_terminal, suggestion, unique_label
 from ..room import cli
 from ..site_config import handle_from
@@ -462,14 +463,27 @@ class Join:
             self.sockets = {power: str(folder / f"{record.id}-{power}") for power in POWERS}
         self.write("session.json", self.bridge() if self.codex else self.terminal(), helper=True)
 
+    def offers_permissions(self):
+        """True while the helper of this link binds the private producer socket of the page answers: Claude Code, and
+        the page of another account. Its path is the longest of the sockets of the link."""
+        return self.agent.program == "claude" and separated(self.place.uid, os.geteuid())
+
     def sockets_folder(self):
         """A folder of this account that the grant covers. The one with the conversations comes last."""
         grant, links = self.place.grant, self.place.links
+        # A link that can offer page permissions needs the room for the producer socket of the hook as well, and
+        # that path is the longest of the link. The folder must hold the whole of it.
+        longest = f"{self.record.id}-write" + ("-permission" if self.offers_permissions() else "")
         if grant is None:
+            # The `--site` link: the person named its folder, and no grant gives a shorter one to fall back on.
+            if self.offers_permissions() and len(os.fsencode(links / longest)) > MAX_SOCKET:
+                raise Stop(f"{links / longest} is too long for a Unix socket, which takes at most {MAX_SOCKET} "
+                           f"bytes. Choose a shorter folder for the site, and run join again")
             return links
         first = socket_folder()
         roots = sorted(map(Path, grant.roots), key=lambda root: not self.codex
                        and Path(self.agent.conversation).is_relative_to(os.path.realpath(root)))
+        shown = None
         for folder in (first, links, *roots):
             if not grant.inside(str(folder)):
                 continue
@@ -479,11 +493,15 @@ class Join:
                 info = folder.stat()
             except OSError:
                 continue
-            if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o027
-                    and len(os.fsencode(folder / f"{self.record.id}-write")) <= MAX_SOCKET):
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o027):
+                continue
+            shown = shown or folder / longest
+            if len(os.fsencode(folder / longest)) <= MAX_SOCKET:
                 return folder
-        raise Stop(say("no_grant", name=self.record.name,
-                       reason="no folder of its grant can hold the sockets of the helper"))
+        reason = "no folder of its grant can hold the sockets of the helper" if shown is None else (
+            f"{shown} is too long for a Unix socket, which takes at most {MAX_SOCKET} bytes. "
+            f"Choose a shorter folder of the grant for the sockets of the helper, and run join again")
+        raise Stop(say("no_grant", name=self.record.name, reason=reason))
 
     def bridge(self):
         """The settings of `codex_read_bridge` for this thread."""
