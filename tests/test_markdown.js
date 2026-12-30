@@ -180,10 +180,12 @@ for (const [what, source, read, expected, { literal = false, slow = null } = {}]
   ['a break in a cell', cell('1<br>2<BR />3'), drawn => [descendants(drawn, 'br').length, ...texts('td')(drawn)], [2, '123']],
   ['a break in the code of a cell', cell('`<br>`'), texts('code'), ['<br>']],
   ['a break outside of a cell', 'a<br>b', texts('p'), ['a<br>b']],
-  ['other tags in a cell', cell('<b>1</b><img src=x>'), texts('td'), ['<b>1</b><img src=x>']],
+  ['other tags in a cell', cell('<b>1</b><img alt="**text** 1 m <br>">'), texts('td'), ['<b>1</b><img alt="**text** 1 m <br>">']],
   ['a number with its unit', cell('1.8 m'), texts('td'), ['1.8\u00a0m']],
   ['a table takes the keyboard', cell('1'), drawn => descendants(drawn, 'div').map(node => node.tabindex), ['0']],
   ['a link in a cell', cell('[a](https://example.org/x)'), drawn => descendants(drawn, 'a').map(node => node.href), ['https://example.org/x']],
+  ['escaped pipes in headers and cells', '| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |',
+    drawn => [texts('th')(drawn), texts('td')(drawn)], [['Name | Alias', 'State'], ['left | mid | end', 'Ready']]],
   ['words with "_" inside', 'the_long_name', texts('em'), []],
   ['the literal path', '> **a**', texts('code'), ['> **a**'], { literal: true }],
   ['a text over the limit', overLimit, wholeText, [overLimit, 0]],
@@ -198,9 +200,6 @@ for (const [what, source, read, expected, { literal = false, slow = null } = {}]
   clock.step = 0;
   assert.deepEqual(read(drawn), expected, what);
 }
-const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
-assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
-assert.deepEqual(descendants(escapedTable, 'td').map(node => node.textContent), ['left | mid | end', 'Ready']);
 for (const file of require('./web_source.js').scripts) {
   assert.equal(/\(\?<[=!]/.test(fs.readFileSync(path.join(web, file), 'utf8')), false, `${file} must avoid lookbehind regex`);
 }

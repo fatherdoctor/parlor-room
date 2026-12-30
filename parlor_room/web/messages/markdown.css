@@ -38,6 +38,7 @@
    codex-cli-worker/web/assets/chat-messages.css.
    Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
    License: MIT. The text of the license is in NOTICE.
+   The Marked notice is in notices/markdown.txt.
    Copyright (c) 2026 Yoav Mor
    Copyright (c) 2026 The Backshop */
 .markdown :is(th, td) { vertical-align: top; }

@@ -149,12 +149,12 @@ const PAGE_RULES = {
   space: markdownTick,
   // Only a fence makes a code block. The server reads the names in an indented line too (room/mentions.py).
   code() {},
-  // HTML is shown as typed.
+  // Block HTML still goes through inline tokenization so surrounding Markdown works.
   html() {},
-  // The exception is <br>: a cell has no other way to break a line.
+  // Keep attributes together as text without letting raw tags change the lexer state.
   tag(src) {
-    const found = src.match(/^<br\s*\/?>/i);
-    return found ? { type: 'html', raw: found[0], text: found[0] } : undefined;
+    const raw = this.rules.inline.tag.exec(src)?.[0];
+    if (raw) return { type: /^<br\s*\/?>$/i.test(raw) ? 'cellBreak' : 'html', raw };
   },
   // PAGE_INLINE has the links of this page.
   def() {},
@@ -192,7 +192,7 @@ function markdownTokens(text) {
   if (markdownCache.has(text)) return markdownCache.get(text);
   let tokens = null;
   try {
-    markdownParser ??= new marked.Marked({ gfm: true, tokenizer: PAGE_RULES, extensions: [PAGE_INLINE] });
+    markdownParser ??= new globalThis.marked.Marked({ gfm: true, tokenizer: PAGE_RULES, extensions: [PAGE_INLINE] });
     const found = markdownParser.lexer(text);
     markdownTick();
     tokens = found;
@@ -249,12 +249,12 @@ function markdownInline(parent, tokens, inCell = false, depth = 0) {
       parent.append(markdownNode('code', token.text));
     } else if (type === 'checkbox') {
       parent.append(markdownCheckbox(token));
-    } else if (type === 'br' || (type === 'html' && inCell)) {
+    } else if (type === 'br' || (type === 'cellBreak' && inCell)) {
       parent.append(markdownNode('br'));
     } else {
       // `raw` is the text as typed. An escaped sign is a text node of its own, so an escaped "@name" is no name.
       const words = type === 'escape' ? token.text : token.raw;
-      parent.append(inCell ? keepUnits(words) : words);
+      parent.append(inCell && type !== 'html' ? keepUnits(words) : words);
     }
   }
 }
@@ -272,6 +272,7 @@ function markdownTable({ header, rows }) {
   const appendRow = (parent, cells, tag) => {
     const row = markdownNode('tr');
     for (const cell of cells) {
+      markdownTick();
       const node = markdownNode(tag);
       if (cell.align) node.dataset.align = cell.align;
       markdownInline(node, cell.tokens, true);
@@ -360,6 +361,7 @@ export function renderMarkdown(text, { literal = false } = {}) {
   if (tokens) {
     try {
       markdownBlocks(container, tokens);
+      markdownTick();
       return container;
     } catch {
       // The time was over in the middle: the whole text takes the place of the part that is drawn.
