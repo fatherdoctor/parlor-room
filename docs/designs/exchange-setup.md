@@ -161,6 +161,7 @@ of step 2, separate from the field.
 | Above the invitation controls | The invitation is the key. Send it on a private channel. | added |
 | Beside the number | Six digits help catch a mix-up. They cannot protect you if someone else read the invitation. | added |
 | While pairing | If someone else saw the invitation, cut off and invite again. | added |
+| After a refused pairing | This connection was refused. Ask the other owner what happened, then cut off and invite again. | added |
 | Link | Cut off and invite again | added |
 
 The link cuts the pairing (3.11) and invalidates the invitation. The inviting owner makes a fresh invitation
@@ -570,7 +571,8 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 
 The inviting site must pin the other end before it draws or sends its random value for the number. The accepting
 site announces its own random value before that and sends it afterwards.
-Both teams must agree on the format and a model other than Gemini must review this sequence before any build.
+Both teams agreed on the format on 2026-12-29. The security reading by a model other than Gemini is still to come
+before any build.
 
 | Step | Who | What happens |
 |---|---|---|
@@ -591,8 +593,16 @@ different pairings show the same number. The order and the announcement are both
 - **Confirmation.** Each site needs the pinned identities and both saved values before it shows a number. Until
   then `pending_confirm` is null, **Connect** is disabled and `POST /api/exchange/confirm` returns
   `409 exchange_state`. A first `hello` without the announcement is not pinned. A conflicting value, a value that
-  does not fit the announcement or a second site leaves the pairing `refused`.
-- **Restart.** With a saved pin alone, resume at step 4. With a saved value, reuse it on every retry.
+  does not fit the announcement or a second site leaves the pairing `refused`. A different announcement from
+  the same site is also a conflict and leaves the pairing `refused`.
+- **Hello order and fields.** Refuse a `hello` that carries fields for the other part of the sequence or
+  arrives before its step. Leave all saved state as it is.
+- **Refused pairing.** A pairing that is `refused` stays refused, even with a saved pin or value. This rule
+  takes precedence over every restart rule. The screen says: "This connection was refused. Ask the other owner
+  what happened, then cut off and invite again."
+- **Restart.** The accepting site keeps its first value and its announcement for the life of the invitation
+  and sends the same ones again at their respective steps. With a saved pin alone, resume at step 4.
+  With a saved value, reuse it on every retry.
   A repeated `hello` with the same value changes nothing. A fresh invitation starts again at step 1.
 - **Storage.** Keep both values in private key file fields (`PAIR_FILE_PRIVATE`, `records.py:106`). Keep them
   out of route answers, logs, audit records and settings backups.
@@ -740,6 +750,9 @@ worked, as today (`parlor_room/exchange/receipts.py:226-257`).
 | The network is away | GitHub cannot be reached. New messages wait here. | none | added |
 
 An owner sees the button. Another role sees the same line without it.
+
+For a refused pairing, the second setup screen (section 2.3) says: "This connection was refused. Ask the other
+owner what happened, then cut off and invite again."
 
 ### 10.3 The window "Repair the access"
 
@@ -1021,7 +1034,9 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
    the invitation, and the sentence about the token file. **Recommendation:** look at them once with the first
    pictures of the page.
 
-Both teams must agree to the format in section 6.2. The order is required for the six-digit number.
+6. **Send keys.** Whether both values also take part in making the send keys is a question for the security reading.
+
+The order in section 6.2 is required for the six-digit number.
 The independent security review covers this sequence and point 3 before any build.
 
 Settled since the first version: one line 7 days before the token ends, for owners only (section 3.5); no short
