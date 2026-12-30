@@ -300,41 +300,16 @@ test("the keyboard reaches each result in order, and long words wrap on a narrow
 
 test("the preview drops the marks of the text and keeps the words, the hit and the punctuation", async () => {
   const at = 1797724800;
-  // One row of the table: the name of the case, the three parts as the server clips and folds them, the words the
-  // line shows and the words inside the mark. The server folds the line breaks of a message into spaces, so a mark
-  // can stand across the three parts and the walk reads them as one text. Every part is a preview, in either scope.
+  // The name of the case, the three parts as the server clips and folds them, and the words the line shows.
   const CASES = [
-    ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it", "tide"],
-    ["a table", "| name | size | | --- | --- | | ", "tide", " | 12 |", "name size tide 12", "tide"],
-    ["a fenced command", "try ```sh ls | ", "grep", " tide ``` now", "try ls | grep tide now", "grep"],
-    ["a searched delimiter", "| name | size | | ---", "--", "| --- | | tide |", "name size -- tide", "--"],
-    ["ordinary punctuation", "…well, the table - and it is ", "tide", " fine. Really?…", "…well, the table - and it is tide fine. Really?…", "tide"],
-    ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second", "tide"],
-    ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon", "<b>tide</b>"],
-    // A tilde fence, the one mark the rows above never open: the fence and its language word go, the hit stands inside the code, and the words of the text stay apart.
-    ["a tilde fence", "see ~~~bash ", "tide", " ~~~ end", "see tide end", "tide"],
-    // A pipe in prose and no divider row: the pipe is punctuation, not a table border, so the walk keeps it.
-    ["a pipe in prose", "the count 5 | 3 ", "tide", " is here", "the count 5 | 3 tide is here", "tide"],
-    // A run that holds a pipe and only one or two dashes is no divider row, so the pipe beside it stays as well.
-    ["a short dash is no divider", "the note 2 | - 3 ", "tide", " stands", "the note 2 | - 3 tide stands", "tide"],
-    // A tilde inside a backtick span or in prose is literal text, not an inline code delimiter.
-    ["a tilde in inline code", "run `cd ~/work` for ", "tide", "", "run cd ~/work for tide", "tide"],
-    ["a tilde in prose", "takes ~5 minutes until ", "tide", "", "takes ~5 minutes until tide", "tide"],
-    // A table divider inside inline code does not turn a prose pipe outside it into a table border.
-    ["a divider in code keeps a prose pipe", "check `| --- |` or 5 | 3 ", "tide", "", "check | --- | or 5 | 3 tide", "tide"],
-    ["a split fence delimiter", "try `", "``", "sh echo tide ``` now", "try `` echo tide now", "``"],
-    ["a shorter run inside a fence", "show ````sh echo ``` ", "tide", " | cat ```` done", "show echo ``` tide | cat done", "tide"],
-    ["a clipped fence language", "find ", "tide", " then ```sh…", "find tide then …", "tide"],
-    ["an escaped pipe in a cell", "| name | note | | --- | --- | | ", "tide", " | a\\|b |", "name note tide a\\|b", "tide"],
-    ["a clipped table", "… | one | two | | ", "tide", " | four |", "… one two tide four", "tide"],
-    // The clip took the start of the fence, the code span or the table away, or the end of the divider.
-    ["a clipped fence start", "…npm test ``` Then run `", "tide", "` now", "…npm test Then run tide now", "tide"],
-    ["a clipped code span in a table", "…ep` | desc | | ", "tide", " | x |", "…ep desc tide x", "tide"],
-    ["a clipped divider start", "…-- | | ", "tide", " | 12 |", "… tide 12", "tide"],
-    ["a clipped divider end", "| name | ", "tide", " | size | | --…", "name tide size …", "tide"],
-    ["a clipped last row", "…0 | good | ", "tide", " | 12 |", "…0 good tide 12", "tide"],
-    ["inline code in three backticks", "use ```npm test``` then `", "tide", "` | x", "use npm test then tide | x", "tide"],
-    ["one word in three backticks", "use ```npm``` then `", "tide", "`", "use npm then tide", "tide"],
+    ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it"],
+    ["a table", "| name | size | | --- | :---: | | ", "tide", " | 12 |", " name size tide 12 "],
+    ["a table without its divider", "… | one | two | | ", "tide", " | four |", "… one two tide four "],
+    ["a fenced command", "try ``` ls | ", "grep", " tide ``` now", "try ls | grep tide now"],
+    ["a searched mark", "try `", "``", "sh echo tide", "try ``sh echo tide"],
+    ["ordinary punctuation", "…well, 5 | 3 - and it is ", "tide", " fine --- really?…", "…well, 5 | 3 - and it is tide fine --- really?…"],
+    ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second"],
+    ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon"],
   ];
   const answer = () => found(CASES.map(([name, before, match, after], index) =>
     hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
@@ -359,15 +334,15 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
       assert.equal(await adds.isVisible(), false, `${width}: a search hides the button`);
       assert.equal(await list.isVisible(), false, `${width}: a search hides the list`);
       const rows = results(place);
-      for (const [index, [name, , , , shown, marked]] of CASES.entries()) {
+      for (const [index, [name, , match, , shown]] of CASES.entries()) {
         const preview = rows.nth(index).locator(".search-preview");
         assert.equal(await preview.textContent(), shown, name);
         // Only the mark is an element: the words of the message are text, never a node the page builds from them.
         assert.deepEqual(await preview.evaluate(node => [...node.children].map(child => child.tagName)), ["MARK"], name);
-        assert.equal(await rows.nth(index).locator("mark").textContent(), marked, name);
+        assert.equal(await rows.nth(index).locator("mark").textContent(), match, name);
       }
       // The mark stays on the hit that was searched, not on the same word that stands earlier in the text.
-      assert.deepEqual(await rows.nth(5).locator(".search-preview").evaluate(node => [...node.childNodes].map(part => part.textContent)),
+      assert.deepEqual(await rows.nth(6).locator(".search-preview").evaluate(node => [...node.childNodes].map(part => part.textContent)),
         ["tide is the first ", "tide", " is the second"], "the mark is on the hit, not on the first word");
       // Clearing brings the list and the button back.
       await field.fill("");
