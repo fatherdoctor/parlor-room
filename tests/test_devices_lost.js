@@ -31,7 +31,9 @@ const person = (passkeys, extra = { mode: "passkey" }, devices = [
 
 // Opens Settings. `answers` holds, for each path, the answers in turn: an object, or "silent" for none. A request that
 // needs a touch gets one first, and each sheet is pressed at once. Without an answer left, the server says 200.
-async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys), answers = {}, width = 1280 } = {}) {
+// `held` can hold two promises that an answer about the person waits for after the server has read it: `opening` for
+// what is asked after the page has loaded, and `after` for what is asked after a removal.
+async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys), answers = {}, width = 1280, held = {} } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -46,9 +48,16 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
       } } });
     });
     const sends = [];
+    let phase = "load";
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/me") return route.fulfill({ json: me });
+      if (pathname === "/api/me") {
+        const json = me;
+        const wait = held[phase];
+        if (phase === "load") phase = "opening";
+        await wait;
+        return route.fulfill({ json });
+      }
       if (pathname === "/api/sessions") {
         return route.fulfill({ json: { site: { name: "Example site" }, sessions: [{ id: "quarry", label: "Quarry", kind: "room", form: "group", room_kind: "local" }] } });
       }
@@ -62,7 +71,10 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
         if (given === "silent") return route.abort();
         // What the server did shows in the next answer about the person.
         if (!given.status && path === "label") me = { ...me, passkeys: me.passkeys.map(item => (item.id === body.passkey ? { ...item, label: body.label } : item)) };
-        if (!given.status && (path === "remove" || path === "lost")) me = { ...me, passkeys: me.passkeys.filter(item => item.id !== body.passkey) };
+        if (!given.status && (path === "remove" || path === "lost")) {
+          me = { ...me, passkeys: me.passkeys.filter(item => item.id !== body.passkey) };
+          phase = "after";
+        }
         return route.fulfill(given);
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
@@ -70,15 +82,20 @@ async function withDevices(run, { passkeys = [HERE, OLD], me = person(passkeys),
     });
     await page.goto(`${origin}/`);
     await page.waitForFunction(() => document.body.textContent.includes("Quarry"));
-    if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
-    await page.locator("#rail-settings").click();
     const dialog = page.locator("#settings-dialog");
     const nav = dialog.getByRole("navigation", { name: "Settings sections" });
-    if (page.viewportSize().width > 704) await nav.getByRole("button", { name: "Devices" }).click();
-    await dialog.locator(".dv").first().waitFor();
+    const openSettings = async () => {
+      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
+      if (page.viewportSize().width > 704) await nav.getByRole("button", { name: "Devices" }).click();
+      await dialog.locator(".dv").first().waitFor();
+    };
+    await openSettings();
     const rows = dialog.getByRole("list", { name: "Devices" }).locator(":scope > li");
     await run({
-      page, dialog, sends, rows,
+      page, dialog, sends, rows, openSettings,
+      // Another device makes a passkey: only the server knows it.
+      add: item => { me = { ...me, passkeys: [...me.passkeys, item] }; },
       titles: () => page.evaluate(() => window.titles),
       press: (within, name) => within.getByRole("button", { name, exact: true }).click(),
       says: words => dialog.getByText(words).first().waitFor(),
@@ -140,6 +157,34 @@ test("a device is renamed without a touch and removed with one, and Remove names
         `${width} px: the words are a line of the box, under its state`);
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), `${width} px: nothing scrolls sideways`);
     }, { me: soleMe, width });
+  }
+});
+
+test("a removed device stays gone in whatever order the answers come, and a later one appears", async () => {
+  for (const order of [["opening", "after"], ["after", "opening"]]) {
+    const release = {};
+    const held = Object.fromEntries(order.map(name => [name, new Promise(resolve => { release[name] = resolve; })]));
+    await withDevices(async ({ page, rows, press, says, add, openSettings }) => {
+      await press(rows.nth(1), "Remove");
+      await press(rows.nth(1), "Remove");
+      await says("<b>Phone</b> is removed.");
+      assert.equal(await rows.count(), 1, `${order}: before both answers`);
+      for (const name of order) {
+        const answered = page.waitForResponse(`${origin}/api/me`);
+        release[name]();
+        await answered;
+        // The page takes the answer after it has come.
+        await page.waitForTimeout(200);
+        assert.equal(await rows.count(), 1, `${order}: after the answer "${name}"`);
+        assert.match(await rows.first().textContent(), /Desk/);
+        await says("<b>Phone</b> is removed.");
+      }
+      add(passkey("p3", "Slate"));
+      await page.getByRole("button", { name: "Close settings" }).click();
+      await openSettings();
+      await rows.filter({ hasText: "Slate" }).waitFor();
+      assert.equal(await rows.count(), 2, `${order}: the new device is there, and the removed one is not`);
+    }, { held });
   }
 });
 
