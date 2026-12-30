@@ -229,8 +229,8 @@ test("the You are here label stays in one piece at 320 and 390 px", async () => 
         assert.equal(await pill.count(), label ? 1 : 0, `${width} px, ${what}: the label`);
         if (!label) continue;
         // One line of words in the label, and a box of the label no taller than two lines of its own size: a label that
-        // broke inside its colored box would stand twice as high. The whole of the label stands on the line below the
-        // name, and no part of it hangs past the end of the name line.
+        // broke inside its colored box would stand twice as high. The whole of the label stands beside the name or on
+        // the line below it (the width of a font decides which), and no part of it hangs past the end of the name line.
         const drawn = await name.evaluate(node => {
           const label = node.querySelector(".pill");
           const text = [...node.childNodes].find(item => item.nodeType === Node.TEXT_NODE);
@@ -239,14 +239,18 @@ test("the You are here label stays in one piece at 320 and 390 px", async () => 
           const marks = document.createRange();
           marks.selectNodeContents(label);
           const labelBox = label.getBoundingClientRect();
-          return { lines: marks.getClientRects().length, height: labelBox.height, top: labelBox.top, right: labelBox.right,
-            step: parseFloat(getComputedStyle(label).fontSize), under: words.getBoundingClientRect().bottom };
+          const last = [...words.getClientRects()].pop();
+          return { lines: marks.getClientRects().length, height: labelBox.height, top: labelBox.top, left: labelBox.left,
+            right: labelBox.right, step: parseFloat(getComputedStyle(label).fontSize),
+            under: words.getBoundingClientRect().bottom, end: last.right, lastTop: last.top };
         });
         assert.equal(drawn.lines, 1, `${width} px, ${place}: the words of the label never break inside`);
         assert.ok(drawn.height <= drawn.step * 2,
           `${width} px, ${place}: the label is one line high: ${drawn.height} of ${drawn.step * 2}`);
-        assert.ok(drawn.top >= drawn.under - 1,
-          `${width} px, ${place}: the whole of the label stands on the line below the name: ${drawn.top} of ${drawn.under}`);
+        const below = drawn.top >= drawn.under - 1;
+        const beside = drawn.left >= drawn.end - 1 && drawn.top < drawn.under && drawn.top + drawn.height > drawn.lastTop;
+        assert.ok(below || beside, `${width} px, ${place}: the label stands whole beside the name or below it: `
+          + `top ${drawn.top}, left ${drawn.left}, name ends ${drawn.end} and ${drawn.under}`);
         assert.ok(drawn.right <= row.x + row.width + 1,
           `${width} px, ${place}: the label stays inside the name line: ${drawn.right} of ${row.x + row.width}`);
       }
