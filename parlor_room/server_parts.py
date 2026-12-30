@@ -1,6 +1,9 @@
 """Limits on history scans, account streams and sign-in attempts."""
 
 import math
+import select
+import socket
+import ssl
 import threading
 import time
 from collections import deque
@@ -15,6 +18,8 @@ HISTORY_SCANS = 4
 HISTORY_WINDOW_SECONDS = 2
 # The streams of one account, out of the eight of the site, for all its devices and all listeners together.
 STREAMS_PER_ACCOUNT = 3
+# How long a stream of an account that is at its limit waits for a closing one to give its place back.
+STREAM_WAIT_SECONDS = 0.25
 
 
 class HistoryLimits:
@@ -39,18 +44,25 @@ class HistoryLimits:
 
 
 class AccountStreams:
-    """Count the open streams of each account, so that one person cannot hold every stream of the site."""
+    """Count the open streams of each account, so that one person cannot hold every stream of the site. The count
+    waits on a condition and not on a plain lock: a stream that is closing gives its place back in a moment, and the
+    next one of the account waits for that instead of taking a refusal for a fact."""
 
     def __init__(self):
-        self.lock = threading.Lock()
+        # Not a plain lock: `acquire` waits on it for a closing stream to give its place back.
+        self.lock = threading.Condition()
         self.counts = {}
 
-    def acquire(self, account_id):
-        """Count one stream; False when the account has all of its own open."""
+    def acquire(self, account_id, timeout=STREAM_WAIT_SECONDS):
+        """Count one stream; False when the account has all of its own open and none of them frees within `timeout`
+        seconds."""
         with self.lock:
-            count = self.counts.get(account_id, 0)
-            if count >= STREAMS_PER_ACCOUNT:
-                return False
+            last = time.monotonic() + timeout
+            while (count := self.counts.get(account_id, 0)) >= STREAMS_PER_ACCOUNT:
+                left = last - time.monotonic()
+                if left <= 0:
+                    return False
+                self.lock.wait(left)
             self.counts[account_id] = count + 1
             return True
 
@@ -59,6 +71,37 @@ class AccountStreams:
             self.counts[account_id] -= 1
             if not self.counts[account_id]:
                 del self.counts[account_id]
+            # Every one that waits for a place of this account looks again at once.
+            self.lock.notify_all()
+
+
+def stream_closed(connection, timeout):
+    """Wait up to `timeout` seconds on `connection` and say whether the client at the other end has gone: a browser
+    that drops an old EventSource then gives the place of its stream back at once, and not at the next heartbeat.
+    True: gone. A socket with no file number, such as the stand-in of a test, has nothing to look at: the wait is a
+    plain sleep and the answer is False."""
+    if getattr(connection, "fileno", None) is None:
+        time.sleep(timeout)
+        return False
+    try:
+        if isinstance(connection, ssl.SSLSocket):
+            # No MSG_PEEK on a TLS socket: it would take the byte out of the stream and leave a hole in it. The one
+            # byte comes with a zero timeout instead, and the timeout the socket had comes back.
+            waiting = connection.gettimeout()
+            try:
+                connection.settimeout(0)
+                return connection.recv(1) == b""
+            finally:
+                connection.settimeout(waiting)
+        if not select.select([connection], [], [], timeout)[0]:
+            return False
+        return connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except (TimeoutError, BlockingIOError, ssl.SSLWantReadError):
+        # Nothing came within the look: the client is still there.
+        return False
+    except OSError:
+        # A reset, a socket that is gone and a TLS session that ended all read as a client that left.
+        return True
 
 
 _limits, _limits_guard = WeakKeyDictionary(), threading.Lock()

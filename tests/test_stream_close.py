@@ -1,18 +1,25 @@
-"""An open stream ends at once when its right is lost, and a request from another site is refused (design sign-in.md,
-section 8)."""
+"""An open stream ends at once when its right is lost or when its client goes, and a request from another site is
+refused (design sign-in.md, section 8)."""
 
 import http.client
 import itertools
 import json
+import shutil
+import socket
+import ssl
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room.access import COOKIE, public_id
 from parlor_room.routes import ENROLL, Response, Route, Stream
+from parlor_room.server_parts import stream_closed
 from passkey_fakes import text
 from passkey_site import HOST, ORIGIN, PasskeySite
 
@@ -121,6 +128,108 @@ class StreamCloseTests(PasskeySite):
                     names = [name.lower() for name, _ in connection.getresponse().getheaders()]
                     connection.close()
                     self.assertEqual([name for name in names if name.startswith("access-control-")], [])
+
+
+class StreamSocketTests(unittest.TestCase):
+    """`stream_closed` on a plain socket, and on a stand-in that has no file number to look at."""
+
+    def test_a_plain_socket_is_looked_at(self):
+        """One table: the peer is there and the peer is gone. The wait ends at the close, and not at its end."""
+        for gone, expected in ((False, False), (True, True)):
+            with self.subTest(gone=gone):
+                raw, peer = socket.socketpair()
+                self.addCleanup(raw.close)
+                self.addCleanup(peer.close)
+                if gone:
+                    peer.close()
+                started = time.monotonic()
+                self.assertIs(stream_closed(raw, 0.5), expected)
+                if gone:
+                    self.assertLess(time.monotonic() - started, 0.5, "the close was not seen within the wait")
+
+    def test_a_look_takes_no_byte_out_of_the_stream(self):
+        """The peek leaves what the client sent for the reader that follows: a stream that has data is not closed."""
+        raw, peer = socket.socketpair()
+        self.addCleanup(raw.close)
+        self.addCleanup(peer.close)
+        peer.sendall(b"x")
+        self.assertFalse(stream_closed(raw, 0.5))
+        self.assertEqual(raw.recv(1), b"x")
+
+    def test_a_socket_with_no_number_sleeps(self):
+        """A stand-in with no `.fileno()` has nothing to look at: the wait is a plain sleep and the answer is no."""
+        stand_in = SimpleNamespace()
+        started = time.monotonic()
+        self.assertFalse(stream_closed(stand_in, 0.05))
+        self.assertGreaterEqual(time.monotonic() - started, 0.04)
+
+
+class TlsStreamCloseTests(unittest.TestCase):
+    """Six rapid cycles over TLS. The look at an `ssl.SSLSocket` cannot peek, so it takes one byte with a zero
+    timeout and puts the old one back. The certificate is made now by the system openssl and never committed."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("openssl"):
+            raise unittest.SkipTest("the system openssl makes the temporary certificate")
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        certificate, key = Path(cls.folder.name) / "cert.pem", Path(cls.folder.name) / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-keyout", str(key), "-out", str(certificate), "-subj", "/CN=localhost"],
+                       check=True, capture_output=True)
+        cls.server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.server_context.load_cert_chain(certificate, key)
+        # Tickets are off, as in `test_remote_pins`: a TLS 1.3 server would otherwise send a session ticket record
+        # after the handshake, the client never reads it, and the client's close would then reset the connection
+        # instead of ending it with a clean EOF.
+        cls.server_context.options |= ssl.OP_NO_TICKET
+        cls.client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        cls.client_context.check_hostname = False
+        cls.client_context.verify_mode = ssl.CERT_NONE
+
+    def pair(self):
+        """One handshaked pair over a socketpair, and the server side is the one a stream looks at. A handshake needs
+        both ends at once, so the client end runs on a thread of its own; neither wrap does the handshake itself, as
+        `parlor_room/remote/listener.py` does it."""
+        server_raw, client_raw = socket.socketpair()
+        server_side = self.server_context.wrap_socket(server_raw, server_side=True, do_handshake_on_connect=False)
+        client_side = self.client_context.wrap_socket(client_raw, do_handshake_on_connect=False)
+        self.addCleanup(self.quiet_close, server_side)
+        self.addCleanup(self.quiet_close, client_side)
+        ended = threading.Event()
+
+        def handshake():
+            try:
+                client_side.do_handshake()
+            finally:
+                ended.set()
+
+        threading.Thread(target=handshake, daemon=True).start()
+        # A timeout of its own, so that a handshake that cannot finish ends the test instead of hanging it.
+        server_side.settimeout(5)
+        server_side.do_handshake()
+        self.assertTrue(ended.wait(5), "the TLS handshake did not finish")
+        return server_side, client_side
+
+    @staticmethod
+    def quiet_close(connection):
+        """A close that fails no test: the peer may already be gone, and the socket may be shut down."""
+        try:
+            connection.close()
+        except OSError:
+            pass
+
+    def test_six_rapid_cycles_notice_a_close(self):
+        for number in range(6):
+            with self.subTest(cycle=number):
+                server_side, client_side = self.pair()
+                self.assertFalse(stream_closed(server_side, 0.05), "an open TLS stream is not closed")
+                # The client goes away the way a browser that drops an EventSource does, without waiting for an
+                # answer. The short timeout keeps a TLS shutdown from waiting for one the stream never reads.
+                client_side.settimeout(1)
+                self.quiet_close(client_side)
+                self.assertTrue(stream_closed(server_side, 0.5), "the close of a TLS stream is not seen")
 
 
 if __name__ == "__main__":

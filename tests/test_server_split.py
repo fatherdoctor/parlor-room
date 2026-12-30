@@ -7,7 +7,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
 
-from parlor_room import server, server_more
+from parlor_room import server, server_more, server_parts
 
 LIMIT = 600
 # The names that left server.py, and where each one is now.
@@ -21,7 +21,8 @@ MOVED = {
 # Names of the old module that the tests and main.py import or replace.
 KEPT = ("Server", "Handler", "ClientSlots", "api_table", "close_quietly", "load_table", "nullcontext", "WEB",
         "REQUEST_READ_SECONDS", "UPLOAD_READ_SECONDS", "PER_CLIENT_CONNECTIONS", "STREAM_SECONDS",
-        "STREAM_POLL_SECONDS", "STREAM_LOOK_SECONDS", "UNAUTHORIZED", "HISTORY", "ANONYMOUS", "SignIn")
+        "STREAM_POLL_SECONDS", "STREAM_LOOK_SECONDS", "stream_closed", "UNAUTHORIZED", "HISTORY", "ANONYMOUS",
+        "SignIn")
 
 
 def working_lines(module):
@@ -70,6 +71,11 @@ class ServerSplit(unittest.TestCase):
             with self.subTest(name=name):
                 old = getattr(server, name) if name == "ANONYMOUS" else getattr(server.Handler, name)
                 self.assertIs(old, moved())
+
+    def test_the_look_at_a_stream_is_the_same_object_from_both_modules(self):
+        """`stream_closed` lives in `server_parts.py`, and the old module carries the name that its stream calls it
+        by: one function, not a copy of it."""
+        self.assertIs(server.stream_closed, server_parts.stream_closed)
 
 
 if __name__ == "__main__":
