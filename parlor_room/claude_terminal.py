@@ -379,8 +379,9 @@ class ClaudeGate(RegisteredGate):
                 self.helper.keep_up()
         # The turnstile is free from here on: a send of a person does not wait for these looks.
         deadline = time.monotonic() + SHOW_WAIT
+        calls = self.show_calls()
+        missing = {"accepted": False, "reason": "The call is not in the chat yet. Try again"}
         while True:
-            calls = self.show_calls()
             if calls is None:
                 return {"accepted": False}
             if len(calls) > 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
@@ -388,8 +389,13 @@ class ClaudeGate(RegisteredGate):
             if calls:
                 break
             if time.monotonic() + SHOW_PAUSE > deadline:
-                return {"accepted": False, "reason": "The call is not in the chat yet. Try again"}
+                return missing
             time.sleep(SHOW_PAUSE)
+            if time.monotonic() > deadline:
+                return missing
+            calls = self.show_calls()
+            if time.monotonic() > deadline:
+                return missing
         caption = pictures.one_line(request["caption"])
         value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
         return {"accepted": True, "picture": value, "caption": caption}

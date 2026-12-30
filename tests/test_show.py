@@ -243,6 +243,20 @@ class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
                     data, caption = Owner(self.root).redeem(reply["picture"], self.gate.picture_session(), "Scout")
                     self.assertEqual((data, caption), (png(), "Moss"))
 
+    def test_the_gate_refuses_a_call_written_after_the_deadline(self):
+        self.write({"type": "user", "message": {"role": "user", "content": "Show the shelf"}})
+        clock = Mock()
+        clock.monotonic.return_value = 0
+
+        def wake_late(_seconds):
+            clock.monotonic.return_value = 2.1
+            self.write(self.show_call())
+
+        clock.sleep.side_effect = wake_late
+        with patch("parlor_room.claude_terminal.time", clock):
+            reply, _ = self.ask()
+        self.assertEqual(reply, {"accepted": False, "reason": NOT_YET})
+
     def test_the_gate_reads_only_the_end_of_a_long_transcript(self):
         """One table of like cases: `(name, records, accepted, reason)`. Every look reads no more than the end, and
         only a call that is not there yet gets a second look."""
