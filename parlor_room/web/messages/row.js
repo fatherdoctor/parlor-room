@@ -105,6 +105,37 @@ function FileBox({ file }) {
   `;
 }
 
+// The browser skips the content of a settled row that is out of sight (messages.css). It does so only after the row was laid
+// out once and its height is known: with a guess the list would change its height, and the text would move below the reader.
+// `data-measured` says that the height is there.
+let rowWatcher = null;
+const rowWidths = new WeakMap(); // row -> the width that its height belongs to
+
+function measureRows(entries) {
+  const stale = [];
+  for (const { target: row, contentRect: { width, height } } of entries) {
+    if (!row.isConnected) rowWatcher.unobserve(row);
+    // A list that is not shown has no height.
+    if (!row.isConnected || !height) continue;
+    if (row.dataset.measured && rowWidths.get(row) !== width) {
+      stale.push(row);
+      continue;
+    }
+    rowWidths.set(row, width);
+    row.style.setProperty("--row-height", `${height}px`);
+    row.dataset.measured = "true";
+  }
+  // At another width the lines break elsewhere, so these rows are laid out again. In the next frame, because an observer must
+  // not change the sizes that it reports.
+  if (stale.length) requestAnimationFrame(() => {
+    for (const row of stale) {
+      delete row.dataset.measured;
+      rowWatcher.unobserve(row);
+      rowWatcher.observe(row);
+    }
+  });
+}
+
 // `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp`, `file` and `pictures`, and then the
 // `session` of its pictures. The text of a `picture` is its caption, and never markup. A message that the user
 // sent in this page also has `delivery` (ui-outbox.js), and `line` and `again` when it did not arrive.
@@ -119,8 +150,15 @@ export function MessageRow({ item }) {
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
   const after = marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`;
+  const bubble = useRef(null);
+  useLayoutEffect(() => {
+    if (!globalThis.ResizeObserver) return;
+    rowWatcher ??= new ResizeObserver(measureRows);
+    // The ref of a component is the component, and its `base` is the node of the row.
+    rowWatcher.observe(bubble.current.base);
+  }, []);
   return html`
-    <${Bubble} id=${item.id != null ? String(item.id) : undefined} 
+    <${Bubble} ref=${bubble} id=${item.id != null ? String(item.id) : undefined} 
       role=${role === "user" ? "operator" : "agent"} name=${`${role}${sent ? " sent" : ""}`} after=${after}
       foot=${(time || duration) && html`<${Stamp} time=${time} duration=${duration} />`}
       data-sent=${sent ? "true" : undefined} data-raw-text=${text}>

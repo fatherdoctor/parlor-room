@@ -1,8 +1,9 @@
 // Build only named DOM elements. Model text never enters an HTML parser.
 //
-// The limits, the token cache, the set-up of the parser and the drawing of blocks, inline text and tables are adapted from
-// ha_codex, codex-cli-worker/web/assets/markdown.js.
+// The limits, the time budget, the bounded token cache, the set-up of the parser and the drawing of blocks, inline text and
+// tables are adapted from fatherdoctor/ha_codex, codex-cli-worker/web/assets/markdown.js.
 // Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
+// Revision: c2d381147c03 (the first 12 digits), branch carry-0.7.1-into-0.8.
 // License: MIT. The text of the license is in NOTICE.
 // Copyright (c) 2026 Yoav Mor
 // Copyright (c) 2026 The Backshop
@@ -183,7 +184,8 @@ const PAGE_RULES = {
 };
 
 let markdownParser = null;
-// A chat is drawn again at each change, so each text is parsed once. The value is null for a text that took too long.
+// A chat is drawn again at each change, so each text is parsed once. The value is null for a text that took too long. The
+// drawing only reads the tokens: every draw of the same text gets the same ones.
 const markdownCache = new Map();
 
 // The tokens of a text, or null when it must be shown as it is.

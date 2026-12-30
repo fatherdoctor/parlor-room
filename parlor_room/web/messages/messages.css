@@ -50,6 +50,16 @@
   gap: .7rem;
   padding-block: .8rem var(--events-end);
 }
+/* The browser skips the content of a settled row that is out of sight; find in page and a screen reader still get it. Settled
+   is a message before the last one of the person (rows.js) whose height is known (row.js gives it as --row-height, in the
+   place of the 120px). Never the list itself and never a row of the current turn, which can still grow.
+   Such a row is cut at its edges. So a row with something over its edge is left out: the delivery mark, and the time while a
+   tap, a swipe, the pointer or the keyboard shows it (bubble.css). */
+.history:not(:focus-visible) > .events:not([data-times]) > .message[data-current-turn="false"][data-measured]:not(:has(> .receipt), .show-actions, :hover, :focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-height: auto var(--row-height, 120px);
+}
 .empty { margin-top: 1.75rem; color: var(--muted); }
 .ask-owner { white-space: pre-line; }
 .ask-owner > a { display: block; }
