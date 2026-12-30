@@ -413,9 +413,12 @@ function waitingTests() {
           assert.equal(await status.count(), 0, name);
           assert.equal(await button.count(), 0, name);
         } else {
-          // The refresh asks for the list twenty times and then gives up; the status stands in its place.
-          await status.waitFor({ timeout: 20000 });
+          // The status stands at once, while the refresh still asks for the list.
+          await status.waitFor({ timeout: 2000 });
           assert.equal(await button.count(), 1, name);
+          // That refresh gives up first, so that only the button can open the chat below.
+          await page.waitForTimeout(7000);
+          assert.equal(await status.count(), 1, name);
           if (off) {
             // A press while the list cannot be read keeps the status, and sends nothing again.
             await button.click();
@@ -478,7 +481,7 @@ function waitingTests() {
       await list.getByRole("button", { name: "Allow all 2" }).click();
       const status = list.getByText("Moss was allowed");
       await status.waitFor({ timeout: 20000 });
-      assert.equal(await list.getByText("Rivet was allowed").count(), 0);
+      await list.getByText("Rivet was allowed").waitFor({ state: "detached", timeout: 20000 });
       server.held.delete("claude-moss");
       await list.getByRole("button", { name: "Refresh chat list" }).click();
       await status.waitFor({ state: "detached", timeout: 20000 });
@@ -570,8 +573,9 @@ async function lateChatNodeTests() {
     const button = () => host.all(node => node.localName === "button" && node.textContent === "Refresh chat list")[0] ?? null;
     await wait("the card", () => host.all(node => node.localName === "form").length > 0);
     fire(host.all(node => node.localName === "form")[0], "Submit");
-    // The refresh asks for the list twenty times and then gives up; the status stands in the place of the card.
+    // The status stands in the place of the card at once. The refresh asks for the list twenty times and then gives up.
     await wait("the status", () => said("Rivet was allowed. Its chat is not in the list yet."));
+    await new Promise(resolve => setTimeout(resolve, 7000));
     assert.ok(button() !== null, "the button stands");
     assert.equal(globalThis.location.hash, "", "the chat is not open");
     // The row arrives, and one press of the button opens the chat; the allowance is not sent again.

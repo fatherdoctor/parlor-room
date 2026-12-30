@@ -340,8 +340,10 @@ export function JoinCard({ agent, onDone, focus = false }) {
     if (!result.done) return result.words ? refuse(result) : undefined;
     setDraft(id, null);
     onDone?.();
-    // The chat can be late into the list. Then the card is gone and the status stands in its place.
-    if (!await openChat(id)) markWaiting(agent);
+    // The card is gone and the chat can be late into the list: the status stands in its place from now on, and
+    // `waitingPlace` drops it as soon as the chat is listed.
+    markWaiting(agent);
+    await openChat(id);
   }
 
   async function notNow() {
@@ -413,10 +415,10 @@ function AllowAll({ agents, onDone }) {
     }
     for (const { agent } of cards) setDraft(agent, null);
     onDone?.();
-    // The list of chats shows them now, as after one "Allow". No chat opens.
-    if (await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)))) return;
-    // A chat that is late gets the status. The row of a chat that is in the list goes at once (`waitingPlace`).
+    // The status stands in the place of the cards at once; each row of it goes when its chat is listed (`waitingPlace`).
     for (const { agent, label } of cards) markWaiting({ id: agent, label });
+    // The list of chats shows them now, as after one "Allow". No chat opens.
+    await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)));
   }
 
   return html`
