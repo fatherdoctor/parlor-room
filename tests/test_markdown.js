@@ -166,7 +166,7 @@ const wholeText = drawn => [drawn.textContent, descendants(drawn, 'blockquote').
 const cell = words => `| a |\n| --- |\n| ${words} |`;
 const tasks = '- [x] done\n- [ ] open';
 const overLimit = `> ${'word '.repeat(10001)}`;
-for (const [what, source, read, expected, { literal = false, slow = null } = {}] of [
+for (const [what, source, read, expected, { literal = false, slow = null, step = 1000 } = {}] of [
   ['a quote', '> one\n> **two**\n\nthree', texts('blockquote'), ['one\ntwo']],
   ['a list in a quote', '> one\n> - two', drawn => descendants(drawn, 'blockquote').flatMap(texts('li')), ['two']],
   ['a line below a quote is not in it', '> one\ntwo', texts('blockquote'), ['one']],
@@ -192,14 +192,42 @@ for (const [what, source, read, expected, { literal = false, slow = null } = {}]
   ['no time left after reading', '> slow **one**', wholeText, ['> slow **one**', 0], { slow: 'reading' }],
   ['no time left while drawing', '> slow **two**', wholeText, ['> slow **two**', 0], { slow: 'drawing' }],
   ['the same text with time enough', '> slow **two**', texts('blockquote'), ['slow two']],
+  // The third look at the clock is too late, and the first block is there by then.
+  ['no time left after the first block', 'slow\n\n> **three**', wholeText, ['slow\n\n> **three**', 0], { slow: 'drawing', step: 120 }],
 ]) {
   // A text that was read before is only drawn.
   if (slow === 'drawing') context.renderMarkdown(source);
-  clock.step = slow ? 1000 : 0;
+  clock.step = slow ? step : 0;
   const drawn = context.renderMarkdown(source, { literal });
   clock.step = 0;
   assert.deepEqual(read(drawn), expected, what);
 }
+// A chat is drawn again at each change: a text that did not change is parsed once, each draw of it is as the first one, and the
+// number of texts that are kept has a limit.
+const [parser, cache, limit] = vm.runInContext('[markdownParser, markdownCache, MARKDOWN_CACHE_SIZE]', context);
+const parse = parser.lexer;
+let parses = 0;
+parser.lexer = (...values) => { parses++; return parse.apply(parser, values); };
+const shape = node => JSON.stringify(node, (key, value) => key === 'parentNode' ? undefined : value);
+for (const [what, source, slow] of [
+  ['all kinds of blocks', `${fixture}\n\n> quote ~~old~~ ${page}\n\n${tasks}\n\n---\n\n${cell('1.8 m<br>\\| 2')}`, false],
+  ['a text that took too long', '> too **slow**', true],
+]) {
+  cache.clear();
+  parses = 0;
+  clock.step = slow ? 1000 : 0;
+  const fresh = shape(context.renderMarkdown(source));
+  clock.step = 0;
+  const kept = JSON.stringify(cache.get(source));
+  for (let draw = 0; draw < 3; draw++) assert.equal(shape(context.renderMarkdown(source)), fresh, what);
+  assert.equal(parses, 1, what);
+  assert.equal(JSON.stringify(cache.get(source)), kept, `${what}: a draw changes nothing that is kept`);
+}
+for (let index = 0; index < 2 * limit + 5; index++) {
+  assert.equal(context.renderMarkdown(`text **${index}**`).textContent, `text ${index}`);
+  assert.ok(cache.size <= limit, `${cache.size} texts are kept`);
+}
+parser.lexer = parse;
 for (const file of require('./web_source.js').scripts) {
   assert.equal(/\(\?<[=!]/.test(fs.readFileSync(path.join(web, file), 'utf8')), false, `${file} must avoid lookbehind regex`);
 }
