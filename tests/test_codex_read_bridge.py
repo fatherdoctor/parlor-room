@@ -302,7 +302,7 @@ class CodexBridgeTests(unittest.TestCase):
                                  ({"turn/steer": "lost"}, None)):
             with self.subTest(outcomes=outcomes):
                 provider.outcomes = outcomes
-                request = SimpleNamespace(settings=settings, device=SimpleNamespace(allowed=lambda: True), body={
+                request = SimpleNamespace(settings=settings, device=SimpleNamespace(id="kite", allowed=lambda: True), body={
                     "session": "demo", "text": "Sample", "generation": session.adapter.snapshot()["generation"]})
                 if answer is None:
                     # Not a ValueError: that would tell the page that nothing was sent.

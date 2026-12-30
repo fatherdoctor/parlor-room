@@ -5,8 +5,10 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import threading
 import time
+from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from . import files, link_health, pictures, room
@@ -16,6 +18,7 @@ from .access import Access
 # `sessions_parts.py`, and the names below moved whole to that file. They stay here so that every name of this
 # module still imports from it, as it did before the split.
 from .codex_adapter import CodexAdapter, TOO_LONG_STATUS
+from .codex_adapter_third import MAX_HANDLES
 from .codex_read_bridge import CodexBridgeAdapter
 from .onboard import powers
 from .registry import Registry, parse_grants
@@ -100,7 +103,7 @@ class AwaySession:
     def refuse(self, *_, **__):
         raise ValueError("The session is away")
 
-    earlier_page = send = send_pictures = send_file = control = decide = refuse
+    earlier_page = send = send_pictures = send_file = control = change_queued = decide = refuse
 
 
 class Session:
@@ -136,6 +139,10 @@ class Session:
         self.refresh = None
         # The `id` of the last message that this session took from a page.
         self.sent_id = None
+        # The queued messages that a page can change: edit reference -> (generation, stable ID of the sending device).
+        self.queued_edits = OrderedDict()
+        # The edit reference of the last send, or None. Read it under the lock of that send.
+        self.sent_edit = None
         self.cached = b""
         # The last snapshot that showed a conversation. `cached` can be a read after it that shows none: a session that
         # ended says "moved" for some seconds before the first look fails.
@@ -540,17 +547,88 @@ class Session:
         if self.away_status() is not None:
             raise ValueError("The session is away")
 
-    def send(self, message, generation, message_id=None):
+    def send(self, message, generation, message_id=None, device=None):
         """The adapter's word for the message: from Codex "turn" or "queue" (it waits for the next turn), from a terminal's
-        gate "confirmed" or "pending" (its record does not show it yet). None says nothing."""
+        gate "confirmed" or "pending" (its record does not show it yet). None says nothing.
+
+        With `device`, the stable ID of the sending device, a message that waits in the queue of Codex can be changed
+        by that device: `sent_edit` is then its edit reference, and None after every other send."""
         if not self.send_enabled:
             raise ValueError("Send from the terminal")
         with self.lock:
             self.check_send_health()
-            word = self.adapter.send(message, generation, **({"message_id": message_id} if message_id else {}))
+            self.sent_edit = None
+            reference = secrets.token_hex(16) if device is not None and self.changes_queue() else None
+            word = self.adapter.send(message, generation, **({"message_id": message_id} if message_id else {}),
+                                     **({"edit_reference": reference} if reference else {}))
             self.sent_id = message_id
             self.refreshed = 0
+            if reference and word == "queue":
+                self.offer_edit(reference, generation, device)
         return word
+
+    # The locked change of one waiting message, found by its reference, in `offer_edit` and `change_queued` is adapted
+    # from `edit_queued_message` and `delete_queued_message`.
+    # Source: https://github.com/fatherdoctor/ha_codex, codex-cli-worker/server.py
+    # Revision: c2d381147c03
+    # License: MIT, its full text is in NOTICE.
+    # Copyright (c) 2026 Yoav Mor
+    # Copyright (c) 2026 The Backshop
+    # Changed: the message is in the native queue of Codex and not in a list with a file, so the adapter makes the change.
+    # A record here binds the reference to this session, a generation and the device that sent the message.
+
+    def changes_queue(self):
+        return self.provider == "codex" and all(
+            callable(getattr(self.adapter, name, None)) for name in ("queued_handle", "edit_queued", "remove_queued"))
+
+    def offer_edit(self, reference, generation, device):
+        """Keep the record of a queued message while the adapter has a handle for it. The caller holds the lock."""
+        try:
+            kept = self.adapter.queued_handle(reference, generation) is True
+        except (OSError, RuntimeError, ValueError):
+            kept = False  # The message is in the queue all the same: only the offer is missing.
+        if not kept:
+            return
+        # As the handles of the adapter: those of another generation are gone, and the oldest one goes first.
+        for old in [key for key, record in self.queued_edits.items() if record[0] != generation]:
+            del self.queued_edits[old]
+        self.queued_edits[reference] = (generation, device)
+        while len(self.queued_edits) > MAX_HANDLES:
+            self.queued_edits.popitem(last=False)
+        self.sent_edit = reference
+
+    def change_queued(self, action, reference, generation, device, message=None):
+        """Edit or remove one queued message once: "edited" or "removed", or a word for what happened in its place.
+
+        "not_editable": this session has no such record for this device, and nothing was asked. "write_off": the agent
+        takes no input now, and nothing was changed. "gone": the message has left the queue. "uncertain": the change may
+        have been made; the record goes, so that no second request follows. A bad text is a MessageError."""
+        if not self.send_enabled:
+            return "write_off"
+        with self.lock:
+            if self.queued_edits.get(reference) != (generation, device):
+                return "not_editable"
+            self.check_send_health()
+            done = "edited" if action == "edit" else "removed"
+            try:
+                word = (self.adapter.edit_queued(reference, generation, message) if action == "edit"
+                        else self.adapter.remove_queued(reference, generation))
+            except MessageError:
+                raise
+            except ValueError:
+                word = "refused"  # The owner's bridge said no before it asked Codex for anything.
+            except (OSError, RuntimeError):
+                word = "uncertain"
+            self.refreshed = 0
+            if word == "refused":
+                # A bridge says the same no for a conversation that is not there any more, and its queue went with it.
+                moved = self.shown and json.loads(self.shown).get("generation") != generation
+                word = "gone" if moved else "write_off"
+            elif word not in (done, "gone"):
+                word = "uncertain"
+            if word not in ("edited", "write_off"):
+                self.queued_edits.pop(reference, None)
+            return word
 
     def control(self, action, token, generation, message=None):
         if not self.send_enabled or action != "stop" or message is not None:
