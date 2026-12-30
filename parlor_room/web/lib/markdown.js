@@ -141,8 +141,8 @@ const PAGE_INLINE = {
 // runs into code ("$$ is the PID: `echo $$`"), and an empty one stays text ("$$$$").
 function mathToken(src) {
   const raw = /^(?:\\\([^`\n]*?\\\)|\\\[[^`]*?\\\]|\$\$[^`]*?\$\$)/.exec(src)?.[0];
-  // A tilde fence can contain the closing delimiter as literal code.
-  if (!raw || /\n {0,3}~~~/.test(raw)) return;
+  // A tilde fence, also one in a list or a quote, can contain the closing delimiter as literal code.
+  if (!raw || raw.includes('~~~')) return;
   const formula = raw.slice(2, -2);
   if (formula.trim()) return { type: 'math', raw, formula, display: !raw.startsWith('\\(') };
 }

@@ -262,6 +262,7 @@ async function checkMath() {
   for (const [what, source, tag, expected, count, before, codes = [bracket, '$$x$$']] of [
     ['plain answer', 'A plain answer with $5', 'p', 0, 0],
     ['a tilde fence after a delimiter', '$$ open\n~~~sh\n$$\n~~~', 'pre', 0, 0],
+    ['a tilde fence in a list after a delimiter', '$$ open\n- ~~~\n  $$\n  ~~~', 'pre', 0, 0],
     ['multiline code span', '`one\n$$x$$\ntwo`', 'code', 0, 0, null, ['one\n$$x$$\ntwo']],
     ['multiline code in a list', '- `one\n  $$x$$\n  two`', 'code', 0, 0, null, ['one\n$$x$$\ntwo']],
     ['code spans and fences', 'Code `' + bracket + '`\n\n```\n$$x$$\n```', 'code', 0, 0],
