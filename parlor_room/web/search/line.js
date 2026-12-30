@@ -42,6 +42,12 @@ const FENCE = 3;          // a run of this many marks or more opens a fence; a s
 const ROW = /[|:\-\s]/;   // the characters of a table row: a pipe, the dashes and colons of a divider, and a space
 const GLUED = /^\S*?(?=\s|…$|$)/; // the fence language ends before a space or the clipping marker
 const ESCAPED_PIPE = /(?:^|[^\\])(?:\\\\)*\\$/;
+// What a clipped end leaves of a mark: a word before a backtick and no word after it is the end of a code span, and one
+// or two dashes beside the border between two rows are the rest of a divider.
+const SPAN_WORD = /[^\s(\[{"']/;
+const SPAN_OVER = /^(?:$|[\s,;:!?)\]|]|\.(?:\s|$))/;
+const DIVIDER_END = /^[:-]+ \| +\|/;
+const DIVIDER_START = /\| +\|[ :]*-+$/;
 
 // The run of the characters of a table row that starts at `index`, and whether it holds a pipe and a divider of at
 // least three dashes, as the table of lib/markdown.js reads one.
@@ -89,6 +95,9 @@ function preview({ before, match, after }) {
   let table = false;
   let code = 0;      // the length of the run of backticks that opened an inline code span, and 0 when none is open
   let fence = null;
+  const left = whole.startsWith("…");
+  const right = whole.endsWith("…");
+  let torn = left;   // true until the first code mark after a clipped start, which can close what the clip took away
   for (let index = 0; index < whole.length;) {
     const mark = whole[index];
     if (mark === "`" || mark === "~") {
@@ -101,14 +110,21 @@ function preview({ before, match, after }) {
       } else if (fence !== null) {
         if (mark === fence.mark && run >= fence.run) { fence = null; drop(index, stop); } else keepAt(index, stop);
       } else if (run >= FENCE) {
-        fence = { mark, run };
+        const rest = whole.slice(stop);
+        const close = rest.indexOf(mark.repeat(run));
+        // It closes a clipped fence when no word is glued to it and the next run is none or opens a fence of its own.
+        const over = torn && /^(?:\s|$)/.test(rest) && (close < 0 || /^[`~]+[^\s`~…]/.test(rest.slice(close)));
+        torn = false;
+        if (!over) fence = { mark, run };
         drop(index, stop);
-        const word = GLUED.exec(whole.slice(stop))[0];
+        // A closing run that is glued to a word is inline code, which has no language: its first word is code.
+        const word = close > 0 && /\S/.test(rest[close - 1]) ? "" : GLUED.exec(rest)[0];
         if (word) drop(stop, stop + word.length);
         index = stop + word.length;
         continue;
       } else if (mark === "`") {
-        code = run;
+        if (!(torn && SPAN_WORD.test(whole[index - 1]) && SPAN_OVER.test(whole.slice(stop)))) code = run;
+        torn = false;
         drop(index, stop);
       } else {
         // A run of one or two tildes outside code is literal text, never an inline code delimiter.
@@ -121,11 +137,13 @@ function preview({ before, match, after }) {
     if (code > 0 || fence !== null) { keepAt(index, index + 1); index += 1; continue; }
     if (ROW.test(mark)) {
       const { stop, pipe, dash } = rowAt(whole, index);
-      if (pipe && dash) { table = true; drop(index, stop); index = stop; continue; }
+      const row = whole.slice(index, stop);
+      const cut = (left && index === 1 && DIVIDER_END.test(row)) || (right && stop === whole.length - 1 && DIVIDER_START.test(row));
+      if (pipe && (dash || cut)) { table = true; drop(index, stop); index = stop; continue; }
       if (mark === "|") {
         const escaped = ESCAPED_PIPE.test(whole.slice(0, index));
-        // A left-clipped table can retain consecutive row borders after losing its divider.
-        if (!escaped && whole.startsWith("…") && /^\| +\|/.test(whole.slice(index))) table = true;
+        // A left-clipped table can retain consecutive row borders, or only the last border of its last row.
+        if (!escaped && left && /^\|(?: +\||$)/.test(whole.slice(index))) table = true;
         if (escaped || (index >= start && index < end)) keepAt(index, index + 1);
         else keep("|", false, true);
         index += 1;

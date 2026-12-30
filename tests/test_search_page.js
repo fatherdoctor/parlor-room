@@ -327,6 +327,14 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
     ["a clipped fence language", "find ", "tide", " then ```sh…", "find tide then …", "tide"],
     ["an escaped pipe in a cell", "| name | note | | --- | --- | | ", "tide", " | a\\|b |", "name note tide a\\|b", "tide"],
     ["a clipped table", "… | one | two | | ", "tide", " | four |", "… one two tide four", "tide"],
+    // The clip took the start of the fence, the code span or the table away, or the end of the divider.
+    ["a clipped fence start", "…npm test ``` Then run `", "tide", "` now", "…npm test Then run tide now", "tide"],
+    ["a clipped code span in a table", "…ep` | desc | | ", "tide", " | x |", "…ep desc tide x", "tide"],
+    ["a clipped divider start", "…-- | | ", "tide", " | 12 |", "… tide 12", "tide"],
+    ["a clipped divider end", "| name | ", "tide", " | size | | --…", "name tide size …", "tide"],
+    ["a clipped last row", "…0 | good | ", "tide", " | 12 |", "…0 good tide 12", "tide"],
+    ["inline code in three backticks", "use ```npm test``` then `", "tide", "` | x", "use npm test then tide | x", "tide"],
+    ["one word in three backticks", "use ```npm``` then `", "tide", "`", "use npm then tide", "tide"],
   ];
   const answer = () => found(CASES.map(([name, before, match, after], index) =>
     hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
