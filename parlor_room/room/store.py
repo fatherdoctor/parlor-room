@@ -26,7 +26,7 @@ from urllib.parse import quote
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
-from .pipeline import Refusal, Stored
+from .pipeline import Refusal, Stored, outside_id
 
 
 # The clock of this file. Tests replace it.
@@ -570,7 +570,10 @@ def append(tx, message):
             from .roster import ExchangeRoster
 
             if ExchangeRoster.pairing(tx.room)[0] == ExchangeRoster.PAIRED:
-                roster = tuple(replace(member, former=()) for member in roster) + ExchangeRoster.people(tx)
+                if outside_id(tx.room, message.sender_id):
+                    # The other site knows only the present names. An old one still names our agent for our own people.
+                    roster = tuple(replace(member, former=()) for member in roster)
+                roster = tuple(roster) + ExchangeRoster.people(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
         named = import_module(f"{__package__}.mentions").parse(message.body, others)

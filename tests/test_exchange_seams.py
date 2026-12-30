@@ -390,6 +390,19 @@ class OutsideMentionTests(unittest.TestCase):
                                               "@north/review please look", standing="shared"))
             self.assertEqual(store.get(tx, stored.seq)["mentions"], [])
 
+    def test_an_old_name_still_asks_the_agent_for_a_sender_of_this_site_alone(self):
+        with store.transaction(ROOM) as tx:
+            members.set_handle(tx, "rivet", "scout")
+        for sender, standing, named in ((OPERATOR, "shared", ["rivet"]), (OUTSIDE_OPERATOR, None, [])):
+            with self.subTest(sender=sender.site), store.transaction(ROOM) as tx:
+                stored = store.append(tx, Message(sender.member_id, sender.role, secrets.token_hex(16),
+                                                  "@review, go on", standing=standing))
+                fanout.stage(tx, stored, sender)
+                self.assertEqual(store.get(tx, stored.seq)["mentions"], named)
+                opened = [row["member_id"] for row in tx.execute(
+                    "SELECT member_id FROM reply_triggers WHERE trigger_seq = ?", (stored.seq,))]
+                self.assertEqual(opened, named)
+
 
 class SnapshotKeyTests(unittest.TestCase):
     """The key `exchange` of the stream snapshot, over the fakes of both families."""
