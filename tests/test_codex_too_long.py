@@ -36,22 +36,22 @@ ROWS = (
      {"rollout": TOO_LONG_BYTES, "delay": 0.1, "history": PAGES, "seconds": 0.25}, "sentence"),
     ("a timeout with the first light read failed",
      {"rollout": TOO_LONG_BYTES, "hang": True, "read_fails_from": 1},
-     {"status": "Codex unavailable", "send": False, "events": [], "verdict": None, "generation": False}),
+     {"status": "Codex unavailable", "send": False, "events": [], "generation": False}),
     ("a timeout whose second light read failed",
      {"rollout": TOO_LONG_BYTES, "hang": True, "warm": True, "read_fails_from": 3},
-     {"status": "Working", "send": True, "events": ["one"], "verdict": None}),
+     {"status": "Working", "send": True, "events": ["one"]}),
     ("a smaller file",
      {"rollout": TOO_LONG_BYTES - 1, "hang": True},
-     {"status": "Working", "send": True, "events": [], "verdict": None}),
+     {"status": "Working", "send": True, "events": []}),
     ("a symlink",
      {"rollout": "symlink", "hang": True},
-     {"status": "Working", "send": True, "events": [], "verdict": None}),
+     {"status": "Working", "send": True, "events": []}),
     ("a denied look",
      {"rollout": "denied", "hang": True},
-     {"status": "Working", "send": True, "events": [], "verdict": None}),
+     {"status": "Working", "send": True, "events": []}),
     ("a timeout with no rollout path keeps today",
      {"hang": True},
-     {"status": "Working", "send": True, "events": [], "verdict": None}),
+     {"status": "Working", "send": True, "events": []}),
     # A single item over the frame limit is not a long conversation: the walk still reads it, one item at a time,
     # and keeps its short notice. The payload is heavy, so this row keeps the real walk deadline rather than the
     # slowness one, and the notice carries the item's own ID because the single-item recovery reads it back.
@@ -59,7 +59,7 @@ ROWS = (
      {"history": [{"turnId": "turn-1",
                    "item": {"id": "huge", "type": "imageGeneration",
                             "result": "x" * (MAX_FRAME + 1_000_000)}}], "seconds": 4},
-     {"status": "Working", "send": True, "events": ["huge"], "notice": TOO_LARGE_TEXT, "verdict": None}),
+     {"status": "Working", "send": True, "events": ["huge"], "notice": TOO_LARGE_TEXT}),
 )
 
 
@@ -68,6 +68,8 @@ def make_sparse(folder, name, size):
     path = folder / name
     with open(path, "wb") as target:
         target.truncate(size)
+    if getattr(os.stat(path), "st_blocks", 0) != 0:
+        raise unittest.SkipTest("Temporary storage does not support sparse files")
     return str(path)
 
 
@@ -125,11 +127,15 @@ class TooLongTests(unittest.TestCase):
         if isinstance(kind, int):
             return make_sparse(self.folder, "rollout.jsonl", kind)
         if kind == "denied":
-            closed = self.folder / "closed"
-            closed.mkdir()
-            path = make_sparse(closed, "rollout.jsonl", TOO_LONG_BYTES)
-            os.chmod(closed, 0o000)
-            self.addCleanup(os.chmod, closed, 0o700)  # The folder must be open again for the cleanup.
+            path = make_sparse(self.folder, "denied.jsonl", TOO_LONG_BYTES)
+            lstat = os.lstat
+
+            def inspect(name, *args, **kwargs):
+                if name == path:
+                    raise PermissionError(name)
+                return lstat(name, *args, **kwargs)
+
+            self.enterContext(patch.object(os, "lstat", side_effect=inspect))
             return path
         target = make_sparse(self.folder, "rollout.jsonl", TOO_LONG_BYTES)
         if kind == "symlink":
@@ -162,8 +168,6 @@ class TooLongTests(unittest.TestCase):
     def test_one_table(self):
         for name, given, wanted in ROWS:
             with self.subTest(name):
-                if given.get("rollout") == "denied" and os.geteuid() == 0:
-                    continue  # root reads a closed folder, so the look does not fail.
                 seconds = dict(given).pop("seconds", SHORT)
                 with patch.object(parts, "HISTORY_SECONDS", seconds):
                     adapter, fake = self.stand(**{key: value for key, value in given.items() if key != "seconds"})
@@ -179,7 +183,6 @@ class TooLongTests(unittest.TestCase):
                         self.assertEqual([row["id"] for row in view["events"]], wanted["events"])
                         if "notice" in wanted:
                             self.assertIn(wanted["notice"], [row["text"] for row in view["events"]])
-                        self.assertIs(adapter._too_long, wanted["verdict"])
                         if wanted.get("generation", True):
                             self.assertIsInstance(view["generation"], str)
                         else:
@@ -236,15 +239,15 @@ class TooLongTests(unittest.TestCase):
     def test_an_immediate_repeat_makes_no_history_call(self):
         with patch.object(parts, "HISTORY_SECONDS", SHORT):
             adapter, fake = self.stand(rollout=TOO_LONG_BYTES, hang=True)
+            fake.status = "idle"
             first = adapter.snapshot()
             self.assertEqual(first["status"], TOO_LONG_STATUS)
-            turns, items = self.asks(fake, "thread/turns/list"), self.asks(fake, "thread/items/list")
-            self.assertGreaterEqual(items, 1)
+            self.assertGreaterEqual(self.asks(fake, "thread/items/list"), 1)
+            start = len(fake.writes)
             again = adapter.snapshot()
             self.assertEqual(again["status"], TOO_LONG_STATUS)
             self.assertIs(again["send"], False)
-            self.assertEqual((self.asks(fake, "thread/turns/list"), self.asks(fake, "thread/items/list")),
-                             (turns, items), "until the verdict expires, only the light read and the size check run")
+            self.assertEqual([call["method"] for call in fake.writes[start:]], ["thread/read"])
 
     def test_a_new_path_clears_the_verdict_at_once(self):
         # The verdict stands for one thread and path. A different rollout path clears it at once, so the history
@@ -259,7 +262,6 @@ class TooLongTests(unittest.TestCase):
             self.assertEqual(view["status"], TOO_LONG_STATUS, "the new path is large too, so it is still too long")
             self.assertGreater(self.asks(fake, "thread/items/list"), items,
                                "a new path clears the verdict and retries the history")
-            self.assertEqual(adapter._too_long[0], moved, "the renewed verdict names the new path")
 
     def test_a_file_below_the_limit_clears_the_verdict_at_once(self):
         # The same path holding a file below the limit clears the verdict at once: until it expires only the light
@@ -323,7 +325,6 @@ class TooLongTests(unittest.TestCase):
             self.assertEqual(view["status"], "Working")
             self.assertIs(view["send"], True)
             self.assertEqual([row["id"] for row in view["events"]], ["one"])
-            self.assertIsNone(adapter._too_long)
             self.assertGreater(self.asks(fake, "thread/items/list"), items)
 
     def test_a_retry_that_times_out_again_renews_the_verdict(self):
@@ -338,7 +339,6 @@ class TooLongTests(unittest.TestCase):
             offset[0] = TOO_LONG_SECONDS + 1
             view = adapter.snapshot()
             self.assertEqual(view["status"], TOO_LONG_STATUS)
-            self.assertIsNotNone(adapter._too_long, "the retry met the same timeout, light read and size checks")
             self.assertGreater(self.asks(fake, "thread/items/list"), items)
             renewed = self.asks(fake, "thread/items/list")
             again = adapter.snapshot()

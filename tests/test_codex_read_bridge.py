@@ -24,7 +24,7 @@ from parlor_room.masking import MASKED
 from parlor_room.onboard import member_files
 from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
-from test_codex_too_long import PAGES, SlowHistory, make_sparse, rollout_clock
+from test_codex_too_long import MESSAGE, ROWS, SHORT, SlowHistory, make_sparse, rollout_clock
 
 
 NOW = 1797724800.0
@@ -421,47 +421,37 @@ class TooLongBridgeTests(unittest.TestCase):
     def asks(fake, method):
         return sum(1 for row in fake.writes if row.get("method") == method)
 
-    def test_the_sentence_and_its_expiry_cross_the_bridge(self):
-        rollout = make_sparse(self.folder, "rollout.jsonl", TOO_LONG_BYTES)
-        adapter, fake = self.serve(hang=True, settings={"path": rollout})
-        with patch("parlor_room.codex_adapter_parts.HISTORY_SECONDS", 0.1):
-            first = self.client.snapshot()
-            self.assertEqual(first["status"], TOO_LONG_STATUS)
-            self.assertIs(first["send"], False)
-            self.assertIsInstance(first["generation"], str)
-            items = self.asks(fake, "thread/items/list")
-            self.assertGreaterEqual(items, 1)
-            again = self.client.snapshot()
-            self.assertEqual(again["status"], TOO_LONG_STATUS)
-            self.assertEqual(self.asks(fake, "thread/items/list"), items,
-                             "no history call while the verdict stands on the same unchanged file")
-            # A fake clock past the bounded interval: the history retries, and a healthy read restores the view.
-            fake_time, clock, offset = rollout_clock()
-            self.enterContext(patch("parlor_room.codex_adapter.time", fake_time))
-            self.enterContext(patch("parlor_room.codex_adapter_parts.time", fake_time))
-            self.enterContext(patch.object(SlowHistory, "clock", staticmethod(clock)))
-            offset[0] = TOO_LONG_SECONDS + 1
-            fake.hang = False
-            fake.history = [{"turnId": "turn-1", "item": {"id": "one", "type": "agentMessage", "text": "Hello"}}]
-            view = self.client.snapshot()
-            self.assertEqual(view["status"], "Working")
-            self.assertIs(view["send"], True, "a healthy read restores the send rules through the bridge")
-            self.assertEqual([row["id"] for row in view["events"]], ["one"])
-            self.assertGreater(self.asks(fake, "thread/items/list"), items)
-
-    def test_several_slow_pages_past_the_deadline_cross_the_bridge(self):
-        # One deadline for the whole walk, not one per ask: eighty-five messages are three pages of forty, forty and
-        # five, each a tenth of a second slow, and the deadline ends the walk on the third. So the conversation is
-        # too long through the bridge as well. Were every ask allowed its own wait, all three pages would land and
-        # the helper would report a healthy conversation instead.
-        rollout = make_sparse(self.folder, "rollout.jsonl", TOO_LONG_BYTES)
-        adapter, fake = self.serve(delay=0.1, history=PAGES, settings={"path": rollout})
-        with patch("parlor_room.codex_adapter_parts.HISTORY_SECONDS", 0.25):
-            view = self.client.snapshot()
-        self.assertEqual(view["status"], TOO_LONG_STATUS)
-        self.assertIs(view["send"], False)
-        self.assertGreaterEqual(self.asks(fake, "thread/items/list"), 2,
-                                "the walk read page after page before its one deadline ended it")
+    def test_history_timeouts_and_recovery_cross_the_bridge(self):
+        for name, options, expected in ROWS:
+            if expected != "sentence":
+                continue
+            with self.subTest(name):
+                rollout = make_sparse(self.folder, "rollout.jsonl", options["rollout"])
+                provider = {key: value for key, value in options.items() if key not in {"rollout", "seconds"}}
+                _, fake = self.serve(settings={"path": rollout}, **provider)
+                with patch("parlor_room.codex_adapter_parts.HISTORY_SECONDS", options.get("seconds", SHORT)):
+                    first = self.client.snapshot()
+                    self.assertEqual(first["status"], TOO_LONG_STATUS)
+                    self.assertIs(first["send"], False)
+                    self.assertEqual(first["events"], [])
+                    self.assertIsInstance(first["generation"], str)
+                    items = self.asks(fake, "thread/items/list")
+                    self.assertGreaterEqual(items, 2 if options.get("delay") else 1)
+                    again = self.client.snapshot()
+                    self.assertEqual(again["status"], first["status"])
+                    self.assertEqual(again["generation"], first["generation"])
+                    self.assertEqual(self.asks(fake, "thread/items/list"), items)
+                    fake_time, clock, offset = rollout_clock()
+                    with (patch("parlor_room.codex_adapter.time", fake_time),
+                          patch("parlor_room.codex_adapter_parts.time", fake_time),
+                          patch.object(SlowHistory, "clock", staticmethod(clock))):
+                        offset[0] = TOO_LONG_SECONDS + 1
+                        fake.hang, fake.delay, fake.history = False, 0, [MESSAGE]
+                        view = self.client.snapshot()
+                    self.assertEqual(view["status"], "Working")
+                    self.assertIs(view["send"], True)
+                    self.assertEqual([row["id"] for row in view["events"]], ["one"])
+                    self.assertGreater(self.asks(fake, "thread/items/list"), items)
 
 
 class BridgeFileTests(unittest.TestCase):

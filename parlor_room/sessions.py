@@ -250,7 +250,9 @@ class Session:
             result["delivery_id"] = self.sent_id
         if away:
             # From the first failed look: the conversation and the box stay, and nothing is sent.
-            result.update(status=away, send=False)
+            result["send"] = False
+            if result.get("status") != TOO_LONG_STATUS:
+                result["status"] = away
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
             for key in ("controls", "pictures", "files", "setting_offers"):

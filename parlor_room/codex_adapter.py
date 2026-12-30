@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,28 +39,31 @@ from .codex_adapter_parts import (
 
 WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-# A rollout of at least this many bytes is too long to read: far above normal chats and well below the size of
-# the incident that asked for this. Its history walk ends in a timeout, and this size alone is the verdict.
 TOO_LONG_BYTES = 32 * 1024 * 1024
-# The one sentence a too-long snapshot shows as its status, and the only form of it. The page shows a status as
-# it is when a user presses Send, so the sentence holds no code word, and it must not hold the word "unavailable".
 TOO_LONG_STATUS = "This conversation is too long to read. Start a new one."
-# How long a too-long verdict stands before the next snapshot retries the history under the same deadline.
 TOO_LONG_SECONDS = 30
-# The bridge client gives up after ten seconds, so status, history and the second status together stay below it:
-# the walk deadline is one deadline for the whole walk, and this budget from the start of the snapshot caps it.
+# Leave time for the recovery read and for the helper to return its reply to the bridge.
 SNAPSHOT_SECONDS = 9
+RECOVERY_SECONDS = 2
+_rpc_deadline = ContextVar("codex_rpc_deadline", default=math.inf)
+
+
+def _time_left(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("App-server response timed out")
+    return remaining
 
 
 class UnixWebSocket:
     """The app-server's local JSON-RPC transport, with bounded reads."""
 
     def __init__(self, path, owner_uid=None, seconds=OPEN_SECONDS):
-        deadline = time.monotonic() + seconds
+        deadline = min(time.monotonic() + seconds, _rpc_deadline.get())
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.buffer = bytearray()
         try:
-            self.socket.settimeout(seconds)
+            self.socket.settimeout(_time_left(deadline))
             self.socket.connect(path)
             if peer_uid(self.socket) != (os.geteuid() if owner_uid is None else owner_uid):
                 raise ConnectionError("The Codex socket belongs to a different user")
@@ -72,10 +76,7 @@ class UnixWebSocket:
         self.socket.close()
 
     def _read(self, size, deadline):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("App-server response timed out")
-        self.socket.settimeout(remaining)
+        self.socket.settimeout(_time_left(deadline))
         data = self.socket.recv(size)
         if not data:
             raise ConnectionError("App-server connection closed")
@@ -90,6 +91,7 @@ class UnixWebSocket:
 
     def _upgrade(self, deadline):
         key = base64.b64encode(secrets.token_bytes(16))
+        self.socket.settimeout(_time_left(deadline))
         self.socket.sendall(
             b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n"
@@ -124,7 +126,7 @@ class UnixWebSocket:
             size = b"\xff" + struct.pack("!Q", length)
         mask = secrets.token_bytes(4)
         masked = bytes(value ^ mask[index % 4] for index, value in enumerate(data))
-        self.socket.settimeout(4)
+        self.socket.settimeout(min(4, _time_left(_rpc_deadline.get())))
         self.socket.sendall(bytes((0x80 | opcode,)) + size + mask + masked)
 
     def send(self, message):
@@ -223,10 +225,7 @@ class CodexAdapter:
         self._resolved = deque(maxlen=128)
         # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
         self._reopen = False
-        # The rollout path of the last light read, for the size check of a too-long verdict, and that verdict
-        # itself: `(path, monotonic time it expires at)`, or None. Both outlive a reconnect: a history timeout
-        # ends the connection alone. `_open_by` is the deadline of the connection that `_connect` opens now, or None.
-        self._thread_path = self._too_long = self._open_by = None
+        self._thread_path = self._too_long = None
 
     def _disconnect(self):
         if self._ws is not None:
@@ -250,20 +249,12 @@ class CodexAdapter:
             self._disconnect()
 
     def _open(self):
-        # An opening ends by itself after OPEN_SECONDS; only a read with less time than that shortens it.
-        left = OPEN_SECONDS if self._open_by is None else self._open_by - time.monotonic()
-        shorter = {"seconds": max(left, 0.01)} if left < OPEN_SECONDS else {}
-        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid, **shorter)
+        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
 
     def _connect(self, deadline=None):
         if self._ws is None:
-            if deadline is not None and time.monotonic() >= deadline:
-                # A read that begins with no time left does not try to open.
-                raise TimeoutError("The snapshot ran out of time before it could open")
             reopen, self._reopen = self._reopen, False
-            self._open_by = deadline
             self._ws = self._open()
-            self._open_by = None  # `_choices` lends `_open` to a connection that has no deadline.
             if not reopen or self._generation is None:
                 self._generation = secrets.token_hex(16)
             self._call("initialize", {
@@ -286,19 +277,16 @@ class CodexAdapter:
         self._permissions = None  # The next connection can miss a change.
 
     def _call(self, method, params, *, check_connection=True, recover_item=False, deadline=None):
+        deadline = min(_rpc_deadline.get(), deadline if deadline is not None else math.inf)
+        limit = _rpc_deadline.set(deadline)
         try:
+            _time_left(deadline)
             if check_connection:
                 self._connect(deadline)
             self._next_request += 1
             request_id = self._next_request
-            now = time.monotonic()
-            wait = now + 5
-            if deadline is not None:
-                # One deadline for the whole history walk: an ask that begins past it is a timeout of the walk,
-                # with the timeout as its cause, before the ask even goes out.
-                wait = min(wait, deadline)
-                if now >= wait:
-                    raise TimeoutError("The history walk ran out of time")
+            wait = min(time.monotonic() + 5, deadline)
+            _time_left(wait)
             self._ws.send({"id": request_id, "method": method, "params": params})
             while True:
                 if recover_item:
@@ -312,6 +300,7 @@ class CodexAdapter:
                         raise CodexRejected(f"Codex rejected {method}")
                     if not isinstance(message.get("result"), dict):
                         raise ConnectionError("Invalid result from app-server")
+                    _time_left(wait)
                     return message["result"]
         except (OSError, ValueError, RecursionError) as exc:
             if isinstance(exc, FrameTooLarge):
@@ -325,6 +314,8 @@ class CodexAdapter:
             if method == "initialize":
                 self._disconnect()
             raise
+        finally:
+            _rpc_deadline.reset(limit)
 
     from .codex_adapter_parts import (
         _keep_view, _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
@@ -445,7 +436,7 @@ class CodexAdapter:
         `os.lstat` never follows a symlink, and the file is never opened or read; no path, a denied look or a
         smaller file says nothing about the length of the conversation, so a bare timeout is never this verdict."""
         path = self._thread_path
-        if not path:
+        if not path or "\x00" in path:
             return False
         try:
             info = os.lstat(path)
@@ -462,17 +453,16 @@ class CodexAdapter:
                 # One budget for status, history and the second status together, below the ten seconds after which
                 # the bridge client gives up.
                 budget = time.monotonic() + SNAPSHOT_SECONDS
+                history_budget = budget - RECOVERY_SECONDS
                 # Only retry a read on a stale connection. Never replay a submission or approval.
                 connected = self._ws is not None
                 turn_before = self._turn_id
                 try:
-                    status = self._status(deadline=budget)
+                    status = self._status(deadline=history_budget)
                 except RuntimeError as exc:
                     if not connected or not isinstance(exc.__cause__, ConnectionError):
                         raise
-                    status = self._status(deadline=budget)
-                if self.supports_settings and self.allow_send and status == "idle":
-                    status = self._read_choices(status)
+                    status = self._status(deadline=history_budget)
                 if status == "idle" and self._turn_id not in (None, turn_before):
                     status = "active"  # A turn began after Codex wrote the status, and its events came first.
                 if status != "active":
@@ -486,17 +476,17 @@ class CodexAdapter:
                 known = {**self._events, **self._live}
                 context = self._context
                 verdict = self._too_long
-                if (verdict is not None and verdict[0] == self._thread_path and time.monotonic() < verdict[1]
-                        and self._rollout_too_long()):
+                if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
+                        and time.monotonic() < verdict[1] and self._rollout_too_long()):
                     # While the verdict stands on this path: the light read above and this size check are all it
                     # takes, and no history call runs until it expires.
-                    too_long = True
+                    too_long, times = True, known_times
                 else:
                     # A new path, an expired verdict or a file below the limit clears the verdict at once, and the
                     # first snapshot after the expiry retries the history under the same deadline.
                     self._too_long = None
                     try:
-                        self._events, earlier, times, _ = self._history(budget=budget)
+                        self._events, earlier, times, _ = self._history(budget=history_budget)
                     except RuntimeError as exc:
                         # Keep the confirmed status and the last rows when history fails. Check for an unloaded
                         # thread on reconnect, and keep the confirmed view if that check fails too.
@@ -521,7 +511,19 @@ class CodexAdapter:
                             # read says the provider is slow or down, and keeps the result of today.
                             too_long = timed_out and answered and self._rollout_too_long()
                             if too_long:
-                                self._too_long = (self._thread_path, time.monotonic() + TOO_LONG_SECONDS)
+                                self._turn_times = known_times
+                                self._too_long = ((self._thread_path, self.thread_id),
+                                                  time.monotonic() + TOO_LONG_SECONDS)
+                    else:
+                        if status == "idle" and self.supports_settings and self.allow_send:
+                            limit = _rpc_deadline.set(budget)
+                            try:
+                                status = self._read_choices(status)
+                            finally:
+                                _rpc_deadline.reset(limit)
+                            if status not in {"active", "idle"}:
+                                self._disconnect()
+                                raise RuntimeError("The registered Codex thread is not loaded")
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
                     more_live_text = (stored["role"] == live["role"] == "assistant"
