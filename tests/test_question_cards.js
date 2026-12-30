@@ -117,6 +117,9 @@ for (const [name, { entry, values }] of Object.entries(fixtures)) {
       await action.evaluate(node => node.click());
       assert.equal(context.pages().length, 2);
     } else {
+      await action.click({ button: "middle" });
+      await page.waitForTimeout(50);
+      assert.equal(decisions.length, 0, "the middle button of the mouse answers nothing");
       await action.evaluate(node => { node.click(); node.click(); });
     }
     assert.deepEqual(await sent(1), { session: "demo", id: entry.id, decision, ...(values && { values }) });

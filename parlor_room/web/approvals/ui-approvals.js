@@ -89,10 +89,13 @@ function takePresses(button, act) {
     // A screen reader can click with no pointer and no key before it. That click is the whole press.
     const began = pressedAt ?? event.timeStamp;
     pressedAt = null;
-    if (began < cardsChangedAt + CARD_GUARD_MS || act() === false) event.preventDefault();
+    const refused = began < cardsChangedAt + CARD_GUARD_MS || act() === false;
+    // Only a link does something by itself after the press.
+    if (refused && button.tagName === "A") event.preventDefault();
   };
   button.addEventListener("click", press);
-  button.addEventListener("auxclick", event => {
+  // The middle button opens a link too. On any other button it does nothing.
+  if (button.tagName === "A") button.addEventListener("auxclick", event => {
     if (event.button === 1) press(event);
   });
 }

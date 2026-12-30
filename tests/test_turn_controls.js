@@ -406,7 +406,8 @@ function openApproval() {
       page.answer = { resolve, reject };
     }),
   };
-  vm.runInNewContext(`${declarations(["answered"])}\n${moduleScript("approvals/ui-approvals.js")}`, env);
+  vm.runInNewContext([declarations(["answered"]), moduleScript("approvals/questions.js"),
+    moduleScript("approvals/ui-approvals.js")].join("\n"), env);
   page.buttons = () => page.approvals.querySelectorAll("button").map(button => button.disabled);
   // Long after the card came: a press that is too early is for test_approval_press.js.
   page.press = () => page.approvals.querySelectorAll("button")[0].click({ timeStamp: 60000 });
