@@ -82,7 +82,11 @@ def row_notice_text(row):
 
 
 # The sign of attached pictures: the one row directly over the rule line of the box.
-ATTACHED_ROW = re.compile(r"[ \t]*(?:▸[ \t]+📎[ \t]+)?([1-9]\d{0,2}) media attached(?:[ \t]+\([^()\n]+\)){0,2}[ \t]*")
+ATTACHED_ROW = re.compile(
+    r"[ \t]*(?:▸[ \t]+📎[ \t]+)?([1-9][0-9]{0,2}) media attached"
+    r"(?:[ \t]+\((?:file, [^()\r\n]+, image/[\w.+-]+|[^()\r\n]+\.[a-zA-Z0-9]+)\))?"
+    r"(?:[ \t]+\(ctrl\+o to expand\))?[ \t]*"
+)
 # Stands for one attached picture in what `GeminiPictureSend` compares. A terminal row never holds this character.
 SIGN = "\x01"
 # Beside `.system_generated/logs/` of the conversation. Read in reports of other people and not in a document of the

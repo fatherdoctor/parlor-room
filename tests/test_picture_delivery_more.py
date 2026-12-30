@@ -179,6 +179,8 @@ class GeminiDelivery(DeliveryRig):
                 ("person text quoting real row", f"Rivet saw {attached_row(1).strip()}", None),
                 ("person text after sign", "  1 media attached in the box", None),
                 ("person text after real row", f"{attached_row(2)} and more", None),
+                ("comment after hint", f"{attached_row(2)} (I checked twice)", None),
+                ("comment after count", "2 media attached (I checked twice)", None),
                 ("sent image row", "  1 image(s) (Kite.png)", 0)):
             with self.subTest(name):
                 self.assertEqual(attached_pictures([row, "────", "> ", "────", "? for shortcuts"], 2), expected)
