@@ -116,6 +116,17 @@ test("a box that holds text is not replaced, and the menu says so", async () => 
   });
 });
 
+test("a box that holds only whitespace is not replaced", async () => {
+  await withRoom(async ({ menu, button, field, choose, acts }) => {
+    await field.fill("  ");
+    await button.click();
+    await choose("Edit and send again");
+    await menu.getByText("Send or clear your draft first.").waitFor();
+    assert.equal(await field.inputValue(), "  ");
+    assert.deepEqual(acts(), []);
+  });
+});
+
 test("Remove asks the server once and closes the menu; a refusal stays in it as one line", async () => {
   const asked = [REMOVE, { room: "desk", seq: 1 }];
   await withRoom(async ({ page, emit, menu, button, acts }) => {

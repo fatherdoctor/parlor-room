@@ -61,7 +61,7 @@ function crossingOf(entry) {
 function editAgain(roomId, source) {
   let full = false;
   writeDraft(roomId, draft => {
-    full = Boolean(draft.trim());
+    full = Boolean(draft);
     return full ? draft : source;
   });
   return full ? "Send or clear your draft first." : "";
@@ -303,8 +303,8 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
   const crossing = shared && !post ? crossingOf(outbound[item.seq]) : null;
   // The owner of a page without accounts wrote every post, but no answer of an agent.
   const mine = own && item.role === "user";
-  // What somebody else of this site could not send is the matter of the person who may administer.
-  const unsent = crossing?.reason && (mine || administers) ? crossing : null;
+  // Only a person who may administer sees the options for a message that stayed here.
+  const unsent = crossing?.reason && administers ? crossing : null;
   const hereOnly = outbound[item.seq]?.state === "removed" && outbound[item.seq].why === "here_only";
   const mark = shared ? sharedMark() : markOf(item, post);
   const [options, setOptions] = useState(null);
@@ -317,7 +317,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
       return way.line ? way : ON_ITS_WAY;
     }
     if (unsent) return { delivery: "unsent", line: "Not sent.", more: "Check options" };
-    if (!mine || !crossing) return null;
+    if (!mine || !crossing?.delivery) return null;
     return crossing.delivery === "delivered" && !isNewestTaken() ? { ...crossing, sign: false } : crossing;
   }
 

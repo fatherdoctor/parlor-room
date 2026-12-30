@@ -144,7 +144,7 @@ test("a message of an agent has no mark, and only a person who may administer se
     ["an agent's message on its way", ofAgent(1), { state: "published" }, owner, nothing],
     ["an agent's message for an owner", ofAgent(1), refused, owner, notSent(reason, both)],
     ["an agent's message for an operator", ofAgent(1), refused, operator, nothing],
-    ["an own message of an operator", own(1), refused, operator, notSent(reason, ["Edit and send again"])],
+    ["an own message of an operator", own(1), refused, operator, nothing],
   ]) {
     assert.deepEqual(await draw([item], { 1: entry }, person), [expected], name);
   }
