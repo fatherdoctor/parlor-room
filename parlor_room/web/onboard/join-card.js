@@ -229,7 +229,10 @@ let drawn = false;
 function waitingPlace(state = getState()) {
   const { sessions = [] } = state;
   const rows = waitingChats(state);
-  const left = rows.filter(row => !sessions.some(({ id }) => id === row.id));
+  // A second device can withdraw access before the chat arrives. A failed read alone proves nothing.
+  const { agents } = agentsState(state);
+  const left = rows.filter(row => !sessions.some(({ id }) => id === row.id)
+    && !agents.some(agent => agent.id === row.id && agent.state === "taken_back"));
   if (left.length !== rows.length) waiting.update(() => left);
   const stand = left.length > 0 && sessions.length > 0;
   if (stand && !drawn) {

@@ -4,7 +4,7 @@
 // gets a message. Every name is invented. tests/test_first_setup.js takes the fake from here.
 // The states that come after the first agent, the asking, the passkey mode and a sign-in link moved to
 // tests/test_onboard_page_more.js, which takes the fake and the helpers from here. Each file runs only its own
-// checks: the 12 declarations here are 14 tests, because the story and the arrival each run at two widths, the last
+// checks: the 13 declarations here are 15 tests, because the story and the arrival each run at two widths, the last
 // check runs without a browser, and the 12 declarations there are 12 tests.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -443,6 +443,19 @@ function waitingTests() {
           [["allow", { agent: "claude-rivet", handle: "rivet", write: true, wake: true }]], name);
       }, { chats: [], agents: [agentOf("Rivet")], refuse: word => down && word === "sessions" ? LIST_OFF : null });
     }
+  });
+  test("removing access on another device ends the wait for a missing chat", async () => {
+    await withPage(async ({ page, server, cardIn, find }) => {
+      server.held.add("claude-rivet");
+      const view = page.locator("#events");
+      await cardIn(view, "Rivet").getByRole("button", { name: "Allow" }).click();
+      const retry = view.getByRole("button", { name: "Refresh chat list" });
+      await retry.waitFor();
+      find("claude-rivet").state = "taken_back";
+      await view.getByText(/Rivet.*Taken back/).waitFor();
+      await retry.waitFor({ state: "detached" });
+      assert.equal(await view.getByText("Rivet was allowed").count(), 0);
+    }, { chats: [], agents: [agentOf("Rivet")] });
   });
   // The view of the first agent is not there for a second agent: its card stands above the chat list, and the dialog
   // "Add another agent" goes at once after the Allow. The status must stand above the chat list in both places, and the
