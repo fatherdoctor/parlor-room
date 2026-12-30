@@ -122,6 +122,8 @@ env.renderSessionStatus(state, "Codex");
 console.log("The working fallback counts the helpers that run, and a status change alone re-runs the rows.");
 // The kind and the text for each status of the server. A session that is away keeps the server's own words.
 const lostText = "Codex did not come back. Its session does not run.";
+// The sentence of parlor_room/codex_adapter.py for a conversation too long to read: its own words, and offline.
+const tooLong = "This conversation is too long to read. Start a new one.";
 for (const [change, kind, text] of [
   [{ status: "Codex unavailable" }, "offline", "Codex is unreachable"],
   [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is unreachable"],
@@ -134,6 +136,7 @@ for (const [change, kind, text] of [
   [{ status: "Terminal status is slow." }, "connecting", "Terminal status is slow."],
   [{ status: "Provider is slow." }, "connecting", "Provider is slow."],
   [{ status: "Provider is slow.", pendingCount: 1, controls: { active: true } }, "connecting", "Provider is slow."],
+  [{ status: tooLong }, "offline", tooLong],
   [{ status: "Connected" }, "ready", "Connected"],
 ]) {
   assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, "Codex")), [kind, text],

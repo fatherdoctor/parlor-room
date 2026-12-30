@@ -164,11 +164,15 @@ for (const [index, button] of [[0, second], [1, third], [3, fourth]]) assert.equ
 assert.equal(parts(rowsOf(rail)[2])[1].children[1].textContent, "Connecting…", "no summary yet");
 assert.equal(moves, 0);
 
-// A session that is away: its row says so, from the summary and, when it is the current one, from its own state.
+// A status that is not "Connected": its row says so, from the summary and, when it is the current one, from its own
+// state. Three of them are a session that is away; the last is a conversation too long to read, the sentence of
+// parlor_room/codex_adapter.py, which has a word of its own.
+const tooLong = "This conversation is too long to read. Start a new one.";
 for (const [status, connection, kind, word] of [
   ["Reconnecting…", "connected", "connecting", "Reconnecting…"],
   ["Night Desk did not come back. Its session does not run.", "connected", "offline", "Did not come back"],
   ["Reconnecting…", "disconnected", "offline", "Unreachable"],
+  [tooLong, "connected", "offline", "Too long to read"],
 ]) {
   const away = { id: "away", label: "Night Desk", provider: "codex", summary: { status } };
   states.set("away", { connection, status });

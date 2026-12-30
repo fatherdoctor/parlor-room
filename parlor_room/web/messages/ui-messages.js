@@ -76,6 +76,10 @@ export function sessionStatus(state, label) {
   if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
     return ["connecting", state.status];
   }
+  // The sentence of parlor_room/codex_adapter.py for a conversation too long to read. The read keeps its events, its
+  // generation and the text in the box, so the sentence stands as the read wrote it, the dot is not green, the row under
+  // the last message stays visible, and Send keeps the same sentence as its reason (composer/ui-composer.js).
+  if (state.status === "This conversation is too long to read. Start a new one.") return ["offline", state.status];
   // The words of parlor_room/link_health.py for a session that is away. The longer one starts with the session's name, so
   // it is read first: a name can hold any word.
   if (state.status?.includes("did not come back")) return ["offline", state.status];

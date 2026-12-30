@@ -24,6 +24,9 @@ function statusWord([kind, text]) {
   if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
   if (kind === "offline" && text === "Not connected") return text;
+  // A conversation too long to read: the sentence of parlor_room/codex_adapter.py that messages/ui-messages.js reads as
+  // `offline`. Its own word, because the long sentence does not fit beside the time.
+  if (kind === "offline" && text === "This conversation is too long to read. Start a new one.") return "Too long to read";
   return chatStatusLabels[kind];
 }
 
