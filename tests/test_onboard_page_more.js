@@ -301,7 +301,7 @@ function signInTests() {
   test("a used link says to ask the owner for a new one", async () => {
     await withPage(async ({ page }) => {
       await page.getByRole("button", { name: "Sign in" }).click();
-      await page.locator("#events").getByText("Ask the owner for a new sign-in link").waitFor();
+      await page.locator("#events").getByText("Ask the owner for a sign-in link").waitFor();
     }, { start: link, signedIn: false, refuse: word => word === "enroll" ? { status: 401, json: { error: "refused" } } : null });
   });
 }

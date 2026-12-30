@@ -116,7 +116,7 @@ const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-i
 // A sign-in link is the one way to a browser that is not signed in. The command leaves the page, and one plain
 // sentence stays, with a link to the page of the guide that has the command.
 function askOwner() {
-  const box = textElement("p", "Ask the owner for a new sign-in link. ", "empty");
+  const box = textElement("p", "This browser is not signed in.\nAsk the owner for a sign-in link.", "empty ask-owner");
   const link = textElement("a", "How to make a sign-in link");
   link.href = GUIDE;
   link.target = "_blank";

@@ -185,7 +185,7 @@ test("the sign-in screen holds no draft and no transcript", () => {
   // A sign-in link is the one way: the command leaves the page, one plain sentence stays, and the link goes to the
   // page of the guide that has the command.
   const [asked] = env.events.children;
-  assert.equal(asked.textContent, "Ask the owner for a new sign-in link. How to make a sign-in link");
+  assert.equal(asked.textContent, "This browser is not signed in.\nAsk the owner for a sign-in link.How to make a sign-in link");
   const [link] = asked.all(node => node.localName === "a");
   assert(link, "the sentence has one link");
   assert.equal(link.href, "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md");
@@ -198,7 +198,7 @@ test("the sign-in screen holds no draft and no transcript", () => {
 
 // A sign-in link is the one way in. The command of the terminal leaves those screens, one plain sentence stays, and
 // one link goes to the page of the guide that has the command.
-const ASKED = "Ask the owner for a new sign-in link. How to make a sign-in link";
+const ASKED = "This link no longer works.\nAsk the owner for a new one.How to make a sign-in link";
 const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md";
 const VALUE = "x".repeat(40);
 

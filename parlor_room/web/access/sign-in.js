@@ -102,7 +102,7 @@ function say({ line }, text, error = false) {
 // The words of a link that is over: a sign-in link is the one way in, so the command leaves the page and one plain
 // sentence stays, with a link to the page of the guide that has the command.
 function linkOver() {
-  const words = textElement("span", "Ask the owner for a new sign-in link. ");
+  const words = textElement("span", "This link no longer works.\nAsk the owner for a new one.", "ask-owner");
   const link = textElement("a", "How to make a sign-in link");
   link.href = GUIDE;
   link.target = "_blank";

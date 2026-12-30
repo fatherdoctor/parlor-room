@@ -72,7 +72,7 @@ test("a used link says so in plain words", async t => {
     await openAndSignIn(page, link);
     const words = page.locator("#events .empty");
     await words.waitFor({ timeout: 10000 });
-    assert.ok((await words.textContent()).includes("Ask the owner for a new sign-in link"), "the plain sentence");
+    assert.ok((await words.textContent()).includes("Ask the owner for a sign-in link"), "the plain sentence");
     assert.equal(await words.locator("a").getAttribute("href"),
       "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md");
     assert(!/parlor-room|enroll-device/.test(await words.textContent()), "no command of the terminal");

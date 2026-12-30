@@ -184,8 +184,8 @@ numbers ([Configuration](configuration.md#usage)).
 
 On a borrowed computer, open **Settings** from the chat list. Under **This device**, select **Sign out this device**.
 After one question, the page drops its drafts and messages and shows the sign-in screen. Your other devices stay
-signed in. In link mode, the screen asks you to get a new sign-in link from the owner and links to the
-[sign-in guide](sign-in.md). An expired sign-in link shows the same instructions. With passkeys, **Devices**,
+signed in. In link mode, the screen tells you to ask the owner for a sign-in link and links to the
+[sign-in guide](sign-in.md). A used or expired link says that it no longer works. With passkeys, **Devices**,
 **People** and **Allow** ask for a touch when you grant access.
 
 ## Messages
