@@ -45,8 +45,10 @@ def clear_socket(path):
 _UMASK = threading.Lock()
 
 
-class ConcurrentUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    pass
+# Python on Windows has no Unix server class, and the Windows bridge imports this module for its other helpers.
+if hasattr(socketserver, "UnixStreamServer"):
+    class ConcurrentUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        pass
 
 
 def unix_server(path, handler):

@@ -1,22 +1,32 @@
 """The read-only Codex link on Windows. Every conversation is invented, and no test starts or reaches Codex."""
 
 import contextlib
+import ctypes
+import io
 import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+from uuid import UUID
 
 from parlor_room import windows_codex, windows_pipe
 from parlor_room.codex_adapter import UnixWebSocket
 from parlor_room.messages import MAX_JSON
 from parlor_room.windows_codex import PipeCodexAdapter, ReadOnlyWebSocket, WindowsCodexAdapter, answer
-from test_codex_adapter import THREAD, ScriptedWebSocket
+from test_codex_adapter import ScriptedWebSocket
+
+# The paired fixtures import the room, which imports fcntl for unrelated Unix work.
+with patch.dict(sys.modules, fcntl=types.ModuleType("fcntl")) if os.name == "nt" else contextlib.nullcontext():
+    from test_codex_rollout import paired, shown
+    from test_transcript_codex import THREAD, encode, meta, said, told
 
 UNUSED = str(Path(tempfile.gettempdir()) / "unused.sock")
 GENERATION, TOKEN = "a" * 32, "b" * 32
@@ -37,22 +47,46 @@ def room_session():
 
 
 def conversation():
-    """An app-server with one finished exchange, a queued message and a running turn."""
-    server = ScriptedWebSocket("/unused")
-    now = int(time.time())
-    server.turns = [{"id": "turn-1", "status": "inProgress", "startedAt": now - 60}]
-    server.history = [
-        {"turnId": "turn-1", "item": {"id": "two", "type": "agentMessage", "text": "Sample answer"}},
-        {"turnId": "turn-1", "item": {"id": "one", "type": "userMessage",
-                                      "content": [{"type": "text", "text": "Sample question"}]}}]
-    server.queue = [{"id": "queued-1", "input": [{"type": "text", "text": "Sample queued message"}]}]
+    """An app-server with a saved exchange and a running turn."""
+    server = ScriptedWebSocket(None)
+    server.return_thread = THREAD
+    root = Path(os.environ["CODEX_HOME"]) / "sessions"
+    root.mkdir(exist_ok=True)
+    path = root / "rollout.jsonl"
+    path.write_bytes(encode(meta()) + encode(told("Sample question", "user", id="one"))
+                     + encode(told("Sample answer", id="two")))
+    server.settings = dict(path=str(path), activeTurnId="turn-1")
     return server
+
+
+# What Python on Windows does not have, taken away in a new process, so each host can run this check.
+BARE_IMPORT = """
+import os, socket, socketserver, sys
+for name in ("fcntl", "pwd", "grp", "termios", "resource"):
+    sys.modules[name] = None
+bare = {socketserver: [name for name in dir(socketserver) if "Unix" in name], socket: ["AF_UNIX", "SO_PEERCRED"],
+        os: ["geteuid", "getuid", "O_NOFOLLOW", "O_DIRECTORY", "O_CLOEXEC", "O_NONBLOCK"]}
+for owner, names in bare.items():
+    for name in names:
+        if hasattr(owner, name):
+            delattr(owner, name)
+import parlor_room.windows_codex
+"""
+
+
+class StartTests(unittest.TestCase):
+    def test_the_bridge_is_imported_without_the_parts_that_windows_lacks(self):
+        done = subprocess.run([sys.executable, "-B", "-c", BARE_IMPORT], cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class ReadOnlyTests(unittest.TestCase):
     """These need no Windows call, so they run on every host."""
 
     def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=home))
         self.server = conversation()
         opened = patch.object(windows_codex, "ReadOnlyWebSocket", return_value=self.server)
         opened.start()
@@ -69,7 +103,10 @@ class ReadOnlyTests(unittest.TestCase):
         self.assertEqual(state["status"], "Working")
         self.assertFalse(state["send"])
         self.assertNotIn("controls", state)
-        self.assertEqual(self.methods(), windows_codex.READ_METHODS)
+        self.assertEqual(self.methods(), {"initialize", "initialized", "thread/read"})
+        for message in self.server.writes:
+            if message["method"] == "thread/read":
+                self.assertIs(message["params"]["includeTurns"], False)
 
     def test_the_adapter_has_no_way_to_write(self):
         generation = self.adapter.snapshot()["generation"]
@@ -129,6 +166,16 @@ class ReadOnlyTests(unittest.TestCase):
             with self.subTest(request[:60]):
                 self.assertIsNone(answer(adapter, request))
         self.assertEqual(adapter.mock_calls, [])
+
+    def test_only_reads_can_leave_the_pipe_client(self):
+        with patch.object(windows_codex, "check_name", lambda name: name):
+            room = PipeCodexAdapter(PIPE_SESSION["read_pipe"])
+        with patch.object(windows_pipe, "connect") as connect:
+            for action in ("send", "stop", "steer", "edit_queued", "remove_queued", "wake", "put_file"):
+                request = json.dumps(dict(type=action, generation=GENERATION, before="one")).encode() + b"\n"
+                with self.subTest(action), self.assertRaises(ValueError):
+                    room.round_trip(request, 1024)
+            connect.assert_not_called()
 
     def test_the_bridge_refuses_a_byte_order_mark_and_a_carriage_return(self):
         adapter = Mock()
@@ -244,6 +291,228 @@ class SocketPathTests(unittest.TestCase):
         opened.assert_called_once_with(windows_codex.LITERAL + plain, windows_codex.FILE_READ_ATTRIBUTES)
         self.assertEqual(connected, [(plain.encode(), [True])])
         self.assertEqual(held, [])
+
+
+class SavedPipeTests(unittest.TestCase):
+    """The recorded rows in paired() are also checked against RPC in test_codex_read_bridge."""
+
+    def setUp(self):
+        self.data, _, _, self.expected = paired(int(time.time()))
+        self.wire = ScriptedWebSocket(None)
+        self.wire.socket = Mock()
+        self.wire.return_thread = THREAD
+        self.wire.status = "idle"
+
+    def owner(self, home, path):
+        self.wire.settings = dict(path=str(path))
+        with patch.dict(os.environ, CODEX_HOME=str(home)):
+            owner = WindowsCodexAdapter(UNUSED, THREAD)
+        owner._open = lambda: self.wire
+        self.addCleanup(owner.close)
+        return owner
+
+    def fake_disk(self):
+        self.home = PureWindowsPath(r"C:\sample")
+        self.path = self.home / "sessions" / "folder" / "rollout.jsonl"
+        self.drive, self.volume, self.number = 3, 5, 7
+        self.link, self.account, self.links = None, "Moss", 1
+        self.held = []
+        kernel = Mock()
+
+        def device(drive, buffer, size):
+            buffer.value = r"\Device\HarddiskVolume1"
+            return 1
+
+        kernel.QueryDosDeviceW.side_effect = device
+        kernel.GetDriveTypeW.side_effect = lambda drive: self.drive
+        kernel.GetFileType.return_value = 1
+
+        @contextlib.contextmanager
+        def opened(name, access):
+            path = PureWindowsPath(name.removeprefix(windows_codex.LITERAL))
+            self.assertTrue(all(parent in self.held for parent in path.parents))
+            # Without a right to the data, Windows would let anyone rename what this handle should hold.
+            self.assertEqual(access, windows_pipe.GENERIC_READ if path == self.path else windows_codex.READ_FOLDER)
+            self.held.append(path)
+            try:
+                yield path
+            finally:
+                self.assertEqual(self.held.pop(), path)
+
+        def information(handle, kind, result):
+            if isinstance(result, windows_codex.FileStandardInfo):
+                result.directory = handle != self.path
+                result.links, result.size = self.links, len(self.data)
+            else:
+                result.volume = self.volume
+                result.identifier[-1] = self.number
+            return result
+
+        def reader(handle):
+            self.assertEqual(handle, self.path)
+            self.assertIn(handle, self.held)
+            return io.BytesIO(self.data)
+
+        self.enterContext(patch.multiple(windows_codex, KERNEL=kernel, open_unfollowed=opened,
+                                         link_tag=lambda handle: int(handle == self.link),
+                                         file_owner=lambda handle: self.account, file_info=information,
+                                         binary_reader=reader, check_name=lambda name: name))
+        self.enterContext(patch.object(windows_codex.codex_adapter_third, "open_rollout", windows_codex.open_rollout))
+        self.enterContext(patch.object(windows_pipe, "process_identity", return_value=Mock(sid="Moss")))
+        with patch.object(windows_pipe, "WINDOWS", True):
+            owner = self.owner(self.home, self.path)
+
+        @contextlib.contextmanager
+        def connect(name, seconds):
+            client, channel, server = Mock(), MagicMock(), Mock()
+            client.readline.return_value = b""
+            channel.sendall.side_effect = lambda data, timeout: setattr(client.readline, "return_value", data)
+            server.accept.return_value = channel
+
+            def send(data, timeout):
+                channel.readline.return_value = data
+                windows_codex.serve_one(server, owner)
+                self.assertFalse(self.held)
+            client.sendall.side_effect = send
+            yield client
+
+        self.enterContext(patch.object(windows_pipe, "connect", connect))
+        return PipeCodexAdapter(PIPE_SESSION["read_pipe"])
+
+    def replay(self, room):
+        first = room.snapshot()
+        self.assertEqual(shown(first), self.expected[0])
+        self.assertFalse(first["send"])
+        page = room.earlier_page(first["generation"], first["earlier"])
+        self.assertEqual(shown(page), self.expected[1])
+        self.assertIsNone(page["earlier"])
+        self.assertEqual({m["method"] for m in self.wire.writes}, {"initialize", "initialized", "thread/read"})
+        return first
+
+    def split_copy(self):
+        records = self.data.splitlines(keepends=True)
+        index = next(i for i, row in enumerate(records) if json.loads(row)["payload"].get("item", {}).get("id")
+                     == "item-5")
+        records.insert(index, encode(said("answer 1", hours=5)))
+        self.data = b"".join(records)
+
+    def test_saved_pages_and_split_copy(self):
+        self.split_copy()
+        room = self.fake_disk()
+        for root in (self.home, PureWindowsPath(str(self.home).upper())):
+            path = root / self.path.relative_to(self.home)
+            with self.subTest(path=path), patch.dict(self.wire.settings, path=str(path)):
+                first = self.replay(room)
+                page = room.earlier_page(first["generation"], "item-5")
+                self.assertEqual(shown(page), self.expected[1] + self.expected[0][:1])
+
+    def test_unverified_paths_give_no_rows(self):
+        room = self.fake_disk()
+        original = self.data
+        for field, value in (("drive", 2), ("drive", 4), ("account", "Kite"), ("links", 2),
+                             ("link", self.path.parent), ("link", self.path), ("link", self.home),
+                             ("data", original.replace(THREAD.encode(), str(UUID(int=8)).encode(), 1))):
+            with self.subTest(field, value=str(value)[:20]), patch.object(self, field, value):
+                self.assertFalse(room.snapshot()["events"])
+        for path in (self.home / "other", self.path.parent / ".." / "other", str(self.path) + ":other"):
+            with self.subTest(path=path), patch.dict(self.wire.settings, path=str(path)):
+                self.assertFalse(room.snapshot()["events"])
+        with patch.object(self.wire, "return_thread", str(UUID(int=8))):
+            self.assertFalse(room.snapshot()["events"])
+        self.replay(room)
+
+    def test_volume_file_id_size_and_append(self):
+        room = self.fake_disk()
+        for field, value in (("volume", 6), ("number", 8), ("data", self.data[:-1])):
+            first = room.snapshot()
+            with self.subTest(field), patch.object(self, field, value), self.assertRaises(RuntimeError):
+                room.earlier_page(first["generation"], first["earlier"])
+        first = room.snapshot()
+        self.data += encode(told("next"))
+        self.assertEqual(shown(room.earlier_page(first["generation"], first["earlier"])), self.expected[1])
+        newest = room.snapshot()
+        self.assertEqual(newest["generation"], first["generation"])
+        self.assertEqual(newest["events"][-1]["text"], "next")
+
+    def test_unknown_version_keeps_verified_rows(self):
+        room = self.fake_disk()
+        verified = room.snapshot()
+        self.assertTrue(verified["events"])
+        self.data = self.data.replace(b"0.130.0", b"unknown", 1)
+        unknown = room.snapshot()
+        self.assertEqual(unknown["events"], verified["events"])
+        self.assertIn("version", unknown["status"].lower())
+        self.assertNotIn(str(self.path), unknown["status"])
+        self.assertFalse(unknown["send"])
+
+    @unittest.skipUnless(os.name == "nt", "requires a standard Windows account")
+    def test_standard_user_saved_file_and_pipe(self):
+        import _winapi
+        self.assertFalse(ctypes.windll.shell32.IsUserAnAdmin())
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = home / "sessions"
+        root.mkdir()
+        path = root / "rollout.jsonl"
+        self.split_copy()
+        path.write_bytes(self.data)
+        owner = self.owner(home, path)
+        real, tried = windows_codex.KERNEL.CreateFileW, []
+
+        def opening(target, *arguments):
+            if target == windows_codex.LITERAL + str(path):
+                self.assertRaises(PermissionError, root.rename, home / "moved")
+                tried.append(target)
+            return real(target, *arguments)
+        with (patch.object(windows_codex.KERNEL, "CreateFileW", opening),
+              windows_codex.open_rollout(root, path, owner._file_owner) as (source, _)):
+            self.assertEqual(source.read(), self.data)
+        self.assertEqual(len(tried), 1)
+        name = rf"\\.\pipe\parlor-room-saved-{os.getpid()}"
+        server = self.enterContext(windows_pipe.PipeServer(name))
+        pool = self.enterContext(ThreadPoolExecutor(1))
+        room = PipeCodexAdapter(name)
+
+        def serve(count):
+            return pool.submit(lambda: [windows_codex.serve_one(server, owner, 5) for _ in range(count)])
+
+        from test_windows_pipe import process_replaced
+        with windows_pipe.connect(name, 5) as channel:
+            channel.sendall(b"snapshot\n", 5)
+            with process_replaced(), self.assertRaises(TimeoutError):
+                windows_codex.serve_one(server, owner, 0.5)
+            self.assertEqual(channel.readline(100, 5), b"")
+            self.assertFalse(self.wire.writes)
+        worker = serve(3)
+        first = self.replay(room)
+        split = room.earlier_page(first["generation"], "item-5")
+        self.assertEqual(shown(split), self.expected[1] + self.expected[0][:1])
+        worker.result()
+        replacement = root / "new"
+        replacement.write_bytes(self.data)
+        replacement.replace(path)
+        worker = serve(1)
+        with self.assertRaises(RuntimeError):
+            room.earlier_page(first["generation"], first["earlier"])
+        worker.result()
+        link = root / "link"
+        _winapi.CreateJunction(str(root), str(link))
+        self.addCleanup(link.rmdir)
+        for target in (link, link / path.name):
+            with self.subTest(target=target), patch.dict(self.wire.settings, path=str(target)):
+                worker = serve(1)
+                self.assertFalse(room.snapshot()["events"])
+                worker.result()
+        for drive in (2, 4):
+            with self.subTest(drive=drive), patch.object(windows_codex.KERNEL, "GetDriveTypeW", return_value=drive):
+                worker = serve(1)
+                self.assertFalse(room.snapshot()["events"])
+                worker.result()
+        for action in ("send", "stop", "edit_queued", "wake"):
+            worker = serve(1)
+            with windows_pipe.connect(name, 5) as channel:
+                channel.sendall(json.dumps(dict(type=action)).encode() + b"\n", 5)
+                self.assertEqual(channel.readline(100, 5), b"")
+            worker.result()
 
 
 if __name__ == "__main__":

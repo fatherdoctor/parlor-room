@@ -18,9 +18,10 @@ import re
 import select
 import socket
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from typing import NamedTuple
 
-from . import windows_pipe
+from . import codex_adapter_third, windows_pipe
 from .codex_adapter import CodexAdapter, UnixWebSocket
 from .codex_read_bridge import MAX_SNAPSHOT, REQUEST, CodexBridgeAdapter, snapshot_bytes, wire_json
 from .messages import MAX_JSON
@@ -74,6 +75,7 @@ def load_winsock():
     KERNEL.GetFinalPathNameByHandleW.restype = number
     KERNEL.QueryDosDeviceW.argtypes = [ctypes.c_wchar_p, pointer, number]
     KERNEL.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+    KERNEL.GetFileType.argtypes = [pointer]
     KERNEL.GetFileInformationByHandleEx.argtypes = [pointer, ctypes.c_int, pointer, number]
     return library
 
@@ -119,7 +121,7 @@ def check_local(path):
     Windows can wait for a network drive for as long as it likes, so the drive must be known first. QueryDosDevice only
     reads what the drive letter stands for. A network drive, a `subst` drive and a letter without a disk all stop there.
     """
-    path = Path(path)
+    path = PureWindowsPath(path)
     if not DRIVE_PATH.match(str(path)) or ".." in path.parts:
         raise ValueError(r"Give the Codex socket as a full path on a local disk, such as C:\folder\codex.sock")
     device = ctypes.create_unicode_buffer(1024)
@@ -145,7 +147,95 @@ def link_tag(handle):
     found = (ctypes.c_uint32 * 2)()
     check(KERNEL.GetFileInformationByHandleEx(handle, ATTRIBUTE_TAG_INFO, found, ctypes.sizeof(found)))
     attributes, tag = found
-    return tag if attributes & FILE_ATTRIBUTE_REPARSE_POINT else 0
+    return (tag or -1) if attributes & FILE_ATTRIBUTE_REPARSE_POINT else 0
+
+
+class FileStandardInfo(ctypes.Structure):
+    _fields_ = [("allocation", ctypes.c_int64), ("size", ctypes.c_int64), ("links", ctypes.c_uint32),
+                ("deleting", ctypes.c_ubyte), ("directory", ctypes.c_ubyte)]
+
+
+class FileIdInfo(ctypes.Structure):
+    _fields_ = [("volume", ctypes.c_uint64), ("identifier", ctypes.c_ubyte * 16)]
+
+
+class RolloutInfo(NamedTuple):
+    st_dev: int
+    st_ino: int
+    st_size: int
+
+
+def file_owner(handle):
+    descriptor, owner, text = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    api = windows_pipe.ADVAPI
+    code = api.GetSecurityInfo(handle, SE_FILE_OBJECT, 1, ctypes.byref(owner), None, None, None,
+                               ctypes.byref(descriptor))
+    if code:
+        raise failure(code)
+    try:
+        if not owner.value:
+            raise PermissionError("Missing Codex history owner")
+        check(api.ConvertSidToStringSidW(owner, ctypes.byref(text)))
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            KERNEL.LocalFree(text)
+    finally:
+        KERNEL.LocalFree(descriptor)
+
+
+def file_info(handle, kind, result):
+    check(KERNEL.GetFileInformationByHandleEx(handle, kind, ctypes.byref(result), ctypes.sizeof(result)))
+    return result
+
+
+@contextlib.contextmanager
+def binary_reader(handle):
+    import msvcrt
+    fd = msvcrt.open_osfhandle(handle.value, os.O_RDONLY | os.O_BINARY)
+    handle.value = None  # The descriptor now owns this very handle.
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as source:
+            yield source
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def open_rollout(root, path, owner):
+    """Hold the whole walk without sharing deletion, including during the reader's final check."""
+    root, target = (PureWindowsPath(str(name).removeprefix(LITERAL)) for name in (root, path))
+    if (not root.is_absolute() or not target.is_relative_to(root) or target == root
+            or any(":" in part or "\x00" in part for part in target.parts[1:])):
+        raise ValueError("Outside the Codex session directory")
+    # Use the configured spelling even where a directory allows distinct names that differ only by case.
+    target = root / target.relative_to(root)
+    check_local(target)
+    with contextlib.ExitStack() as stack:
+        for step in (*reversed(target.parents), target):
+            leaf = step == target
+            # Windows ignores the share mode of a handle that only reads attributes: it would not hold the folder.
+            access = windows_pipe.GENERIC_READ if leaf else READ_FOLDER
+            handle = stack.enter_context(open_unfollowed(LITERAL + str(step), access))
+            if link_tag(handle) or KERNEL.GetFileType(handle) != 1:  # FILE_TYPE_DISK
+                raise ValueError("Invalid Codex history path")
+            info = file_info(handle, 1, FileStandardInfo())
+            if info.deleting or bool(info.directory) == leaf:
+                raise ValueError("Invalid Codex history component")
+        if info.links != 1 or file_owner(handle) != owner:
+            raise PermissionError("Invalid Codex history file")
+        identity = file_info(handle, 18, FileIdInfo())
+        number = int.from_bytes(identity.identifier, "little")
+        if not number:
+            raise ValueError("Missing Codex history identity")
+        with binary_reader(handle) as source:
+            yield source, RolloutInfo(identity.volume, number, info.size)
+
+
+# Rollout.read looks up its opener in codex_adapter_third on both passes. Select it once per
+# Windows process, never around an individual request that might overlap another reader.
+if windows_pipe.WINDOWS:
+    codex_adapter_third.open_rollout = open_rollout
 
 
 @contextlib.contextmanager
@@ -250,7 +340,15 @@ class WindowsCodexAdapter(CodexAdapter):
     deadline = math.inf
 
     def __init__(self, path, thread):
-        super().__init__(path, thread)
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        super().__init__(path, thread, rollout_root=home / "sessions")
+        if windows_pipe.WINDOWS:
+            self._file_owner = windows_pipe.process_identity(os.getpid()).sid
+            self._legacy = False
+
+    def _keep_made(self, images):
+        # The pipe carries no picture receipts and must not store image files.
+        return {}
 
     def start_request(self, deadline):
         """Every wait for Codex ends by this deadline until the next call: connecting, each answer and each retry."""
@@ -282,6 +380,8 @@ class PipeCodexAdapter(CodexBridgeAdapter):
         self.generated = {}
 
     def round_trip(self, request, limit):
+        if request != REQUEST and history_request(request) is None:
+            raise ValueError("The Windows Codex link only reads")
         with windows_pipe.connect(self.path, REPLY_SECONDS) as channel:
             channel.sendall(request, REPLY_SECONDS)
             reply = channel.readline(limit, REPLY_SECONDS)
@@ -292,6 +392,7 @@ class PipeCodexAdapter(CodexBridgeAdapter):
     def snapshot(self):
         result = super().snapshot()
         result["send"] = False
+        self.edits = False
         result.pop("controls", None)
         return result
 
@@ -306,15 +407,23 @@ def answer(adapter, request):
         data = {key: state[key] for key in ("events", "status", "generation", "earlier", "turn_started_at")
                 if key in state}
         return snapshot_bytes(dict(data, send=False), MAX_SNAPSHOT)
+    payload = history_request(request)
+    if payload is not None:
+        return wire_json(adapter.earlier_page(payload["generation"], payload["before"])) + b"\n"
+    return None
+
+
+def history_request(request):
     if len(request) > MAX_JSON or not request.endswith(b"\n") or not plain_line(request):
         return None
     try:
-        payload = json.loads(request)
+        payload = json.loads(request.decode("utf-8"))
     except (ValueError, RecursionError):
         return None
     if (isinstance(payload, dict) and set(payload) == {"type", "generation", "before"}
-            and payload["type"] == "history"):
-        return wire_json(adapter.earlier_page(payload["generation"], payload["before"])) + b"\n"
+            and payload["type"] == "history" and isinstance(payload["generation"], str)
+            and isinstance(payload["before"], str) and 0 < len(payload["before"]) <= 256):
+        return payload
     return None
 
 
