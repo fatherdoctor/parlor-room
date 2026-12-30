@@ -3,7 +3,7 @@
 // The limits, the time budget, the bounded token cache, the set-up of the parser and the drawing of blocks, inline text and
 // tables are adapted from fatherdoctor/ha_codex, codex-cli-worker/web/assets/markdown.js.
 // Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
-// Revision: c2d381147c03 (the first 12 digits), branch carry-0.7.1-into-0.8.
+// Revision (joined): c2d381147c036c231de1 + afc02aca62730a7acc83, branch carry-0.7.1-into-0.8.
 // License: MIT. The text of the license is in NOTICE.
 // Copyright (c) 2026 Yoav Mor
 // Copyright (c) 2026 The Backshop
