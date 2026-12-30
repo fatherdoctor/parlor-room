@@ -64,3 +64,59 @@ test("keyboard resize fits the shell and keeps the latest message visible while 
   resize(650, 0);
   assert.equal(conversationHistory.scrollTop, 300);
 });
+
+// What each device says in its `userAgent`, how many touch points it has, and whether the page stays still on focus.
+const devices = [
+  ["an iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Mobile/15E148 Safari/604.1", 5, true],
+  // An iPad of today says "Macintosh"; more than one touch point says it has a finger.
+  ["an iPad that names itself a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Safari/605.1.15", 5, true],
+  // Android would lose its two-finger zoom, so its tag stays as it is.
+  ["an Android phone", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 "
+    + "Mobile Safari/537.36", 5, false],
+  // One touch point is a mouse or a trackpad, not a finger, so the count has to be more than one.
+  ["a Mac with one touch point", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Safari/605.1.15", 1, false],
+  ["a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Safari/605.1.15", 0, false],
+];
+
+test("an iPhone or an iPad leaves the page as it is on the focus, and every other device keeps its tag", () => {
+  // The tag of the page itself (index.html), as the function finds it.
+  const tag = html.match(/<meta name="viewport" content="([^"]+)">/)[1];
+  const rest = tag.split(",").map(part => part.trim());
+  assert.ok(rest.includes("viewport-fit=cover"), "the page reaches under a notch");
+  assert.ok(rest.includes("interactive-widget=resizes-content"), "the keyboard resizes the content");
+  const script = declarations(["stopZoomOnFocus"]);
+  for (const [name, userAgent, maxTouchPoints, held] of devices) {
+    const meta = {
+      content: tag,
+      getAttribute: attribute => attribute === "content" ? meta.content : null,
+      setAttribute: (attribute, value) => { meta.content = value; },
+    };
+    const context = {
+      navigator: { userAgent, maxTouchPoints },
+      document: { querySelector: selector => selector === 'meta[name="viewport"]' ? meta : null },
+    };
+    // Twice, so the second call has nothing to add.
+    vm.runInNewContext(`${script}\nstopZoomOnFocus(); stopZoomOnFocus();`, context);
+    const parts = meta.content.split(",").map(part => part.trim());
+    // Once, and not twice: the count sees a duplicate that `includes` would hide.
+    assert.equal(parts.filter(part => part.startsWith("maximum-scale")).length, held ? 1 : 0, name);
+    // Everything else in the tag stays, in its place.
+    assert.deepEqual(parts.filter(part => !part.startsWith("maximum-scale")), rest, name);
+  }
+  // A page with no viewport tag has nothing to change, and the call does not throw.
+  const bare = {
+    navigator: { userAgent: devices[0][1], maxTouchPoints: devices[0][2] },
+    document: { querySelector: () => null },
+  };
+  vm.runInNewContext(`${script}\nstopZoomOnFocus();`, bare);
+  // The page starts it: settings/index.js takes the name from ui-settings.js and calls it beside the rest of the fit.
+  // Without the name in the import the module fails to load, or the call finds no such name and the settings never
+  // start, so both lines are read from the file itself (`moduleScript` and `appSource` take the import lines out).
+  const start = fs.readFileSync(path.join(web, "settings/index.js"), "utf8");
+  assert.match(start, /^import \{[^}]*\bstopZoomOnFocus\b[^}]*\} from "\.\/ui-settings\.js";$/m);
+  assert.match(start, /^  fitVisibleViewport\(\);\n  stopZoomOnFocus\(\);$/m);
+});
