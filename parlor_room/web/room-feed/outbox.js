@@ -11,15 +11,17 @@ import { forgetDraft, restoreDraft, writeDraft } from "../composer/box.js";
 import { answered, request } from "../core/api.js";
 import { getState } from "../core/store.js";
 import { browserSession } from "../lib/device-prefs.js";
+import { openNotSentMenu } from "../messages/not-sent.js";
 import { imageRefusal, putBackImage, takeDraftImage, uploadImage } from "./image.js";
 import { roomUi, setRoomUi } from "./state.js";
 
 const SEND_TIMEOUT_MS = 10000;
 // The waits before the second, third and fourth try of a message that got no answer.
 const REPEAT_WAITS_MS = [1000, 2000, 4000];
-const RETRY = "Tap to try again";
-// A second try is safe here, because the room knows the message by its ID.
-const UNCONFIRMED = `Not sure it arrived. ${RETRY}`;
+const REFUSED = "The room did not take the message.";
+const UNCONFIRMED = "Look before you send it again.";
+const IMAGE_LOST = "The picture is lost.";
+const failedTitle = post => post.state === "unconfirmed" && post.line !== IMAGE_LOST ? "Not sure it arrived" : "Not sent";
 
 // The table of `clean_body` in room/cli.py: a space-like character becomes a space, and the other characters that the
 // room refuses go. People paste both kinds without seeing them.
@@ -46,8 +48,8 @@ function setPosts(roomId, posts) {
   try {
     if (!posts.length) browserSession()?.removeItem(postKey(roomId));
     else {
-      browserSession()?.setItem(postKey(roomId), JSON.stringify(posts.map(({ id, text, at, state, image }) =>
-        ({ id, text, at, state, image: Boolean(image) }))));
+      browserSession()?.setItem(postKey(roomId), JSON.stringify(posts.map(({ id, text, at, state, image, line }) =>
+        ({ id, text, at, state, image: Boolean(image) || line === IMAGE_LOST }))));
     }
   } catch {
     // Storage can be turned off. The messages then live as long as the page.
@@ -69,9 +71,9 @@ export function restorePosts(roomId) {
   const posts = (saved ?? []).filter(item => typeof item?.text === "string" && /^[0-9a-f]{32}$/.test(item.id)).map(item => {
     // A message that waited behind another one never left.
     const state = item.state === "stored" ? "stored" : ["waiting", "refused", "limited"].includes(item.state) ? "refused" : "unconfirmed";
-    const line = state === "stored" ? "" : state === "refused" ? `Not sent. ${RETRY}` : UNCONFIRMED;
+    const line = state === "stored" ? "" : item.image ? IMAGE_LOST : state === "refused" ? REFUSED : UNCONFIRMED;
     return { id: item.id, text: item.text, at: Number.isSafeInteger(item.at) ? item.at : 0, image: null, state, until: null,
-      line: item.image && line ? `${line}. The picture is lost` : line };
+      line };
   });
   if (posts.length) setPosts(roomId, posts);
 }
@@ -93,19 +95,19 @@ function outcomeOf(error) {
   if (error.status === 429) {
     const seconds = Math.ceil(Number.isFinite(error.retry_after) && error.retry_after > 0 ? error.retry_after : 10);
     return { state: "limited", until: Date.now() + seconds * 1000,
-      line: `Not sent: too many messages. ${RETRY} after ${seconds} ${seconds === 1 ? "second" : "seconds"}` };
+      line: `Too many messages. Try again after ${seconds} ${seconds === 1 ? "second" : "seconds"}.` };
   }
   if (error.status === undefined || (error.status >= 500 && error.error !== "policy_unavailable")) {
     return { state: "unconfirmed", line: UNCONFIRMED };
   }
   const reason = {
-    outside_active_window: "the room is outside its active hours",
-    policy_unavailable: "the room cannot check its rules now",
-    invalid_message: "the room cannot store this text",
-    unknown_room: "this room is not open any more",
-    room_deleted: "this room was deleted",
-  }[error.error] ?? (error.status === 401 ? "this device has no access now" : "");
-  return { state: "refused", line: `Not sent${reason && `: ${reason}`}. ${RETRY}` };
+    outside_active_window: "The room is outside its active hours.",
+    policy_unavailable: "The room cannot check its rules now.",
+    invalid_message: "The room cannot store this text.",
+    unknown_room: "This room is not open any more.",
+    room_deleted: "This room was deleted.",
+  }[error.error] ?? (error.status === 401 ? "This device has no access now." : REFUSED);
+  return { state: "refused", line: reason };
 }
 
 export function sendPost(roomId, text) {
@@ -115,12 +117,31 @@ export function sendPost(roomId, text) {
   void run(roomId);
 }
 
-// A press on the line of a message that did not arrive.
+// The feed's receipt supplies the room and message IDs when its button is pressed.
 export function sendPostAgain(roomId, id) {
-  const post = postsOf(roomId).find(item => item.id === id);
-  if (!post?.line || (post.until ?? 0) > Date.now()) return;
-  change(roomId, id, { state: "waiting", line: "", until: null });
-  void run(roomId);
+  const field = document.getElementById(`message-${encodeURIComponent(roomId)}`);
+  const opener = field?.closest(".room")?.querySelector(`[data-message-id="${CSS.escape(String(id))}"] .receipt .again`);
+  const current = () => postsOf(roomId).find(item => item.id === id && item.line);
+  const post = current();
+  if (!opener || !post) return;
+  const remove = () => setPosts(roomId, postsOf(roomId).filter(item => item.id !== id));
+  openNotSentMenu(opener, post.line, [
+    ...(post.line === IMAGE_LOST ? [] : [{ words: "Send again", act() {
+      const fresh = current();
+      if (!fresh) return;
+      if ((fresh.until ?? 0) > Date.now()) return fresh.line;
+      change(roomId, id, { state: "waiting", line: "", until: null });
+      void run(roomId);
+    } }]),
+    { words: "Edit", act() {
+      if (!current()) return;
+      restoreDraft(roomId);
+      if (getState().drafts[roomId]) return "Send or clear your draft first.";
+      writeDraft(roomId, post.text);
+      remove();
+    }, then: () => field.focus({ preventScroll: true }) },
+    { words: "Remove", act: remove },
+  ], failedTitle(post));
 }
 
 const running = new Set();
@@ -159,7 +180,7 @@ async function deliver(roomId, { id, text, image: file }) {
         writeDraft(roomId, text);
         return setPosts(roomId, postsOf(roomId).filter(post => post.id !== id));
       }
-      return change(roomId, id, { ...outcome, ...(reason ? { line: `Not sent. ${reason}` } : {}) });
+      return change(roomId, id, { ...outcome, ...(reason ? { line: reason } : {}) });
     }
     await wait(REPEAT_WAITS_MS[attempt]);
     if (!waiting()) return;
@@ -182,5 +203,7 @@ export function followPosts(state) {
 // The mark and the line of a message in the feed, for messages/row.js.
 export function markOf(item, post) {
   if (!post) return isOwn(item) ? { delivery: "delivered" } : null;
-  return { delivery: { stored: "delivered", unconfirmed: "unsure", refused: "unsent", limited: "unsent" }[post.state] ?? "sent", line: post.line };
+  const delivery = { stored: "delivered", unconfirmed: "unsure", refused: "unsent", limited: "unsent" }[post.state] ?? "sent";
+  const line = post.line ? `${failedTitle(post)}.` : "";
+  return { delivery, line, more: line ? "Check options" : undefined };
 }

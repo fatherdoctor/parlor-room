@@ -20,6 +20,8 @@ const ownRows = page => page.locator('.feed .message[data-role="operator"]').eva
 const ownMark = (page, text, word) => page.locator('.feed .message[data-role="operator"]').filter({ hasText: text })
   .locator(`.receipt[data-word="${word}"]`).waitFor({ state: "attached" });
 const again = page => page.locator(".receipt .again");
+const menu = page => page.locator("dialog.member-menu[open]");
+const retry = page => menu(page).getByRole("menuitem", { name: "Send again" }).click();
 const stored = (seq, body) => message(seq, { role: "user", sender_id: "operator", text: body.text, client_msg_id: body.client_msg_id });
 const sendsReach = async (sends, count) => {
   const end = Date.now() + 10000;
@@ -93,8 +95,9 @@ test("two grouped posts keep their order and show the last mark and any failure"
     await answers[1].fulfill({ json: { ok: true } });
     await ownMark(page, "Two", "Received");
     assert.deepEqual(await visibleSigns(), [true, true]);
-    assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Tap to try again"], ["Two", "Received", null]]);
+    assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Check options"], ["Two", "Received", null]]);
     await again(page).click();
+    await retry(page);
     await sendsReach(sends, 3);
     await ownMark(page, "One", "Sent");
     assert.deepEqual(await visibleSigns(), [false, true]);
@@ -165,7 +168,7 @@ for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, tru
 
 test("a 429 keeps the text and its client_msg_id, and says when to try again", async () => {
   const send = (route, body, count) => count === 1
-    ? route.fulfill({ status: 429, json: { error: "rate_limited", retry_after: 1 } })
+    ? route.fulfill({ status: 429, json: { error: "rate_limited", retry_after: 2 } })
     : route.fulfill({ json: { ok: true } });
   await withRoom(async ({ page, emit, sends }) => {
     await emit(fixture);
@@ -173,13 +176,19 @@ test("a 429 keeps the text and its client_msg_id, and says when to try again", a
     await field.fill("One too many");
     await field.press("Enter");
     await again(page).waitFor();
-    assert.equal(await again(page).textContent(), "Not sent: too many messages. Tap to try again after 1 second");
+    await again(page).click();
+    await menu(page).getByText(/Too many messages.*2 seconds/).waitFor();
+    await retry(page);
+    await menu(page).getByRole("status").filter({ hasText: /Too many messages/ }).waitFor();
+    assert.equal(sends.length, 1, "Send again waits for the limit");
+    await page.keyboard.press("Escape");
     await field.fill("Another text");
     await field.press("Enter");
     assert.equal(sends.length, 1, "nothing goes out before the time");
     assert.equal(await draftOf(page), "Another text");
     await page.waitForFunction(() => document.querySelector(".send-line").textContent === "");
     await again(page).click();
+    await retry(page);
     await ownMark(page, "One too many", "Received");
     assert.equal(sends[1].client_msg_id, sends[0].client_msg_id);
   }, { send });
@@ -193,14 +202,18 @@ test("a post with no answer is repeated with one client_msg_id, then unsure, and
     await field.press("Enter");
     await ownMark(page, "Is anybody there?", "Sent");
     await again(page).waitFor({ timeout: 20000 });
-    assert.equal(await again(page).textContent(), "Not sure it arrived. Tap to try again");
+    assert.equal(await again(page).textContent(), "Not sure it arrived. Check options");
     assert.equal(sends.length, 4, "one try and three repeats");
     assert.equal(await draftOf(page), "");
     assert.equal(await page.locator(".send-line").textContent(), "", "one line about it, at the message");
 
     await again(page).click();
+    await menu(page).waitFor();
+    assert.equal(sends.length, 4, "opening the menu sends nothing");
+    await retry(page);
     await ownMark(page, "Is anybody there?", "Not sent");
     await again(page).click();
+    await retry(page);
     await ownMark(page, "Is anybody there?", "Received");
     assert.equal(new Set(sends.map(body => body.client_msg_id)).size, 1, "the room can never store it twice");
   }, { send: (route, body, count) => count <= 4 ? route.abort()
@@ -224,11 +237,12 @@ test("a reload keeps each post with its client_msg_id, and sends nothing by itse
     await sendsReach(sends, 1);
     await reload();
     await again(page).first().waitFor();
-    assert.deepEqual(await ownRows(page), [["Is anybody there?", "Not sure", "Not sure it arrived. Tap to try again"],
-      ["And here?", "Not sent", "Not sent. Tap to try again"]]);
+    assert.deepEqual(await ownRows(page), [["Is anybody there?", "Not sure", "Not sure it arrived. Check options"],
+      ["And here?", "Not sent", "Not sent. Check options"]]);
     assert.equal(await draftOf(page), "");
     assert.equal(sends.length, 1);
     await again(page).first().click();
+    await retry(page);
     await ownMark(page, "Is anybody there?", "Received");
     assert.equal(sends[1].client_msg_id, sends[0].client_msg_id);
 

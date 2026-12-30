@@ -77,7 +77,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "heldItems", "terminalQuestion", "cardsCover",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "takeUnreadBack", "keepStaleDraft",
-      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "bringTextBack", "backToBox",
+      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "backToBox",
     ]) + moduleScript("messages/ui-outbox.js"),
     env,
   );
@@ -275,7 +275,7 @@ async function test() {
       assert.equal(h.notice.textContent, sentence, `${name}: the sentence stands`);
     } else {
       assert.equal(JSON.stringify(h.state.outbox.map(({ text, line }) => [text, line])),
-        JSON.stringify([[refusedText, `Not sent. ${sentence} Tap to try again`]]), `${name}: the message stays a row`);
+        JSON.stringify([[refusedText, sentence]]), `${name}: the message stays a row`);
       assert.equal(h.message.value, typed, `${name}: the box keeps what it holds`);
     }
   }
@@ -293,7 +293,7 @@ async function test() {
   awaySends[0].reject(Object.assign(new Error(sentence), { status: 422 }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(away.state.outbox.length, 1, "the message stays a row");
-  assert.equal(away.state.outbox[0].line, `Not sent. ${sentence} Tap to try again`);
+  assert.equal(away.state.outbox[0].line, sentence);
   assert.equal(away.state.draft, "", "the text does not go back to the draft");
 
   // 4f. A restored text keeps the generation it was sent with: the session changed since, so the draft waits for the
@@ -316,14 +316,12 @@ async function test() {
   assert.equal(restored.state.draftGeneration, "gen-2", "the press keeps the draft for the conversation shown now");
   assert.equal(restored.notice.textContent, "Draft kept for the conversation shown now. Press Send again to send it.");
 
-  // The line under a message whose pictures are lost names the box, for pictures hold it as well as text. The box
-  // that waits with pictures keeps them, and the text stays a row.
+  // Waiting pictures also occupy the box. Edit keeps the pictures and the failed row.
   const lost = makeHarness({}, {}, "");
   const uncertain = { text: "Hello", delivery: "unsure", pictures: [{ clientId: "c1", id: null, at: 0, file: null }] };
   lost.state.outbox = [uncertain];
   lost.state.draftPictures = [waitingPicture];
-  lost.env.sendAgain(lost.state, uncertain);
-  assert.equal(lost.notice.textContent, "Send or clear the box first. Then this one comes back to it.");
+  assert.ok(lost.env.sendAgain(lost.state, uncertain, "edit"), "Edit reports that the draft is occupied");
   assert.equal(lost.state.outbox.length, 1, "the text stays a row while the box is full");
 
   // 5. Permission-prompt banner shows ONLY when a permission prompt is actually open.
@@ -401,7 +399,7 @@ async function test() {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ended.message.value, "");
   assert.equal(JSON.stringify(ended.state.outbox.map(({ text, line }) => [text, line])),
-    JSON.stringify([["Keep me", "Not sent. The agent has ended. Tap to try again"]]));
+    JSON.stringify([["Keep me", "The agent has ended."]]));
   assert.equal(ended.notice.hidden, true);
 
   const pendingWithoutWebApprovals = makeHarness(

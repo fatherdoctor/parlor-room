@@ -148,14 +148,14 @@ async function test() {
   refused.requests[0].reject({ status: 409 });
   await settled();
   const [copy] = refused.state.outbox;
-  assert.deepEqual([copy.delivery, copy.line], ["unsent", "Not sent. Tap to try again"]);
+  assert.deepEqual([copy.delivery, copy.line], ["unsent", "The message did not reach the agent."]);
   refused.state.generation = "next";
   refused.env.sendAgain(refused.state, copy);
   assert.deepEqual(refused.requests.map(({ data }) => [data.text, data.generation]), [["First", "session"], ["First", "next"]]);
   refused.requests[1].reject({ status: 422, message: "The agent has ended." });
   await settled();
   assert.deepEqual(plain(refused.state.outbox.map(({ delivery, line }) => [delivery, line])),
-    [["unsent", "Not sent. The agent has ended. Tap to try again"]]);
+    [["unsent", "The agent has ended."]]);
 
   // Nobody knows: one press asks, and only the second one can type the message a second time.
   const lost = openComposer();
@@ -164,12 +164,7 @@ async function test() {
   await settled();
   const [unsure] = lost.state.outbox;
   assert.deepEqual([unsure.delivery, unsure.line], ["unsure", "Not sure it arrived. Look before you send it again"]);
-  lost.env.sendAgain(lost.state, unsure);
-  assert.equal(unsure.line, "Tap again to send it once more");
-  assert.equal(lost.requests.length, 1);
-  unsure.asked -= 60000;
-  lost.env.sendAgain(lost.state, unsure);
-  assert.equal(lost.requests.length, 1, "a press a minute later asks again");
+  assert.equal(lost.requests.length, 1, "nothing goes out before Send again");
   lost.state.connection = "disconnected";
   lost.env.sendAgain(lost.state, unsure);
   assert.equal(lost.requests.length, 1, "nothing goes out without a connection");

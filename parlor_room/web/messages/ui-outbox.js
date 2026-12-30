@@ -2,9 +2,8 @@
 // one is a row of its own at once. Its `delivery` is the mark on the row:
 //   sent       on its way, or taken by the gate and not confirmed yet
 //   delivered  the gate confirmed it
-//   unsent     refused before anything was typed; `line` says so, and a press sends it again, unless the line is
-//              NOT_REPEATED: there the first send may have arrived, and a press could send the message a second time
-//   unsure     nobody knows; `line` says so. A message must never be typed twice, so sending it again takes two presses
+//   unsent     refused before anything was typed, or NOT_REPEATED when the first send may have arrived
+//   unsure     nobody knows, and the person can choose Send again
 // `stage` is "queued" before the request, "uploading" while its pictures go to the server, "asked" while awaiting an
 // answer or when the answer was lost, and "answered" after the request is settled with an answer.
 // `mark` names the message at the server. For a message with `pictures` or a `file` it is the ID of the submission: the server
@@ -14,20 +13,17 @@ import { browserSession } from "../lib/device-prefs.js";
 
 // The agent has the message, and its row says so until the transcript shows it.
 export const QUEUED = "Queued: Codex reads it after this step";
-const UNSENT = "Not sent. Tap to try again";
+const UNSENT = "The message did not reach the agent.";
 const UNSURE = "Not sure it arrived. Look before you send it again";
-const ONCE_MORE = "Tap again to send it once more";
-const ONCE_MORE_MS = 6000;
-const RETRY_PICTURE = "Tap to try again";
 const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
 const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there.";
-export const PICTURE_LOST = "Not sent. The picture is lost. Tap to get the text back";
+export const PICTURE_LOST = "The picture is lost.";
 export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
 const FILE_UNSENT = "The file did not reach the agent. Nothing was sent.";
 // The first send of this message is no longer uncertain at the server, so it can have arrived. The row with this line
 // has no button: a press could send the message a second time (outboxRows).
 export const NOT_REPEATED = "Not sent once more. Look whether the first one arrived.";
-export const FILE_LOST = "Not sent. The file is lost. Tap to get the text back";
+export const FILE_LOST = "The file is lost.";
 // A message that left the agent's queue unread was never read, so its text goes back into the box of its chat
 // (unreadReturns). A message that may have arrived never gets these words.
 export const UNREAD_BACK = "Nobody read it. The text is back in the box, ready to change.";
@@ -100,12 +96,14 @@ export function restoreOutbox(state, snapshot) {
       item.file && typeof item.file === "object" ? { ...item.file, file: null } : null);
     // The reload ended the request, so its answer is lost. A message that had to wait for it never left.
     Object.assign(copy, { mark: item.mark, at: item.at, messageId: item.messageId });
-    if (picturesLost(copy)) settle(copy, "unsent", lostLine(copy));
+    if (item.delivery === "unsent" && item.line === NOT_REPEATED) settle(copy, "unsent", NOT_REPEATED);
+    else if (picturesLost(copy)) settle(copy, "unsent", lostLine(copy));
     else if (item.stage === "queued" || item.stage === "uploading") settle(copy, "unsent");
     else if (item.stage === "asked" && !attached(copy).length) {
       settle(copy, item.delivery === "delivered" ? "delivered" : "unsure", item.line, "asked");
     } else if (item.stage === "asked") settle(copy, "unsure");
-    else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure", item.line);
+    else settle(copy, ["sent", "delivered", "unsent"].includes(item.delivery) ? item.delivery : "unsure",
+      item.delivery === "unsent" ? unsentReason(item.line) : item.line);
     return copy;
   });
   if (!copies.length) return;
@@ -146,7 +144,6 @@ export function askFor(state, copy) {
 
 export function settle(copy, delivery, line = "", stage = "answered") {
   copy.stage = stage;
-  copy.asked = null;
   copy.delivery = delivery;
   copy.line = { sent: line, unsent: line || UNSENT, unsure: UNSURE, delivered: line }[delivery] ?? "";
 }
@@ -161,21 +158,18 @@ export function pictureLine(answer) {
   const later = answer?.reason === "picture_later";
   const reason = later ? "Codex takes no picture in this step. Send it again in a moment."
     : { draft: "The terminal has a draft.", attached: PICTURE_LEFT }[answer?.reason] ?? PICTURE_UNSENT;
-  return [reason, answer?.aside === true && PICTURE_ASIDE, !later && RETRY_PICTURE].filter(Boolean).join(" ");
+  return [reason, answer?.aside === true && PICTURE_ASIDE].filter(Boolean).join(" ");
 }
 
 // The same line for a message with pictures or with a file.
 export function unsentLine(copy, answer) {
   if (!copy.file) return pictureLine(answer);
-  return `${FILE_UNSENT} ${RETRY_PICTURE}`;
+  return FILE_UNSENT;
 }
 
-// True when the press sends the message again: at once when it never left, and at the second press when nobody knows.
-export function pressedAgain(copy, now = Date.now()) {
-  if (copy.delivery === "unsent" || (copy.delivery === "unsure" && copy.asked && now - copy.asked < ONCE_MORE_MS)) return true;
-  copy.asked = now;
-  copy.line = ONCE_MORE;
-  return false;
+// Older tabs saved the whole receipt as their reason.
+function unsentReason(line) {
+  return typeof line === "string" ? line.replace(/^Not sent\.\s*/, "").replace(/\s*Tap to (?:try again|get the text back)$/, "") : "";
 }
 
 // An uncertain picture or file submission keeps its row while the server makes copies for the new one.
@@ -343,13 +337,13 @@ export function reconcileOutbox(state) {
   return changed;
 }
 
-// The rows of the messages that the transcript does not have yet. `again` is what a press on the line does. A row whose
-// line is NOT_REPEATED has no press: it says the first send may have arrived, and a press could send it a second time.
+// NOT_REPEATED stays a status line because the first send may have arrived.
 export function outboxRows(state, again) {
   return (state.outbox ?? []).map(copy => ({
     id: copy.id, role: "user", text: copy.text, sent: copy.delivery === "sent", delivery: copy.delivery, line: copy.line,
     again: copy.line && copy.line !== NOT_REPEATED && !["sent", "delivered"].includes(copy.delivery)
-      ? copy.again ??= () => again(state, copy) : undefined,
+      ? copy.again ??= (action) => again(state, copy, action) : undefined,
+    canResend: !picturesLost(copy),
     ...(copy.pictures.length ? { pictures: copy.pictures, session: state.id } : {}),
     ...(copy.file ? { file: copy.file } : {}),
   }));
