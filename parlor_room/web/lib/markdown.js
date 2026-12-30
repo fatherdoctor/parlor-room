@@ -7,8 +7,8 @@
 // License: MIT. The text of the license is in NOTICE.
 // Copyright (c) 2026 Yoav Mor
 // Copyright (c) 2026 The Backshop
-// Changes: the links, addresses, code spans, escapes and headings of this page, a quote without lazy lines, and one time
-// budget for the parser and the drawing.
+// Changes: the links, addresses, code spans, escapes and headings of this page, a quote without lazy lines, one time
+// budget for the parser and the drawing, math that loads its library late, and no formula that is empty or has a backtick.
 //
 // Marked splits the text into tokens. Its version, copyright lines and license are in notices/markdown.txt.
 import "../vendor/marked.umd.js";
@@ -137,16 +137,22 @@ const PAGE_INLINE = {
   },
 };
 
-// Read the three delimiter pairs before interpreting a backslash as an escape.
+// Read the three delimiter pairs before interpreting a backslash as an escape. A formula has no backtick, so that it never
+// runs into code ("$$ is the PID: `echo $$`"), and an empty one stays text ("$$$$").
 function mathToken(src) {
-  const raw = /^(?:\\\([^\n]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$)/.exec(src)?.[0];
-  if (raw) return { type: 'math', raw, formula: raw.slice(2, -2), display: !raw.startsWith('\\(') };
+  const raw = /^(?:\\\([^`\n]*?\\\)|\\\[[^`]*?\\\]|\$\$[^`]*?\$\$)/.exec(src)?.[0];
+  const formula = raw?.slice(2, -2);
+  if (formula?.trim()) return { type: 'math', raw, formula, display: !raw.startsWith('\\(') };
 }
 
 const DISPLAY_MATH = {
   name: 'math',
   level: 'block',
-  start: src => src.search(/^ {0,3}(?:\\\[|\$\$)/m),
+  // Marked leaves out the first character here, so the start of `src` is no start of a line.
+  start(src) {
+    const end = src.search(/\n {0,3}(?:\\\[|\$\$)/);
+    return end < 0 ? end : end + 1;
+  },
   tokenizer(src) {
     markdownTick();
     const indent = /^ {0,3}/.exec(src)[0].length;

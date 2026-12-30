@@ -262,6 +262,10 @@ async function checkMath() {
   for (const [what, source, tag, expected, count, before] of [
     ['plain answer', 'A plain answer with $5', 'p', 0, 0],
     ['code spans and fences', 'Code `' + bracket + '`\n\n```\n$$x$$\n```', 'code', 0, 0],
+    ['a delimiter before code spans', '$$ is the PID: `' + bracket + '` and `$$x$$`', 'code', 0, 0],
+    ['empty delimiters are text', 'It costs $$$$', 'p', 0, 0],
+    ['a sign before a delimiter', '$$$ for two', 'p', 0, 0],
+    ['failed load keeps the source', inline, 'p', 0, 1, 'failure'],
     ['first draw keeps the source', inline, 'p', 0, 1],
     ['another draw while loading', bracket, 'body', 0, 1, 'discarded'],
     ['same live placeholder after loading', null, 'p', 1, 1, 'load'],
@@ -290,6 +294,10 @@ async function checkMath() {
       assert.equal(replacedRow.firstChild, newer, what);
     } else {
       row.replaceChildren(...context.renderMarkdown(source).childNodes);
+      if (before === 'failure') {
+        requests.firstChild.onerror();
+        await Promise.resolve();
+      }
     }
     assert.equal(requests.children.length, count, what);
     if (count) assert.equal(requests.firstChild.src, '/vendor/katex.min.js', what);
@@ -298,6 +306,11 @@ async function checkMath() {
     if (expected) assert.equal(descendants(row, 'a').length, 0, what);
     else if (tag === 'code') assert.deepEqual(texts('code')(row), [bracket, '$$x$$'], what);
     else assert.equal(row.textContent, source, what);
+    if (before === 'failure') {
+      // The next rows are those of a page that did not try yet.
+      requests.replaceChildren();
+      vm.runInContext('mathLoad = undefined;', context);
+    }
   }
 }
 checkMath().catch(error => { console.error(error); process.exitCode = 1; });
