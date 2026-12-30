@@ -300,7 +300,7 @@ function NewRoomDialog() {
     <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}
       onCancel=${event => { if (busy.current) event.preventDefault(); }}>
       ${created ? html`<div class="name-form">
-        <p role="status">Room created. ${pending ? "Refreshing the chat list…" : "The room could not open."}</p>
+        <p role="status">${pending ? "Room created. Refreshing the chat list…" : "Room created, but it did not open yet."}</p>
         <div class="actions desktop-actions">
           <button type="button" class="secondary" disabled=${pending} onClick=${() => dialog.current.close()}>Close</button>
           ${saved.current && html`<button type="button" class="primary" disabled=${pending}

@@ -467,10 +467,13 @@ export async function refreshSessionSummaries() {
   refreshingSessions = true;
   const current = sessions;
   const askedOrder = orderVersion;
+  let ended = false;
   try {
     const askedAt = performance.now();
     const { query, asked } = askSeen(current);
-    const response = await answered(request(`/api/sessions?${query}`), 4000);
+    const list = request(`/api/sessions?${query}`);
+    list.then(() => { ended = true; }, () => { ended = true; });
+    const response = await answered(list, 4000);
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
@@ -495,7 +498,8 @@ export async function refreshSessionSummaries() {
       if (sessions === current || sessions.length) return accessRequired();
       return;
     }
-    if (sessions !== current) return;
+    // An answer that is only late says nothing about the agents, so their rows stay as they are.
+    if (sessions !== current || !ended) return;
     for (const session of sessions) {
       session.summary = { status: "Provider unavailable", lastActivity: session.summary?.lastActivity };
     }

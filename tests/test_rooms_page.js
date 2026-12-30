@@ -218,6 +218,8 @@ for (const [name, delayedList] of [
         const retry = dialog.getByRole("button", { name: /refresh.*open/i });
         await retry.waitFor({ timeout: 6500 });
         await dialog.getByRole("status").filter({ hasText: /created/i }).waitFor();
+        // A list that only comes late does not call an agent unreachable.
+        assert.equal(await page.getByText("Unreachable").count(), 0);
         assert.notEqual(new URL(page.url()).hash, `#s=${room.id}`);
         recovering = true;
         await retry.click();
@@ -227,7 +229,7 @@ for (const [name, delayedList] of [
         { timeout: 6500 });
       await dialog.waitFor({ state: "detached" });
       assert.deepEqual(server.posts, [["/api/rooms", { label: "Garden", agents: ["rivet"] }]]);
-    });
+    }, { chats: [chat, { ...chat, id: "other", label: "Other chat" }] });
   });
 }
 
