@@ -184,6 +184,43 @@ test("a message that is gone, and a request that fails, leave the chat at its en
   });
 });
 
+test("a history request that stalls says so, the hit opens on a retry, and the late answer changes nothing", async () => {
+  // (the chat, the hit, its list, where the notice stands).
+  const CASES = [["demo", "old-5", "#events", "#notice"], ["desk", "m55", ".feed", ".found-note"]];
+  for (const [kind, id, list, line] of CASES) {
+    await opened(async (page, { asked, history }) => {
+      // The deadline of the first request comes after one second, and every other timer keeps its time.
+      await page.evaluate(async () => {
+        const { DEADLINE_MS } = await import("/search/find.js");
+        const timer = window.setTimeout.bind(window);
+        let first = true;
+        window.setTimeout = (done, ms, ...rest) => {
+          const short = first && ms === DEADLINE_MS;
+          if (short) first = false;
+          return timer(done, short ? 1000 : ms, ...rest);
+        };
+      });
+      const { held, release } = HELD();
+      history.held = held;
+      await choose(page, id);
+      for (const words of ["Loading message…", "Could not load the message. Try again."]) {
+        await page.locator(line, { hasText: words }).waitFor({ state: "attached" });
+      }
+      assert.equal(await page.locator(".newest, [data-found]").count(), 0, kind);
+      history.held = null;
+      await choose(page, id);
+      await marked(page, id);
+      assert.equal(asked.length, 2, kind);
+      const shown = await ids(page, list);
+      release();
+      await settle();
+      assert.deepEqual(await ids(page, list), shown, kind);
+      await marked(page, id);
+      assert.equal(await page.locator(line, { hasText: "Could not load the message." }).count(), 0, kind);
+    }, { kind });
+  }
+});
+
 test("a message in a closed line of steps opens the line", async () => {
   const step = id => event(id, { kind: "tool", role: "system", text: id, summary: "Bash", call_id: id });
   await opened(async page => {

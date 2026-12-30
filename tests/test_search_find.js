@@ -28,22 +28,26 @@ const queryOf = address => Object.fromEntries(new URLSearchParams(address.split(
 
 // A fake `fetch` that answers from `table` and keeps every address it was given. A word of the table is the answer
 // itself, or a function of `(query, ask)` that gives it: one path can then answer differently to each ask, and a test
-// can hold one request by hand with the promise it returns.
+// can hold one request by hand with the promise it returns. A `body` that is a promise holds the body alone: the status
+// is there and the JSON is not. `signals` keeps the signal of every request; this server never heeds one, so an answer
+// can come late.
 async function withServer(table, run) {
   const asked = [];
+  const signals = [];
   const kept = globalThis.fetch;
-  globalThis.fetch = async whole => {
+  globalThis.fetch = async (whole, { signal } = {}) => {
     const [url, search = ""] = String(whole).split("?");
     asked.push(whole);
+    signals.push(signal);
     const given = table[url];
     assert.ok(given !== undefined, `the test has no answer for ${whole}`);
     const query = Object.fromEntries(new URLSearchParams(search));
     const one = typeof given === "function" ? await given(query, asked.length) : given;
-    const { status = 200, ...body } = one;
-    return { ok: status < 400, status, json: async () => body };
+    const { status = 200, body: held, ...body } = one;
+    return { ok: status < 400, status, json: async () => held ?? body };
   };
   try {
-    await run(asked);
+    await run(asked, signals);
   } finally {
     globalThis.fetch = kept;
   }
@@ -266,6 +270,67 @@ test("a refusal gives its words, and a 429 waits and asks the same text again", 
     assert.equal(shown.filter(state => state.state === "busy").length, 1, "the state stays busy through the waits");
     assert.deepEqual(shown.at(-1), failed(WORD, "Search failed. Try again."));
   });
+});
+
+// --- A connection that stalls ---
+
+test("a stalled request ends at its deadline, the next one is answered, and a late answer changes nothing", async t => {
+  const { around, searcher, DEADLINE_MS } = await find();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const words = "Search failed. Try again.";
+  const openHit = shown => around(alpha, { id: "e9", at: "100" }, { generation: "g1" })
+    .then(page => shown.push(page), () => shown.push("failed"));
+  const search = shown => searcher(state => shown.push(state)).ask;
+  const LATE_PAGE = { events: [event("late"), event("e9")], earlier: null };
+  // (the case, the path, what starts it, what the deadline shows, what a retry shows after that, the late answer).
+  // `start` gives the function that tries again, or null when a newer text goes out by itself.
+  const CASES = [
+    ["a query alone", "/api/search", shown => {
+      const ask = search(shown);
+      ask(WORD);
+      return () => ask(WORD);
+    }, [busy(WORD), failed(WORD, words)], [busy(WORD), done(WORD, hits(WORD))], answer(hits("late"))],
+    ["a query with a newer one", "/api/search", shown => {
+      const ask = search(shown);
+      ask(WORD);
+      ask("newer text");
+      return null;
+    }, [busy(WORD), busy("newer text"), done("newer text", hits("newer text"))], [], answer(hits("late"))],
+    ["a page of history", "/api/history", shown => {
+      openHit(shown);
+      return () => openHit(shown);
+    }, ["failed"], [SESSION_PAGES["100"]], LATE_PAGE],
+  ];
+  for (const [name, url, start, ended, retried, late] of CASES) {
+    for (const part of ["no answer", "no body"]) {
+      const label = `${name}, ${part}`;
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      const good = query => (url === "/api/search" ? answer(hits(query.q)) : SESSION_PAGES[query.before]);
+      const stalled = part === "no body" ? { body: held } : held;
+      await withServer({ [url]: (query, count) => (count === 1 ? stalled : good(query)) }, async (asked, signals) => {
+        const shown = [];
+        const again = start(shown);
+        await flush();
+        t.mock.timers.tick(DEADLINE_MS - 1);
+        await flush();
+        assert.equal(asked.length, 1, `${label}: nothing ends before the deadline`);
+        assert.equal(signals[0].aborted, false, label);
+        t.mock.timers.tick(1);
+        await flush();
+        assert.deepEqual(shown, ended, label);
+        assert.equal(signals[0].aborted, true, `${label}: the connection is let go`);
+        await again?.();
+        await flush();
+        const visible = [...ended, ...retried];
+        assert.deepEqual(shown, visible, `${label}: the next request is answered`);
+        assert.equal(asked.length, 2, label);
+        release(late);
+        await flush();
+        assert.deepEqual(shown, visible, `${label}: the late answer is dropped`);
+      });
+    }
+  }
 });
 
 // --- The messages around a hit ---
