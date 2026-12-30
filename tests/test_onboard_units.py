@@ -164,10 +164,11 @@ class UnitTests(unittest.TestCase):
 
     def test_each_kind_of_computer(self):
         for name, computer, mark, shown in (
-                ("a user manager", {"user": True}, None, ["loginctl enable-linger\n"]),
+                ("a user manager", {"user": True}, None, ["loginctl enable-linger\n", units.WINDOWS]),
                 ("a user manager that lingers", {"user": True, "lingers": True}, None, []),
-                ("no user manager", {"booted": True}, "nothing", ["loginctl enable-linger 'odd name'\n", "@reboot "]),
-                ("no service manager", {}, "nothing", ["@reboot "])):
+                ("no user manager", {"booted": True}, "nothing", ["loginctl enable-linger 'odd name'\n", "@reboot ",
+                                                                  units.CRON, units.WINDOWS]),
+                ("no service manager", {}, "nothing", ["@reboot ", units.CRON, units.WINDOWS])):
             with self.subTest(name), patch.object(units, "account", return_value="odd name"):
                 self.account(**computer)
                 agent = self.agent()
@@ -178,6 +179,7 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual((self.mark(record), [len(found) for found in kept]), (mark, [0 if user else 1, 1]))
                 self.assertEqual((units.user_file().exists(), units.is_enabled(identifier)), (user, user))
                 self.assertEqual(say("nothing_keeps") in out, name == "no service manager")
+                self.assertEqual(units.CRON in out, "@reboot " in out)
                 if not shown:
                     self.assertEqual(out, "")
                 for text in shown:

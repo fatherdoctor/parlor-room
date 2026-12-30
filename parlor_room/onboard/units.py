@@ -37,6 +37,12 @@ CALL_SECONDS = 30
 # This folder is there when systemd runs the computer.
 BOOTED = Path("/run/systemd/system")
 ANY = "%i"  # In the unit file of the account systemd puts the ID of the agent here.
+# What the sentences of `words.py` about a restart need before they hold.
+CRON = ("That line works only where cron is installed and starts with Linux. Elsewhere, start the agent again after a "
+        "restart, and then run: parlor-room join")
+WINDOWS = ("On Windows, a sign-in does not start Linux, and linger or cron cannot do it. After a restart of Windows or of "
+           "WSL, open a terminal of the same WSL distribution and leave it open. Start the agent again there if it ended, "
+           "and check its helper with: parlor-room doctor")
 
 
 def add_arguments(commands):
@@ -187,12 +193,14 @@ def advice(what, record):
     if what == USER:
         answer = call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
         # An account that is not signed in and does not linger is an error of `loginctl`.
-        return [] if answer is None or "Linger=yes" in answer.stdout else [say("no_linger", name=record.name)]
+        if answer is None or "Linger=yes" in answer.stdout:
+            return []
+        return [say("no_linger", name=record.name), WINDOWS]
     # `cron` reads a bare % as the end of the line.
     at_reboot = say("at_reboot", line="@reboot " + with_environment(parent_command(record.id)).replace("%", "\\%"))
     if what == ADMINISTRATOR:
-        return [say("no_user_manager", name=record.name, account=shlex.quote(account())), at_reboot]
-    return [say("nothing_keeps"), at_reboot]
+        return [say("no_user_manager", name=record.name, account=shlex.quote(account())), at_reboot, CRON, WINDOWS]
+    return [say("nothing_keeps"), at_reboot, CRON, WINDOWS]
 
 
 # The command.

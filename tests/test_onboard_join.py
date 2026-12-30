@@ -279,7 +279,8 @@ class JoinTests(unittest.TestCase):
 
     def test_a_first_run_a_second_and_a_new_start(self):
         agent = self.agent("rivet")
-        self.join()
+        # The helper runs in the background here, so `join` says what its start after a restart needs.
+        self.assertLessEqual({units.CRON, units.WINDOWS}, set(self.join()))
         link = self.link("claude-rivet")
         self.assertEqual((link["asks"], link["send"], link["handle"], link["owner_process"]["pid"]),
                          ({"program": "claude", "folder": "~/rivet", "wake": True}, True, "rivet", agent.pid))

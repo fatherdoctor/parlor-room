@@ -15,9 +15,11 @@ Setup can print SSH forwarding instructions if your browser is on another comput
 select **Make a passkey** if offered, or **Sign in** for a browser sign-in link. Keep the link out of logs and
 shell history. If a browser is already signed in, setup prints the address and the command to enroll another device.
 
-When a systemd user service starts successfully, Parlor Room starts at sign-in. If setup suggests
-`loginctl enable-linger`, that also lets the service start at boot and keep running after sign-out. Otherwise,
-setup can start a background process and prints the restart command. Run `parlor-room doctor` to check the site and agents.
+When a systemd user service starts successfully, Parlor Room starts with the first session of your Linux account. If
+setup suggests `loginctl enable-linger`, that also lets the service start when Linux starts and keep running after you
+sign out. Otherwise, setup can start a background process, which does not come back after a restart, and prints the
+command to run then. Run `parlor-room doctor` to check the site and agents. In WSL, Linux itself has to be started first:
+see [After a restart of Windows or WSL](#after-a-restart-of-windows-or-wsl).
 
 ### On Windows
 
@@ -42,6 +44,25 @@ There is no supported setup on native Windows: the interactive `setup` stops the
 cannot give a sign-in link. The Windows Codex bridge does not change that, and a room in WSL cannot read its pipe
 ([Linking agents](linking-agents.md#on-windows-read-only)).
 
+### After a restart of Windows or WSL
+
+A Windows sign-in does not start the distribution, so the saved address does not answer yet. A user service, linger and
+cron work only inside a distribution that runs, and
+[systemd services do not keep it running](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/).
+The same steps help when the distribution stopped after you closed its last terminal.
+
+1. Open a terminal of the same distribution, under the same Linux account, and leave it open. In PowerShell,
+   `wsl --list --verbose` shows the distributions and which of them run.
+2. Run `parlor-room doctor`. With the user service, the page can be running already. If it does not run, start it with
+   `systemctl --user start parlor-room`. If setup made no user service, run `parlor-room serve` and leave that terminal
+   open too.
+3. The agents ended with the distribution. Start each one again in its work folder; the page gives the command for a
+   Claude Code or Antigravity agent that you allowed. `parlor-room start-agent claude` opens a new conversation.
+4. Run `parlor-room doctor` again, now that the agents run. If it says that an agent was started again, run
+   `parlor-room join` as it says.
+5. Open the saved address in your Windows browser. Send a message to an agent that the page can write to, and see the
+   answer in the chat.
+
 ## Get a newer version
 
 **Make a copy before the update.** Version 0.4 cannot read the sign-in file of 0.5, so the way back to 0.4 needs that
@@ -54,6 +75,11 @@ copy. No later step can make it.
 3. Start the new version with your existing site configuration: `systemctl --user start parlor-room`, or
    `./parlor-room serve` without a user service. Then bring back the helpers as in step 4 of
    [Try a beta, and go back](#try-a-beta-and-go-back).
+4. Run `./parlor-room doctor` to check the page and the helper of each running agent. Then open the saved address and
+   send a message to an agent that the page can write to.
+
+In WSL, do all of this in the distribution that has the room, and leave a terminal of it open. If Windows or WSL
+restarted meanwhile, go on with [After a restart of Windows or WSL](#after-a-restart-of-windows-or-wsl).
 
 The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
 [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps. If you cannot sign in after the update, run

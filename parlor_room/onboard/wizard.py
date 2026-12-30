@@ -35,7 +35,7 @@ from .words import say
 WORDS = {
     # The questions.
     "name": "Name of your site [{name}]: ",
-    "start": "Start Parlor Room now, and each time you sign in to this computer? [Y/n] ",
+    "start": "Start Parlor Room now, and each time you sign in to this Linux account? [Y/n] ",
     "agent": 'Found: {title} in {folder}. Show it on the page as "{name}"{handle}? [Y/n/other name] ',
     "yes_or_no": "Answer y or n.",
     "bad_name": f"A name is 1 to {MAX_NAME} printable characters.",
@@ -47,14 +47,21 @@ WORDS = {
     "runs": "Parlor Room runs at {address}",
     "no_door": "The member socket {path} cannot be opened, so the page can read the agents that setup links, but it cannot "
                "write to them or wake them, and rooms do not work.",
-    "service": "It starts each time you sign in, by the file {path}\n"
+    "service": "It starts with the first session of this Linux account, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
     "rollback_failed": "The change to the user service could not be taken back, so its file, its start at the sign-in "
                        "and any start of it may not be as they were. Check it: systemctl --user status parlor-room",
     "no_linger": "The page ends when a user signs out of the last session for this account. "
-                 "To keep it, also after a restart of this computer, run:\nloginctl enable-linger",
-    "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
-    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run: parlor-room serve{site}",
+                 "To keep it while Linux runs, and to start it when Linux starts, run:\nloginctl enable-linger",
+    "no_service": "This computer has no user service that can start it. After a restart, run this in a terminal that you "
+                  "leave open: parlor-room serve{site}",
+    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run this in a terminal that you "
+                       "leave open: parlor-room serve{site}",
+    # After each of the four above. A service or linger cannot start a WSL distribution, nor keep it running.
+    "windows": "On Windows, a sign-in does not start Linux, and a service or linger cannot do it. After a restart of "
+               "Windows or of WSL, open a terminal of the same WSL distribution and leave it open. Check the page and the "
+               "helpers of your agents there with: parlor-room doctor{site}\n"
+               "If the page does not run, run: {start}",
     "more": "Not asked for: {count} more. To link one, run: parlor-room join",
     "no_agent": "No agent runs yet. In the folder of your work, run: parlor-room start-agent {program}",
     "other_account": "Agents of another account: see docs/linking-agents.md",
@@ -455,6 +462,7 @@ class Setup:
             answer = units.call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
             if answer is not None and "Linger=yes" not in answer.stdout:
                 self.tell(WORDS["no_linger"])
+            self.tell(WORDS["windows"].format(site="", start=f"systemctl --user start {SERVICE}"))
             return
         log = config_folder() / "server.log"
         descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -468,6 +476,7 @@ class Setup:
             os.close(descriptor)
         self.wait_for_server(WORDS["not_started"].format(log=log))
         self.tell(WORDS["foreign_service" if foreign else "no_service"].format(path=service, site=self.site))
+        self.tell(WORDS["windows"].format(site=self.site, start=f"parlor-room serve{self.site}"))
 
     @staticmethod
     def start_service(service, text):

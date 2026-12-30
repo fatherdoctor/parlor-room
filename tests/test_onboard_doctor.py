@@ -439,7 +439,7 @@ class DoctorTests(unittest.TestCase):
             ("nothing keeps it", {"kept_by": "nothing"}, {}, [say("nothing_keeps")], 0),
             ("nothing kept it, and it ended", {"kept_by": "nothing"}, {"runs": False},
              [say("restarted", **rivet), say("nothing_keeps")], 1),
-            ("unit with no linger", {}, {"unit": True, "linger": "no"}, [say("no_linger", **rivet)], 0),
+            ("unit with no linger", {}, {"unit": True, "linger": "no"}, [say("no_linger", **rivet), units.WINDOWS], 0),
             ("unit with linger", {}, {"unit": True}, [], 0),
         ]
         for name, files, computer, expected, code in cases:
