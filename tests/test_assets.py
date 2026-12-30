@@ -1,11 +1,15 @@
-"""The page files come from a table scanned once at start; only plain page files of the web folder enter it."""
+"""The page files come from a table scanned once at start; only plain page files of the web folder enter it. Served
+files carry a versioned ETag, `no-cache`, and a gzip form for the static text kinds only."""
 
+import gzip
+import hashlib
 import http.client
 import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from parlor_room import assets
 from parlor_room.server import Server
@@ -13,6 +17,12 @@ from parlor_room.sessions import Settings
 
 JS = "text/javascript; charset=utf-8"
 CSS = "text/css; charset=utf-8"
+
+
+def etag(raw, suffix=""):
+    """The ETag the server must build: the package version, then the first 16 hex digits of the content digest."""
+    return f'"{assets.VERSION}-{hashlib.sha256(raw).hexdigest()[:16]}{suffix}"'
+
 # The v0.1 table, as server.py listed it by hand. Each route must still answer with the same file and type.
 V01 = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -114,6 +124,89 @@ class ServedTypeTests(unittest.TestCase):
             return response.status, response.getheader("Content-Type"), response.read()
         finally:
             connection.close()
+
+    def request(self, path, **headers):
+        """`(status, headers, body)` of a GET with extra request headers."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        try:
+            connection.request("GET", path, headers={"Host": "parlor-room.test", **headers})
+            response = connection.getresponse()
+            return response.status, dict(response.getheaders()), response.read()
+        finally:
+            connection.close()
+
+    def test_static_rows_in_one_table(self):
+        rows = (("/", True), ("/app.js", True), ("/app.css", True), ("/app.webmanifest", True), ("/icon-192.png", False))
+        for route, compressible in rows:
+            raw = (assets.WEB / assets.TABLE[route][0]).read_bytes()
+            for accept, gzipped in (("", False), ("gzip, deflate, br", compressible), ("gzip;q=0", False)):
+                with self.subTest(route=route, accept=accept):
+                    sent = {"Accept-Encoding": accept} if accept else {}
+                    status, headers, body = self.request(route, **sent)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Content-Type"], assets.TABLE[route][1])
+                    self.assertEqual(headers["Cache-Control"], "no-cache")
+                    self.assertEqual(headers["Vary"], "Accept-Encoding")
+                    self.assertEqual(headers.get("Content-Encoding"), "gzip" if gzipped else None)
+                    self.assertEqual(headers["ETag"], etag(raw, "-gz" if gzipped else ""))
+                    # The gzip header holds the moment of compressing, so the bytes compare after decompressing.
+                    self.assertEqual(gzip.decompress(body) if gzipped else body, raw)
+
+    def test_if_none_match_answers_304_with_an_empty_body(self):
+        for route in ("/", "/app.js", "/icon-192.png"):
+            with self.subTest(route=route):
+                raw = (assets.WEB / assets.TABLE[route][0]).read_bytes()
+                _, headers, _ = self.request(route, **{"Accept-Encoding": "gzip"})
+                status, again, body = self.request(route, **{"Accept-Encoding": "gzip", "If-None-Match": headers["ETag"]})
+                self.assertEqual((status, body), (304, b""))
+                self.assertEqual(again["ETag"], headers["ETag"])
+                self.assertEqual(again["Cache-Control"], "no-cache")
+                # The plain tag never matches a gzip answer: the two encodings never collide.
+                if route != "/icon-192.png":
+                    status, _, body = self.request(route, **{"Accept-Encoding": "gzip", "If-None-Match": etag(raw)})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(gzip.decompress(body), raw)
+
+    def test_if_none_match_star_and_a_list_answer_304(self):
+        for route in ("/", "/app.js"):
+            raw = (assets.WEB / assets.TABLE[route][0]).read_bytes()
+            own = etag(raw)
+            for sent in ("*", f"other, {own}", f"{own}, other"):
+                with self.subTest(route=route, sent=sent):
+                    status, _, body = self.request(route, **{"If-None-Match": sent})
+                    self.assertEqual((status, body), (304, b""))
+            with self.subTest(route=route, sent="other, thing"):
+                status, _, body = self.request(route, **{"If-None-Match": "other, thing"})
+                self.assertEqual((status, body), (200, raw))
+
+    def test_an_edit_moves_the_etag_and_answers_200_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / "page.js"
+            page.write_text("first", encoding="utf-8")
+            with patch.object(assets, "TABLE", {"/page.js": ("page.js", JS)}), patch("parlor_room.server.WEB", Path(folder)):
+                status, headers, body = self.request("/page.js")
+                self.assertEqual((status, body), (200, b"first"))
+                first = headers["ETag"]
+                status, _, body = self.request("/page.js", **{"If-None-Match": first})
+                self.assertEqual((status, body), (304, b""))
+                page.write_text("first, and a second", encoding="utf-8")
+                status, headers, body = self.request("/page.js")
+                self.assertEqual((status, body), (200, b"first, and a second"))
+                self.assertNotEqual(headers["ETag"], first)
+                status, _, body = self.request("/page.js", **{"If-None-Match": first})
+                self.assertEqual((status, body), (200, b"first, and a second"))
+
+    def test_api_routes_stay_no_store_without_etag_or_encoding(self):
+        for path in ("/api/me", "/api/nope"):
+            with self.subTest(path=path):
+                status, headers, body = self.request(path, **{"Accept-Encoding": "gzip"})
+                self.assertIn(status, (401, 404))
+                self.assertEqual(headers["Cache-Control"], "no-store")
+                self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
+                self.assertNotIn("ETag", headers)
+                self.assertNotIn("Content-Encoding", headers)
+                self.assertNotIn("Vary", headers)
+                self.assertTrue(body)
 
     def test_every_v01_route_answers_with_the_same_type(self):
         for route, (name, kind) in V01.items():
