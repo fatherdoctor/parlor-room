@@ -27,7 +27,7 @@ of section 2 are approved.
 | The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6, tasks 27 and 32 | Gone. There are two ways and no third. |
 | "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
 | The sign-in notice at every opening of the Exchange window | 3.10, task 27 | Gone. The window of this snapshot has no such notice, and none comes back. |
-| The number is made from the pairing alone | 3.3, "Check digits" | It also takes a value that is sent late (section 6.2). |
+| The number is made from the pairing alone | 3.3, "Check digits" | Proposal: it also takes a value that is sent late. Both teams must agree first (section 6.2). |
 | The invitation lives 24 hours | 3.3, C1.7 | 2 hours, if the owner agrees (section 15, point 4). |
 
 **Two more points change only if the owner says yes** (section 15, points 1 and 2):
@@ -102,7 +102,7 @@ One thing to do: say which repository, and how Parlor reaches it.
 | Choice A | **This computer's GitHub access** | approved |
 | Under A | It must be able to read and write there. | approved |
 | Choice B | **A GitHub token** | approved |
-| Under B, only when the carrier runs in the server's account | Parlor keeps the token in a file of the account that runs Parlor. Every program of that account can read it, an agent too. | added |
+| Under B, only when the carrier runs in the server's account | Every program of the account that runs Parlor can read the token, an agent too. | added |
 | With B | a hidden field for the token | approved |
 | Under that field | At GitHub, choose only this repository and give it Contents: Read and write. | approved |
 | Link | Not your repository? Which token you need | approved |
@@ -151,12 +151,18 @@ One thing to do: connect with the other side.
 | Main button | **Connect** (off until the box is set) | approved |
 
 **The invitation is the key of the connection, and the page says so in plain words.** The approved line under the
-heading is short, so the rest stands behind a link beside it. Both are visible before the invitation is copied:
+heading says to send it privately. One more line stands above the button, always visible, so it is read before the
+invitation is copied. The rest stands behind a link:
 
 | Part | Exact words | |
 |---|---|---|
-| Link | What if somebody else saw it? | added |
-| Behind it | The invitation is the key to this connection. Send it on a private channel, never in the repository or a room. If somebody else saw it, cut off and invite again. The number guards against a mix-up, not against a person who read the invitation. | added |
+| Line above the button | The invitation is the key: if somebody else saw it, cut off and invite again. | added |
+| Link | Why? | added |
+| Behind it | Send it on a private channel, never in the repository or a room. The number guards against a mix-up, not against a person who read the invitation. | added |
+| Link after the invitation was made | Cut off and invite again | added |
+
+"Cut off and invite again" cuts the pairing (3.11) and then makes a new invitation, with its touch. The old one is of
+no use from then on.
 
 **The side that got the invitation** needs a place to put it. The approved list names the inviting side only, so
 these words are added:
@@ -269,8 +275,8 @@ classic token anyway**, which opens the list of section 3.4.
 In each case the part ends with one sentence about the place of the token (section 4.2):
 
 - The carrier has an account of its own: "Parlor keeps the token in a file that only its carrier account can read."
-- The carrier runs in the server's account: "Parlor keeps the token in a file of the account that runs Parlor.
-  Every program of that account can read it, an agent too."
+- The carrier runs in the server's account: "Every program of the account that runs Parlor can read the token, an
+  agent too."
 
 The second sentence also stands under the choice **A GitHub token** itself, whether the part is open or not, because
 the person must see it before the token is given. The field below keeps its one sentence.
@@ -386,7 +392,7 @@ that needs it runs, and leaves one account to protect. Its cost is one paste aft
 
 | The carrier runs in | Who can read the file | What the page says |
 |---|---|---|
-| an account of its own | programs of that account; the setup page of the docs says that no agent runs there | the first sentence of section 3.2 |
+| an account of its own | programs of that account; the docs will say that no agent may run there (card 5) | the first sentence of section 3.2 |
 | the server's own account, the normal installation | every program of that account, an agent of the person too, as such a program can use that account's GitHub sign-in today | the second sentence of section 3.2, before the token is given |
 
 An earlier version of this page refused a token in the second case. That would close the token way for a normal
@@ -549,7 +555,18 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   The owner decides this in point 1 of section 15. If the answer is no, the invitation stays at the terminal and
   the second screen says: "Run `parlor-room exchange invite` at the terminal, then come back here."
 
-### 6.2 The number takes a value that is sent late
+### 6.2 The number takes a value that is sent late (a proposal)
+
+**This section is a PROPOSAL.** It is the one change of the format between the sites in this page: one more field in
+the invitation, and one value in the `hello`.
+
+- No two sites are joined yet, so no running exchange is touched.
+- Both sites take the same version first, and only then connect.
+- A site of an older version refuses the new invitation with a plain sentence. At the terminal of today it is
+  "Cannot use this invitation. Ask the other site for a new one." (`cli.py:48`), because `accept` takes only an
+  invitation with exactly the fields that it knows (`keys.py:129`).
+- **The build starts only after both teams have agreed to this change of the format, and after an independent
+  security reading of this section by a model that is not Gemini.**
 
 The number stays at six digits: the owner's word. Today it is made from the pairing secret, the pair, both site
 IDs and the epoch (`check_digits`, `keys.py:95-100`; the route has the same sum in `digits`,
@@ -581,13 +598,12 @@ exchanged or joined, and the announcement may not be left out: both parts are ne
   Without a number `pending_confirm` is null and `POST /api/exchange/confirm` answers `409 exchange_state`.
 - After a stop between the steps 3 and 4 the inviting site sends the same late value at its next pass.
 - **The shape between the sites.** The late value travels in the object `x` of the `hello`, the place that the
-  envelope has for additions (3.2). No field of an envelope and no version number changes. The invitation gets one
-  more field, the announcement. A release without it refuses such an invitation, and a release with it refuses an
-  invitation for a new pairing without the announcement; there is no way back to the older number. Both sites need
-  the new release to pair. A pairing that is confirmed already goes on unchanged.
-- **A key change** (`rekey`) keeps both pinned site IDs, so nothing about the ends is open there. Its invitation
-  and its number stay as they are today.
-- **An independent security reading of this section, by a model that is not Gemini, comes before any build.**
+  envelope has for additions (3.2). The table of the envelope's own fields and the version number `v` stay. A reader
+  of an older version passes over `x`, but it never gets that far, since it refuses the invitation. The invitation
+  gets one more field, the announcement. A site of the new version refuses an invitation for a new pairing without
+  it; there is no way back to the older number.
+- **A key change** (`rekey`) keeps both pinned site IDs, so nothing about the ends is open there. The fields of its
+  invitation and its number stay as they are today.
 
 ### 6.3 The terminal
 
@@ -867,12 +883,17 @@ for an empty repository.
 **Before them, on cards of their own and not among the five:**
 
 - "Your agents", and the rule for equal @ names.
-- **The late value of the number** (section 6.2), as the second part of the card of the six-digit number. It starts
-  after the security reading, and no card below that shows the invitation or the number is released without it.
-  Files: `parlor_room/exchange/records.py`, `parlor_room/exchange/keys.py`, `parlor_room/exchange/running.py`,
-  `parlor_room/exchange/inbox.py`, `parlor_room/exchange/api.py`, `tests/test_exchange_keys.py`,
-  `tests/test_exchange_inbox.py`, `tests/test_exchange_running.py`, `tests/test_exchange_api.py`,
-  `tests/test_exchange_join.py`.
+- **The late value of the number** (section 6.2, a proposal), as the second part of the card of the six-digit
+  number. It starts only after both teams have agreed to the change of the format and the security reading is done.
+  No card below that shows the invitation or the number is released without it. It is built in two steps that are
+  released together, each at most ten files:
+  the value and its way, in `parlor_room/exchange/records.py`, `parlor_room/exchange/keys.py`,
+  `parlor_room/exchange/outbox.py`, `parlor_room/exchange/inbox.py`, `parlor_room/exchange/running.py`,
+  `tests/test_exchange_keys.py`, `tests/test_exchange_outbox.py`, `tests/test_exchange_inbox.py`,
+  `tests/test_exchange_running.py`;
+  then the number, in `parlor_room/exchange/keys.py`, `parlor_room/exchange/api.py`,
+  `parlor_room/exchange/api_members.py`, `tests/test_exchange_keys.py`, `tests/test_exchange_api.py`,
+  `tests/test_exchange_api_members.py`, `tests/test_exchange_join.py`.
   Tests: two sites show the same number, and another late value gives another; nothing that leaves the inviting
   site before the pin holds the late value; after a stop between pin and sending the same value goes out; a value
   that does not fit the announcement gives no number and no Confirm; an invitation for a new pairing without the
@@ -881,7 +902,7 @@ for an empty repository.
 
 Five cards, one after another, each at most ten files:
 
-1. **The names and the setup record.** After: this design.
+1. **The names and the setup record.** After: this design. It changes no format between the sites.
    Files: `parlor_room/exchange/setup.py` (new), `parlor_room/exchange/running.py`,
    `parlor_room/exchange/cli.py`, `parlor_room/exchange/keys.py`, `parlor_room/exchange/api.py`,
    `parlor_room/room/fanout.py`, `parlor_room/person.py`, `tests/test_exchange_setup.py` (new),
@@ -1000,6 +1021,9 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
    Settings line have words that the approved drawings do not have: above all the place where the other owner puts
    the invitation, and the sentence about the token file. **Recommendation:** look at them once with the first
    pictures of the page.
+
+Not for one owner alone: the late value of the number (section 6.2) is a proposal that both teams must agree to, and
+the security reading comes before its build.
 
 Settled since the first version: one line 7 days before the token ends, for owners only (section 3.5); no short
 name on any screen (section 11); three screens with the words of section 2.
