@@ -1,8 +1,9 @@
 // The agents that ask to join (docs/designs/first-install.md, sections 4.1 to 4.3): what the server says about them, the four
-// changes, the card "… wants to join" and the two switches. index.js puts these parts in their places, brings the switch to
-// the dialog "New room", and says when to ask. The last part is the question for a chat name in the chat of a new agent.
+// changes, the card "… wants to join", the two switches, and the status of an allowed agent whose chat is late. index.js puts
+// these parts in their places, brings the switch to the dialog "New room", and says when to ask. The last part is the
+// question for a chat name in the chat of a new agent.
 import { answered } from "../core/api.js";
-import { conversationHistory, events, message } from "../core/legacy-dom.js";
+import { conversationHistory, events, lists, message } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { touchRefusal } from "../core/touch.js";
@@ -160,12 +161,89 @@ async function allowAll(cards) {
   }
 }
 
+// --- The chat that is late ---
+
+// An agent that was allowed but whose chat did not come into view during the refresh. Its card is gone by then, so the
+// status stands in its place — in the view of the first agent, or above the chat list where the cards stand — and its
+// button reads the chat list again.
+const waiting = createSlice("ui.agents.waiting", []);
+export const waitingChats = (state = getState()) => state["ui.agents.waiting"];
+
+function markWaiting({ id, label }) {
+  waiting.update(rows => rows.some(row => row.id === id) ? rows : [...rows, { id, label }]);
+}
+
+function dropWaiting(id) {
+  waiting.update(rows => rows.filter(row => row.id !== id));
+}
+
+// Opens the chat of an allowed agent when its row is in the list. Answers false when the row did not arrive during
+// the refresh.
 async function openChat(id) {
-  if (!await refreshUntil(entries => entries.some(entry => entry.id === id))) return;
+  const found = await refreshUntil(entries => entries.some(entry => entry.id === id));
+  if (!found) return false;
   location.hash = `s=${encodeURIComponent(id)}`;
   // The card took the focus with it.
   if (document.activeElement === document.body) document.getElementById("history")?.focus({ preventScroll: true });
+  return true;
 }
+
+// The status that stands after the card of an allowed agent is gone and its chat is not in the list yet. The button
+// reads the chat list again and opens the chat when its row arrives; the allowance is not sent again.
+export function WaitingChats() {
+  const rows = useStore(waitingChats);
+  const [busy, setBusy] = useState(false);
+  if (!rows.length) return null;
+  const lines = rows.map(({ id, label }) =>
+    html`<p key=${id} class="join-where" role="status">${label} was allowed. Its chat is not in the list yet.</p>`);
+
+  async function refresh(event) {
+    if (event.detail > 1 || busy) return;
+    setBusy(true);
+    try {
+      for (const { id } of waitingChats()) {
+        if (await openChat(id)) dropWaiting(id);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return html`
+    <div class="join-waiting">
+      ${lines}
+      <button type="button" class="secondary" aria-disabled=${busy ? "true" : undefined}
+        onClick=${refresh}>Refresh chat list</button>
+    </div>
+  `;
+}
+
+// The status must stand where the cards stand, also when the view of the first agent is not there: the card of a second
+// agent stands above the chat list, and the dialog "Add another agent" goes at once after the Allow. The hosts below
+// stand above the two chat lists while a row stands and the list is not empty; first-agent.js draws the status in its
+// own view while the list is empty. A row goes as soon as its chat is in the list, also when the page's own refresh
+// brings it in.
+const hosts = lists.map(list => (list ? document.createElement("div") : null));
+let drawn = false;
+
+function waitingPlace(state = getState()) {
+  const { sessions = [] } = state;
+  const rows = waitingChats(state);
+  const left = rows.filter(row => !sessions.some(({ id }) => id === row.id));
+  if (left.length !== rows.length) waiting.update(() => left);
+  const stand = left.length > 0 && sessions.length > 0;
+  if (stand && !drawn) {
+    drawn = true;
+    for (const host of hosts) if (host) render(html`<${WaitingChats} />`, host);
+  }
+  hosts.forEach((host, index) => {
+    const list = lists[index];
+    if (!list || !host) return;
+    if (stand && !host.parentNode) list.insertBefore(host, list.firstChild);
+    else if (!stand && host.parentNode === list) list.removeChild(host);
+  });
+}
+subscribe(waitingPlace);
 
 // --- The switches ---
 
@@ -262,7 +340,8 @@ export function JoinCard({ agent, onDone, focus = false }) {
     if (!result.done) return result.words ? refuse(result) : undefined;
     setDraft(id, null);
     onDone?.();
-    return openChat(id);
+    // The chat can be late into the list. Then the card is gone and the status stands in its place.
+    if (!await openChat(id)) markWaiting(agent);
   }
 
   async function notNow() {
