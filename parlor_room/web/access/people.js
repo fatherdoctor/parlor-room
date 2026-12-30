@@ -6,8 +6,8 @@
 // POST /api/accounts         {label}
 // POST /api/accounts/link    {account}, in passkey mode: {link, seconds}
 import { answered, request } from "../core/api.js";
-import { me } from "../core/me.js";
-import { useStore } from "../core/store.js";
+import { can, me } from "../core/me.js";
+import { createSlice, getState, useStore } from "../core/store.js";
 import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { LinkOnce } from "./link-once.js";
@@ -20,9 +20,52 @@ const ROLES = [
 ];
 export const roleName = role => ROLES.find(([word]) => word === role)?.[1] ?? role;
 
-// For an act elsewhere in Settings that changed people: the drawn list is loaded again, and a question in it stays.
-let loadAgain = () => {};
-export const reloadPeople = () => void loadAgain();
+// Both Settings sections read the same snapshot, scoped to the signed-in owner.
+const emptyAccounts = { list: null, failed: false };
+const accountsSlice = createSlice("accounts", null);
+export function ownerAccounts(state) {
+  const snapshot = state.accounts;
+  return can("administer", state) && snapshot && snapshot.owner === me(state).account ? snapshot : emptyAccounts;
+}
+
+let latest;
+export function loadAccounts({ opening = false, reusePending = opening } = {}) {
+  const state = getState();
+  if (!can("administer", state)) return Promise.resolve("absent");
+  const owner = me(state).account;
+  if (reusePending && latest?.owner === owner && latest.pending) return latest.answer;
+  if (opening) accountsSlice.update(() => null);
+  const turn = { owner, pending: true };
+  latest = turn;
+  turn.answer = read();
+  return turn.answer;
+
+  async function read() {
+    let list = null;
+    let result = "loaded";
+    try {
+      list = await answered(request("/api/accounts"), WAIT_MS);
+      if (!Array.isArray(list?.accounts)) throw new Error("The answer holds no accounts");
+    } catch (error) {
+      const unavailable = error.status === 404 || error.error === "not_built";
+      const refused = error.status === 401 || error.status === 403;
+      result = refused || (unavailable && !ownerAccounts(getState()).list) ? "absent" : "failed";
+    }
+    turn.pending = false;
+    if (turn !== latest) return latest.owner === owner ? latest.answer : "absent";
+    const state = getState();
+    if (me(state).account !== owner || !can("administer", state)) return "absent";
+    accountsSlice.update(() => ({
+      owner,
+      list: result === "failed" ? ownerAccounts(state).list : result === "loaded" ? list : null,
+      failed: result === "failed",
+    }));
+    return result;
+  }
+}
+
+// A change elsewhere in Settings refreshes both sections without dismissing a question in People.
+export const reloadPeople = () => void loadAccounts();
 const nameOf = account => account.label || account.id;
 const grants = account => account.mail ?? [];
 
@@ -173,42 +216,14 @@ export function PeopleSetting() {
   // Counts what ends a link that is on the screen, beside a change of its account.
   const [ends, setEnds] = useState(0);
   const endLinks = () => setEnds(count => count + 1);
-  const [list, setList] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const { list, failed } = useStore(ownerAccounts);
   const [draft, setDraft] = useState(null); // {account, field, value}: the choice that is not saved, on the account it was made on.
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null); // {id, words}: what the last change came to, and at which account.
   const [name, setName] = useState("");
   const root = useRef(null);
-  const turns = useRef(0);
   const sending = useRef(false);
   const goBack = useRef(null);
-
-  // "loaded", "absent" when the server has no list for this person, or "failed". Only the newest answer is shown.
-  async function load() {
-    const turn = ++turns.current;
-    try {
-      const answer = await answered(request("/api/accounts"), WAIT_MS);
-      if (!Array.isArray(answer?.accounts)) throw new Error("The answer holds no accounts");
-      if (turn === turns.current) {
-        setList(answer);
-        setFailed(false);
-      }
-      return "loaded";
-    } catch (error) {
-      const absent = [401, 403, 404].includes(error.status) || error.error === "not_built";
-      if (turn === turns.current) {
-        if (absent) setList(null);
-        setFailed(!absent);
-      }
-      return absent ? "absent" : "failed";
-    }
-  }
-
-  useEffect(() => {
-    loadAgain = load;
-    return () => { loadAgain = () => {}; };
-  }, []);
 
   // The page draws Settings before anybody opens it, and perhaps before anybody signed in. So the list is asked for each
   // time the dialog opens, which also brings what another device changed.
@@ -221,7 +236,7 @@ export function PeopleSetting() {
         setDraft(null);
         setNote(null);
       }
-      void load();
+      void loadAccounts({ opening: true });
     };
     const observer = new MutationObserver(look);
     observer.observe(dialog, { attributeFilter: ["open"] });
@@ -271,14 +286,14 @@ export function PeopleSetting() {
     if (error.error === "last_owner") return "One owner must stay.";
     if (error.error === "history_full") return HISTORY_FULL;
     if (error.error === "stale") {
-      await load();
+      await loadAccounts();
       return "Changed on another device.";
     }
     if (error.status === 401) return "You are signed out. Nothing was changed.";
     if (error.status === 403) return "Only an owner may do this. Nothing was changed.";
     if (error.status === undefined) {
       // The change can have been made although its answer was lost.
-      await load();
+      await loadAccounts();
       return "No answer came. Look at the list before you try again.";
     }
     return "Could not save. Try again.";
@@ -299,13 +314,13 @@ export function PeopleSetting() {
       words = await refusal(error);
     }
     if (accepted) {
-      const loaded = await load();
+      const loaded = await loadAccounts();
       // Without the new list the revision does not say that the account changed.
       if (loaded !== "loaded") endLinks();
       words = {
         loaded: done,
         absent: "Saved. You are signed out here, or no longer an owner.",
-        failed: "Saved. The list could not be loaded again, so it still shows the state before.",
+        failed: "Saved.",
       }[loaded];
     }
     sending.current = false;
@@ -342,9 +357,9 @@ export function PeopleSetting() {
     <div class="people" ref=${root}>
       <h3>People</h3>
       <p class="dialog-note" role="status">${note && !accounts.some(account => account.id === note.id) ? note.words : ""}</p>
-      ${failed && !list ? html`
-        <p>Could not load the people of this site.</p>
-        <button type="button" class="secondary" onClick=${load}>Try again</button>
+      ${failed ? html`
+        <p role="status">${list ? "The people list is out of date." : "Could not load the people of this site."}</p>
+        <button type="button" class="secondary" onClick=${() => loadAccounts({ reusePending: true })}>Try again</button>
       ` : null}
       ${accounts.map(account => html`
         <${Account} key=${account.id} account=${account} pairs=${pairs} own=${account.id === ownId} passkeys=${passkeys} ends=${ends} draft=${draft} busy=${busy}
