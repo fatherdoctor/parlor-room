@@ -71,7 +71,7 @@ function Pictures({ offer, chosen, onChoose }) {
   `;
 }
 
-// --- The name, and Rename in its place ---
+// --- The name, and Rename in a sheet of its own ---
 
 function NameForm({ roomId, label, onDone }) {
   // Another device can take a picture, and the look can change, while the form is open.
@@ -88,22 +88,13 @@ function NameForm({ roomId, label, onDone }) {
   const sent = useRef(false);
   // The room as it was when the person began, so that a change of another device meanwhile is seen.
   const known = useRef(null);
+  // The sheet is modal at both widths, so the page behind it is inert while the form is open. It opens once and stays:
+  // a rotation changes the size of the sheet in rooms.css, and the name state keeps what the person typed.
   useLayoutEffect(() => {
-    const media = window.matchMedia("(min-width: 44.0625rem)");
-    const update = () => {
-      const box = windowBox.current;
-      const focused = document.activeElement;
-      if (box.open) box.close();
-      if (media.matches) box.showModal();
-      else box.show();
-      if (box.contains(focused)) focused.focus({ preventScroll: true });
-    };
-    update();
-    media.addEventListener("change", update);
+    windowBox.current.showModal();
     field.current.focus();
     field.current.select();
     known.current = readRoom(roomId);
-    return () => media.removeEventListener("change", update);
   }, []);
 
   async function send(next, again = true) {
@@ -146,8 +137,9 @@ function NameForm({ roomId, label, onDone }) {
     sent.current = false;
   }
 
+  // The form keeps the class `name-edit` beside `name-form`: the tests of the page hold on to it.
   return html`
-    <dialog class="room-rename-window desktop-window desktop-compact" ref=${windowBox} aria-label="Rename room"
+    <dialog class="room-rename-window room-dialog rooms-dialog desktop-window desktop-compact" ref=${windowBox} aria-label="Rename room"
       onCancel=${event => { event.preventDefault(); onDone(); }}>
       <h2 class="room-rename-heading">Rename room</h2>
       <form class="name-form name-edit" noValidate onSubmit=${save} onKeyDown=${event => {

@@ -2,8 +2,7 @@
 // Rename and Delete, and the one menu of the head: these checks moved whole and unchanged from
 // tests/test_rooms_page.js, so that each of the two files stays under 1,000 lines. The fake server, the invented
 // agents and the page itself come from tests/rooms_page_rig.js, which both files take them from, so no request
-// leaves a test. Every name is invented. The count of tests did not change with the move: 45 test declarations in
-// the two files together, and the 59 cases their loops make, as before.
+// leaves a test. Every name is invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 // CI reads this word in a test file to know that it needs a browser (checks.yml); the rig starts the browser.
@@ -326,32 +325,89 @@ test("on a phone Rename has room beside four agents", async () => {
     // On a phone the head holds two faces and the "+2" button beside the name of the room.
     await page.locator(".face-row button").nth(2).waitFor();
     await choose("Rename");
-    const [form, cancel, save] = await page.locator(".name-edit, .name-edit button").evaluateAll(nodes => nodes.map(node => {
+    // The form and its two actions. The pictures of the list stand before the actions in the form, so the selector
+    // takes the actions by their place, and the words below show that the two are the actions and not a picture.
+    const [form, cancel, save] = await page.locator(".name-edit, .name-edit .actions button").evaluateAll(nodes => nodes.map(node => {
       const { left, right } = node.getBoundingClientRect();
-      return { left, right };
+      return { left, right, text: node.textContent.trim() };
     }));
+    assert.deepEqual([cancel.text, save.text], ["Cancel", "Save"], "the two actions, not the pictures of the list");
     assert.ok(form.left <= cancel.left && cancel.right <= save.left && save.right <= form.right, JSON.stringify([form, cancel, save]));
   }, { width: 360, rooms: [garden] });
 });
 
-test("room rename keeps one draft through viewport changes and snapshots", async () => {
-  await withPage(async ({ page, choose, emit, dots, hasFocus }) => {
-    await choose("Rename");
-    const dialog = page.locator(".room-rename-window");
-    const field = page.getByRole("textbox", { name: "Name of the room" });
-    await field.fill("Orchard draft");
-    assert.equal(await dialog.evaluate(node => node.matches(":modal")), true);
-    await page.setViewportSize({ width: 360, height: 740 });
-    await page.waitForFunction(() => !document.querySelector(".room-rename-window").matches(":modal"));
-    assert.equal(await page.locator(".name-edit").count(), 1);
-    assert.equal(await field.inputValue(), "Orchard draft");
-    await emit(snapshotOf(garden));
-    assert.equal(await field.inputValue(), "Orchard draft");
-    await page.setViewportSize({ width: 1280, height: 740 });
-    await page.waitForFunction(() => document.querySelector(".room-rename-window").matches(":modal"));
-    assert.equal(await field.inputValue(), "Orchard draft");
-    await page.keyboard.press("Escape");
-    await field.waitFor({ state: "detached" });
-    assert.equal(await hasFocus(dots), true);
-  }, { rooms: [garden] });
+// The sheet is modal at both widths. One draft goes through a rotation and an incoming snapshot, and then one of its two
+// ends: Escape throws the draft away, Enter saves it. Like cases in one table.
+test("room rename keeps one draft through phone, wide and phone again, then cancels or saves", async () => {
+  const ends = [
+    ["Escape", async ({ page, server, choose, dots, hasFocus }) => {
+      const field = page.getByRole("textbox", { name: "Name of the room" });
+      await page.keyboard.press("Escape");
+      await field.waitFor({ state: "detached" });
+      assert.deepEqual(server.posts, [], "cancel sends nothing");
+      assert.equal(await page.locator(".room-title h1").textContent(), "Garden");
+      assert.equal(await hasFocus(dots), true);
+      await choose("Rename");
+      assert.equal(await field.inputValue(), "Garden", "the draft is gone: the next open holds the name of the room");
+      await page.keyboard.press("Escape");
+      await field.waitFor({ state: "detached" });
+    }],
+    ["Enter", async ({ page, server, emit, list, dots, hasFocus }) => {
+      await page.keyboard.press("Enter");
+      await page.getByRole("textbox", { name: "Name of the room" }).waitFor({ state: "detached" });
+      assert.deepEqual(server.posts, [["/api/rooms/rename", { room: garden.id, revision: 3, label: "Orchard draft" }]]);
+      assert.equal(await hasFocus(dots), true);
+      // The new name shows in the head and in the list, as the server's snapshot brings it.
+      await emit(snapshotOf({ ...garden, label: "Orchard draft" }));
+      await page.locator(".room-title h1", { hasText: "Orchard draft" }).waitFor();
+      await until(async () => await list.locator(`[data-session="${garden.id}"] .session-name`).textContent() === "Orchard draft",
+        "the list shows the new name");
+    }],
+  ];
+  for (const [word, end] of ends) {
+    await withPage(async tools => {
+      const { page, choose, emit, hasFocus } = tools;
+      const sheet = page.locator(".room-rename-window");
+      const field = page.getByRole("textbox", { name: "Name of the room" });
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      // The phone sheet lies within the visible area, and its Save button stays above the keyboard.
+      const onPhone = async () => {
+        assert.ok(await fits(), word);
+        const box = await sheet.boundingBox();
+        assert.ok(box.x >= -1 && box.x + box.width <= 361 && box.y >= -1 && box.y + box.height <= 741, `${word}: ${JSON.stringify(box)}`);
+        // The room sheet sizing of rooms.css: as wide as the page, and its foot at the foot of the visible area,
+        // the same places the New room sheet takes at this width.
+        assert.ok(box.width >= 359, `${word}: the sheet spans the page: ${JSON.stringify(box)}`);
+        assert.ok(box.y + box.height >= 739, `${word}: the sheet lies at the foot of the visible area: ${JSON.stringify(box)}`);
+        const save = await page.getByRole("button", { name: "Save", exact: true }).boundingBox();
+        assert.ok(save.x + save.width <= 361 && save.y + save.height <= 741, `${word}: ${JSON.stringify(save)}`);
+      };
+      await choose("Rename");
+      // The phone: the sheet stands open and modal — the page behind it is inert — with the heading on it,
+      // the current name chosen, and both actions in it.
+      await sheet.waitFor({ state: "attached" });
+      // showModal is what stands a dialog open in the top layer; without it the page behind stays live.
+      assert.equal(await sheet.evaluate(node => node.hasAttribute("open")), true, `${word}: the sheet is open`);
+      assert.equal(await sheet.evaluate(node => node.matches(":modal")), true, `${word}: the sheet is modal`);
+      assert.equal(await page.locator("dialog[open]").count(), 1, `${word}: the sheet is the one dialog that stands open`);
+      assert.equal(await page.locator(".room-rename-heading").isVisible(), true, word);
+      assert.equal(await hasFocus(field), true, word);
+      assert.deepEqual(await field.evaluate(node => [node.selectionStart, node.selectionEnd]), [0, "Garden".length], word);
+      await field.fill("Orchard draft");
+      await onPhone();
+      // A wide page: the same draft in a modal window, and a snapshot comes in while it stands open.
+      await page.setViewportSize({ width: 1280, height: 740 });
+      assert.equal(await sheet.evaluate(node => node.matches(":modal")), true, word);
+      assert.equal(await field.inputValue(), "Orchard draft", word);
+      assert.ok(await fits(), word);
+      await emit(snapshotOf(garden));
+      assert.equal(await field.inputValue(), "Orchard draft", `${word}: a snapshot keeps the draft`);
+      // And back to the phone: the sheet again, with the draft and its two actions.
+      await page.setViewportSize({ width: 360, height: 740 });
+      assert.equal(await sheet.evaluate(node => node.matches(":modal")), true, word);
+      assert.equal(await field.inputValue(), "Orchard draft", word);
+      await onPhone();
+      await end(tools);
+    }, { width: 360, rooms: [garden] });
+  }
 });
