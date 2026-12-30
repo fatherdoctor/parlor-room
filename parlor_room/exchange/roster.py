@@ -4,9 +4,9 @@ import hmac
 import json
 import secrets
 
-from ..room import triggers
+from ..room import roster as room_roster, triggers
 from ..room.pipeline import Refusal
-from ..site_config import chat_name_key
+from ..site_config import chat_name_key, default_handle, numbered_handle
 from . import records
 
 
@@ -70,14 +70,9 @@ def common(local, partner):
     return {field: set(local[field]).intersection(partner[field]) for field in ("formats", "features")}
 
 
-def address(site_slug, handle):
-    """Use the slug from the pairing, never a field supplied by a member."""
-    return f"@{site_slug}/{handle}"
-
-
 def _names(member):
     """What a reader can take for this member: the room's own key of the chat name, and the handle."""
-    return {chat_name_key(member["name"]).strip(), member["handle"]} - {None}
+    return {chat_name_key(member["name"]).strip(), member.get("handle")} - {None}
 
 
 def _clash(member, others):
@@ -91,9 +86,12 @@ def _clash(member, others):
             return True
     elif not records.ROOM_HANDLE.fullmatch(handle) or handle in records.RESERVED_HANDLES:
         return True
-    # The operators of one site may share one name.
-    return any((handle and handle == other["handle"])
-               or ((member["role"] != OPERATOR or other["role"] != OPERATOR) and _names(member) & _names(other))
+    same_site = member.get("site", LOCAL)
+    # An `@` name is unique across the shared room. Within one site, chat names cannot clash either.
+    return any((handle and other["handle"] and handle.lower() == other["handle"].lower())
+               or (same_site == other.get("site", LOCAL)
+                   and (member["role"] != OPERATOR or other["role"] != OPERATOR)
+                   and _names(member) & _names(other))
                for other in others)
 
 
@@ -123,6 +121,11 @@ class Roster:
         self._decisions = _CONFIRMED_PREFIX + pair
         self._ever_confirmed = _EVER_CONFIRMED_PREFIX + pair
         self._label = "exchange_partner_label:" + pair
+        self.stated_names_key = "exchange_stated_names:" + pair
+
+    def stated_names(self):
+        saved = self.tx.execute("SELECT value FROM room_meta WHERE key=?", (self.stated_names_key,)).fetchone()
+        return json.loads(saved[0]) if saved else {}
 
     def hello(self, payload):
         self.tx.execute("""INSERT INTO exchange_partner (pair, confirmed, release, formats, features)
@@ -150,6 +153,10 @@ class Roster:
             "SELECT * FROM exchange_members WHERE pair=? AND site=? AND state!=? ORDER BY rowid",
             (self.pair, site, WITHDRAWN))]
 
+    def _stated(self):
+        return self.tx.execute("SELECT 1 FROM exchange_members WHERE pair=? AND site=?",
+                               (self.pair, LOCAL)).fetchone() is not None
+
     def members(self):
         """Project the latest partner decisions onto local proposals for the page and room gates."""
         saved = self.tx.execute("SELECT value FROM room_meta WHERE key=?", (self._decisions,)).fetchone()
@@ -164,16 +171,14 @@ class Roster:
         return any(row["member_id"] == member_id and row["state"] == CONFIRMED
                    and row["confirmed_rev"] == row["rev"] for row in self.members())
 
-    def resolve(self, mention, *, sender_site, site_slug, partner_slug):
-        """Resolve a parsed mention using the sender stamp and the two trusted site slugs."""
-        if sender_site not in (site_slug, partner_slug) or site_slug == partner_slug:
+    def resolve(self, mention):
+        """Resolve one `@handle` mention to a local or admitted outside member, or None."""
+        target = mention.lower() if isinstance(mention, str) else None
+        if not target or not target.startswith("@"):
             return None
         for row in self.members():
-            if row["state"] != CONFIRMED or row["confirmed_rev"] != row["rev"] or not row["handle"]:
-                continue
-            slug = site_slug if row["site"] == LOCAL else partner_slug
-            if (mention == address(slug, row["handle"])
-                    or (slug == sender_site and mention == "@" + row["handle"])):
+            if ((row["site"] == LOCAL or row["state"] == CONFIRMED and row["confirmed_rev"] == row["rev"])
+                    and row["handle"] and target == "@" + row["handle"].lower()):
                 return row["member_id"]
         return None
 
@@ -206,6 +211,32 @@ class Roster:
             if value not in reserved and not self._used_id(value):
                 return value
 
+    def _set_room_handle(self, member_id, handle):
+        if not self.tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_handles'").fetchone():
+            return
+        if not any(m.member_id == member_id for m in room_roster.Roster.of(getattr(self.tx, "room", None))):
+            return
+        self.tx.execute('DELETE FROM room_handles WHERE (member_id=? AND "current"=1) OR (handle=? AND member_id=?)',
+                        (member_id, handle, member_id))
+        self.tx.execute('INSERT INTO room_handles (handle, member_id, since, "current", reserved_until, automatic)'
+                        ' VALUES (?, ?, ?, 1, NULL, 1)', (handle, member_id, self.tx.now))
+
+    def _reserved_room_handles(self, member_id):
+        """The handles that other members of this room have or keep. An old one of this member is free for it."""
+        if not self.tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_handles'").fetchone():
+            return set()
+        return {row[0].lower() for row in self.tx.execute(
+            'SELECT handle FROM room_handles WHERE member_id IS NOT ? AND ("current"=1 OR reserved_until > ?)',
+            (member_id, self.tx.now))}
+
+    def _number_local(self, handle, taken, *, member_id=None):
+        reserved = taken | set(records.RESERVED_HANDLES) | self._reserved_room_handles(member_id)
+        return numbered_handle(handle.lower(), reserved.__contains__)
+
+    def _notify_handle(self, row):
+        triggers.Room.notify(self.tx, f"exchange_handle:{self.pair}:{row['crossing_id']}:{row['rev']}",
+                             f'{row["name"]} is @{row["handle"]} here.')
+
     def sync_local(self, members, *, pairing=None):
         """Replace local proposals from trusted room profiles and operator account IDs.
 
@@ -223,7 +254,12 @@ class Roster:
                 or outside + agent_count > records.ROOM_MEMBERS):
             _refuse("no_free_place")
         current = {r["member_id"]: r for r in existing if r["site"] == LOCAL}
-        operators = {}
+        outside_handles = {r["handle"].lower() for r in existing
+                           if r["site"] == OUTSIDE and r["state"] == CONFIRMED and r["handle"]}
+        agent_handles = {m["handle"].lower() for m in members if m["role"] == AGENT and m.get("handle")}
+        person_handles = {r["handle"].lower() for r in current.values()
+                          if r["role"] == OPERATOR and r["member_id"] in ids and r["handle"]}
+        operators, numbered, renamed = {}, set(), set()
         for index, member in enumerate(members):
             role = member["role"]
             if role not in records.MEMBER_ROLES:
@@ -239,9 +275,30 @@ class Roster:
                             and self._used_id(crossing))):
                     _refuse("exchange_state")
                 operators[member_id] = crossing
+                name = self.tx.room.exchange.operator_name
+                handle = row["handle"] if row and row["role"] == OPERATOR else None
+                if not handle:
+                    handle = default_handle(name) or "person"
+                    taken = outside_handles | agent_handles | person_handles
+                    if handle in taken:
+                        handle = self._number_local(handle, taken)
+                person_handles.add(handle)
                 member = {**dict.fromkeys(PROFILE), "member_id": member_id, "role": OPERATOR,
-                          "name": self.tx.room.exchange.operator_name}
+                          "name": name, "handle": handle}
                 members[index] = member
+            else:
+                row = current.get(member["member_id"])
+                if (member["handle"] and member["handle"].lower() in (outside_handles | person_handles)
+                        and (row is None or member["handle"] != row["handle"])):
+                    other_local = {name for j, m in enumerate(members)
+                                   if j != index and m.get("name") for name in _names(m)}
+                    new_handle = self._number_local(member["handle"], outside_handles | other_local | person_handles,
+                                                    member_id=member["member_id"])
+                    member = {**member, "handle": new_handle}
+                    members[index] = member
+                    numbered.add(member["member_id"])
+                    if row is None or new_handle != row["handle"]:
+                        renamed.add(member["member_id"])
             if _clash(member, members[:index]):
                 _refuse("handle_taken")
         for member_id, row in current.items():
@@ -251,6 +308,9 @@ class Roster:
             member_id = member["member_id"]
             row = current.get(member_id)
             crossing = operators.get(member_id)
+            if member_id in numbered:
+                # Also when the number is the one that the partner knows already: the room must show it again.
+                self._set_room_handle(member_id, member["handle"])
             if row and (row["role"] != member["role"] or (crossing and row["crossing_id"] != crossing)):
                 self._withdraw(row)
                 row = None
@@ -261,8 +321,12 @@ class Roster:
                 continue
             row.update(_profile(member), rev=row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(row)
+            if member_id in renamed:
+                self._notify_handle(row)
 
         if pairing and pairing["state"] == CONFIRMED:
+            if pairing.get("accepted"):
+                self._yield_clashes(())
             self._admit(label=pairing["partner_label"])
 
     def statement(self, takes=None):
@@ -272,7 +336,37 @@ class Roster:
                               if r["state"] == CONFIRMED and r["confirmed_rev"] == r["rev"]],
                 "takes": None if takes is None else {k: takes[k] for k in records.TAKES_FIELDS}}
 
-    def receive(self, payload):
+    def _yield_clashes(self, revised):
+        """When this site accepted the first invitation, yield any clashing local handle to the partner."""
+        try:
+            capacity = self._capacity()
+        except Refusal as error:
+            if error.error != "exchange_unavailable":
+                raise
+            return
+        eligible = []
+        for row in sorted(self._rows(OUTSIDE),
+                          key=lambda member: (member["state"] != CONFIRMED, member["crossing_id"] not in revised)):
+            if row["state"] == CONFIRMED:
+                eligible.append(row)
+            elif row["state"] == PROPOSED and not self._blocked(row, eligible, capacity):
+                eligible.append(row)
+        outside_handles = {row["handle"].lower() for row in eligible if row["handle"]}
+        for local_row in self._rows(LOCAL):
+            # A person yields too: with one name on both sites, neither site would ever admit the other's member.
+            if not local_row["handle"] or local_row["handle"].lower() not in outside_handles:
+                continue
+            other_local = {name for row in self._rows(LOCAL)
+                           if row["crossing_id"] != local_row["crossing_id"] for name in _names(row)}
+            new_handle = self._number_local(local_row["handle"], outside_handles | other_local,
+                                            member_id=local_row["member_id"])
+            self._set_room_handle(local_row["member_id"], new_handle)
+            local_row.update(handle=new_handle, rev=local_row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
+            self._save(local_row)
+            if local_row["role"] == AGENT:
+                self._notify_handle(local_row)
+
+    def receive(self, payload, *, pairing=None):
         """Apply a whole statement. Missing proposals retire their IDs permanently."""
         # The inbox also checks the local pairing under its lock before accepting a roster.
         if not (self.partner() or {}).get("confirmed"):
@@ -312,7 +406,14 @@ class Roster:
                             member_id=records.OUTSIDE_PREFIX + crossing_id, rev=rev, confirmed_rev=None,
                             state=PROPOSED, asks=0, **_profile(member)))
 
-        self._admit(revised)
+        if pairing is None:
+            pairing = self._peek_pairing()
+        if pairing and pairing.get("accepted"):
+            self._yield_clashes(revised)
+        # The inviting site keeps its names. Until it has stated its own members once, nobody else can take one:
+        # `sync_local` admits those who wait.
+        if not pairing or pairing.get("accepted") or self._stated():
+            self._admit(revised)
 
         # Discard speculative confirmations so a future revision cannot start out authorized.
         offered = {(m["id"], _revision(m["rev"])) for m in payload["confirmed"]}
@@ -341,8 +442,8 @@ class Roster:
         return min(limit, LIMIT.ceiling, records.ROOM_MEMBERS - local)
 
     @staticmethod
-    def _blocked(row, admitted, capacity):
-        if _clash(row, admitted):
+    def _blocked(row, admitted, capacity, local=()):
+        if _clash(row, [*admitted, *local]):
             return "handle_taken"
         if row["role"] == AGENT and sum(member["role"] == AGENT for member in admitted) >= capacity:
             return "no_free_place"
@@ -353,8 +454,9 @@ class Roster:
         if not pending or not (self.partner() or {}).get("confirmed"):
             return {}
         admitted = [row for row in rows if row["site"] == OUTSIDE and row["state"] == CONFIRMED]
+        local = [row for row in rows if row["site"] == LOCAL]
         capacity = self._capacity()
-        return {row["crossing_id"]: self._blocked(row, admitted, capacity) for row in pending}
+        return {row["crossing_id"]: self._blocked(row, admitted, capacity, local=local) for row in pending}
 
     def _admit(self, revised=(), *, label=None):
         if not (self.partner() or {}).get("confirmed"):
@@ -371,12 +473,13 @@ class Roster:
             # Keep the proposals so a repaired setting can make them eligible.
             return
         admitted = [row for row in outside if row["state"] == CONFIRMED]
+        local = self._rows(LOCAL)
         if label is None:
             saved = self.tx.execute("SELECT value FROM room_meta WHERE key=?", (self._label,)).fetchone()
             label = saved[0] if saved else self._paired_label()
         # Keep existing members ahead of proposals competing for a place.
         for row in sorted(pending, key=lambda member: member["crossing_id"] not in revised):
-            if self._blocked(row, admitted, capacity):
+            if self._blocked(row, admitted, capacity, local=local):
                 continue
             row.update(state=CONFIRMED, confirmed_rev=row["rev"])
             self._save(row)
@@ -386,12 +489,19 @@ class Roster:
                 triggers.Room.notify(self.tx, f"exchange_join:{self.pair}:{crossing}",
                                      f'{row["name"]} of {label} joined.')
 
-    def _paired_label(self):
+    def _peek_pairing(self):
+        exchange = getattr(self.tx.room, "exchange", None)
+        if exchange is None:
+            return None
         from . import keys
+        try:
+            return keys.Keys(exchange.pair_file, self.tx.room.id, exchange.site_slug, exchange.operator_name).peek()
+        except (OSError, ValueError):
+            return None
 
-        config = self.tx.room.exchange
-        key_file = keys.Keys(config.pair_file, self.tx.room.id, config.site_slug, config.operator_name)
-        return key_file.peek()["partner_label"]
+    def _paired_label(self):
+        pairing = self._peek_pairing()
+        return pairing["partner_label"] if pairing else None
 
     def asks(self, member_id, on):
         row = next((r for r in self._rows(LOCAL) if r["member_id"] == member_id), None)

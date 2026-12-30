@@ -368,8 +368,8 @@ class ExchangeRoster:
         return row.get("state"), pair
 
     @classmethod
-    def confirmed(cls, tx, site):
-        """The rows of the agents of one site that the other site confirmed at their current `rev`. The partner's word on
+    def confirmed(cls, tx, site, *, role="agent"):
+        """The rows for one role at one site that the other site confirmed at their current `rev`. The partner's word on
         our own agents is not in their rows: `members` of the exchange roster puts it there. Rows that cannot be read are
         never read as "nobody"."""
         state, pair = cls.pairing(tx.room)
@@ -380,7 +380,7 @@ class ExchangeRoster:
             rows = partners.Roster(tx, pair).members()
         except Exception as error:
             raise Refusal(503, "policy_unavailable") from error
-        return tuple(sorted((row for row in rows if row["site"] == site and row["role"] == partners.AGENT
+        return tuple(sorted((row for row in rows if row["site"] == site and row["role"] == role
                              and row["state"] == partners.CONFIRMED and row["confirmed_rev"] == row["rev"]),
                             key=lambda row: row["crossing_id"]))
 
@@ -399,6 +399,23 @@ class ExchangeRoster:
                                 kind=row["kind"], site=cls.OUTSIDE, label=row["name"], provider=row["provider"],
                                 profile=Profile(row["name"], row["look"]))
                      for row in cls.confirmed(tx, cls.OUTSIDE))
+
+
+    @classmethod
+    def people(cls, tx):
+        """People with shared names for the page and the mention parser."""
+        return tuple(RoomMember(None, row["handle"], None, member_id=row["member_id"], kind="person",
+                                site=site, label=row["name"], profile=Profile(row["name"], row["look"]))
+                     for site in (cls.LOCAL, cls.OUTSIDE)
+                     for row in cls.confirmed(tx, site, role="operator") if row["handle"])
+
+    @classmethod
+    def persons(cls, tx):
+        """The key `persons` of the snapshot of a shared room: the people of both sites, for the list after "@". They
+        never stand in `members`, which the page and the wake controller read as the agents."""
+        return [{"id": person.member_id, "handle": person.handle, "label": person.label, "site": person.site,
+                 "kind": person.kind, "role": "operator", "state": "active", "profile": Profiles.configured(person)}
+                for person in cls.people(tx)]
 
 
 class Roster:
@@ -518,7 +535,7 @@ class Roster:
 
     @classmethod
     def describe(cls, tx):
-        """The key `members` of the stream snapshot. `muted` is always false here: the page reads the
+        """The key `members` of the stream snapshot: the agents, and no person. `muted` is always false here: the page reads the
         mutes from the key `mute`. `profile` always has
         its three keys, and the page offers Rename for a member whose `profile` has the key `face`. `handles` starts with
         the present one; the old ones after it mark old messages, also when another member has one of them now."""
@@ -548,5 +565,3 @@ class Roster:
                 # The ID of its own chat in the chat list.
                 "session": None if session is None else member.session})
         return described
-
-

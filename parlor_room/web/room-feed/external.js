@@ -10,10 +10,11 @@ export function externalOrigin(item, exchange, member) {
   // The outside ID survives a cut and the removal of a member from the roster.
   if (!row && member?.site !== "outside" && !text(item.sender_id)?.startsWith("out.")) return null;
   const partner = exchange?.partner;
-  const slug = text(row?.sender_site) ?? text(item.sender_site) ??
-    (member?.site === "outside" ? text(partner?.slug) : null);
-  const label = text(item.site_label) ?? (slug && slug === partner?.slug ? text(partner.label) : null);
-  return { slug, label: label ?? slug ?? "Outside site", sent: row?.sent };
+  const slug = text(row?.sender_site) ?? text(item.sender_site);
+  const supplied = text(item.site_label);
+  const current = (row || member?.site === "outside") && (!slug || slug === partner?.slug);
+  const label = (supplied !== slug ? supplied : null) ?? (current ? text(partner?.label) : null);
+  return { label: label ?? "Outside site", sent: row?.sent };
 }
 
 // The one mark of a member of the other site: a globe of lines on a grid of 16 by 16. `site` is the label that
@@ -59,7 +60,7 @@ export function External({ item, member, origin, time, sent, children }) {
   const role = item.role === "user" ? "operator" : "agent";
   const name = text(member?.name) ?? (member ? memberName(member) : role === "operator" ? "Operator" : item.sender_id);
   const handle = text(member?.handle);
-  const address = origin.slug && handle ? `@${origin.slug}/${handle}` : null;
+  const address = handle ? `@${handle}` : null;
   const agent = member && role === "agent" ? providerWords(member) : null;
   const model = text(member?.model);
   const color = member?.look ? colorWords([{ id: member.id, color: member.look }]).get(member.id) : member?.color;

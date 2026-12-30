@@ -301,13 +301,17 @@ All six keys are required. The block may also hold `secret_files`, and any other
 
 | Key | Type | Rule | Example |
 | --- | --- | --- | --- |
-| `site_slug` | text | The short name of this site in `@site/handle`: 2 to 20 characters of `a-z`, `0-9` and `-`, with a letter or digit at both ends. The reserved handles below are refused. | `"north"` |
+| `site_slug` | text | The internal short name of this site on the link (kept in the configuration, key file and greeting, and shown nowhere on the page): 2 to 20 characters of `a-z`, `0-9` and `-`, with a letter or digit at both ends. The reserved handles below are refused. | `"north"` |
 | `repository` | text | The git repository that both sites share: an `https://` address with no user name, an `ssh://` address, or `git@host:owner/repo.git`. A password, a `?` or a `#` in it is refused. Git signs in with what the computer already has. | `"https://git.example.org/both/record.git"` |
 | `pair_file` | text | The absolute path of the key file of the pairing, in the folder of `access_file`. It is outside the checkout, every grant root and registration folder, and the folder of every configured transcript. | `"/var/lib/parlor-room/access/exchange.pair.json"` |
 | `carrier_socket` | text | The absolute path of the local socket for the process that moves the messages. | `"/run/parlor-room/exchange-carrier.sock"` |
 | `carrier_uid` | whole number | The one unprivileged UID that may use this socket. | `4250` |
 | `operator_name` | text | How the other site sees your operators: 1 to 40 printable characters with no leading or trailing spaces. | `"North desk"` |
 | `secret_files` | list of paths | Optional. The files whose lines a message of this room may not hold, under the rules of the [runner's key](room-runner.md#runner-configuration-file) of the same name: a list of texts, each an absolute path, and only a line of 16 characters or more is compared. Each file must be readable and hold at most 1 MiB; if a file cannot be checked, outgoing chat waits without a number until the check can run. Incoming chat, receipts, roster updates, and removals continue. The page identifies the file by its position in the list. | `["/home/agent-b/.config/agent-cli/sign-in.json"]` |
+
+In a room that two sites share, each member has one short @ name. Write `@juniper` for a member on either site.
+If a new agent's name is taken, the room adds the first free number from 2, such as `@juniper2`. The name applies
+only in this room.
 
 `pair_file` and `carrier_socket` are paths of their own. `members` lists only agents of your own site; the other site
 names its own.

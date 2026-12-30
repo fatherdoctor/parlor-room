@@ -25,8 +25,9 @@ CALL_HISTORY_MESSAGES = 200
 
 VIEWER_KEYS = ("room_generation", "room", "messages", "earlier", "images", "members", "removed", "policy",
                "mute", "people", "offers")
-# The one key that only a room with an exchange has, for every role.
-EXCHANGE_KEY = "exchange"
+# The two keys that only a room with an exchange has, for every role: its state, and the people of both sites.
+# `people` is another key, of each room: the names of the writers of the messages.
+EXCHANGE_KEY, PERSONS_KEY = "exchange", "persons"
 
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 # A `seq`, short enough for an integer of the database.
@@ -146,10 +147,12 @@ def snapshot(gates, room_id, role="owner", access=None):
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
-        # Only a room with an exchange has the key. It is absent in a local room, never empty.
+        # Only a room with an exchange has these keys. They are absent in a local room, never empty.
         shared = getattr(tx.room, "exchange", None) is not None
         if shared:
+            from .roster import ExchangeRoster
             data[EXCHANGE_KEY] = exchange_key(gates, tx, locks)
+            data[PERSONS_KEY] = ExchangeRoster.persons(tx)
     data["people"] = people(access, data["messages"])
     # The formal name of each member streams here too, so a change of it shows on every open device without a reload.
     # Outside the room transaction, beside `people`, to keep the lock order. Imported here: the top package reaches
@@ -167,7 +170,7 @@ def snapshot(gates, room_id, role="owner", access=None):
         member["list_name"] = chosen or member["label"]
     if not writer:
         # A viewer reads the state of the exchange too (`GET /api/exchange/status` is a viewer's route).
-        data = {key: data[key] for key in VIEWER_KEYS + ((EXCHANGE_KEY,) if shared else ())}
+        data = {key: data[key] for key in VIEWER_KEYS + ((EXCHANGE_KEY, PERSONS_KEY) if shared else ())}
     return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
 
 

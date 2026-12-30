@@ -1,5 +1,5 @@
-"""Task 19 of the exchange design (section 7): the external mark and `@site/handle` in the member feed and in the
-mention parser.
+"""Task 19 of the exchange design (section 7): the external mark and the short `@handle` in the member feed and in
+the mention parser.
 
 The feed runs over the real store in a temporary folder, with the pairing of a real key file that is made at run
 time, the roster statement of the contract fixture and the envelopes of `tests/exchange_fakes.py`. The member
@@ -27,6 +27,7 @@ from test_room_fanout import FanoutCase
 
 DIGEST = "ab" * 32
 STATED = {member["role"]: member for member in fakes.FIXTURE["envelopes"]["roster"]["members"]}
+STATED["agent"] = dict(STATED["agent"], handle="notes")
 OUT_AGENT = records.OUTSIDE_PREFIX + STATED["agent"]["id"]
 OUT_OPERATOR = records.OUTSIDE_PREFIX + STATED["operator"]["id"]
 SHARED_ROOM = {"id": "desk", "label": "North and South", "kind": "shared", "form": "group"}
@@ -96,7 +97,7 @@ class SharedFeedCase(FanoutCase):
             partner_roster = exchange_roster.Roster(tx, self.pair,
                                                    max_outside_members=records.BORDER["max_outside_members"].default)
             partner_roster.hello(fakes.FIXTURE["envelopes"]["hello"])
-            partner_roster.receive(fakes.FIXTURE["envelopes"]["roster"])
+            partner_roster.receive(dict(fakes.FIXTURE["envelopes"]["roster"], members=list(STATED.values())))
 
     def arrive(self, body, role, n, *, pair=None, named=None):
         """One message of South as the inbox stores it: the row, its deliveries and the stamp of the pairing.
@@ -143,14 +144,16 @@ class SharedFeedTests(SharedFeedCase):
                 self.assertEqual("site_label" in items[seq], "site_label" in fields)
         printed = {int(line[1:line.index("]")]): line for line in marks(cli.render({"room": SHARED_ROOM, **feed}))}
         for seq, words, external in ((local, ("operator, shared room",), False),
-                                     (agent, ("agent @north/kite",), False),
+                                     (agent, ("agent @kite |",), False),
                                      (operator, ("external operator", f'site "{label}"', "information only"), True),
-                                     (review, (f"external agent @{slug}/review", f'site "{label}"',
+                                     (review, ("external agent @notes,", f'site "{label}"',
                                                "information only"), True)):
             with self.subTest(printed=seq):
                 self.assertEqual(printed[seq].startswith(f"[{seq}] external "), external)
                 for word in words:
                     self.assertIn(word, printed[seq])
+                for site in ("north", slug):
+                    self.assertNotIn(f"@{site}/", printed[seq])
 
     def test_an_outside_sender_opens_no_mention_trigger(self):
         everybody = [member.member_id for member in self.roster]
@@ -164,12 +167,16 @@ class SharedFeedTests(SharedFeedCase):
         self.assertEqual(self.opened, [("claude-a", asked)])
 
     def test_append_resolves_mentions_with_the_room_pairing(self):
+        with store.transaction("desk") as tx:
+            tx.execute("UPDATE exchange_members SET handle='draft' WHERE crossing_id=?", (STATED["agent"]["id"],))
         cases = (
-            ("@north/review", False, ["claude-a"]),
-            ("@south/review", False, [OUT_AGENT]),
             ("@review", False, ["claude-a"]),
-            ("@north/review", True, ["claude-a"]),
-            ("@review", True, [OUT_AGENT]),
+            ("@draft", False, [OUT_AGENT]),
+            ("@kite", False, ["codex-c"]),
+            ("@review", True, ["claude-a"]),
+            ("@draft", True, [OUT_AGENT]),
+            ("@north/review", False, []),
+            ("@south/draft", True, []),
         )
         for n, (body, outside, expected) in enumerate(cases, start=1):
             with self.subTest(body=body, outside=outside):
@@ -251,46 +258,36 @@ class PersonLineTests(MemberCase):
         self.assertNotIn("[3]", line)
 
 
-class AddressedMentionTests(unittest.TestCase):
+class SharedMentionTests(unittest.TestCase):
     NORTH = RoomMember("claude-a", "review", DIGEST)
-    SOUTH = RoomMember(None, "review", "", member_id=OUT_AGENT, site="outside")
+    SOUTH = RoomMember(None, "juniper", "", member_id=OUT_AGENT, site="outside")
     PEBBLE = RoomMember(None, "pebble", "", member_id=records.OUTSIDE_PREFIX + "c4" * 6, site="outside")
     ROSTER = (NORTH, SOUTH, PEBBLE)
 
-    def test_a_handle_with_its_site_names_the_member_of_that_site(self):
+    def test_a_short_handle_names_the_member_of_either_site(self):
         north, south, pebble = (member.member_id for member in self.ROSTER)
         cases = [
-            ("@north/review please", "local", [north]),
-            ("@south/review please", "local", [south]),
-            ("@review please", "local", [north]),
-            ("@review please", "outside", [south]),
-            ("@north/review please", "outside", [north]),
-            ("Ask @South/Review, then @north/review and @review.", "local", [south, north]),
-            # A bare handle names a member of the sender's own site and no other.
-            ("@pebble please", "local", []),
-            ("@pebble please", "outside", [pebble]),
-            ("@south/pebble please", "local", [pebble]),
-            # Another slug, a path, an address, code, an escape and a whole-room word name nobody.
-            ("@west/review please", "local", []),
-            ("@north/review/notes and see@north/review", "local", []),
-            ("`@north/review` and \\@north/review", "local", []),
-            ("@north/everyone and @south/all", "local", []),
+            ("@review please", [north]),
+            ("@juniper please", [south]),
+            ("Ask @Juniper, then @review and @pebble.", [south, north, pebble]),
+            ("@north/review please", []),
+            ("@south/juniper please", []),
+            ("@review/notes and see@review", []),
+            ("`@review` and \\@review and\n> @review", []),
+            ("@north/everyone and @south/all", []),
         ]
-        for body, sender, expected in cases:
-            with self.subTest(body=body, sender=sender):
-                roster = (*self.ROSTER, mentions.Sites("north", "south", sender))
-                self.assertEqual(mentions.parse(body, roster), expected)
+        for body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(mentions.parse(body, self.ROSTER), expected)
                 self.assertIs(mentions.whole_room(body), False)
 
-    def test_without_the_slugs_of_the_room_only_a_bare_handle_names_somebody(self):
+    def test_outside_sender_sees_the_same_members_by_their_short_handles(self):
         north, south = self.NORTH.member_id, self.SOUTH.member_id
-        for roster, body, expected in (
-                (self.ROSTER, "@north/review and @south/review", []),
-                # This site's sender has both sites on its roster; a sender of the other site has only its own.
-                (self.ROSTER, "@review", [north]),
-                ((self.SOUTH, self.PEBBLE), "@review", [south]),
-                # Two sites with one slug: no text can tell them apart, so none is resolved.
-                ((*self.ROSTER, mentions.Sites("north", "north")), "@north/review", [])):
+        for body, roster, expected in (
+                ("@juniper please", self.ROSTER, [south]),
+                ("@review please", self.ROSTER, [north]),
+                ("@north/juniper please", self.ROSTER, []),
+                ("@juniper", (self.SOUTH, self.PEBBLE), [south])):
             with self.subTest(body=body, roster=len(roster)):
                 self.assertEqual(mentions.parse(body, roster), expected)
 

@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
@@ -24,7 +25,7 @@ const proposed = { ...outside, crossing_id: "5d2e9a41c07c", member_id: "out.5d2e
   handle: "draft", name: "Moss", state: "proposed" };
 const local = { ...outside, site: "local", crossing_id: "3b7a0e94d1c5", member_id: "rivet", name: "Rivet",
   provider: "codex", model: "example-model" };
-const operator = { ...outside, crossing_id: "81f3c6d07a2e", member_id: "out.81f3c6d07a2e", role: "operator", handle: null,
+const operator = { ...outside, crossing_id: "81f3c6d07a2e", member_id: "out.81f3c6d07a2e", role: "operator", handle: "kite",
   name: "Kite", look: null, kind: null, provider: null, model: null };
 
 const pendingOf = (kind, changes = {}) => ({ pair, epoch: kind === "rekey" ? 2 : 1, digits: DIGITS, partner_label: "South",
@@ -32,7 +33,7 @@ const pendingOf = (kind, changes = {}) => ({ pair, epoch: kind === "rekey" ? 2 :
 const siteOf = ({ state = "confirmed", link = "current", pending = null, members = [], owner = true } = {}) => ({
   status: { exchange: { ...snapshot, state, link }, carrier: {},
     ...(owner && { revision: REVISION, pending_confirm: pending, repository: "both/record" }) },
-  members: { pair, site_slug: "north", partner_slug: "south", takes: null,
+  members: { pair, takes: null,
     local: members.filter(row => row.site === "local"), outside: members.filter(row => row.site === "outside") },
 });
 
@@ -97,6 +98,23 @@ async function withPeople(site, run, answer = () => undefined) {
   }
 }
 
+test("the list after @ offers the members of both sites and knows the site of an outside one", async () => {
+  const part = name => import(pathToFileURL(path.join(web, `room-feed/${name}.js`)).href);
+  const { choicesFor, mentionAt } = await part("mention-picker");
+  const { externalOrigin } = await part("external");
+  const member = (id, handle, site, extra = {}) => ({ id, handle, label: handle, site, state: "active", ...extra });
+  const agents = [member("rivet", "rivet", "local"), member("out.3b7a0e94d1c5", "juniper", "outside")];
+  const persons = [member("out.81f3c6d07a2e", "kite", "outside", { role: "operator" })];
+  const members = [...agents, ...persons];
+  const offered = state => choicesFor(mentionAt("@", 1),
+    { room: { form: "group" }, members: agents, persons, exchange: { ...snapshot, state } });
+  assert.deepEqual(offered("confirmed").map(row => row.handle), ["rivet", "juniper", "kite", "everyone"]);
+  assert.deepEqual(offered("cut").map(row => row.handle), ["rivet", "everyone"]);
+  // This label is what draws the globe at a row.
+  assert.deepEqual(members.map(one => externalOrigin({}, snapshot, one)?.label ?? null),
+    [null, snapshot.partner.label, snapshot.partner.label]);
+});
+
 test("a pairing and a key change show two groups with the partner, and Confirm waits for the box", async () => {
   for (const [kind, state] of [["pair", "accepted"], ["rekey", "confirmed"]]) {
     await withPeople(siteOf({ state, pending: pendingOf(kind) }), async ({ part, sends, button, says }) => {
@@ -104,7 +122,7 @@ test("a pairing and a key change show two groups with the partner, and Confirm w
       await pairing.waitFor();
       assert.deepEqual(await pairing.locator("[data-digits] code").allTextContents(), DIGITS.split(" "), kind);
       const words = await pairing.textContent();
-      assert.ok(words.includes("South") && words.includes("south"), words);
+      assert.ok(words.includes("South") && !words.includes("south"), words);
 
       assert.equal(await button("Confirm").isDisabled(), true, kind);
       await part.getByLabel(BOX).check();
@@ -202,17 +220,21 @@ test("partner rows show member roles and blocked members have a reason", async (
   const hostile = { ...proposed, name: MARKUP, no_free_place: true };
   const clash = { ...proposed, crossing_id: "5d2e9a41c07d", handle: outside.handle, name: "Pebble", taken_here: true };
   await withPeople(siteOf({ members: [outside, hostile, clash, operator, local] }), async ({ part, row, sends }) => {
-    for (const [member, role, reason] of [[outside, /Agent.*claude/, null], [hostile, /Agent/, /No free place/],
-      [clash, /Agent/, /Taken here/], [operator, /Person/, null]]) {
+    for (const [member, role, reason] of [[outside, /^@review · Agent$/, null], [hostile, /Agent/, /No free place/],
+      [clash, /Agent/, /Taken here/], [operator, /^@kite · Person$/, null]]) {
       await row(member).waitFor();
-      assert.match(await row(member).locator(".account-facts").textContent(), role);
+      const facts = await row(member).locator(".account-facts").textContent();
+      assert.match(facts, role);
+      assert.doesNotMatch(facts, /claude/);
       assert.ok((await row(member).textContent()).includes(member.name));
       assert.equal(await row(member).getByRole("button").count(), 0);
       if (reason) assert.match(await row(member).textContent(), reason);
       else assert.doesNotMatch(await row(member).textContent(), /Taken here|No free place/);
     }
-    assert.match(await row(local).locator(".account-facts").textContent(), /@north\/review/);
-    assert.match(await row(local).textContent(), /codex.*example-model/);
+    const localFacts = await row(local).locator(".account-facts").textContent();
+    assert.match(localFacts, /@review · Agent/);
+    assert.doesNotMatch(localFacts, /north/);
+    assert.doesNotMatch(await row(local).textContent(), /codex|example-model/);
     assert.deepEqual(sends, []);
     assert.equal(await part.locator("img").count(), 0);
     assert.equal(await part.evaluate(node => node.scrollWidth <= node.clientWidth), true);

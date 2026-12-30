@@ -21,6 +21,7 @@ from parlor_room.room import api, fanout, members, pipeline, rate, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Device, Request, Stream
 from parlor_room.sessions import Settings
+from parlor_room.site_config import RoomExchange
 
 from room_fakes import NOW, FakeRoom
 from v03_fakes import FakeAccess
@@ -219,6 +220,21 @@ class AccountTests(ApiCase):
             self.assertEqual(self.next_snapshot(response)["people"], {"moss": "Moss", "kite": "Kite"})
             page = self.call("GET", "/api/room/history?room=desk&before=4")[1]
             self.assertEqual(page["people"], {"moss": "Moss"})
+
+    def test_only_a_shared_room_has_the_key_of_the_persons(self):
+        with store.transaction("desk") as tx:
+            store.append(tx, Message("moss", "operator", f"{1:032x}", "Hello."))
+        block = RoomExchange("north", "shared", str(self.folder / "pair"), str(self.folder / "carrier.sock"), 4250,
+                             "North desk")
+        self.gates.exchange_snapshot = lambda tx: {"state": "invited"}
+        for shared in (False, True):
+            if shared:
+                store.configure((replace(self.settings.room, kind="shared", exchange=block),))
+            for role in ("owner", "viewer"):
+                with self.subTest(shared=shared, role=role):
+                    shown = json.loads(api.snapshot(self.gates, "desk", role, self.access))
+                    self.assertEqual("persons" in shown, shared)
+                    self.assertEqual(shown["people"], {"moss": "Moss"})
 
     def test_stream_fields_and_offers_by_role(self):
         self.give_summaries()

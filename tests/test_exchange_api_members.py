@@ -397,6 +397,7 @@ class HandleTests(MembersCase):
         north = self.start()
         clashes = [outside(1, "review", "Scout"), outside(2, "draft", AGENT["name"].upper())]
         free = outside(3, "notes", "Pebble")
+        self.local(north, {**LOCAL, "member_id": "ledger", "handle": "ledger", "name": "Ledger"})
         self.setting(1)
         self.assertEqual(self.deliver(north, members=[AGENT, *clashes, free, OPERATOR]), "taken")
         for member, blocked in [(AGENT, None), (OPERATOR, None), (free, "no_free_place"),
@@ -418,6 +419,7 @@ class HandleTests(MembersCase):
 
     def test_revisions_admit_the_partner_and_keep_local_acknowledgments_revision_bound(self):
         north = self.start()
+        self.local(north, {**LOCAL, "member_id": "ledger", "handle": "ledger", "name": "Ledger"})
         self.assertEqual(self.deliver(north), "taken")
         self.assertTrue(self.rows()[OUT]["active"])
         self.assertEqual(self.post(north), "taken")
@@ -425,7 +427,7 @@ class HandleTests(MembersCase):
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR]), "taken")
         row = self.rows()[OUT]
         self.assertEqual((row["name"], row["rev"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("Moss", 2, 2, True, "@south/draft"))
+                         ("Moss", 2, 2, True, "@draft"))
         self.assertEqual(self.post(north), "taken")
         # The same for a member of this site: the partner's confirmation names `(id, rev)`.
         first = self.local(north, LOCAL)[0]
@@ -434,13 +436,13 @@ class HandleTests(MembersCase):
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR], confirmed=said), "taken")
         row = self.rows()["moss"]
         self.assertEqual((row["state"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("confirmed", 1, True, "@north/review"))
+                         ("confirmed", 1, True, "@review"))
         second = self.local(north, {**LOCAL, "handle": "notes"})[0]
         self.assertEqual((second["id"], second["rev"]), (first["id"], 2))
         self.assertEqual(self.deliver(north, members=[renamed, OPERATOR], confirmed=said), "taken")
         row = self.rows()["moss"]
         self.assertEqual((row["state"], row["rev"], row["confirmed_rev"], row["active"], row["address"]),
-                         ("proposed", 2, None, False, "@north/notes"))
+                         ("proposed", 2, None, False, "@notes"))
 
 
 class HeldRosterTests(ApiCase):
@@ -509,7 +511,7 @@ class AsksTests(MembersCase):
 class EveryRouteTests(MembersCase):
     def test_the_writes_refuse_a_lower_role_a_stale_revision_a_cut_and_a_room_with_none(self):
         north = self.start()
-        self.local(north, LOCAL)
+        self.local(north, dict(LOCAL, handle="juniper"))
         self.assertEqual(self.deliver(north), "taken")
         self.assertTrue(self.rows()[OUT]["active"])
         def check(code, word, **more):

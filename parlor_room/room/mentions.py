@@ -4,10 +4,8 @@ A mention is `@` and the present or a former handle of a roster member, matched 
 quote and an escaped `\\@handle` name nobody. Code and escapes are read as the page draws them (web/markdown.js).
 `@everyone` and `@all` follow the same rules and ask every member; they name no single one.
 
-In a room that two sites share, both sites may have a member with the same handle (exchange design, section 3.7).
-A bare `@handle` names a member of the sender's own site and no other. `@site/handle` names the member of the site
-with that slug, and only for a caller that puts the two slugs into the roster as a `Sites` record. The slugs come
-from the room's configuration and from the pairing, never from a text.
+In a room that two sites share, each member has one short `@` name across both sites. `@handle` names the member with
+that handle on either site and for a sender of either site.
 """
 
 # Adapted from Zulip, zerver/lib/mention.py (the mention pattern and the name lookup).
@@ -16,14 +14,11 @@ from the room's configuration and from the pairing, never from a text.
 
 import re
 from bisect import bisect_left
-from dataclasses import dataclass
 
-from ..exchange.records import MEMBER_SITES
 from ..site_config import RoomMember
 
 
 MAX_MENTIONS = 8
-LOCAL, OUTSIDE = MEMBER_SITES
 
 # The words that ask every member, in lower case. The configuration refuses both as handles.
 WHOLE_ROOM = frozenset({"everyone", "all"})
@@ -32,8 +27,6 @@ WHOLE_ROOM = frozenset({"everyone", "all"})
 # also match a few letters outside ASCII. What stands before and after keeps an email address, a path and a longer
 # name plain text.
 MENTION = re.compile(r"(?<![^\s'\"({\[<,:;*])@([A-Za-z0-9-]{2,24})(?![\w@\\-]|[./]\w)")
-# `@site/handle`: a site slug of 2 to 20 characters, one slash and a handle, with the same text before and after.
-ADDRESSED = re.compile(r"(?<![^\s'\"({\[<,:;*])@([A-Za-z0-9-]{2,20})/([A-Za-z0-9-]{2,24})(?![\w@\\-]|[./]\w)")
 TOKEN = re.compile(r"[\\`@]")
 TICKS = re.compile(r"`+")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
@@ -52,37 +45,18 @@ def parse(body, roster):
 
     A present handle comes before a former one. That a former handle names only the member that held it last, and nobody
     while anybody has it, is the work of `members.Handles`, which also knows the members that the caller left out.
-
-    A bare `@handle` names a member of the sender's own site only. Without a `Sites` record on the roster the
-    sender is of this site while the roster holds a member of this site; a roster of outside members alone is the
-    one that a sender of the other site can name. `@site/handle` names a member only with a `Sites` record whose
-    two slugs differ, and then exactly the member of that site: `@north/review`, `@south/review` and a bare
-    `@review` are three different texts. A slug that is neither of the two names nobody.
     """
     known = [member for member in roster if isinstance(member, RoomMember) and isinstance(member.handle, str)]
-    sites = next((entry for entry in roster if isinstance(entry, Sites)), None)
-    if sites is not None:
-        own = sites.sender
-    else:
-        own = LOCAL if any(member.site == LOCAL for member in known) else OUTSIDE
-    slugs = sites.slugs() if sites is not None else {}
-    bare, addressed = {}, {}
+    handles = {}
     # The former handles first, so that a present one replaces them.
     for member, handle in ([(member, former) for member in known for former in member.former]
                            + [(member, member.handle) for member in known]):
-        word = handle.lower()
-        if member.site == own:
-            bare[word] = member.member_id
-        if member.site in slugs:
-            addressed[slugs[member.site], word] = member.member_id
+        handles[handle.lower()] = member.member_id
     named = []
     for block in Block.split(body):
         for handle in block.handles():
-            slug, slash, word = handle.lower().rpartition("/")
-            if word in WHOLE_ROOM:
-                member_id = None
-            else:
-                member_id = addressed.get((slug, word)) if slash else bare.get(word)
+            word = handle.lower()
+            member_id = None if word in WHOLE_ROOM else handles.get(word)
             if not member_id or member_id in named:
                 continue
             named.append(member_id)
@@ -97,28 +71,6 @@ def whole_room(body):
     Only the text is read. That the words count from the operator alone is the rule of `fanout.stage`.
     """
     return any(handle.lower() in WHOLE_ROOM for block in Block.split(body) for handle in block.handles())
-
-
-@dataclass(frozen=True)
-class Sites:
-    """The slugs of the two sites of a shared room, and the site of the sender: `local` or `outside`.
-
-    A caller puts one such record into the roster that it gives to `parse`. It takes `local` from the room's
-    `exchange.site_slug`, `outside` from the pairing, and `sender` from the connection of the sender. No value
-    comes from a message.
-    """
-
-    local: str
-    outside: str | None
-    sender: str = LOCAL
-
-    def slugs(self):
-        """Site -> its slug in lower case. Nothing while a slug is missing or the two are the same: a text
-        `@site/handle` then names nobody, never the member of the wrong site."""
-        pair = (self.local, self.outside)
-        if not all(isinstance(slug, str) and slug for slug in pair) or pair[0].lower() == pair[1].lower():
-            return {}
-        return {site: slug.lower() for site, slug in zip(MEMBER_SITES, pair)}
 
 
 class Block:
@@ -159,8 +111,7 @@ class Block:
             yield cls("\n".join(paragraph))
 
     def handles(self):
-        """Every `@handle` that is not in a code span and not escaped, on the roster or not. A `@site/handle` comes
-        as `site/handle`, which is no handle and no whole-room word."""
+        """Every `@handle` that is not in a code span and not escaped, on the roster or not."""
         position = 0
         while token := TOKEN.search(self.text, position):
             start = token.start()
@@ -168,9 +119,6 @@ class Block:
                 position = start + 2
             elif token[0] == "`":
                 position = self.after_code(start)
-            elif match := ADDRESSED.match(self.text, start):
-                yield f"{match[1]}/{match[2]}"
-                position = match.end()
             elif match := MENTION.match(self.text, start):
                 yield match[1]
                 position = match.end()

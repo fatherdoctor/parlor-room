@@ -6,7 +6,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 const origin = "http://localhost";
@@ -74,7 +73,34 @@ test("an old handle that two agents had goes to the one that it is reserved for"
   for (const members of [[first, second], [second, first]]) assert.deepEqual(askedBy("@juniper", members).named, [first]);
 });
 
+test("the people of a shared room are offered after @ and are never counted as agents", async () => {
+  const { askWords } = await asks();
+  const { choicesFor, mentionAt } = await import(pathToFileURL(path.join(web, "room-feed/mention-picker.js")).href);
+  const person = (id, name, site) => ({ id, handle: name.toLowerCase(), label: name, site, kind: "person", role: "operator",
+    state: "active", profile: { name, look: null, face: null } });
+  // One agent: the server says that no name is needed to ask it.
+  const shared = { ...fixture, room: { ...fixture.room, kind: "shared", form: "group", needs_mention: false },
+    members: [kite], persons: [person("moss", "Moss", "local"), person("out.81f3c6d07a2e", "Pebble", "outside")],
+    exchange: { state: "confirmed" } };
+  assert.deepEqual(choicesFor(mentionAt("@", 1), shared).map(row => row.handle), ["kite", "moss", "pebble", "everyone"]);
+  const outsideAgent = agent("juniper", "Juniper", { site: "outside" });
+  const cases = [
+    ["@everyone", shared.members, /^Asks\b.*\b1$/],
+    ["@moss", shared.members, /^(?!Asks\b)/],
+    ["@pebble", shared.members, /^$/],
+    ["@juniper", [...shared.members, outsideAgent], /^$/],
+    ["@pebble @kite", shared.members, /^Asks\b.*\bKite$/],
+  ];
+  for (const everybody of [false, true]) {
+    for (const [draft, members, expected] of cases) {
+      assert.match(askWords(draft, members, everybody, shared.persons), expected, draft);
+    }
+  }
+});
+
 // --- In the page ---
+
+const juniper = agent("juniper", "Juniper", { id: "out.5d2e9a41c07b", site: "outside" });
 
 // The table of the line: the text, the words, and the members when they are not the four that are there.
 const ROWS = [
@@ -86,10 +112,14 @@ const ROWS = [
   // A member of the other site with the same handle never takes the place of the local one.
   ["@kite hello", "Kite is muted", [...change("kite", { muted: true }), { ...kite, id: "out.3b7a0e94d1c5", site: "outside" }]],
   ["@everyone", "Asks all 4", [...four, { ...kite, id: "out.3b7a0e94d1c5", site: "outside" }]],
+  // This page does not know whom the other site asks, so it says nothing of a member there.
+  ["@juniper", null, [...four, juniper]], ["@juniper and @kite", "Asks Kite", [...four, juniper]],
+  ["Hello", "No one is asked", [...four, juniper]],
   ["", null], ["  ", null],
 ];
 
 async function withRoom(width, run, { members = four, room = {} } = {}) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const phone = width < 700;
@@ -219,7 +249,8 @@ test("at 1280 px a message without a name asks the whole room while the @ is the
   const alone = { needs_mention: false };
   const TABLE = [["Hello", "Asks all 4", four, alone], ["@kite", "Asks Kite", four, alone],
     ["@nobody", "Asks all 4", four, alone], ["Hello", "Asks 3 of 4", change("moss", { state: "offline" }), alone],
-    ["@kite", "Kite is muted", change("kite", { muted: true }), alone], ["Hello", "No one is asked", four, {}]];
+    ["@kite", "Kite is muted", change("kite", { muted: true }), alone],
+    ["@juniper", null, [...four, juniper], alone], ["Hello", "No one is asked", four, {}]];
   await withRoom(1280, async ({ page, emit, field, shows }) => {
     await field.fill("Hello");
     await emit(four);

@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 from contextlib import ExitStack, contextmanager
 
 from .. import exchange
@@ -332,7 +331,18 @@ class _Session:
                         old.update(state=CLOSED, held_n=None, held_why=None)
                     self.save(old)
         elif kind == "roster":
-            self.roster.receive(data)
+            self.roster.receive(data, pairing=self.row)
+            if (self.roster.partner() or {}).get("confirmed"):
+                # Several rosters between two posts need only one boundary. Keep the last boundary
+                # before the oldest retained message so delayed exports still know what was visible.
+                tx.execute("""INSERT INTO exchange_roster_seen (pair, after_seq, epoch, n)
+                    VALUES (?, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='messages'), 0), ?, ?)
+                    ON CONFLICT(pair, after_seq) DO UPDATE SET epoch=excluded.epoch, n=excluded.n
+                    WHERE (excluded.epoch, excluded.n) > (exchange_roster_seen.epoch, exchange_roster_seen.n)""",
+                           (self.pair, data["epoch"], data["n"]))
+                tx.execute("""DELETE FROM exchange_roster_seen WHERE pair=? AND after_seq < (
+                    SELECT MAX(after_seq) FROM exchange_roster_seen WHERE pair=?
+                    AND after_seq < (SELECT MIN(seq) FROM messages))""", (self.pair, self.pair))
         elif kind == "receipt":
             rows = [dict(row) for row in tx.execute(
                 "SELECT epoch,n,state,why FROM exchange_outbox WHERE pair=? AND epoch=?",
@@ -370,7 +380,10 @@ class _Session:
         ctx = pipeline.ExternalContext(self.tx.room.id, sender, data["msg_id"], data["body"], data["kind"],
                                        data["sent"], ref.get("kind"), ref.get("id"))
         gates = pipeline.real_gates()
-        gates.exchange_asks = self.exchange_asks
+        def asks(tx, stored, sender, sent):
+            return self.exchange_asks(tx, stored, sender, sent, data["seen"])
+
+        gates.exchange_asks = asks
         self.ordered = False
         stored = pipeline.external_post(gates, self.tx, ctx)
         if self.ordered:
@@ -381,7 +394,7 @@ class _Session:
         self.wake = (gates, ctx, stored)
         return None, stored.seq
 
-    def exchange_asks(self, tx, stored, sender, sent):
+    def exchange_asks(self, tx, stored, sender, sent, seen):
         """The pipeline checks operator, kind and freshness before calling this gate."""
         limits, _ = api_settings.read(tx)
         body = store.get(tx, stored.seq)["body"]
@@ -390,18 +403,26 @@ class _Session:
             handle.lower() == "everyone" for block in mentions.Block.split(body) for handle in block.handles())
         visible = {row[0] for row in tx.execute(
             "SELECT member_id FROM deliveries WHERE seq=? AND state='staged' AND offline=0", (stored.seq,))}
-        local = [RoomMember(m["member_id"], m["handle"], "") for m in self.roster.members()
-                 if m["site"] == LOCAL and m["role"] == AGENT and m["asks"] and m["handle"]
-                 and m["member_id"] in visible and self.roster.active(m["member_id"])]
+        rows = self.roster.members()
+        active_rows = [m for m in rows if m["site"] == LOCAL and m["role"] == AGENT and m["asks"] and m["handle"]
+                       and m["member_id"] in visible and m["state"] == CONFIRMED and m["confirmed_rev"] == m["rev"]]
         if everyone:
+            local = [RoomMember(m["member_id"], m["handle"], "") for m in active_rows]
             order = policy.summary(tx).get("order") or ()
             targets = [m.member_id for m in in_order.Order.arranged(local, order)]
         else:
-            # Keep the room parser's code, quote, escape and boundary rules. A bare
-            # handle never becomes local, even if the two sites share that handle.
-            prefix = re.escape(self.row["site_slug"])
-            text = re.sub(f"@({prefix}/)?", lambda m: "@" if m[1] else "_", body, flags=re.I | re.ASCII)
-            targets = mentions.parse(text, local)
+            stated = self.roster.stated_names()
+            contested = {m["handle"].lower() for m in rows if m["site"] == OUTSIDE and m["handle"] and m["state"] != "refused"}
+            current = {m.member_id: m.handle for m in members.roster(tx) if m.site == LOCAL}
+            position = [seen["epoch"], seen["n"]]
+            local = []
+            for member in active_rows:
+                handle, epoch, n = stated.get(member["crossing_id"], (None, 1, 0))
+                member_id = member["member_id"]
+                if (handle == member["handle"] == current.get(member_id)
+                        and handle.lower() not in contested and position >= [epoch, n]):
+                    local.append(RoomMember(member_id, handle, ""))
+            targets = mentions.parse(body, local)
         eligible = [m for m in targets if policy.reply_allowed(tx, m, records.TRIGGER_SOURCE).allowed]
         busy = set()
         if everyone and triggers.Room.attaches(tx):

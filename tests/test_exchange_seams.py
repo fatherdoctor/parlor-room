@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import inbox, keys, records, roster as exchange_roster
+from parlor_room.exchange import inbox, keys, outbox, records, roster as exchange_roster
 from parlor_room.room import api, fanout, members, mutes, pipeline, policy, store, triggers, wake
 from parlor_room.room.pipeline import ExternalContext, Message, PostContext, Principal, Refusal
 from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
@@ -223,13 +223,13 @@ class ExternalTriggerTests(SeamCase):
         self.asks = ["claude-a"]
         self.handoffs = 5
         seq = self.arrive("@everyone and @codex-c, please look at the plan.")
-        # `@everyone` and a bare handle from outside open no mention: the one trigger is the gate's.
+        # `@everyone` and a short name from outside open no local mention trigger: the one trigger is the gate's.
         opened = self.triggers()
         self.assertEqual([(row["member_id"], row["source"], row["source_sender_id"], row["state"]) for row in opened],
                          [("claude-a", records.TRIGGER_SOURCE, OUTSIDE_OPERATOR.member_id, "open")])
         message = self.call(ROOM, store.get, seq)
         self.assertEqual((message["sender_id"], message["standing"], message["mentions"]),
-                         (OUTSIDE_OPERATOR.member_id, None, []))
+                         (OUTSIDE_OPERATOR.member_id, None, ["codex-c"]))
         # The one reply names another agent, with handoffs on: the name is text.
         reply = PostContext(ROOM, Principal("claude-a", "agent"), self.next_id(), "@codex-c please check this.",
                             trigger_id=opened[0]["trigger_id"])
@@ -283,6 +283,7 @@ class OutsideMentionTests(unittest.TestCase):
                           (RoomMember("rivet", "review", DIGEST), RoomMember("moss", "kite", DIGEST)),
                           kind="shared", exchange=block)
         store.configure((room,))
+        self.room, self.file = room, file
         self.addCleanup(store.configure, ())
         family = exchange.module
         border = SimpleNamespace(ensure_schema=self.border_schema, allow=self.site.border.allow)
@@ -302,11 +303,14 @@ class OutsideMentionTests(unittest.TestCase):
                              dict(self.AGENT, member_id="moss", name="Moss", handle="kite")])
             confirmed = [{field: member[field] for field in records.ROSTER_CONFIRMED_FIELDS}
                          for member in book.statement()["members"]]
-        self.assertEqual(self.take(self.site.from_partner("roster", n=2, confirmed=confirmed)), "taken")
+        self.assertEqual(self.take(self.site.from_partner("roster", n=2, confirmed=confirmed,
+                                                         members=[dict(self.AGENT, handle="juniper"), self.PERSON])), "taken")
         with store.transaction(ROOM) as tx:
             book = exchange_roster.Roster(tx, self.pair)
             for member_id in ("rivet", "moss"):
                 book.asks(member_id, True)
+            position = outbox.number(tx, file.record(), "roster", book.statement())
+            self.seen = {"epoch": position.epoch, "n": position.n}
 
     @staticmethod
     def border_schema(tx):
@@ -323,6 +327,24 @@ class OutsideMentionTests(unittest.TestCase):
             return [(row["member_id"], row["trigger_seq"], row["round"], row["source"]) for row in tx.execute(
                 "SELECT * FROM reply_triggers ORDER BY rowid")]
 
+    def test_the_snapshot_keeps_the_people_of_both_sites_apart_from_the_agents(self):
+        """One agent and one person of this site, and one person of the other site."""
+        store.configure((dataclasses.replace(self.room, members=self.room.members[:1]),))
+        with store.transaction(ROOM) as tx:
+            book = exchange_roster.Roster(tx, self.pair)
+            book.sync_local([dict(self.AGENT, member_id="rivet", name="Rivet", handle="review"),
+                             dict(member_id="kite", role="operator")], pairing=self.file.record())
+            confirmed = [{field: member[field] for field in records.ROSTER_CONFIRMED_FIELDS}
+                         for member in book.statement()["members"]]
+        person = dict(self.PERSON, rev=self.PERSON["rev"] + 1, handle="pebble")
+        self.assertEqual(self.take(self.site.from_partner("roster", n=3, confirmed=confirmed, members=[person])), "taken")
+        gates = pipeline.real_gates()
+        gates.exchange_snapshot = lambda tx: {"state": "confirmed"}
+        shown = json.loads(api.snapshot(gates, ROOM, "viewer"))
+        self.assertEqual([row["id"] for row in shown["members"]], ["rivet"])
+        self.assertEqual([(row["id"], row["handle"], row["site"]) for row in shown["persons"]],
+                         [("kite", "north", "local"), (records.OUTSIDE_PREFIX + person["id"], "pebble", "outside")])
+
     def test_a_member_that_an_outside_turn_passed_over_is_not_asked_later(self):
         with store.transaction(ROOM) as tx:
             tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
@@ -330,8 +352,9 @@ class OutsideMentionTests(unittest.TestCase):
                 tx.execute("INSERT INTO room_policy (member_id,key,value) VALUES (?,?,?)",
                            (policy.ROOM, key, json.dumps(value)))
         # The first message makes `review` busy. The second one asks everybody and names `review` once more.
-        for n, body in ((3, "@north/review"), (4, "@everyone @north/review")):
-            offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body)
+        for n, body in ((3, "@review"), (4, "@everyone @review")):
+            offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body,
+                                           seen=self.seen)
             self.assertEqual(self.take(offer), "taken")
         with store.transaction(ROOM) as tx:
             first, second = (row["seq"] for row in tx.execute("SELECT seq FROM messages WHERE kind!='notice' ORDER BY seq"))
@@ -352,7 +375,7 @@ class OutsideMentionTests(unittest.TestCase):
             with self.subTest(sender=name):
                 with store.transaction(ROOM) as tx:
                     stored = store.append(tx, Message(sender.member_id, sender.role, secrets.token_hex(16),
-                                                      "@north/review please look", standing=standing))
+                                                      "@review please look", standing=standing))
                     deliveries = fanout.stage(tx, stored, sender)
                     named = store.get(tx, stored.seq)["mentions"]
                     opened = [(row["member_id"], row["source"]) for row in tx.execute(
@@ -362,6 +385,23 @@ class OutsideMentionTests(unittest.TestCase):
                 self.assertLessEqual({"rivet", "moss"}, {row.member_id for row in deliveries})
                 self.assertEqual([row.member_id for row in deliveries if row.mentioned], marked)
                 self.assertEqual(opened, [(member_id, "mention") for member_id in marked])
+        with store.transaction(ROOM) as tx:
+            stored = store.append(tx, Message(OPERATOR.member_id, OPERATOR.role, secrets.token_hex(16),
+                                              "@north/review please look", standing="shared"))
+            self.assertEqual(store.get(tx, stored.seq)["mentions"], [])
+
+    def test_an_old_name_still_asks_the_agent_for_a_sender_of_this_site_alone(self):
+        with store.transaction(ROOM) as tx:
+            members.set_handle(tx, "rivet", "scout")
+        for sender, standing, named in ((OPERATOR, "shared", ["rivet"]), (OUTSIDE_OPERATOR, None, [])):
+            with self.subTest(sender=sender.site), store.transaction(ROOM) as tx:
+                stored = store.append(tx, Message(sender.member_id, sender.role, secrets.token_hex(16),
+                                                  "@review, go on", standing=standing))
+                fanout.stage(tx, stored, sender)
+                self.assertEqual(store.get(tx, stored.seq)["mentions"], named)
+                opened = [row["member_id"] for row in tx.execute(
+                    "SELECT member_id FROM reply_triggers WHERE trigger_seq = ?", (stored.seq,))]
+                self.assertEqual(opened, named)
 
 
 class SnapshotKeyTests(unittest.TestCase):
@@ -404,7 +444,9 @@ class SnapshotKeyTests(unittest.TestCase):
                 local, shared = self.snapshot("desk", role), self.snapshot(ROOM, role)
                 self.assertNotIn("exchange", local)
                 self.assertEqual(shared["exchange"], expected)
-                self.assertEqual(set(shared) - set(local), {"exchange"})
+                # Nobody is confirmed without a pairing, so the list of the people is there and empty.
+                self.assertEqual(shared["persons"], [])
+                self.assertEqual(set(shared) - set(local), {"exchange", "persons"})
         # Nothing of the exchange is read for a local room.
         self.assertEqual(self.read, [ROOM, ROOM])
 

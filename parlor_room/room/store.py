@@ -18,11 +18,11 @@ import stat
 import threading
 import time
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from urllib.parse import quote
 
-from ..exchange.records import MEMBER_SITES
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
@@ -566,22 +566,17 @@ def append(tx, message):
     named = [] if message.to is None else [message.to]
     if message.kind == "message":
         roster = import_module(f"{__package__}.members").roster(tx)
+        if getattr(getattr(tx, "room", None), "exchange", None) is not None:
+            from .roster import ExchangeRoster
+
+            if ExchangeRoster.pairing(tx.room)[0] == ExchangeRoster.PAIRED:
+                if outside_id(tx.room, message.sender_id):
+                    # The other site knows only the present names. An old one still names our agent for our own people.
+                    roster = tuple(replace(member, former=()) for member in roster)
+                roster = tuple(roster) + ExchangeRoster.people(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
-        mentions = import_module(f"{__package__}.mentions")
-        block = getattr(tx.room, "exchange", None)
-        if block is not None:
-            from ..exchange.keys import Keys
-
-            # The inbox can already hold the pairing lock, so this is the read that takes none.
-            try:
-                pairing = Keys(block.pair_file, tx.room.id, block.site_slug, block.operator_name).peek()
-            except (OSError, ValueError):
-                pairing = None
-            local, outside = MEMBER_SITES
-            origin = outside if outside_id(tx.room, message.sender_id) else local
-            others.append(mentions.Sites(block.site_slug, pairing["partner_slug"] if pairing else None, origin))
-        named = mentions.parse(message.body, others)
+        named = import_module(f"{__package__}.mentions").parse(message.body, others)
     msg_id = secrets.token_hex(16)
     cursor = tx.execute(
         "INSERT INTO messages (msg_id, sender_id, sender_role, client_msg_id, kind, body, mentions, trigger_id,"
