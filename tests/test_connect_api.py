@@ -5,16 +5,11 @@ import secrets
 from dataclasses import replace
 from unittest.mock import patch
 
-from parlor_room import access_history, audit, connect_requests, enroll_limit, routes
-from parlor_room import server  # Import the dispatcher with its full ceremony list before the fixture below.
+from parlor_room import access_history, audit, connect_requests, enroll_limit
 from parlor_room.access import digest, public_id
 from parlor_room.connect_requests import POLL_FIELD, VALUE_FIELD
 from passkey_fakes import text
-
-# The shared authenticator fixture unpacks exactly the three passkey paths at import.
-# Restore all six paths before any server starts.
-with patch.object(routes, "CEREMONIES", routes.PASSKEY_CEREMONIES):
-    from passkey_site import OPTIONS, ORIGIN, PasskeySite
+from passkey_site import OPTIONS, ORIGIN, PasskeySite
 
 
 START, POLL, CANCEL, WAITING, APPROVE, DENY = (
