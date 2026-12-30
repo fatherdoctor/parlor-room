@@ -49,6 +49,8 @@ WORDS = {
                "write to them or wake them, and rooms do not work.",
     "service": "It starts each time you sign in, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
+    "rollback_failed": "The change to the user service could not be taken back, so its file, its start at the sign-in "
+                       "and any start of it may not be as they were. Check it: systemctl --user status parlor-room",
     "no_linger": "The page ends when a user signs out of the last session for this account. "
                  "To keep it, also after a restart of this computer, run:\nloginctl enable-linger",
     "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
@@ -209,6 +211,11 @@ def service_text(words, environ):
 
 def service_place():
     return Path(doctor.SERVICE_FILE).expanduser()
+
+
+def service_enabled_link():
+    """The link that `systemctl --user enable` makes, which starts the service when the person signs in."""
+    return units.user_folder() / "default.target.wants" / f"{SERVICE}.service"
 
 
 def is_ours(path):
@@ -464,12 +471,16 @@ class Setup:
 
     @staticmethod
     def start_service(service, text):
-        """Write the file and start it. False when the system has no user services or this one cannot start; a file that was
-        made for it is then away again, and a failed update puts the old text back."""
+        """Write the file and start it. False when the system has no user services or this one cannot start; the change
+        is then taken back: a file that was made for it is away again, a failed update puts the old text back, the unit
+        starts at the sign-in again or stays off as it was, and the start that failed is ended, so the process in the
+        background can take the port. When the taking back itself fails, that is said."""
         if not shutil.which("systemctl") or not units.succeeds("systemctl", "--user", "show-environment"):
             return False
         new = not service.exists()
         before = None if new else service.read_text(encoding="utf-8")
+        # Whether the unit started at the sign-in, taken note of before any change is made.
+        enabled = os.path.lexists(service_enabled_link())
         if new or before != text:
             service.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(service, text, mode=0o600)
@@ -478,13 +489,23 @@ class Setup:
                for words in (("daemon-reload",), ("enable", SERVICE), ("restart", SERVICE))):
             return True
         # Not half a start: the process in the background and this one would want the same port.
-        units.succeeds("systemctl", "--user", "disable", "--now", SERVICE)
-        if new:
-            service.unlink(missing_ok=True)
-        elif before != text:
-            # The update failed, so the unit goes back to the text it had.
-            write_atomic(service, before, mode=0o600)
-        units.succeeds("systemctl", "--user", "daemon-reload")
+        taken = units.succeeds("systemctl", "--user", "disable", "--now", SERVICE)
+        try:
+            if new:
+                service.unlink(missing_ok=True)
+            elif before != text:
+                # The update failed, so the unit goes back to the text it had.
+                write_atomic(service, before, mode=0o600)
+        except OSError:
+            taken = False
+        if enabled and not units.succeeds("systemctl", "--user", "enable", SERVICE):
+            # It started at the sign-in before this run, so it does again. This does not start it now.
+            taken = False
+        # The last reload gives systemd the state taken back; without it the manager can still hold the failed run.
+        if not units.succeeds("systemctl", "--user", "daemon-reload"):
+            taken = False
+        if not taken:
+            print(WORDS["rollback_failed"], file=sys.stderr)
         return False
 
     def wait_for_server(self, sentence):
