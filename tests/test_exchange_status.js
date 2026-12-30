@@ -1,4 +1,4 @@
-// The link status, the receipts, the limits, the habit stop and the cut of the exchange room in the page
+// The link status, the limits, the habit stop and the cut of the exchange room in the page
 // (docs/designs/v05-exchange-room.md, section 7, task 26). The shared names come from parlor_room/exchange/records.py
 // and parlor_room/exchange/retention.py; the data is the contract fixture that tests/exchange_fakes.py reads. Every site,
 // name and text is invented, every request stays inside the test, and no test connects to a remote host.
@@ -144,8 +144,7 @@ test("the page module holds the shared words of records.py, word for word", asyn
   assert.deepEqual(status.LINK_REASONS, shared.link_reasons);
   assert.deepEqual(status.OUTBOX_STATES, shared.outbox_states);
   assert.equal(status.NOT_SENT, shared.not_sent);
-  // The page still uses its existing display for a line that stayed local.
-  assert.deepEqual([...status.UNSENT_REASONS, "not_confirmed"], shared.unsent_reasons);
+  assert.deepEqual(status.UNSENT_REASONS, shared.unsent_reasons);
   assert.deepEqual(status.NOT_TAKEN_REASONS, shared.not_taken_reasons);
   assert.deepEqual(status.HELD_REASONS, shared.held_reasons);
   assert.deepEqual(status.HOLD_ACTIONS, shared.hold_actions);
@@ -158,7 +157,7 @@ test("the page module reads no members: the table and the meta key stay on the s
   // Members are read only through Roster.members(), active() and confirmed() (roster.py): the partner's
   // confirmation of our members stands in room_meta, and the table alone shows each of our members as not
   // confirmed, so a reader of the table would refuse every local sender. This card's module reads no members at
-  // all — it draws the link, the receipts, the hold and the cut — and names neither the table nor the meta key.
+  // all — it draws the link, the hold and the cut — and names neither the table nor the meta key.
   // The guard turns red if a later edit gives the page a member read of its own instead of the API.
   const source = fs.readFileSync(path.join(web, "exchange/status.js"), "utf8");
   assert.doesNotMatch(source, /exchange_members|room_meta/);
@@ -225,53 +224,6 @@ test("the bar is not there while the link works, and says every fault without th
     assert.equal(page.host.firstChild, null, `${step}: the bar goes`);
     await page.end();
   }
-});
-
-test("every state of an own message has its line", async () => {
-  const { outboundLine } = await load("exchange/status.js");
-  // One table: each state of records.OUTBOX_STATES but `not_taken`, which has its reasons below.
-  const states = { queued: "Queued", published: "Published", taken: "Taken", unconfirmed: "Not confirmed" };
-  assert.deepEqual(shared.outbox_states.filter(state => state !== "not_taken"), Object.keys(states));
-  for (const [state, line] of Object.entries(states)) {
-    assert.equal(outboundLine({ state }, PARTNER_LABEL), line, state);
-  }
-  // `unconfirmed` says "not confirmed" and infers no failure (design section 3.10).
-  assert.equal(outboundLine({ state: "unconfirmed" }), "Not confirmed");
-
-  // Each reason of records.NOT_TAKEN_REASONS: the named ways of design 3.10, and a plain "Not taken" for the rest.
-  const ways = {
-    rate: "Not taken: over their limit", paused: "Not taken: paused there", muted: "Not taken: muted there",
-    window: "Not taken: outside their hours", late: "Not taken: too late",
-    unknown_member: "Not taken: not confirmed there",
-  };
-  for (const reason of shared.not_taken_reasons) {
-    const line = outboundLine({ state: "not_taken", why: reason }, PARTNER_LABEL);
-    assert.ok(line, reason);
-    assert.equal(line, ways[reason] ?? "Not taken", reason);
-  }
-  // `not_sent` (records.NOT_SENT) with each reason of records.UNSENT_REASONS (F32, F39).
-  assert.equal(outboundLine({ state: "not_sent", why: "secret" }), "Not sent: looked like a secret; stayed local");
-  assert.equal(outboundLine({ state: "not_sent", why: "unsupported" }, PARTNER_LABEL),
-    "Not sent: South's release does not read this");
-  for (const reason of shared.unsent_reasons) assert.ok(outboundLine({ state: "not_sent", why: reason }), reason);
-  assert.equal(outboundLine({ state: "not_sent" }), "Not sent: it stayed local");
-  assert.equal(outboundLine({ state: "nonsense" }), null);
-  assert.equal(outboundLine(null), null);
-});
-
-test("a crossed row says how many own messages arrived after it was written (F23)", async () => {
-  const { crossedLine, outboundLine } = await load("exchange/status.js");
-  assert.equal(crossedLine(0), null);
-  assert.equal(crossedLine(null), null);
-  assert.equal(crossedLine(1), "Written before your last message arrived there");
-  assert.equal(crossedLine(2), "Written before your last 2 messages arrived there");
-  assert.equal(crossedLine(9), "Written before your last 9 messages arrived there");
-  // The contract fixture's own rows: the external row of 418 crossed 2; the outbound of 417 was published and the
-  // one of 415 was not taken over the limit.
-  const snapshot = fixture.snapshot;
-  assert.equal(crossedLine(snapshot.external["418"].crossed), "Written before your last 2 messages arrived there");
-  assert.equal(outboundLine(snapshot.outbound["417"], PARTNER_LABEL), "Published");
-  assert.equal(outboundLine(snapshot.outbound["415"], PARTNER_LABEL), "Not taken: over their limit");
 });
 
 test("the held banner names the reason, offers Fetch again and Skip, and skips no newer format", async () => {
@@ -346,7 +298,7 @@ test("the cut asks once, says that the link is cut off, and keeps the removal af
   const page = await openWindow(answers());
   // The first press asks once: the question, and no request.
   await press(page.host, opener());
-  assert.ok(page.host.textContent.includes(`Cut off ${PARTNER_LABEL}? Nothing is sent about it`));
+  assert.ok(page.host.textContent.includes(`Cut off ${PARTNER_LABEL}? Nothing is sent about it, and the room stays here.`));
   assert.deepEqual(posts(page.asked, "/api/exchange/cut"), []);
   // Cancel puts the question away.
   await press(page.host, "Cancel");

@@ -1,6 +1,6 @@
 // The exchange page of a shared room (docs/designs/v05-exchange-room.md, section 7, tasks 25 and 26): the entry of the
-// room menu and the people it opens, the banner and the sentence of each refusal of the exchange API, and the two
-// lines of the exchange in a message row. Every name, site and text is invented, every request stays inside this
+// room menu and the people it opens, the banner and the sentence of each refusal of the exchange API, and the mark of
+// an own message. Every name, site and text is invented, every request stays inside this
 // file, and no test connects to a remote host.
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -223,7 +223,7 @@ test("the menu entry opens the people of the open shared room, and a private roo
   assert.deepEqual(asked, ["/api/exchange/status", "/api/exchange/members"], "the people of that room are read");
 });
 
-test("the two lines of the exchange stand in the message row", async () => {
+test("an own message in a shared room has the open mark, and no sentence stands in a bubble", async () => {
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
   const { Message } = await load("room-feed/message.js");
@@ -234,23 +234,22 @@ test("the two lines of the exchange stand in the message row", async () => {
     timestamp: 1797724790 };
   const crossed = { id: "1".repeat(32), role: "assistant", sender_id: "out.5d2e9a41c07b",
     text: "A line of the partner.", timestamp: 1797724760 };
-  // One table: one row of the feed, and the lines the row shows. The state of an own message comes from the `outbound`
-  // key of the snapshot by its sequence (design 3.10), and how many own messages a message of the partner crossed
-  // with comes from its `external` key (F23).
+  // One table: one row of the feed, and the words of its mark. The state of an own message comes from the `outbound` key
+  // of the snapshot by its sequence (design 3.10); tests/test_exchange_state_words.js has every state.
   const rows = [
-    ["an own message that was published", { ...own, seq: 417 }, ["Published"]],
-    ["an own message that was not taken over their limit", { ...own, seq: 415 }, ["Not taken: over their limit"]],
+    ["an own message that was published", { ...own, seq: 417 }, ["Sent"]],
+    ["an own message that was not taken over their limit", { ...own, seq: 415 }, ["Sent"]],
     ["an own message the snapshot holds no row of", { ...own, seq: 419 }, []],
-    ["a message of the partner that crossed with own ones", { ...crossed, seq: 418 },
-      ["Written before your last 2 messages arrived there"]],
+    ["a message of the partner that crossed with own ones", { ...crossed, seq: 418 }, []],
     ["a message of the partner that crossed with none", { ...crossed, seq: 420 }, []],
   ];
-  for (const [step, item, lines] of rows) {
+  for (const [step, item, words] of rows) {
     const host = place();
     render(html`<${Message} item=${item} members=${[]} snapshot=${snapshot} roomId=${ROOM} feed=${feed}
       follows=${false} continuation=${false} direct=${false} opens=${() => false} />`, host);
     await settle();
-    assert.deepEqual(notes(host), lines, step);
+    assert.deepEqual(notes(host), [], step);
+    assert.deepEqual(host.all(node => node.getAttribute("class") === "receipt").map(node => node.textContent), words, step);
   }
 });
 
