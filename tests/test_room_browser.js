@@ -1,13 +1,24 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// The tests of the page below run with Playwright and Chromium (set CHROMIUM_PATH for a system browser) and are
+// skipped without them, as in tests/test_chat_files.js; the last test reads the module of the menu and runs in any case.
 // The page of the room against the whole room of tests/test_room_whole.py: the real server, stream, database, wake
 // controller and runner. Two windows are two signed-in devices. All names and messages are invented.
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const path = require("node:path");
+const vm = require("node:vm");
 const { createInterface } = require("node:readline");
-const { test } = require("node:test");
-const { chromium } = require("playwright");
+const { test: runTest } = require("node:test");
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch {
+  // The last test reads the module of the menu and needs no browser.
+}
+// The tests of the page need Chromium; without Playwright they are skipped, so this file runs anywhere.
+const test = (name, fn) => runTest(name, chromium ? {} : { skip: "Playwright is not installed" }, fn);
+const { web, moduleScript } = require("./web_source.js");
 
 const root = path.join(__dirname, "..");
 const NOTES = 60; // the messages that the room holds at the start
@@ -184,9 +195,46 @@ test("the menu of a face does each of its five things", async () => {
     await Promise.all([first, second].map(page => face(page, "Reviewer").waitFor()));
     await first.keyboard.press("Escape");
 
-    // Open session goes to the agent's own chat.
+    // Open chat goes to the agent's own chat.
     await face(first, "Reviewer").click();
-    await choose("Open session");
+    await choose("Open chat");
     await first.waitForFunction(() => location.hash === "#s=claude-a" && !document.querySelector(".room"));
   });
+});
+
+// The words of the entries of the menu of a face, from its own module and with no browser: the real MemberMenu draws
+// its own tree with the real html of the page, read as a module the way tests/test_vendor_hash.js reads it. The hooks
+// need a render, and the face and the name need the page, so they stand in; the entries are the real ones. It stands
+// here and not in tests/test_room_menu.js, which holds the menu on a page and is near the 600 counted lines that
+// tests/test_line_ceilings.py allows.
+runTest("the member menu says Open chat for the agent that has a chat in the list, and has no such entry without one", async () => {
+  const bytes = fs.readFileSync(path.join(web, "vendor/preact-htm.js"));
+  const { html } = await import(`data:text/javascript;base64,${bytes.toString("base64")}`);
+  const env = vm.createContext({
+    html, matchMedia: () => ({ matches: false }),
+    useRef: value => ({ current: value }), useState: value => [value, () => {}], useLayoutEffect: () => {},
+    Face: () => null, SiteName: () => null, formalName: member => member.label ?? null,
+    memberName: member => member.label ?? member.handle, providerWords: () => "Agent", stateWords: () => "",
+  });
+  vm.runInContext(moduleScript("room-feed/member-menu.js"), env);
+  const draw = open => vm.runInContext(`MemberMenu({ roomId: "desk", member: { id: "claude-a", handle: "claude-a",
+    label: "Reviewer", color: "amber", provider: "claude", muted: false }, offers: ["nudge", "mute", "remove"],
+    listName: null, rename: null, onClose: () => {}, openChat: ${open ? "(() => {})" : "null"} })`, env);
+  // The words one node holds, in the order of the tree.
+  const words = value => {
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) return value.map(words).join("");
+    return value && typeof value === "object" ? words(value.props?.children) : "";
+  };
+  const entries = (node, found = []) => {
+    if (Array.isArray(node)) node.forEach(one => entries(one, found));
+    else if (node && typeof node === "object") {
+      if (node.props?.role === "menuitem") found.push(words(node));
+      entries(node.props?.children, found);
+    }
+    return found;
+  };
+  const table = [[true, ["Open chat", "Nudge", "Mute", "Remove from room"], "the agent has a chat in the list"],
+    [false, ["Nudge", "Mute", "Remove from room"], "the agent has no chat in the list"]];
+  for (const [open, expected, why] of table) assert.deepEqual(entries(draw(open)), expected, why);
 });

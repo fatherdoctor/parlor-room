@@ -234,7 +234,8 @@ function TrophyWindows() {
 }
 
 // The entry of the three-dot menu. The menu draws it each time it opens, so it holds no hook.
-// Not in a group room, and not for an agent of another host: that one can only be read here.
+// Not in a group room, and not for an agent of another host: that one can only be read here. It opens on the list of the
+// trophies of this agent, also for an owner: giving one is one press from there (as the row in Settings does).
 export function TrophyEntry() {
   const { sessions = [], activeId } = getState();
   const entry = sessions.find(({ id }) => id === activeId);
@@ -242,6 +243,6 @@ export function TrophyEntry() {
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     const menu = document.getElementById("open-menu");
     menu.focus();
-    openTrophies(entry.id, can("administer") ? "give" : "list", menu);
+    openTrophies(entry.id, "list", menu);
   }}>Trophies</button>`;
 }

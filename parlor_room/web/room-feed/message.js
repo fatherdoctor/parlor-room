@@ -2,11 +2,14 @@
 //
 // A row is the Bubble of messages/bubble.js, the same as in a one-on-one chat, with a face and the line of the sender.
 // lib/markdown.js draws the text, so model HTML stays plain text here too.
+import { writeDraft } from "../composer/box.js";
+import { request } from "../core/api.js";
 import { can, me } from "../core/me.js";
 import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
 import { Bubble } from "../messages/bubble.js";
+import { NotSentMenu } from "../messages/not-sent.js";
 import { Receipt } from "../messages/receipt.js";
 import { addCodeBar } from "../messages/row.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
@@ -20,57 +23,59 @@ import { PitchCard, parse } from "./pitch.js";
 
 export const record = value => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-// The two lines a shared room adds to a row of the feed, and the words they are made of (design 3.10, F15, F23).
-// The row owns its own line, so the words stand here: the feed draws its rows without asking the exchange folder for
-// a module, as tests/test_exchange_page_skeleton.js holds the page to. exchange/status.js re-exports these two, so
-// the words stand in one place and the names of that folder stay as they are.
-const NOT_TAKEN_WAYS = {
-  rate: "over their limit",
-  paused: "paused there",
-  muted: "muted there",
-  window: "outside their hours",
-  late: "too late",
-  unknown_member: "not confirmed there",
-};
-// The site of the other side, for the one line that names it and for a room whose snapshot has no label yet.
-const OTHER_SITE = "the partner";
-// The state of one own message. `entry` is one `outbound` value of the snapshot: {state, why?}. `unconfirmed` says
-// "not confirmed" and infers no failure, and nothing is sent again because of it.
-export function outboundLine(entry, partner = OTHER_SITE) {
-  if (!entry || typeof entry.state !== "string") return null;
-  const { state, why } = entry;
-  if (state === "queued") return "Queued";
-  if (state === "published") return "Published";
-  if (state === "taken") return "Taken";
-  if (state === "unconfirmed") return "Not confirmed";
-  if (state === "waiting") {
-    if (why === "access") return "Waiting for the device and invitation check";
-    if (why === "secret_files") {
-      const { file, of } = entry;
-      if (Number.isSafeInteger(file) && Number.isSafeInteger(of) && file > 0 && file <= of) {
-        return `Waiting for the secret check (file ${file} of ${of})`;
-      }
-      return "Waiting for the secret check";
-    }
-    return "Waiting";
+// --- A message in a room shared with another site ---
+
+// Why a message stayed here, for the menu at "Not sent".
+const NOT_SENT = new Map([
+  ["secret", "It looks like a password or key."],
+  ["unsupported", "The other side needs a newer Parlor."],
+  ["not_confirmed", "The other side has not confirmed you yet."],
+]);
+const STAYED = "It stayed here.";
+const CHECK_STOPPED = "The secret check cannot run. It goes out by itself when that is repaired.";
+const ON_ITS_WAY = { delivery: "sent", sign: false };
+
+// What one `outbound` entry of the snapshot, {state, why?}, says at its message: the mark for the Receipt, or `reason` when it
+// was not sent. `edit` says that the text can go out again as a new message. Null when the entry says nothing.
+function crossingOf(entry) {
+  const { state, why } = record(entry);
+  switch (state) {
+    case "taken":
+      return { delivery: "delivered", sign: true };
+    case "published":
+    case "unconfirmed":
+    case "not_taken":
+      return { delivery: "sent", sign: true };
+    case "queued":
+      return ON_ITS_WAY;
+    case "waiting":
+      return why === "access" || why === "secret_files" ? { reason: CHECK_STOPPED, edit: false } : ON_ITS_WAY;
+    case "not_sent":
+      return { reason: NOT_SENT.get(why) ?? STAYED, edit: true };
+    default:
+      return null;
   }
-  if (state === "not_taken") {
-    const way = Object.hasOwn(NOT_TAKEN_WAYS, why) ? NOT_TAKEN_WAYS[why] : null;
-    return way ? `Not taken: ${way}` : "Not taken";
-  }
-  if (state === "not_sent") {
-    if (why === "secret") return "Not sent: looked like a secret; stayed local";
-    if (why === "unsupported") return `Not sent: ${partner}'s release does not read this`;
-    return "Not sent: it stayed local";
-  }
-  return null;
 }
-// A message from the partner that crossed with own messages: `count` is how many of this site's own messages the
-// partner had not taken when it wrote. A row that crossed nothing says nothing.
-export function crossedLine(count) {
-  if (!Number.isSafeInteger(count) || count <= 0) return null;
-  return count === 1 ? "Written before your last message arrived there"
-    : `Written before your last ${count} messages arrived there`;
+
+// Puts a text into the message box of the room, or answers why not. It sends nothing.
+function editAgain(roomId, source) {
+  let full = false;
+  writeDraft(roomId, draft => {
+    full = Boolean(draft);
+    return full ? draft : source;
+  });
+  return full ? "Send or clear your draft first." : "";
+}
+
+// Removes a message, or answers with the words of the refusal. The words stand in the exchange folder, and only a refusal
+// asks for them: a room that is not shared loads nothing of that folder.
+async function removeMessage(roomId, seq) {
+  try {
+    await request("/api/exchange/delete", { room: roomId, seq });
+    return "";
+  } catch (error) {
+    return (await import("../exchange/status.js")).errorText(error);
+  }
 }
 
 export function Time({ stamp, className }) {
@@ -254,13 +259,9 @@ export function Message(props) {
   const member = members.find(({ id }) => id === item.sender_id);
   const origin = externalOrigin(item, snapshot.exchange, member);
   if (origin) {
-    // F23 and design 3.10: how many of this site's own messages the partner had not taken when it wrote this one,
-    // as the `external` key of the snapshot keeps it. A row that crossed nothing says nothing.
-    const crossed = crossedLine(record(snapshot.exchange?.external)[item.seq]?.crossed);
     return html`<${External} item=${item} member=${member} origin=${origin}
       time=${html`<${Time} stamp=${item.timestamp} />`} sent=${html`<${Time} stamp=${origin.sent} />`}>
       <${Reference} item=${item} links=${snapshot.room?.links} />
-      ${crossed && html`<p class="exchange-note">${crossed}</p>`}
     </${External}>`;
   }
   return html`<${LocalMessage} ...${props} />`;
@@ -272,7 +273,8 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
   const source = typeof item.text === "string" ? item.text : "";
   const kind = item.role === "system" ? "notice" : "message";
   const account = useStore(state => me(state).account);
-  const renames = useStore(state => can("administer", state));
+  const administers = useStore(state => can("administer", state));
+  const writes = useStore(state => can("write", state));
   const look = useStore(currentLook);
   const person = usePerson();
   // Without an account there is one owner, who wrote every post. A post that the room did not show yet is of this page.
@@ -292,14 +294,52 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     [source, mentionKey, to?.name, to?.mark, to?.title, to?.prefixes?.join(" "), personName]);
   const [folded, setFolded] = useState(false);
   // Only a sender that is in the room now has a member, and a person never has one. The card renames the agent.
-  const pitched = Boolean(sender.member) && renames && !isNote(item);
+  const pitched = Boolean(sender.member) && administers && !isNote(item);
   const pitch = useMemo(() => pitched ? parse(source) : null, [source, pitched]);
   const image = feed.images[item.id];
-  const mark = markOf(item, post);
-  // Design 3.10 and F15: the state of an own message, as the `outbound` key of the snapshot keeps it by the sequence
-  // of the message. A message that never left this site has no row of its own in it, and the one line that names the
-  // other site takes its label from the snapshot.
-  const outbound = outboundLine(record(snapshot.exchange?.outbound)[item.seq], snapshot.exchange?.partner?.label);
+  // In a shared room the mark says whether the message arrived at the other site, and only the snapshot knows that.
+  const shared = snapshot.room?.kind === "shared" || Boolean(snapshot.exchange);
+  const outbound = record(snapshot.exchange?.outbound);
+  const crossing = shared && !post ? crossingOf(outbound[item.seq]) : null;
+  // The owner of a page without accounts wrote every post, but no answer of an agent.
+  const mine = own && item.role === "user";
+  // Only a person who may administer sees the options for a message that stayed here.
+  const unsent = crossing?.reason && administers ? crossing : null;
+  const hereOnly = outbound[item.seq]?.state === "removed" && outbound[item.seq].why === "here_only";
+  const mark = shared ? sharedMark() : markOf(item, post);
+  const [options, setOptions] = useState(null);
+  // The message can go out by itself while its menu is open. The menu then does not come back.
+  useLayoutEffect(() => { if (!unsent) setOptions(null); }, [!unsent]);
+
+  function sharedMark() {
+    if (post) {
+      const way = markOf(item, post);
+      return way.line ? way : ON_ITS_WAY;
+    }
+    if (unsent) return { delivery: "unsent", line: "Not sent.", more: "Check options" };
+    if (!mine || !crossing?.delivery) return null;
+    return crossing.delivery === "delivered" && !isNewestTaken() ? { ...crossing, sign: false } : crossing;
+  }
+
+  // One filled mark says it for the messages before it too. The snapshot goes first: an older part of the talk can be on
+  // the page.
+  function isNewestTaken() {
+    const taken = one => one?.role === "user" && (account === null || one.sender_id === account)
+      && outbound[one.seq]?.state === "taken";
+    return (snapshot.messages?.findLast(taken) ?? feed.messages?.findLast(taken))?.seq === item.seq;
+  }
+
+  function openOptions(button) {
+    // The browser gives the focus back to what had it when the menu opened.
+    button.focus();
+    setOptions(button);
+  }
+
+  const optionsMenu = () => html`<${NotSentMenu} reason=${unsent.reason} opener=${options} onClose=${() => setOptions(null)} entries=${[
+    unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
+      then: () => options.closest(".room")?.querySelector(".composer textarea")?.focus() },
+    administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },
+  ].filter(Boolean)} />`;
   const memberOpens = Boolean(sender.member) && opens(sender.member);
   const personOpens = Boolean(sender.person && onPerson);
   const face = kind !== "notice" && !continuation && html`<${Face} member=${sender.person ?? sender.face}
@@ -320,7 +360,9 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     </div>`;
   return html`
     <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
-      after=${mark && html`<${Receipt} ...${mark} again=${() => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
+      after=${mark && html`<${Receipt} ...${mark} again=${unsent ? openOptions : () => sendPostAgain(roomId, item.id)} />
+        ${unsent && options && optionsMenu()}`} data-color=${(sender.member ?? sender.person)?.color}
+      data-marked=${shared && mark?.sign ? "" : undefined}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
       data-follows=${follows ? "" : undefined}
       data-other=${item.role === "user" && !own ? "" : undefined}
@@ -328,7 +370,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
       <${Copy} drawn=${drawn} codeBars=${sender.role === "agent"} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
-      ${outbound && html`<p class="exchange-note">${outbound}</p>`}
+      ${hereOnly && html`<p class="exchange-note">Removed here only</p>`}
       ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
       ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
         onClick=${() => setFolded(!folded)}>${folded ? "Show all" : "Show less"}</button>`}

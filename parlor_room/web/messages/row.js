@@ -3,6 +3,7 @@ import { renderMarkdown } from "../lib/markdown.js";
 import { PictureCanvas, fileFacts, isTextKind, showLarge } from "../lib/pictures.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Bubble, Stamp } from "./bubble.js";
+import { openNotSentMenu } from "./not-sent.js";
 import { Receipt, isMarked, keepFocus, onPress } from "./receipt.js";
 import { elapsedLabel, rowClock, rowDate } from "./transcript-view.js";
 import { copyReply } from "./ui-actions.js";
@@ -138,7 +139,7 @@ function measureRows(entries) {
 
 // `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp`, `file` and `pictures`, and then the
 // `session` of its pictures. The text of a `picture` is its caption, and never markup. A message that the user
-// sent in this page also has `delivery` (ui-outbox.js), and `line` and `again` when it did not arrive.
+// sent in this page can have `delivery` and a status `line` (ui-outbox.js). Failed sends can also have options.
 export function MessageRow({ item }) {
   const text = typeof item.text === "string" ? item.text : "";
   const role = item.role === "user" ? "user" : "assistant";
@@ -149,7 +150,21 @@ export function MessageRow({ item }) {
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
-  const after = marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`;
+  const title = delivery === "unsure" ? "Not sure it arrived" : "Not sent";
+  function openOptions(opener) {
+    const reason = delivery === "unsure" ? "Look before you send it again." : item.line;
+    const entries = [
+      ...(item.canResend === false ? [] : [{ words: "Send again", act: () => item.again("send") }]),
+      { words: "Edit", act: () => item.again("edit"),
+        then: () => document.getElementById("message")?.focus({ preventScroll: true }) },
+      { words: "Remove", act: () => item.again("remove") },
+    ];
+    openNotSentMenu(opener, reason, entries, title);
+  }
+  const options = item.line && item.again ? openOptions : undefined;
+  const line = options ? `${title}.` : item.line;
+  const after = marked && html`<${Receipt} delivery=${delivery} line=${line} again=${options}
+    more=${options ? "Check options" : undefined} />`;
   const bubble = useRef(null);
   useLayoutEffect(() => {
     if (!globalThis.ResizeObserver) return;

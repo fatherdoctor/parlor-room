@@ -1,7 +1,6 @@
-// The exchange room of the page: the bar above a shared room, the state of an own message, the held banner, the habit
-// stop, and the cut and the removal at the end of the Exchange window (docs/designs/v05-exchange-room.md, section 7,
-// task 26). The words below are
-// the shared words of parlor_room/exchange/records.py; tests/test_exchange_status.js reads the real tuples from
+// The exchange room of the page: the bar above a shared room, the held banner, the habit stop, and the cut and the
+// removal at the end of the Exchange window (docs/designs/v05-exchange-room.md, section 7, task 26). The mark of a
+// message is drawn with its row (room-feed/message.js). The words below are the shared words of parlor_room/exchange/records.py; tests/test_exchange_status.js reads the real tuples from
 // that file, the removal words from parlor_room/exchange/api.py and the contract fixture from
 // tests/exchange_fakes.py, and compares them with the mirrors here, so a word added on one side alone turns
 // the test red.
@@ -19,7 +18,7 @@ export const LINK_WORDS = ["current", "slow", "away", "held", "stopped", "cut", 
 export const LINK_REASONS = ["too_large", "force_refused", "habit_broken", "secret_blocked"];
 export const OUTBOX_STATES = ["queued", "published", "taken", "not_taken", "unconfirmed"];
 export const NOT_SENT = "not_sent";   // the `outbound` of a message that stayed local, with its `why`
-export const UNSENT_REASONS = ["secret", "unsupported"];
+export const UNSENT_REASONS = ["secret", "unsupported", "not_confirmed"];
 export const NOT_TAKEN_REASONS = ["shape", "unknown_type", "unknown_kind", "unknown_member", "rate", "paused",
   "muted", "window", "late", "skipped"];
 export const HELD_REASONS = ["too_large", "bad_mac", "fork", "newer_format"];
@@ -66,11 +65,6 @@ export function reasonNotice(reason, partner = PARTNER) {
   }
 }
 
-// The two lines of a message row stand in room-feed/message.js, which draws the row: the feed draws its rows without
-// asking this folder for a module, as tests/test_exchange_page_skeleton.js holds the page to. This folder re-exports
-// them, so the words of design 3.10, F15 and F23 stand in one place and the names of this folder stay as they are.
-export { crossedLine, outboundLine } from "../room-feed/message.js";
-
 // The held banner (F17, F19, F31): `held` is the snapshot's `held` value {origin, epoch, n, why}, the reasons of
 // HELD_REASONS. A reason this release does not name is still held, and the banner says so in plain words.
 const HELD_WORDS = {
@@ -91,10 +85,9 @@ export function heldSkippable(why) {
   return typeof why === "string" && !UNSKIPPABLE.includes(why);
 }
 
-// The cut (3.11, F28): one question before the one write. The partner is sent nothing about it, and its later
-// messages stay "Not confirmed".
+// The cut (3.11, F28): one question before the one write. The partner is sent nothing about it.
 export function cutQuestion(partner = PARTNER) {
-  return `Cut off ${partner}? Nothing is sent about it, their later messages stay "Not confirmed", and the room stays here.`;
+  return `Cut off ${partner}? Nothing is sent about it, and the room stays here.`;
 }
 
 // The result of the removal of this site's local copies of external messages (5.4, C4.4): the words of a removal,
@@ -123,8 +116,9 @@ const REFUSED = {
 };
 
 // The words of a failed write: the sentence of its code when there is one, else the line of the request, which is
-// the code itself on a 422 and the one line of core/api.js on every other answer.
-const errorText = error => {
+// the code itself on a 422 and the one line of core/api.js on every other answer. room-feed/message.js asks for it when a
+// removal was refused.
+export const errorText = error => {
   const word = typeof error?.error === "string" ? error.error : "";
   if (Object.hasOwn(REFUSED, word)) return REFUSED[word];
   return typeof error?.message === "string" && error.message ? error.message : "The request did not go through.";

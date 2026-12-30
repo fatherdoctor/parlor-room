@@ -141,6 +141,10 @@
 }
 .receipt .says { display: block; padding: 3px calc(.75rem + 26px) 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.35; text-align: end; }
 .receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
+.receipt .more { text-decoration: underline; }
+/* The head of the menu of a message that was not sent (not-sent.js). The rest of it is the menu of a face (room-feed/room-feed.css). */
+.menu-why { padding-block: .5rem; font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
+.menu-why > strong { display: block; color: var(--error); }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 /* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid. row.js sets the ratio and
    the width from the stored size, so the place is there before the picture is and stays when it does not come. */

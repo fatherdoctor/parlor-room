@@ -258,7 +258,7 @@ export async function putAttached(session, state, copy) {
   } catch (error) {
     if ([409, 410].includes(error.status)) uploadAfresh(copy);
     const why = copy.file && refusedUpload(copy.file, error);
-    settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : why ? `Not sent. ${why} Tap to try again` : unsentLine(copy));
+    settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : why ? why : unsentLine(copy));
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
     return;
   }
@@ -328,9 +328,9 @@ function attachedSendFailed(copy, error) {
   if (!copy.repeats && gone.includes(error.error)) uploadAfresh(copy);
   // After `not_unsure` a picture or a file says that the first send may have arrived, and its row has no button
   // (outboxRows): a press could send the message a second time. Every other refusal stays a row that a press sends again.
-  const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again`
+  const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? error.error
     : error.error === "not_unsure" ? NOT_REPEATED : unsentLine(copy);
-  settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : sentence);
+  settle(copy, "unsent", sentence !== NOT_REPEATED && picturesLost(copy) ? lostLine(copy) : sentence);
 }
 
 // The sign-in screen collects the texts of every chat first. Then the refused chat leaves no copy in the browser tab.

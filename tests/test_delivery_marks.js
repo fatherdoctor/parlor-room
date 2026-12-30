@@ -8,7 +8,7 @@ const vm = require("node:vm");
 const { css, declarations, moduleScript, web } = require("./web_source.js");
 const read = name => fs.readFileSync(path.join(web, name), "utf8");
 const settled = () => new Promise(resolve => setImmediate(resolve));
-const UNSURE = "Not sure it arrived. Look before you send it again";
+const UNSURE = "Not sure it arrived. Check options";
 
 // Enough of a DOM for lib/markdown.js and for a first draw by the vendored Preact.
 class Node {
@@ -208,7 +208,7 @@ async function test() {
     await page.send("Lost", { status: 503 });
     const mark = page.state.outbox[1].mark;
     assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Lost", "Not sure"]]);
-    assert.deepEqual(page.lines(), ["Not sent. Tap to try again", UNSURE]);
+    assert.deepEqual(page.lines(), ["Not sent. Check options", UNSURE]);
     assert.equal(page.env.message.value, "");
     assert.equal(page.notice.text, "");
     page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")], sent_as: { u2: mark } });
@@ -437,10 +437,17 @@ async function test() {
     page.press("Waits behind it");
     assert.equal(page.waits(), 1);
 
+    // A tab saved by the previous page used the whole receipt for its line.
+    const saved = "parlor-room:outbox:example";
+    const copies = JSON.parse(storage.get(saved));
+    copies.find(copy => copy.text === "Refused").line = "Not sent. Tap to try again";
+    storage.set(saved, JSON.stringify(copies));
+
     const reloaded = openPage(storage);
     reloaded.snapshot({ events, delivery: "pending" });
     assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Sent"], ["Refused", "Not sent"], ["On its way", "Not sure"],
       ["Waits behind it", "Not sent"]]);
+    assert.equal(reloaded.lines().filter(line => /Check options/.test(line)).length, 3);
     assert.equal(reloaded.waits(), 0);
     reloaded.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
     assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", null], ["Refused", "Not sent"],
@@ -460,8 +467,8 @@ async function test() {
 
   const { env } = openPage();
   const draw = item => env.eventRows([item])[0];
-  for (const [delivery, word, line] of [["sent", "Sent"], ["delivered", "Received"], ["unsent", "Not sent", "Not sent. Tap"],
-    ["unsure", "Not sure", "Not sure. Look"]]) {
+  for (const [delivery, word, line] of [["sent", "Sent"], ["delivered", "Received"], ["unsent", "Not sent", "Not sent. Check options"],
+    ["unsure", "Not sure", UNSURE]]) {
     const row = draw({ ...said("u1", "Text"), delivery, line, again() {} });
     const [receipt] = withClass(row, "receipt");
     assert.equal(receipt.tag, "span");

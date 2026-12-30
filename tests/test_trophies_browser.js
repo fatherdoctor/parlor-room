@@ -148,9 +148,15 @@ async function main() {
     await wide.keyboard.press("Escape");
     await focusIs(wide, all[0]);
 
-    // Giving one, from the menu of the chat.
+    // Giving one, from the menu of the chat. The window opens on the list of its trophies, and the gift form is one
+    // press from it.
     await wide.locator("#open-menu").click();
     await wide.getByRole("menuitem", { name: "Trophies" }).click();
+    await window_(wide).locator(".trophy-list").first().waitFor();
+    assert.deepEqual(await window_(wide).locator(".trophy-list").first().locator("li strong").allTextContents(),
+      ["Golden Turd", "Clean Sweep", "Bug Catcher", "Lifesaver"], "the menu opens on the list");
+    assert.equal(await window_(wide).locator("form").count(), 0, "and not on the gift form");
+    await window_(wide).getByRole("button", { name: "Give a trophy" }).click();
     const giving = window_(wide).getByRole("button", { name: "Give trophy" });
     assert.equal(await giving.getAttribute("aria-disabled"), "true", "no trophy without a reason");
     await window_(wide).locator("#trophy-why").fill("   ");
@@ -397,10 +403,13 @@ async function main() {
     assert.equal(await window_(viewer).locator(".trophy-list > li").count(), 6);
     assert.deepEqual(await window_(viewer).getByRole("button").evaluateAll(nodes => nodes.map(node => node.ariaLabel)), ["Close"]);
     await viewer.keyboard.press("Escape");
+    await window_(viewer).waitFor({ state: "detached" });
     await viewer.locator("#open-menu").click();
     await viewer.getByRole("menuitem", { name: "Trophies" }).click();
     await window_(viewer).waitFor();
     assert.equal(await window_(viewer).locator("form").count(), 0);
+    assert.deepEqual(await window_(viewer).getByRole("button").evaluateAll(nodes => nodes.map(node => node.ariaLabel)),
+      ["Close"], "the menu opens on the list, and a person who may not give has no gift button");
     for (const page of [wide, phone, other, viewer]) assert.deepEqual(page.errors, []);
   } finally {
     await browser.close();

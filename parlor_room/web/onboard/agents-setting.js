@@ -157,7 +157,7 @@ export function AgentsSetting({ RemoveAccess }) {
             ${local && html`<button type="button" class="secondary" aria-disabled=${String(busy !== null)}
               onClick=${event => save(entry, true, event.currentTarget)}>Hide</button>`}
             ${local && html`<button type="button" class="secondary" aria-haspopup="dialog"
-              onClick=${event => openTrophies(entry.id, "give", event.currentTarget)}>Trophies</button>`}
+              onClick=${event => openTrophies(entry.id, "list", event.currentTarget)}>Trophies</button>`}
             ${agent && html`<${RemoveAccess} agent=${agent} onDone=${() =>
               (document.querySelector("#settings-dialog .desktop-window-close button") ??
                 document.querySelector("#settings-dialog .settings-close button"))?.focus()} />`}

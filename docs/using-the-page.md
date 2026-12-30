@@ -2,7 +2,8 @@
 
 What the browser page does once a session is listed.
 
-When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden.
+When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden. The message box
+shows only while a chat or a room is open. For an agent that takes no messages from the page it says "View-only agent".
 
 ## Send while an agent works
 
@@ -36,7 +37,7 @@ Where the owner of a Claude Code agent has [turned this on](linking-agents.md#an
 
 Only **Deny** is there when the card cannot show exactly what will run: the input is too long, holds a token that the page hides or an invisible character, or has a field that the page does not know. Read it in the terminal.
 
-These stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool, and all questions of Gemini. The page shows one question of an agent at a time: the next one comes when the first is closed.
+These stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool. For Gemini, see the next section: a menu that the page does not support stays in the terminal, and so does every question while page answers are off. The page shows one question of an agent at a time: the next one comes when the first is closed.
 
 A question waits on the page for just under 10 minutes. Then its line says "Expired", and the terminal still asks. No time limit and no fault ever allows anything.
 
@@ -119,6 +120,9 @@ of the chat list and the quick links. Under the field, choose **All chats** or,
 with a chat open, **This chat**. A line says how many messages were found, and
 which chats were not searched to the end.
 
+If no answer comes within 15 seconds, the page says that the search failed or that
+the message could not be loaded. Press Enter to search again, or press the result again.
+
 Each result shows the chat, who wrote the message, the time and the words
 around the match. Select it to open its chat at that message. The page scrolls
 there, puts a line around the message and gives it the focus. On a wide page
@@ -137,7 +141,7 @@ only.
 
 ## Settings Agents
 
-Open **Settings** and find an agent under **Agents**. On a wide page, the buttons sit to the right of the agent’s name, with the arrows at the end. When space is tight, the arrows stay beside the name and the other buttons move below it. Scroll sideways across those buttons if the text needs more room. Choose **Rename** to change its names, face and color, **Trophies** to give it one, the arrows **↑** (Move up) and **↓** (Move down) to change its place in the side menu, or **Hide** to hide it across the site. A hidden agent keeps its chat and stays in its rooms. Choose **Show** under **Hidden from the list** to restore it. **Remove access** withdraws permission; the agent must be allowed again.
+Open **Settings** and find an agent under **Agents**. On a wide page, the buttons sit to the right of the agent’s name, with the arrows at the end. When space is tight, the arrows stay beside the name and the other buttons move below it. Scroll sideways across those buttons if the text needs more room. Choose **Rename** to change its names, face and color, **Trophies** to see the ones it has, the arrows **↑** (Move up) and **↓** (Move down) to change its place in the side menu, or **Hide** to hide it across the site. A hidden agent keeps its chat and stays in its rooms. Choose **Show** under **Hidden from the list** to restore it. **Remove access** withdraws permission; the agent must be allowed again.
 
 To remove an agent, use the host computer. The link below the list opens the [removal instructions](linking-agents.md#link-an-agent-in-your-account).
 When adding the first agent, choose its program and copy the start command into a terminal on the host computer. The
@@ -159,9 +163,10 @@ stand in the chat list and in the head of a chat with that one agent. Everyone w
 picture to read why it was given, when and by whom, and **All trophies of** the agent for the whole list.
 
 Only an owner gives a trophy or takes one away; no command and no agent can. Open the **⋮** menu of the agent's chat,
-or the agent under **Settings** › **Agents**, and choose **Trophies**. Pick one of the eight, write one line why (80
-characters at most, for everyone to read) and select **Give trophy**. In the list of all trophies, **Take away** asks
-once more before the trophy goes.
+or the agent under **Settings** › **Agents**, and choose **Trophies**. Its window, **Trophies of** the agent, opens on
+the list of its trophies, or on the line that it has none. **Give a trophy** below the list opens the form: pick one of
+the eight, write one line why (80 characters at most, for everyone to read) and select **Give trophy**. In the list,
+**Take away** asks once more before the trophy goes.
 
 **Star of the Week** and **Fast Finisher** have one holder. Give one again, and it moves on from the holder before,
 whose wins stay in its list and are counted. Taking one away removes that win; the trophy does not go back to the holder
@@ -230,9 +235,12 @@ next step of the agent.
 
 When a message did not arrive, the mark is a "!" with one line below:
 
-- "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
-- "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
-  first press asks once more, and the second one sends the text again. The page never does that by itself.
+- **Not sent. Check options** opens a menu with the reason and the actions **Send again**, **Edit**, and **Remove**.
+- **Not sure it arrived. Check options** opens the same menu. Look at the conversation or the terminal before choosing
+  **Send again**. Opening the menu leaves the message as it is.
+
+**Edit** moves the text back to an empty message box. **Remove** takes the row off this page. Both actions leave any
+earlier delivery as it was. If an attachment is lost, choose **Edit** to recover the text and add the attachment again.
 
 A message that arrives late still gets its filled mark.
 
@@ -251,16 +259,16 @@ The page makes each picture small before it leaves the device: at most 2,000 pix
 place data and nothing else that the camera wrote into the photo. A moving GIF becomes a still. For a file that the browser
 does not know, the page says "This picture cannot be opened here."
 
-Send uploads the pictures first and then sends the message. The marks are those of every message, and the line below one that
-was not sent gives the reason:
+Send uploads the pictures first and then sends the message. The **Check options** menu gives the reason when a picture
+message does not arrive:
 
 - "The picture did not reach the agent. Nothing was sent."
 - "A picture is still in the box of the terminal. Remove it there."
 - "The terminal has a draft."
 - "Codex takes no picture in this step. Send it again in a moment."
 
-When it says "Your draft is put aside there. Ctrl+S brings it back.", the text that stood in the terminal is safe, and that
-key in the terminal shows it again. When nobody knows whether the message arrived, sending it once more takes two presses, as
+When it says "Your terminal draft was saved. Restore it in the terminal.", the text that stood in the terminal is safe: press
+Ctrl+S there to show it again. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
 for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
 pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
 whose pictures had yet to reach the server gives only its text back.
@@ -304,15 +312,12 @@ without a file**; until then your question does not go.
 | "It is not plain text." | A text, Markdown or CSV file is UTF-8 with no control characters |
 | "It cannot be read here." | The browser could not read the file |
 
-The server checks the whole file again at the send. It can then say under the message "Not sent." with a reason from the
-table, or "Its content does not fit its name, or it is protected.": a PDF or office file is not what its name says, or an
-office file has a password or macros. "The file did not reach the agent. Nothing was sent." covers the other failures, for example too many uploads in
-a short time or no room for the file; one press tries again. "Not sent. The file is lost. Tap to get the text back" means
-that a reload came before the server had the file: add it again.
+The server checks the whole file again at the send. The **Check options** menu shows why a file did not arrive. For
+example, a PDF or office file may have content that does not fit its name, a password, or macros. If a reload came before
+the server had the file, choose **Edit** to recover the text and add the file again.
 
-The marks are those of every message, and an uncertain send is as with pictures: sending it once more takes two presses,
-it uses the file already uploaded, and if both arrive, each has its own bubble. "Not sent once more. Look whether the
-first one arrived." means that the server knows by now what became of the first one. A file that is never sent leaves the
+For an uncertain send, **Send again** uses the file already uploaded. If both sends arrive, each has its own bubble.
+"Not sent once more. Look whether the first one arrived." means that the server knows by now what became of the first one. A file that is never sent leaves the
 server after an hour. A sent one leaves after 30 days at the latest: the name stays, and its box says "File removed".
 
 ### Steps between messages
@@ -367,7 +372,8 @@ with the author's face and name, and the time stands in that line. A later messa
 and its time stands in the first line of the text. A screen reader can read the author and time of each message. The space
 between two groups is clearly larger than the space inside a group.
 In a group of your own messages the last one shows the delivery mark for those before it. A message that did not arrive
-always shows its own mark.
+always shows its own mark. **Check options** opens the same menu as in a one-on-one chat. If the room asks you to
+wait before sending again, the menu shows the wait.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray
@@ -379,13 +385,13 @@ Select a face or a name once, in the head, at a message or in the list, for the 
 menu opens beside the face or name. On a phone it comes up from the lower edge. Select outside it to close it. The menu
 shows only what this Parlor Room can do now:
 
-- **Open session** shows the agent's own chat, when the chat list has it.
+- **Open chat** shows the agent's own chat, when the chat list has it.
 - **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
 - **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
   stays, so mentions and old messages stay right, and the agent gets no message about it.
-- **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's session goes on. **Agents** in the **⋮** menu brings it back.
+- **Remove from room** asks once. The question opens in the center on a wide page and in the sheet on a phone. The agent's chat goes on. **Agents** in the **⋮** menu brings it back.
 
 On a phone your own messages are filled with the main color of the page, with your face at the left, where the other faces are. The sharp corner of your own bubble is at the right. On a wide page
 they have a light tint of that color and the same places for your face and name. Select your face or name, or

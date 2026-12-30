@@ -303,16 +303,34 @@ class ContentTests(OutboxCase):
                 self.member(AGENT, name="Juniper", **changes)
                 seq = self.post(sender=AGENT)
                 self.assertEqual(self.export(), [])
-                expected = ({"state": "not_sent", "why": "not_confirmed", "name": "Juniper"}
-                            if "confirmed_rev" in changes
-                            or changes.get("state") == "proposed" else None)
-                self.assertEqual(self.outbound().get(str(seq)), expected)
+                # The name of the statement, or the one in the room for a member that is not on the list.
+                name = ("Juniper" if "confirmed_rev" in changes or changes.get("state") == "proposed"
+                        else "Juniper " + MARK)
+                self.assertEqual(self.outbound().get(str(seq)),
+                                 {"state": "not_sent", "why": "not_confirmed", "name": name})
         self.member(AGENT)
         self.decided(AGENT)
         self.post(sender=AGENT)
         self.assertEqual(self.export(), [(1, 1)])
         with self.tx() as tx, self.assertRaises(ValueError):
             outbox.export(tx, {**self.north.keys.record(), "room": "desk"}, self.check)
+
+    def test_only_a_chat_line_of_a_member_off_the_list_says_that_it_stayed(self):
+        self.confirm()
+        self.partner()
+        self.member(OPERATOR)
+        self.decided(OPERATOR)
+        own = self.post("Of a member off the list.", AGENT)
+        self.outside(self.post("Taken from outside.", AGENT), 1)
+        self.post("From an outside member.", "out." + CROSSING[AGENT])
+        self.post("A note.", AGENT, kind="note")
+        self.post("A notice.", AGENT, kind="notice")
+        self.post("From nobody of this site.", "session-kite")
+        self.assertEqual(self.export(), [])
+        self.assertEqual(self.outbound(), {
+            str(own): {"state": "not_sent", "why": "not_confirmed", "name": "Juniper " + MARK}})
+        self.post("Of a stated member.")
+        self.assertEqual(self.export(), [(1, 1)])
 
     def test_the_wait_of_the_first_day_never_comes_back(self):
         def state_all(rev):
@@ -416,6 +434,21 @@ class UnsentTests(OutboxCase):
         self.assertEqual(states[str(in_reference)], {"state": "not_sent", "why": "secret"})
         self.assertEqual(len(states), len(table) + 1)
         self.assertEqual({state["state"] for state in states.values()}, {"not_sent"})
+
+    def test_a_hello_and_a_roster_with_a_secret_take_no_number(self):
+        self.pair_up()
+        private = records.INVITATION_PREFIX + "x" * 8
+        member = {"id": CROSSING[AGENT], "rev": 1, **dict.fromkeys(records.ROSTER_MEMBER_FIELDS[2:]), "role": "agent"}
+        for field in ("name", "handle"):
+            with self.subTest(field):
+                self.assertIsNone(self.number("roster", members=[{**member, field: private}], confirmed=[], takes=None))
+        with self.subTest("label"):
+            self.assertIsNone(self.number("hello", **{**self.hello(), "label": private}, confirmed=True))
+        self.north.keys.rekey()
+        before = self.stored()
+        with self.subTest("a key change"), self.assertRaises(Refusal), self.tx() as tx:
+            outbox.start_epoch(tx, self.north.keys.record(), {**self.hello(), "label": private})
+        self.assertEqual((self.rows(), self.stored()), ([], before))
 
     def test_a_check_that_cannot_run_settles_nothing(self):
         path = self.folder / "sign-in.txt"

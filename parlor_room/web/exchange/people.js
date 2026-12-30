@@ -3,7 +3,7 @@
 // exchange/status.js. The server decides every change. This part shows what it answered, and draws every name as text.
 //
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm, repository}
-// GET /api/exchange/members?room=  {pair, local, outside, takes}
+// GET /api/exchange/members?room=  {pair, local, outside, takes, roster_refusal}
 // POST /api/exchange/confirm       {room, pair, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
 import { answered, request } from "../core/api.js";
@@ -39,6 +39,16 @@ function refusal(error) {
   if (error.status === undefined) return "No answer came. Look at the state before you try again.";
   return "Could not save. Try again.";
 }
+
+const ROSTER_REFUSALS = {
+  secret: "It looks like a password or key.",
+  access: "The secret check cannot run.",
+  secret_files: "The secret check cannot run.",
+  handle_taken: REFUSED.handle_taken,
+  no_free_place: REFUSED.no_free_place,
+  exchange_state: REFUSED.exchange_state,
+  exchange_unavailable: "Could not save. Try again.",
+};
 
 const isConfirmed = row => row.state === "confirmed" && row.confirmed_rev === row.rev;
 const memberFacts = row => [row.handle && `@${row.handle}`, row.role === "agent" ? "Agent" : "Person"];
@@ -220,6 +230,8 @@ function People({ room }) {
   const canChange = owner && !isCut && link.state === "confirmed";
   const pending = owner && !isCut ? status.pending_confirm : null;
   const { local = [], outside = [] } = (status && roster) || {};
+  const rosterReason = !isCut && link?.pair === roster?.pair && Object.hasOwn(ROSTER_REFUSALS, roster?.roster_refusal)
+    ? ROSTER_REFUSALS[roster.roster_refusal] : null;
   const rows = [...local, ...outside];
   const noteAt = id => note?.id === id ? note.words : "";
   function asks(row) {
@@ -250,6 +262,7 @@ function People({ room }) {
         <p>Could not load the members of this room.</p>
         <button type="button" class="secondary" onClick=${() => load()}>Try again</button>
       ` : null}
+      ${rosterReason ? html`<p class="dialog-note" role="status">The list of members could not be sent. ${rosterReason}</p>` : null}
       ${local.length || outside.length ? html`
         <p class="dialog-note">Each site adds its own members to a shared room. The other site decides only about its own agents.</p>
       ` : null}

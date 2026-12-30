@@ -134,7 +134,9 @@ even when it cannot be written down. The site keeps up to 16 reports per person 
 `--account ID` if multiple owners are enabled. Confirm to remove that owner's passkeys and sign them out
 everywhere. Open the printed link and press **Make a passkey**. If the command reports a missing sign-in name
 or a problem with OpenSSL, restore the required configuration or program first. To recover with ordinary
-links instead, confirm `parlor-room passkeys off`, then run `parlor-room key`.
+links instead, confirm `parlor-room passkeys off`, then run `parlor-room key`. If every enabled owner is at
+the passkey limit and you need link sign-in now, confirm `parlor-room passkeys off --emergency` before running
+`parlor-room key`.
 
 **Someone else lost their device.** An owner makes a new sign-in link in **People**. With it the person makes a new
 passkey, and then reports the old one as lost under **Devices**. Or the owner turns the person's access off, which ends
@@ -172,10 +174,16 @@ open link of 0.3 lived ten minutes and does not carry over.
 `parlor-room passkeys off` goes back to links. It asks first. Then whoever holds a signed-in browser does every act of
 its role with no touch. The passkeys are kept, and so are the sign-ins that they made.
 
-Turning them on again needs a new passkey, and an account holds eight at most. So before you switch passkeys off, make
-sure that the owner who will turn them on again has a free slot: remove an unused passkey under **Settings**,
-**Devices**, which lists passkeys only while they are on. Or use another enabled owner with room, with
-`parlor-room passkeys on --account ID`.
+Turning them on again requires a new passkey, and an account holds at most eight. The normal switch to links
+requires at least one enabled owner with a free slot. Remove an unused passkey under **Settings**, **Devices**
+while passkeys are on. If another enabled owner already has room, use `parlor-room passkeys on --account ID`
+with that owner's ID when you switch back. The command checks that owner's capacity before issuing the link.
+
+If the site is already in link mode and every enabled owner is full, run
+`parlor-room passkeys on --reset-passkeys` at the host terminal. Add `--account ID` if multiple owners are
+enabled. Confirm to remove all passkeys for that owner and end the sign-ins those passkeys made. Other accounts
+keep their passkeys. Declining leaves access intact. Open the printed link, make a new passkey, and use it to
+sign in. Link sign-in stays available until that proof switches the site back to passkeys.
 
 To turn them on again, run `parlor-room passkeys on`, open the link and make a new passkey. The same device can make it,
 also when it has a passkey for this site already. The device may then replace its old passkey with the new one. The old

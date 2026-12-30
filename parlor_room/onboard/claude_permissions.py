@@ -35,6 +35,8 @@ WORDS = {
     "program": "{name} needs Claude Code or Antigravity CLI to answer permission questions from the page.",
     "not_linked": "{name} is not linked to the page. Run: parlor-room join (in its terminal)",
     "same_account": "The page and the agent need two accounts, else a command of the agent could give the answer.",
+    "path_too_long": "{path} is too long for a Unix socket, which takes at most {limit} bytes. "
+                     "Choose a shorter folder for the sockets of the helper, and link the agent again",
     "on": "Permissions are on for {name}. To use them, end this one session and start it again in the same pane with:\n"
           "  claude --continue --settings {path}\n"
           "Other sessions and your settings stay as they are.\n"
@@ -435,6 +437,14 @@ def hook_command(folder):
     return " ".join(map(shlex.quote, words))
 
 
+def too_long(path):
+    """The sentence for a producer socket whose path does not fit a Unix socket, or None when it fits."""
+    from parlor_room.onboard.join import MAX_SOCKET  # It loads much, and the hook does not need it.
+    if len(os.fsencode(path)) <= MAX_SOCKET:
+        return None
+    return WORDS["path_too_long"].format(path=path, limit=MAX_SOCKET)
+
+
 def turn_on(record):
     if record.program not in ("claude", "agy"):
         raise ValueError(WORDS["program"].format(name=record.name))
@@ -446,6 +456,10 @@ def turn_on(record):
     if record.program == "agy":
         make_once(record.path(MARK), "on\n")
         return WORDS["on_agy"].format(name=record.name)
+    gate_socket = session.get("gate_socket")
+    # The hook reaches the helper at the producer socket beside the send socket, and that path must fit a Unix socket.
+    if isinstance(gate_socket, str) and (words := too_long(gate_socket + "-permission")):
+        raise ValueError(words)
     path = record.path(SETTINGS)
     put(path, {"hooks": {"PermissionRequest": [{"matcher": "|".join(TOOLS), "hooks": [
         {"type": "command", "command": hook_command(record.folder), "timeout": TIMEOUT}]}]}})

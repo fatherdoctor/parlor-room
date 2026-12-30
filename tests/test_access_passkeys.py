@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.access import SESSION_SECONDS, Access, digest
+from parlor_room.access import MAX_PASSKEYS, SESSION_SECONDS, Access, digest
 from parlor_room.challenges import Pending
 
 
@@ -197,6 +197,45 @@ class PasskeysTest(unittest.TestCase):
         self.assertIsNone(self.register(self.access.issue(), "cred-8", previous=cookie))
         self.assertEqual(len(self.access.accounts()["passkeys"]), 8)
         self.assertTrue(self.access.allows(cookie))
+
+    def test_mode_changes_require_an_enabled_owner_with_room(self):
+        for full, other_owner in ((False, False), (True, True), (True, False)):
+            with self.subTest(full=full, other_owner=other_owner):
+                self.path = self.path.with_name(f"access-{full}-{other_owner}.json")
+                self.access = Access(self.path)
+                session = self.access.redeem(self.access.issue())
+                self.owner = self.access.principal(session).account_id
+                if other_owner:
+                    self.access.change(lambda data: data["accounts"].append(
+                        {"id": "moss", "label": "Moss", "role": "owner"}))
+                value = self.access.mode_change_link(self.owner)
+                session = self.register(value, "cred-0")
+                if full:
+                    for number in range(1, MAX_PASSKEYS):
+                        session = self.register(self.access.issue(account=self.owner), f"cred-{number}")
+                if full and not other_owner:
+                    before = self.path.read_bytes()
+                    with self.assertRaises(ValueError):
+                        self.access.set_link_mode()
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertTrue(self.access.allows(session))
+                    self.access.set_link_mode(emergency=True)
+                else:
+                    self.assertTrue(self.access.set_link_mode())
+
+                chosen = self.owner
+                if full:
+                    before = self.path.read_bytes()
+                    with self.assertRaises(ValueError):
+                        self.access.mode_change_link(chosen)
+                    self.assertEqual(self.path.read_bytes(), before)
+                    if not other_owner:
+                        continue
+                    chosen = "moss"
+                value = self.access.mode_change_link(chosen)
+                session = self.register(value, "new-cred")
+                self.assertEqual(self.access.principal(session).account_id, chosen)
+                self.assertEqual(self.access.mode(), "passkey")
 
     def test_sign_in_preserves_a_different_accounts_session(self):
         self.add_moss()

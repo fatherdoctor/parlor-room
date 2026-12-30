@@ -1,7 +1,9 @@
 # Configuration
 
-The fields of the configuration file. Start from `example.config.json`, or let `parlor-room setup` write one
-([Setup and recovery](setup-and-recovery.md)). The example also shows a room; see [The room](#the-room).
+The fields of the configuration file. Let `parlor-room setup` write your starting file
+([Setup and recovery](setup-and-recovery.md)). For a server with agents of several accounts and a room, you can copy
+`example.config.json` instead: replace its paths, UIDs and hashes, take out the `"//"` comment, and add `sign_in` if you
+want [passkeys](sign-in.md#a-site-without-a-name-or-a-certificate). [The room](#the-room) explains its room.
 
 ## Site settings and upgrades
 
@@ -139,7 +141,8 @@ record — put the block back and restart the server, and each computer then enr
 also drops every past revocation, so a computer ID removed before the damage can name a host again.
 
 Make the certificate and its key with `parlor-room host cert CONFIG`. Issue an enrollment code at the console terminal
-using `parlor-room host code CONFIG --host ID --provider PROVIDER`.
+using `parlor-room host code CONFIG --host ID --provider PROVIDER`. For a connector on another computer, add
+`--url https://CONSOLE_IP:PORT`: without it the link has the first address of `binds`.
 Run `parlor-room connector enroll FOLDER --session ID --root PATH` as the owner of the local session and enter the
 link when prompted. Keep enrollment links out of shell history and logs. Start the connector with
 `parlor-room connector run FOLDER --root PATH`. [Remote hosts](remote-hosts.md#connect-a-computer) has these steps in
@@ -283,9 +286,9 @@ makes up to 8 group rooms, the configured one included. No two rooms share an `i
 
 ### The exchange block
 
-An exchange room is one group room that two sites share, each with its own Parlor Room. **The exchange is still being
-built. Until all of it is there, Parlor Room checks the block and then refuses the configuration, and names the parts
-that are missing.** Local rooms start as before.
+An exchange room is one group room that two sites share, each with its own Parlor Room. A site without this block has
+local rooms only. The owners pair the two sites at the terminal: one runs `parlor-room exchange invite CONFIG ROOM`, and
+the other `parlor-room exchange accept CONFIG ROOM` with that invitation. `ROOM` is the `id` of the room.
 
 ```json
 {"id": "exchange", "label": "North and South", "kind": "shared",
@@ -377,5 +380,5 @@ A live member's session must be one the room can tie to one account:
 ## Tool steps
 
 The line of steps between two messages is closed by default and can be opened in the transcript. To start with open lines,
-set `showToolSteps` to `true` in `parlor_room/web/settings.js`. Historical tool steps with a turn-start timestamp
+set `showToolSteps` to `true` in `parlor_room/web/settings/settings.js`. Historical tool steps with a turn-start timestamp
 are marked approximate. A step with no timestamp remains available in its line.

@@ -1,13 +1,16 @@
 // The search of the page: one search at a time over the texts a person types, and the pages of history around one
 // hit. This file is the requests and the data of the search; the line, the results and the view are other files of
-// this folder. `request` of core/api.js is the only way out (docs/architecture.md, section 5.5).
-import { request } from "../core/api.js";
+// this folder. `readWithin` of core/api.js is the only way out (docs/architecture.md, section 5.5).
+import { readWithin } from "../core/api.js";
 
 const SHORTEST = 2;    // the fewest characters of a text that can be searched, as parlor_room/search/match.py
 export const LONGEST = 100;   // the most characters of the same, counted as Python counts a str
 const RETRIES = 5;     // the times the same text goes out again after a 429, before the search fails
 const WAIT = 1;        // the seconds of one wait when the server gave no positive number
 const PAGES = 4;       // the most pages `around` reads for one hit
+// The longest wait for one whole answer, a search or one page of history. The server ends a search after 5 seconds
+// (parlor_room/search/chats.py), so a longer wait is a connection that stalled. A wait after a 429 does not count.
+export const DEADLINE_MS = 15000;
 const FAILED = "Search failed. Try again.";
 
 // The text as the server tidies it: a run of whitespace becomes one space and the ends go. The count is of code
@@ -54,8 +57,9 @@ export function searcher(show) {
       let answer = null;
       let trouble = null;
       try {
-        answer = await request(address(now));
+        answer = await readWithin(address(now), DEADLINE_MS);
       } catch (error) {
+        // The deadline ends here too, as an error with no status: the slot is free and a late answer has no reader.
         trouble = error;
       }
       // A 429 is no failure: the server runs two searches at once and this one was the third, so the same text goes
@@ -118,13 +122,14 @@ export function searcher(show) {
 function page(entry, before, generation) {
   const room = entry?.kind === "room";
   const params = new URLSearchParams(room ? { room: entry.id, before } : { session: entry.id, generation, before });
-  return request(`/api/${room ? "room/history" : "history"}?${params}`);
+  return readWithin(`/api/${room ? "room/history" : "history"}?${params}`, DEADLINE_MS);
 }
 
 // The messages around one hit, or null when no page holds it any more. `entry` is an entry of the chat list and `hit`
 // one of the results of a search. `at` is the `before` the walk begins with: the page that holds the hit for a room,
 // and the page above it for a session, which names none for its first older page. `earlier` is where the messages that
-// the page holds begin, for a hit that has no `at` of its own. An error of a request goes to the caller.
+// the page holds begin, for a hit that has no `at` of its own. An error of a request goes to the caller,
+// and so does a page that is not here at its deadline.
 export async function around(entry, hit, { generation, earlier } = {}) {
   const start = hit?.at ?? earlier;
   // Without a place to begin the walk there is nothing to ask for, so no request goes out.

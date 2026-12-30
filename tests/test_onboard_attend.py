@@ -513,6 +513,34 @@ class HelperTests(World):
         self.assertEqual(shown[0], shown[1])
         self.assertNotIn("permissions", shown[0])
 
+    def test_the_producer_socket_stays_within_the_path_a_unix_socket_takes(self):
+        """The private producer socket of the page answers lies beside the send socket, at the full path. A path too
+        long for a Unix socket leaves the helper serving without it, and says which path it is and how to choose a
+        shorter folder."""
+        other = os.geteuid() + 1
+        for name, deep in (("the path fits", False), ("the path is too long", True)):
+            with self.subTest(name), \
+                    patch("parlor_room.claude_terminal.peer_identity", return_value=(os.getpid(), other)):
+                if deep:
+                    folder = self.root / ("d" * (90 - len(str(self.root)) - 1))
+                    folder.mkdir(mode=0o700)
+                    self.write_socket = folder / "rivet-write"
+                self.write_files()
+                self.put("session.json", {**self.read("session.json"), "caller_uid": other,
+                                          "gate_socket": str(self.write_socket)})
+                self.server.then = YES
+                helper = self.start_helper()
+                self.assertIs(self.send("A message for the test.").get("accepted"), True)
+                said, producer = self.log.getvalue(), Path(f"{self.write_socket}-permission")
+                if deep:
+                    self.assertFalse(producer.exists())
+                    self.assertIn(str(producer), said)
+                    self.assertIn("shorter", said)
+                else:
+                    self.assertTrue(producer.exists())
+                    self.assertNotIn("too long", said)
+                helper.end()
+
     def test_the_link_offers_answers_only_while_the_mark_is_there(self):
         """For a server of another account: the mark gives the link its field and lets the hook register."""
         other = os.geteuid() + 1
