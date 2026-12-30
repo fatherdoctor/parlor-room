@@ -246,6 +246,8 @@ console.log('Markdown fixtures cover all three providers, required elements, and
 async function checkMath() {
   const requests = new Node('head');
   const body = new Node('body');
+  const timers = [];
+  Object.assign(context, { MathMLElement: Node, setTimeout: run => timers.push(run) });
   Object.assign(context.document, {
     head: requests,
     compatMode: 'CSS1Compat',
@@ -278,7 +280,9 @@ async function checkMath() {
     ['list item', '- ' + inline, 'li', 1, 1],
     ['table cell', cell(bracket), 'td', 1, 1],
     ['bad formula keeps the source', bad, 'p', 0, 1],
-    ['untrusted link command', String.raw`\(\href{https://example.org}{x}\)`, 'p', 1, 1],
+    ['spaces of a formula are no fence', String.raw`\(a~~~b\)`, 'p', 1, 1],
+    ['formulas past the time of the draw are filled later', String.raw`\(a\) \(b\) \(c\)`, 'p', 3, 1, 'slow'],
+    ['untrusted link command',String.raw`\(\href{https://example.org}{x}\)`, 'p', 1, 1],
     ['late load leaves the newer draw in place', 'New answer', 'p', 0, 1, 'check replacement'],
   ]) {
     const row = before === 'discarded' || before === 'check replacement' ? replacedRow : body;
@@ -300,7 +304,19 @@ async function checkMath() {
       assert.equal(old.textContent, bracket, what);
       assert.equal(replacedRow.firstChild, newer, what);
     } else {
+      // A text that was read before is only drawn. The time for its formulas ends after the first one.
+      if (before === 'slow') {
+        context.renderMarkdown(source);
+        clock.step = 26;
+      }
       row.replaceChildren(...context.renderMarkdown(source).childNodes);
+      if (before === 'slow') {
+        assert.equal(descendants(row, 'math').length, 1, what);
+        // Each turn has time for one formula.
+        clock.step = 60;
+        while (timers.length) timers.shift()();
+        clock.step = 0;
+      }
       if (before === 'failure') {
         requests.firstChild.onerror();
         await Promise.resolve();
@@ -317,7 +333,7 @@ async function checkMath() {
     if (before === 'failure') {
       // The next rows are those of a page that did not try yet.
       requests.replaceChildren();
-      vm.runInContext('mathLoad = undefined;', context);
+      vm.runInContext('mathScript = mathLibrary = undefined;', context);
     }
   }
 }

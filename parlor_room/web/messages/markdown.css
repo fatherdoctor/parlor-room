@@ -74,6 +74,7 @@
 .markdown-math-display {
   display: block;
   overflow-x: auto;
+  overflow-y: hidden;
   text-align: center;
   scrollbar-width: thin;
 }

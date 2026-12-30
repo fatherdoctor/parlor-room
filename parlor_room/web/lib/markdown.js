@@ -141,8 +141,9 @@ const PAGE_INLINE = {
 // runs into code ("$$ is the PID: `echo $$`"), and an empty one stays text ("$$$$").
 function mathToken(src) {
   const raw = /^(?:\\\([^`\n]*?\\\)|\\\[[^`]*?\\\]|\$\$[^`]*?\$\$)/.exec(src)?.[0];
-  // A tilde fence, also one in a list or a quote, can contain the closing delimiter as literal code.
-  if (!raw || raw.includes('~~~')) return;
+  // A tilde fence, also one in a list or a quote, can contain the closing delimiter as literal code. Inside a line, "~~~" is
+  // three spaces of a formula.
+  if (!raw || /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*~~~/m.test(raw)) return;
   const formula = raw.slice(2, -2);
   if (formula.trim()) return { type: 'math', raw, formula, display: !raw.startsWith('\\(') };
 }
@@ -182,31 +183,45 @@ const DISPLAY_MATH = {
 
 const MATH_MAX_LENGTH = 2000;
 const MATH_CACHE_SIZE = 500;
+const MATH_SLICE_MS = 50;
 const mathCache = new Map();
-let mathLibrary;
-let mathLoad;
+// The placeholders that still show their source, each with its token: they wait for the library or for a free moment.
+const mathWaiting = [];
+let mathScript;
+let mathLibrary; // null after a failed load, and in a browser that cannot draw MathML
 
 function loadMath() {
-  return mathLoad ??= new Promise(resolve => {
-    const script = markdownNode('script');
-    script.src = '/vendor/katex.min.js';
-    script.onload = () => {
-      mathLibrary = globalThis.katex;
-      resolve(performance.now() + MARKDOWN_BUDGET_MS);
-    };
-    script.onerror = () => resolve(0);
-    document.head.append(script);
-  });
+  if (mathScript) return;
+  mathScript = markdownNode('script');
+  mathScript.src = '/vendor/katex.min.js';
+  mathScript.onload = mathScript.onerror = () => {
+    mathLibrary = (globalThis.MathMLElement && globalThis.katex) || null;
+    fillWaiting();
+  };
+  document.head.append(mathScript);
 }
 
-function fillMath(node, token, deadline) {
-  if (!mathLibrary || performance.now() > deadline || token.formula.length > MATH_MAX_LENGTH) return;
+// Many formulas are filled in short turns, so that the page stays quick and none of them is left out.
+function fillWaiting() {
+  if (!mathLibrary) mathWaiting.length = 0;
+  const end = performance.now() + MATH_SLICE_MS;
+  while (mathWaiting.length) {
+    const [node, token] = mathWaiting.shift();
+    // Callers can move the placeholder out of the returned container or discard it on a redraw.
+    if (node.isConnected) fillMath(node, token);
+    if (performance.now() > end) break;
+  }
+  if (mathWaiting.length) setTimeout(fillWaiting);
+}
+
+function fillMath(node, token) {
+  if (token.formula.length > MATH_MAX_LENGTH) return;
   const formula = (token.display ? 'd' : 'i') + token.formula;
   if (!mathCache.has(formula)) {
     let rendered = markdownNode('span');
     try {
       mathLibrary.render(token.formula, rendered, {
-        output: 'mathml', throwOnError: true, trust: false,
+        output: 'mathml', throwOnError: true, trust: false, errorColor: 'currentColor',
         displayMode: token.display, maxExpand: 1000, maxSize: 5,
       });
     } catch {
@@ -223,11 +238,15 @@ function mathPlaceholder(token) {
   const node = markdownNode('span');
   node.className = token.display ? 'markdown-math markdown-math-display' : 'markdown-math';
   node.append(markdownNode('code', token.source ?? token.raw));
-  if (mathLibrary) fillMath(node, token, markdownDeadline);
-  else loadMath().then(deadline => {
-    // Callers can move the placeholder out of the returned container or discard it on a redraw.
-    if (node.isConnected) fillMath(node, token, deadline);
-  });
+  if (mathLibrary === null) return node;
+  // Formulas take at most half of the time of a text, so that the rest of it is still drawn.
+  if (mathLibrary && performance.now() <= markdownDeadline - MARKDOWN_BUDGET_MS / 2) {
+    fillMath(node, token);
+  } else {
+    if (mathLibrary && !mathWaiting.length) setTimeout(fillWaiting);
+    mathWaiting.push([node, token]);
+    loadMath();
+  }
   return node;
 }
 
