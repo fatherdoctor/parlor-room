@@ -51,6 +51,8 @@
   padding-block: .8rem var(--events-end);
 }
 .empty { margin-top: 1.75rem; color: var(--muted); }
+.ask-owner { white-space: pre-line; }
+.ask-owner > a { display: block; }
 .activity-body .copy { font-size: .875rem; line-height: 1.55; }
 .activity-body {
   background: var(--bubble);

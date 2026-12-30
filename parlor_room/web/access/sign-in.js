@@ -17,7 +17,8 @@ const CHALLENGE_MS = 120000;
 const MAKE = "Make a passkey";
 const SIGN_IN = "Sign in with a passkey";
 const UNKNOWN = "That passkey is not known here.";
-const LINK_OVER = "This link does not work any more. For a new one, run parlor-room key on the computer of Parlor Room, or ask an owner.";
+// The page of the guide that holds the command of the terminal for a new sign-in link.
+const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md";
 const KIND_COLOR = { computer: "blue", phone: "violet", tablet: "teal" };
 const SUGGESTIONS = {
   computer: ["Office PC", "Home PC", "Laptop"],
@@ -93,8 +94,21 @@ function show(view) {
 }
 
 function say({ line }, text, error = false) {
-  line.textContent = text;
+  // No words clear the line with no child at all, so that `.passkey-line:empty` hides it again.
+  line.replaceChildren(...(text ? [text] : []));
   line.toggleAttribute("data-error", error);
+}
+
+// The words of a link that is over: a sign-in link is the one way in, so the command leaves the page and one plain
+// sentence stays, with a link to the page of the guide that has the command.
+function linkOver() {
+  const words = textElement("span", "This link no longer works.\nAsk the owner for a new one.", "ask-owner");
+  const link = textElement("a", "How to make a sign-in link");
+  link.href = GUIDE;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  words.append(link);
+  return words;
 }
 
 function sayFailure(view, error) {
@@ -256,7 +270,7 @@ export function firstPasskey(key, fragment) {
     view.button.textContent = proof ? SIGN_IN : MAKE;
   };
   return pressed(view, async () => {
-    view.unauthorized = LINK_OVER;
+    view.unauthorized = linkOver();
     if (!proof || isOld(proof)) {
       setProof(null);
       const answer = await askOptions({ key });

@@ -552,7 +552,7 @@ test("no picture stays in sight when the sign-in has ended", async () => {
     await field(page).fill("Look at this");
     await press(page);
     await until(() => count("upload") === 1, "the upload");
-    await page.locator("#events").getByText("access link").waitFor();
+    await page.locator("#events").getByText("Ask the owner for a sign-in link.").waitFor();
     assert.equal(await page.locator("#events :is(img, canvas), .composer-pictures, dialog.image-view").count(), 0);
     assert.equal(await page.locator("#recovered-drafts li").textContent(), "Look at this", "the text is not lost");
     assert.equal(count("send"), 0);
@@ -564,7 +564,7 @@ test("a text that was refused because the sign-in has ended leaves no copy in th
     await emit(snapshot());
     await field(page).fill("Only words");
     await press(page);
-    await page.locator("#events").getByText("access link").waitFor();
+    await page.locator("#events").getByText("Ask the owner for a sign-in link.").waitFor();
     assert.equal(await page.locator("#recovered-drafts li").textContent(), "Only words");
     assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:outbox:rivet")), null);
   }, { send: route => route.fulfill({ status: 401, json: { error: "unauthorized" } }) });

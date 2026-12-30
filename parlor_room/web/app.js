@@ -49,9 +49,10 @@ async function start() {
       await request("/api/enroll", { key });
       signedIn();
     } catch (error) {
-      // The server gives one answer for a used, an expired and a replaced link, so the words name all three.
+      // The server gives one answer for a used, an expired and a replaced link: the sign-in screen says what to do
+      // there. An address that the site refuses, and no answer at all, have words of their own.
+      if (error.status === 401) return accessRequired("link-over");
       return accessRequired({
-        401: "This sign-in link does not work any more. Each link works once, on one device, for 10 minutes, and a newer link replaces it. For a new one, run parlor-room key in a terminal on the computer of Parlor Room.",
         403: "Parlor Room does not accept this address. Open the link exactly as it was printed.",
       }[error.status] ?? "Parlor Room did not answer. Open the link again.");
     }

@@ -390,7 +390,7 @@ for (const viewport of VIEWS) {
         assert.equal(await focused(), null);
         assert.equal(await page.locator("#composer").isVisible(), false);
         const rail = await page.locator("#session-rail").boundingBox();
-        assert.equal(await page.locator("#events").getByText("Choose a chat").isVisible(), !phone);
+        assert.equal(await page.locator("#events").getByText("Choose an agent or a room").isVisible(), !phone);
         if (phone) assert.deepEqual([rail.x, rail.width], [0, viewport.width], "the list is the page");
         await page.keyboard.press("Tab");
         assert.equal(await focused(), "rail-search-field", "the search field stands above the list");
@@ -425,7 +425,7 @@ for (const viewport of VIEWS) {
       await opened();
       await page.locator("#message").fill("Half a thought");
       await page.goBack();
-      const choice = phone ? page.locator("#session-rail") : page.locator("#events").getByText("Choose a chat");
+      const choice = phone ? page.locator("#session-rail") : page.locator("#events").getByText("Choose an agent or a room");
       await choice.waitFor();
       assert.equal(new URL(page.url()).hash, "");
       assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
@@ -494,6 +494,11 @@ for (const viewport of VIEWS) {
     }, { viewport, hash: "#s=demo" });
   });
 }
+
+// The markup of index.html stands before any script runs, so it says what the view of the choice says.
+test("the empty view of the markup says an agent or a room", () => {
+  assert.match(fs.readFileSync(path.join(web, "index.html"), "utf8"), /<p class="empty">Choose an agent or a room<\/p>/);
+});
 
 // --- The head of the view ---
 

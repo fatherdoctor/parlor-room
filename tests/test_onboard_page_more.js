@@ -68,7 +68,7 @@ function laterTests() {
       await details.getByRole("button", { name: "Remove access" }).click();
       await cancel.waitFor();
       await details.getByRole("button", { name: "Remove access" }).click();
-      await page.locator("#events").getByText("Choose a chat").waitFor();
+      await page.locator("#events").getByText("Choose an agent or a room").waitFor();
       await streamOf("claude-kite"); // No other chat is opened.
       assert.deepEqual(server.posts, [["take-back", { agent: "claude-kite" }]]);
       assert.equal(await list.locator('[data-session="claude-kite"]').count(), 0);
@@ -298,10 +298,10 @@ function signInTests() {
     }, { start: link, signedIn: false });
   });
 
-  test("a used link names the command for a new one", async () => {
+  test("a used link says to ask the owner for a new one", async () => {
     await withPage(async ({ page }) => {
       await page.getByRole("button", { name: "Sign in" }).click();
-      await page.locator("#events").getByText("parlor-room key").waitFor();
+      await page.locator("#events").getByText("Ask the owner for a new one.").waitFor();
     }, { start: link, signedIn: false, refuse: word => word === "enroll" ? { status: 401, json: { error: "refused" } } : null });
   });
 }

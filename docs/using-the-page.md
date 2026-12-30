@@ -2,6 +2,8 @@
 
 What the browser page does once a session is listed.
 
+When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden.
+
 ## Send while an agent works
 
 Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
@@ -180,7 +182,11 @@ numbers ([Configuration](configuration.md#usage)).
 
 ## This device
 
-On a borrowed computer, open **Settings** from the chat list. Under **This device** select **Sign out this device**: after one question, the page drops its drafts and messages and shows the sign-in screen, and your other devices stay signed in. With passkeys, **Devices**, **People** and **Allow** ask for a touch where something is given: [Sign-in with passkeys](sign-in.md).
+On a borrowed computer, open **Settings** from the chat list. Under **This device**, select **Sign out this device**.
+After one question, the page drops its drafts and messages and shows the sign-in screen. Your other devices stay
+signed in. In link mode, the screen tells you to ask the owner for a sign-in link and links to the
+[sign-in guide](sign-in.md). A used or expired link says that it no longer works. With passkeys, **Devices**,
+**People** and **Allow** ask for a touch when you grant access.
 
 ## Messages
 

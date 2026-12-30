@@ -56,8 +56,9 @@ here: step 3 starts an agent in the way of this page.
 
 - If another program uses the default port 8447 during setup, run `./scripts/parlor-agent page --port 8450` and use
   8450 for 8447 below. You can choose the port only when creating the page.
-- If you see "This sign-in link does not work any more", run `./scripts/parlor-agent link`. Each link works once,
-  on one device, for 10 minutes. A new link replaces any unused one for the same account.
+- If your sign-in link has expired, the page asks you to get a new link from the owner and links to the
+  [sign-in guide](sign-in.md). To make a new link during this walkthrough, run `./scripts/parlor-agent link`.
+  Each link works once, on one device, for 10 minutes. A new link replaces any unused one for the same account.
 - The box has no screen: on your laptop, run `ssh -N -L 8447:127.0.0.1:8447 YOUR_USER@YOUR_BOX`, leave it open, and open
   the link in the laptop's browser.
 

@@ -122,7 +122,7 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
       assert.equal(await box.isChecked(), false);
       if (erase) await box.click();
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-      await page.locator("#events").getByText("Choose a chat").waitFor();
+      await page.locator("#events").getByText("Choose an agent or a room").waitFor();
       assert.deepEqual(server.posts, [["/api/rooms/delete", { room: garden.id, revision: 3, remove_messages: erase }]]);
       assert.equal(await page.locator(".room").count(), 0, "the room is closed");
       assert.equal(await page.evaluate(() => window.testStream.url), `/api/room/events?room=${garden.id}`, "no other chat is opened");
@@ -141,7 +141,7 @@ test("a room that another device made comes, and one that it deleted goes", asyn
     await refresh();
     await list.locator(`[data-session="${garden.id}"]`).waitFor({ state: "detached" });
     // Two chats are left, so the person chooses.
-    await page.locator("#events").getByText("Choose a chat").waitFor();
+    await page.locator("#events").getByText("Choose an agent or a room").waitFor();
     assert.equal(await list.locator('[aria-current="true"]').count(), 0);
     assert.equal(await page.evaluate(() => window.testStream.url), `/api/room/events?room=${garden.id}`, "no other chat is opened");
   }, { rooms: [garden] });
@@ -223,7 +223,7 @@ test("a deletion with files that wait is a deletion, with one line in the list",
     await withPage(async ({ page, list, dialog, choose }) => {
       await choose("Delete room");
       await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-      await page.locator("#events").getByText("Choose a chat").waitFor();
+      await page.locator("#events").getByText("Choose an agent or a room").waitFor();
       await list.getByText(line).waitFor();
       assert.equal(await page.locator("dialog[open]").count(), 0);
     }, { rooms: [garden], refuse: (what, body, server) => {
@@ -251,7 +251,7 @@ test("two taps on Create, on a tick and on Delete are one request each", async (
     await page.locator(".rooms-dialog").waitFor({ state: "detached" });
     await choose("Delete room");
     await twice(dialog.getByRole("button", { name: "Delete", exact: true }));
-    await page.locator("#events").getByText("Choose a chat").waitFor();
+    await page.locator("#events").getByText("Choose an agent or a room").waitFor();
     assert.deepEqual(server.posts.map(([route]) => route), ["/api/rooms", "/api/room/add", "/api/rooms/delete"]);
   });
 });
