@@ -294,7 +294,7 @@ test("at 360 px the active hours are set, refused with no day, and saved", async
     await day("Wednesday").click();
     await start.fill("09:00");
     await end.fill("17:00");
-    const boxes = await dialog.locator(".room-limits-days button, .room-limits-times input, .room-limits-zone input")
+    const boxes = await dialog.locator(".room-limits-days button, .room-limits-times input, .room-limits-zone select")
       .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
     assert.ok(boxes.every(box => box.width >= 44 && box.height >= 44), JSON.stringify(boxes));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -327,6 +327,162 @@ test("stored active hours keep their zone, and the switch off sends null", async
     assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7, window: null }]]);
   }, { rooms: [trio] });
 });
+
+// The zone select of the active hours. Five like cases in one table, at each width: a new window, a saved alias the
+// browser leaves out, no enumeration at all, a browser that lists no zones, and a refused save. Each case takes its
+// own page from the rig.
+for (const width of WIDTHS) {
+  test(`at ${width} px the time zone select of the active hours holds the zone and sends it with the window`, async () => {
+    const table = [
+      // A new window opens on the device zone. Changing the zone alone keeps the days and the local times, the next
+      // snapshot shows the saved zone, and another device zone on reopening does not replace it.
+      { run: async ({ page, server, emit, dialog, choose }) => {
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          const save = dialog.getByRole("button", { name: "Save", exact: true });
+          await emit(withPolicy({}));
+          await choose("Room limits");
+          await dialog.getByRole("switch", { name: "Active hours" }).click();
+          const device = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          assert.equal(await zone.inputValue(), device, "a new window opens on the device zone");
+          assert.equal(await zone.evaluate(node => node.tagName), "SELECT", "the zone is a native select, not a text field");
+          const names = await zone.locator("option").allTextContents();
+          assert.ok(names.length > 0, "the select offers zones");
+          assert.ok(names.includes(device), "the device zone is among them");
+          assert.deepEqual(names, [...new Set(names)].sort(), "the list is sorted and distinct");
+          const other = names.find(name => name !== device);
+          await zone.selectOption(other);
+          await save.click();
+          await dialog.waitFor({ state: "detached" });
+          assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7,
+            window: { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: other } }]],
+          "changing the zone alone keeps the days and the local times");
+          // The device reads another zone before the reopening: the page reads it each time it draws, and the saved
+          // zone stands however the device zone stands.
+          const elsewhere = other === "UTC" ? "America/New_York" : "UTC";
+          await page.evaluate(name => {
+            const Real = Intl.DateTimeFormat;
+            const Patched = function (...args) {
+              const made = new Real(...args);
+              const real = made.resolvedOptions.bind(made);
+              made.resolvedOptions = () => ({ ...real(), timeZone: name });
+              return made;
+            };
+            Patched.prototype = Real.prototype;
+            Intl.DateTimeFormat = Patched;
+          }, elsewhere);
+          await emit(withPolicy({ revision: 8, window: { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: other } }));
+          await choose("Room limits");
+          assert.equal(await zone.inputValue(), other, "another device zone on reopening does not replace the saved zone");
+          await dialog.getByRole("button", { name: "Use this device's time zone" }).waitFor();
+        } },
+      // The browser's list leaves the saved alias out: the select still opens on it, the alias stands in the choices,
+      // and a save that changes nothing sends nothing — a stored zone is never replaced quietly.
+      { run: async ({ page, server, emit, dialog, choose }) => {
+          await page.evaluate(() => {
+            window.zoneKinds = [];
+            Intl.supportedValuesOf = kind => { window.zoneKinds.push(kind); return ["America/New_York", "Europe/Berlin", "UTC"]; };
+          });
+          assert.equal(await page.evaluate(() => typeof Intl.supportedValuesOf), "function", "the short list stands");
+          await emit(withPolicy({ window: { days: [2], start: "08:00", end: "12:00", zone: "US/Eastern" } }));
+          await choose("Room limits");
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          assert.equal(await zone.inputValue(), "US/Eastern", "the saved alias shows on open whatever the browser lists");
+          const names = await zone.locator("option").allTextContents();
+          assert.deepEqual(names, [...new Set(names)].sort(), "the list is sorted and distinct");
+          for (const name of ["America/New_York", "Europe/Berlin", "UTC", "US/Eastern"]) {
+            assert.ok(names.includes(name), `${name} is in the choices`);
+          }
+          assert.equal(await dialog.getByLabel("Another IANA name").count(), 0,
+            "the text field stays away while the browser lists zones");
+          const kinds = await page.evaluate(() => window.zoneKinds);
+          assert.ok(kinds.length > 0 && kinds.every(kind => kind === "timeZone"),
+            "the browser is asked for time zones, not some other list");
+          await dialog.getByRole("button", { name: "Save", exact: true }).click();
+          await dialog.waitFor({ state: "detached" });
+          assert.deepEqual(server.posts, [], "a stored zone is never replaced quietly");
+        } },
+      // No enumeration at all: the choices stay UTC, the device zone and the saved name, and a text field enters
+      // another IANA name. The typed name joins the choices, and the save sends it with the window.
+      { run: async ({ page, server, emit, dialog, choose }) => {
+          await page.evaluate(() => { delete Intl.supportedValuesOf; });
+          assert.equal(await page.evaluate(() => typeof Intl.supportedValuesOf), "undefined", "the enumeration is gone");
+          const device = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          await emit(withPolicy({ window: { days: [5], start: "10:00", end: "14:00", zone: "America/Denver" } }));
+          await choose("Room limits");
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          assert.equal(await zone.inputValue(), "America/Denver", "the saved zone shows on open");
+          const names = await zone.locator("option").allTextContents();
+          assert.deepEqual(names, [...new Set(["UTC", device, "America/Denver"])].sort(), "the few choices stay");
+          const typed = dialog.getByLabel("Another IANA name", { exact: true });
+          // The saved zone is one the select shows, so the field for another name starts empty.
+          assert.equal(await typed.inputValue(), "", "the field starts empty for the saved zone the select shows");
+          // The field is controlled by the zone: a typed name becomes the zone, and choosing a standard zone in the
+          // select clears the field again rather than keeping the name typed into it.
+          await typed.fill("America/Phoenix");
+          assert.equal(await typed.inputValue(), "America/Phoenix", "the field shows what was typed");
+          await zone.selectOption(device);
+          assert.equal(await typed.inputValue(), "", "the field clears for a standard zone the select shows");
+          // The typed name joins the choices and the select opens on it; type it again and save.
+          await typed.fill("America/Phoenix");
+          assert.deepEqual(await zone.locator("option").allTextContents(),
+            [...new Set(["UTC", device, "America/Denver", "America/Phoenix"])].sort(), "the typed name joins the choices");
+          assert.equal(await zone.inputValue(), "America/Phoenix", "and the select opens on it");
+          await dialog.getByRole("button", { name: "Save", exact: true }).click();
+          await dialog.waitFor({ state: "detached" });
+          assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7,
+            window: { days: [5], start: "10:00", end: "14:00", zone: "America/Phoenix" } }]]);
+        } },
+      // A refused zone stays for another try: the server validation holds, the draft stays for correction, and the
+      // corrected zone goes with the window.
+      { run: async ({ page, server, emit, dialog, choose }) => {
+          let first = true;
+          await page.route(`${origin}/api/room/limits`, async route => {
+            const body = route.request().postDataJSON();
+            server.posts.push(["/api/room/limits", body]);
+            const answer = first ? { status: 422, json: { error: "invalid_setting" } }
+              : { json: { policy: { ...fixture.policy, window: body.window } } };
+            first = false;
+            await route.fulfill(answer);
+          });
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          const save = dialog.getByRole("button", { name: "Save", exact: true });
+          await emit(withPolicy({}));
+          await choose("Room limits");
+          await dialog.getByRole("switch", { name: "Active hours" }).click();
+          const device = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          const other = (await zone.locator("option").allTextContents()).find(name => name !== device);
+          await zone.selectOption(other);
+          await save.click();
+          await dialog.getByRole("alert").filter({ hasText: "The room did not take these values." }).waitFor();
+          assert.equal(await zone.inputValue(), other, "the refused draft stays for another try");
+          await zone.selectOption(device);
+          await save.click();
+          await dialog.waitFor({ state: "detached" });
+          assert.deepEqual(server.posts, [
+            ["/api/room/limits", { room: garden.id, revision: 7, window: { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: other } }],
+            ["/api/room/limits", { room: garden.id, revision: 7, window: { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: device } }],
+          ], "the first save is refused and the corrected one goes");
+        } },
+      // A browser whose list is empty: the call works but offers no names, so the select keeps its few choices and the
+      // field for another name stays, as when the call is missing.
+      { run: async ({ page, emit, dialog, choose }) => {
+          await page.evaluate(() => { Intl.supportedValuesOf = () => []; });
+          const device = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          await emit(withPolicy({ window: { days: [3], start: "08:00", end: "12:00", zone: "America/Denver" } }));
+          await choose("Room limits");
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          assert.equal(await zone.inputValue(), "America/Denver", "the saved zone shows on open");
+          assert.deepEqual(await zone.locator("option").allTextContents(),
+            [...new Set(["UTC", device, "America/Denver"])].sort(), "only the few standard names are offered");
+          assert.equal(await dialog.getByLabel("Another IANA name").count(), 1,
+            "the field for another name stays when the browser lists no zones");
+        } },
+    ];
+    for (const one of table) {
+      await withPage(async tools => { await one.run(tools); }, { width, rooms: [trio] });
+    }
+  });
+}
 
 test("the active hours words follow the order policy", async () => {
   // The words say what holds outside the hours, so they are the same inside them (`active`) and outside.
