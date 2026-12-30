@@ -1,6 +1,4 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser. One check at the end needs no browser:
-// it loads the page modules on node, with the stand-in of tests/test_device_prefs.js. The browser tests skip themselves
-// when the Playwright package is not installed, so that a run without it still checks what it can.
+// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The first ten minutes on the page: the card of an agent that asks, its switches, "Say hello" and the first line of a room.
 // A fake plays the routes of docs/designs/first-install.md, sections 4.1 to 4.3, so no request leaves the test and no agent
 // gets a message. Every name is invented. tests/test_first_setup.js takes the fake from here.
@@ -13,15 +11,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { test } = require("node:test");
+const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 // One module of the page as a node script, for the check that needs no browser at the end of this file.
 const load = name => import(pathToFileURL(path.join(web, name)).href);
-
-// The browser tests need the Playwright package, which only the browser job installs. Where it is absent they skip.
-let chromium = null;
-try { ({ chromium } = require("playwright")); } catch { chromium = null; }
-const SKIP = chromium ? false : "Playwright is not installed";
 
 const origin = "http://localhost";
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
@@ -158,7 +152,7 @@ const ON = [[true, false], [true, false]];
 
 function storyTests() {
   for (const width of WIDTHS) {
-    test(`at ${width} px the story: allow, say hello, a second agent, a room of two`, { skip: SKIP }, async () => {
+    test(`at ${width} px the story: allow, say hello, a second agent, a room of two`, async () => {
       await withPage(async ({ page, server, list, cardIn, streamOf, talk, emit, refresh, showList, openChat }) => {
         const fits = async step => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), step);
         // Steps 3 and 4: an agent in a plain terminal.
@@ -242,7 +236,7 @@ function storyTests() {
 
 function arrivalTests() {
   for (const width of [1440, 412]) {
-    test(`at ${width} px the first agent that arrives opens by itself, and a later one does not`, { skip: SKIP }, async () => {
+    test(`at ${width} px the first agent that arrives opens by itself, and a later one does not`, async () => {
       await withPage(async ({ page, server, streamOf, talk, refresh }) => {
         const first = page.locator("#events").getByText("Add your first agent");
         await first.waitFor();
@@ -264,7 +258,7 @@ function arrivalTests() {
 }
 
 function cardTests() {
-  test("the card for each kind of agent: the switches, the reason, the field and the name of its folder", { skip: SKIP }, async () => {
+  test("the card for each kind of agent: the switches, the reason, the field and the name of its folder", async () => {
     const cases = [
       ["both powers", {}, ON, 0, "rivet", "Claude Code"],
       ["one power", { can_wake: false, why: "owner_says_no" }, [[true, false], [false, true]], 1, "rivet", "Claude Code"],
@@ -302,7 +296,7 @@ function cardTests() {
     }
   });
 
-  test("a refusal stands at its place, and what the person typed stays", { skip: SKIP }, async () => {
+  test("a refusal stands at its place, and what the person typed stays", async () => {
     const line = "The answers cannot be read.";
     const cases = [
       [422, { error: "invalid_handle" }, "field"], [409, { error: "handle_taken" }, "field"],
@@ -337,7 +331,7 @@ function cardTests() {
     }
   });
 
-  test("two cards keep their own words, and an answer from another device takes one away", { skip: SKIP }, async () => {
+  test("two cards keep their own words, and an answer from another device takes one away", async () => {
     await withPage(async ({ server, list, cardIn, refresh }) => {
       await cardIn(list, "Moss").getByLabel("@ name").fill("juniper");
       assert.equal(await cardIn(list, "Rivet").getByLabel("@ name").inputValue(), "rivet");
@@ -351,7 +345,7 @@ function cardTests() {
     }, { agents: [agentOf("Rivet"), agentOf("Moss")] });
   });
 
-  test("a new card is said once and leaves the draft its focus", { skip: SKIP }, async () => {
+  test("a new card is said once and leaves the draft its focus", async () => {
     await withPage(async ({ page, server, list, cardIn, streamOf, talk, refresh, hasFocus }) => {
       await streamOf("demo");
       await talk();
@@ -377,7 +371,7 @@ function cardTests() {
     });
   });
 
-  test("a label, a folder and a handle with markup are text", { skip: SKIP }, async () => {
+  test("a label, a folder and a handle with markup are text", async () => {
     const markup = "<img src=x onerror=alert(1)>";
     const bad = { label: markup, folder: markup, handle: markup };
     await withPage(async ({ page, list, cardIn, openChat }) => {
@@ -401,7 +395,7 @@ function waitingTests() {
     { name: "a delayed row", hold: true, off: false },
     { name: "an unavailable list", hold: true, off: true },
   ];
-  test("the status of an allowance whose chat is late, and the button that opens it without another allowance", { skip: SKIP }, async () => {
+  test("the status of an allowance whose chat is late, and the button that opens it without another allowance", async () => {
     for (const { name, hold, off } of cases) {
       let down = false;
       await withPage(async ({ page, server, cardIn, streamOf }) => {
@@ -450,7 +444,7 @@ function waitingTests() {
   // The view of the first agent is not there for a second agent: its card stands above the chat list, and the dialog
   // "Add another agent" goes at once after the Allow. The status must stand above the chat list in both places, and the
   // row must go when the page's own refresh brings the chat into the list, without a press of the button.
-  test("the status of a second agent stands above the chat list, and goes when the chat arrives", { skip: SKIP }, async () => {
+  test("the status of a second agent stands above the chat list, and goes when the chat arrives", async () => {
     await withPage(async ({ page, server, list, cardIn, refresh }) => {
       server.held.add("claude-rivet");
       server.agents.push(agentOf("Rivet"));
@@ -475,7 +469,7 @@ function waitingTests() {
         [["allow", { agent: "claude-rivet", handle: "rivet", write: true, wake: true }]]);
     }, { agents: [] });
   });
-  test("after Allow all, the status names the agent whose chat is late, and no other", { skip: SKIP }, async () => {
+  test("after Allow all, the status names the agent whose chat is late, and no other", async () => {
     await withPage(async ({ page, server, list, cardIn }) => {
       await cardIn(list, "Moss").waitFor();
       server.held.add("claude-moss");
@@ -491,7 +485,7 @@ function waitingTests() {
       assert.deepEqual(server.posts.map(([word]) => word), ["allow"]);
     }, { agents: [agentOf("Rivet"), agentOf("Moss")] });
   });
-  test("the status of an allowance from the dialog stands above the chat list after the dialog goes", { skip: SKIP }, async () => {
+  test("the status of an allowance from the dialog stands above the chat list after the dialog goes", async () => {
     await withPage(async ({ page, server }) => {
       server.held.add("claude-moss");
       server.agents.push(agentOf("Moss"));
