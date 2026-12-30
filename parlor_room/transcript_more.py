@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from .masking import mask_text
+from .messages import MessageError
+from .questions import _check_answer, entry_problem
 from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
@@ -45,6 +47,9 @@ PERMISSION_CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "la
 GEMINI_PERMISSION_CHOICES = [PERMISSION_CHOICES[0], {**PERMISSION_CHOICES[1],
                                                      "scope": "Gemini stops what it was doing."}]
 PERMISSION_WORDS = {"allow": "allowed", "deny": "denied"}
+QUESTION_TOOLS = {"AskUserQuestion": ("question", "Claude asks a question"),
+                  "ExitPlanMode": ("plan", "Claude wants to exit plan mode")}
+QUESTION_WORDS = {"answer": "answered", "allow": "approved", "deny": "declined"}
 # The lines about answered requests, which every snapshot carries: how many, how much text, how long the list is still
 # asked about one whose answer is unsure, and how long the line of one is.
 MAX_ANSWERED_LINES = 20
@@ -320,31 +325,38 @@ CODEX_FORMAT = TranscriptFormat(lambda row: [], lambda row: None, "timestamp", r
 def permission_card(entry, provider="claude"):
     """`(pending entry, short line)` for one entry of `permission_list`, or None. An entry is taken as a whole or not at
     all: a card with a part or a choice less would be another question."""
-    if not isinstance(entry, dict) or set(entry) - {"cut"} != {"id", "context", "choices"}:
+    if not isinstance(entry, dict) or set(entry) - {"cut", "kind", "fields"} != {"id", "context", "choices"}:
         return None
     identifier, context, cut = entry["id"], entry["context"], entry.get("cut", False)
     if (not isinstance(identifier, str) or not re.fullmatch("[0-9a-f]{32}", identifier)
             or "cut" in entry and cut is not True or not isinstance(context, dict) or next(iter(context), None) != "Tool"
-            or not all(isinstance(value, str) for value in context.values())
-            or context["Tool"] not in PERMISSION_TOOLS):
+            or not all(isinstance(value, str) for value in context.values())):
         return None
-    summary, main = PERMISSION_TOOLS[context["Tool"]]
-    # What is not all there can only be denied.
-    gemini = provider == "gemini"
-    if gemini != context["Tool"].startswith("agy ") or gemini and cut:
+    tool = context["Tool"]
+    card = {**{key: value for key, value in entry.items() if key != "context"},
+            "parts": [{"name": name, "text": value} for name, value in context.items() if name != "Tool"]}
+    if provider == "claude" and tool in QUESTION_TOOLS:
+        kind, card["summary"] = QUESTION_TOOLS[tool]
+        if card.get("kind") != kind or ("fields" in card) != (kind == "question") or entry_problem(card):
+            return None
+        whole = (context.get("Plan", "").strip() if kind == "plan"
+                 else next((part["text"].strip() for part in card["parts"] if part["text"].strip()), ""))
+    else:
+        gemini = provider == "gemini"
+        if (tool not in PERMISSION_TOOLS or {"kind", "fields"} & card.keys()
+                or gemini != tool.startswith("agy ") or gemini and cut):
+            return None
+        card["summary"], main = PERMISSION_TOOLS[tool]
+        choices = GEMINI_PERMISSION_CHOICES if gemini else PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
+        if card["choices"] != choices:
+            return None
+        whole = context.get(main, "").strip()
+    if not whole:
         return None
-    choices = GEMINI_PERMISSION_CHOICES if gemini else PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
-    whole = context.get(main, "").strip()
-    if entry["choices"] != choices or not whole:
-        return None
-    max_short = _at("MAX_SHORT", MAX_SHORT)
     short = whole.splitlines()[0].rstrip()
+    max_short = _at("MAX_SHORT", MAX_SHORT)
     if short != whole or len(short) > max_short:
         short = short[:max_short - 1] + "\u2026"
-    card = {"id": identifier, "summary": summary, "choices": [dict(choice) for choice in choices],
-            "parts": [{"name": name, "text": value} for name, value in context.items() if name != "Tool"]}
-    if cut:
-        card["cut"] = True
     return card, short
 
 
@@ -444,9 +456,9 @@ def permission_requests(self, gate):
             self.keep_answer(card, short, "expired")
         elif self.provider == "gemini" and closed.get(identifier) == "gone":
             self.keep_answer(card, short, "terminal")
-    for identifier, (line, choice) in list(self.answered.items()):
+    for identifier, (line, confirmed_word) in list(self.answered.items()):
         if line["word"] == "unsure" and closed.get(identifier) == "applied":
-            line["word"] = PERMISSION_WORDS[choice]
+            line["word"] = confirmed_word
         elif line["word"] == "unsure" and closed.get(identifier) == "gone":
             if self.provider == "gemini":
                 line["word"] = "terminal"
@@ -456,14 +468,22 @@ def permission_requests(self, gate):
     return [card for card, _ in self.offered.values()]
 
 
-def keep_answer(self, card, short, word, choice=None, at=None, *, by=None):
+def keep_answer(self, card, short, word, confirmed_word=None, at=None, *, by=None, values=None):
     line = {"id": card["id"], "word": word, "summary": card["summary"], "short": short, "parts": card["parts"],
             "at": int(time.time() if at is None else at)}
     if card.get("cut"):
         line["cut"] = True
-    if by is not None:
+    if by is not None and (self.provider == "gemini" or "kind" in card):
         line["by"] = by
-    self.answered[card["id"]] = line, choice
+    if values:
+        mask = _at("mask_text", mask_text)
+        line["parts"] = line["parts"] + [
+            {"name": mask(field["label"]), "text": mask(
+                value["other"] if isinstance(value, dict) else
+                value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))}
+            for field in card["fields"] if (value := values.get(field["name"])) is not None
+        ]
+    self.answered[card["id"]] = line, confirmed_word
     max_lines = _at("MAX_ANSWERED_LINES", MAX_ANSWERED_LINES)
     max_text = _at("MAX_ANSWERED_TEXT", MAX_ANSWERED_TEXT)
     while (len(self.answered) > max_lines
@@ -673,7 +693,7 @@ def earlier_page(self, generation, end):
     return {"events": found[0], "earlier": found[1], **unsupported}
 
 
-def decide(self, approval_id, decision, *, by=None):
+def decide(self, approval_id, decision, values=None, *, by=None):
     """Answer a request that the last snapshot showed: one `permission_answer`, never a second one. It returns when
     the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
     self.adopt()
@@ -685,13 +705,19 @@ def decide(self, approval_id, decision, *, by=None):
     card, short = self.offered[approval_id]
     if decision not in [choice["id"] for choice in card["choices"]]:
         raise ValueError("This choice was not offered")
+    if decision == "answer":
+        _check_answer(card, values)
+    elif values is not None:
+        raise MessageError("Values belong to a question answer.")
+    confirmed_word = (QUESTION_WORDS if "kind" in card else PERMISSION_WORDS)[decision]
     del self.offered[approval_id]
     # Capture the author and time with this reservation before the gate can act.
     # A confirmation can come after the next reply, and the line belongs before that reply.
-    attempt = {"at": time.time(), "by": by}
+    attempt = {"at": time.time(), "by": by, "values": values}
+    request = {"type": "permission_answer", "permission": approval_id, "choice": decision,
+               "owner_generation": self.owner_generation, **({"values": values} if values is not None else {})}
     try:
-        reply = self.exchange({"type": "permission_answer", "permission": approval_id, "choice": decision,
-                               "owner_generation": self.owner_generation}, timeout=3.5)
+        reply = self.exchange(request, timeout=3.5)
     except GateUnreachable as exc:
         raise RuntimeError("Terminal unavailable") from exc  # Nothing left.
     except (OSError, RuntimeError, ValueError, RecursionError):
@@ -699,11 +725,14 @@ def decide(self, approval_id, decision, *, by=None):
     word = reply.get("result")
     if word == "applied" and reply.get("accepted") is True:
         del self.asked[approval_id]
-        self.keep_answer(card, short, PERMISSION_WORDS[decision], decision, **attempt)
+        self.keep_answer(card, short, confirmed_word, confirmed_word, **attempt)
+    elif word == "invalid":
+        self.offered[approval_id] = card, short
+        raise MessageError("The values do not fit the question.")
     elif word in ("gone", "unavailable", "stale"):
         if self.provider == "gemini" and word == "gone":
             del self.asked[approval_id]
-            self.keep_answer(card, short, "terminal", decision, attempt["at"])
+            self.keep_answer(card, short, "terminal", confirmed_word, attempt["at"])
         raise DecisionRefused("closed")
     elif word == "off":
         raise DecisionRefused("disabled")
@@ -712,5 +741,5 @@ def decide(self, approval_id, decision, *, by=None):
         raise DecisionRefused("closed")
     else:
         del self.asked[approval_id]
-        self.keep_answer(card, short, "unsure", decision, **attempt)
+        self.keep_answer(card, short, "unsure", confirmed_word, **attempt)
         raise DecisionRefused("unsure")

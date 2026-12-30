@@ -25,9 +25,11 @@ from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.gemini_menu import load_menus, read_menu
 from parlor_room.gemini_terminal import MENU_CHOICES, MENU_PARTS
+from parlor_room.masking import MASKED
 from parlor_room.onboard import attend
 from parlor_room.transcript import MAX_ANSWERED_TEXT
 from test_agent_tokens import SOCKETS, TapCase, value_of
+from test_permission_relay import QUESTION_CASES, relayed_card
 
 # Named here and not taken from the package: the release check runs the tests against an installed package.
 SCREENS = Path(__file__).resolve().parent.parent / "probes" / "screens"
@@ -255,6 +257,61 @@ class DecisionTests(PromptCase):
                 self.assertLessEqual(abs(line.pop("at") - time.time()), 5)
                 self.assertEqual(line, {"id": item["id"], "word": word, "summary": "Claude wants to run a command",
                                         "short": "ls\u2026", "parts": [{"name": "Command", "text": "\nls\nrm invented"}]})
+
+    def test_question_and_plan_decisions(self):
+        self.access.change(lambda record: record["accounts"][0].update(label="Moss"))
+        question = QUESTION_CASES["question-one-choice"]
+        good = question["values"]
+        plan = QUESTION_CASES["plan"]
+        cut = QUESTION_CASES["cut-plan"]
+        value = "gh" + "p_" + "x" * 40
+        cases = [
+            ("question", question, "answer", good, None, "answered"),
+            ("masked answer", question, "answer", {"note": {"other": value}}, None, "answered"),
+            ("question declined", question, "deny", None, None, "declined"),
+            ("plan", plan, "allow", None, None, "approved"),
+            ("cut plan", cut, "deny", None, None, "declined"),
+            ("bad value", question, "answer", good, "local invalid", "answered"),
+            ("gate refuses values", question, "answer", good, "invalid", "answered"),
+            ("closed", question, "answer", good, "gone", None),
+            ("lost question reply", question, "answer", good, HANG_UP, "answered"),
+            ("lost plan reply", plan, "allow", None, HANG_UP, "approved"),
+        ]
+        for name, case, choice, values, first_reply, word in cases:
+            with self.subTest(name):
+                fixture = case["entry"]
+                item = {"id": secrets.token_hex(16), **relayed_card(fixture)}
+                pending, = self.shown(item)["pending"]
+                self.assertEqual((pending["kind"], pending["choices"]), (fixture["kind"], fixture["choices"]))
+                self.assertEqual(pending.get("fields"), fixture.get("fields"))
+                before = self.gate.count("permission_answer")
+                if first_reply in ("local invalid", "invalid"):
+                    self.gate.answer = "invalid"
+                    invalid_values = {"note": "pond"} if first_reply == "local invalid" else values
+                    self.assertEqual(self.decide(item["id"], choice, values=invalid_values)[0], 422)
+                    self.assertEqual(self.gate.count("permission_answer") - before, int(first_reply == "invalid"))
+                    before = self.gate.count("permission_answer")
+                    self.assertFalse(dict(self.words(self.look())).get(item["id"]))
+                self.gate.answer = first_reply if first_reply in ("gone", HANG_UP) else "applied"
+                status = {"gone": 409, HANG_UP: 503}.get(first_reply, 200)
+                self.assertEqual(self.decide(item["id"], choice, values=values)[0], status)
+                self.assertEqual(self.gate.count("permission_answer"), before + 1)
+                sent = self.gate.asked[-1]
+                self.assertEqual((sent["permission"], sent["choice"], sent.get("values")), (item["id"], choice, values))
+                self.assertEqual(self.decide(item["id"], choice, values=values)[0], 409)
+                snapshot = self.shown()
+                line = next((line for line in snapshot.get("answered", []) if line["id"] == item["id"]), None)
+                if word is None:
+                    self.assertIsNone(line)
+                    continue
+                self.assertEqual((line["word"], line["by"]), ("unsure" if status == 503 else word, "Moss"))
+                if values is not None:
+                    shown = MASKED if name == "masked answer" else values["note"]
+                    self.assertIn({"name": fixture["fields"][0]["label"], "text": shown}, line["parts"])
+                    self.assertNotIn(value, self.log.getvalue())
+                if status == 503:
+                    self.gate.closed = {item["id"]: "applied"}
+                    self.assertEqual(dict(self.words(self.look()))[item["id"]], word)
 
     def test_the_short_line_of_a_long_command_and_the_mark_of_a_cut_one(self):
         item = entry(text="x" * 200, cut=True)
