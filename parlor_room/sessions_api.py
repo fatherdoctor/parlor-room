@@ -1,4 +1,5 @@
-"""The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send and stop."""
+"""The routes of the one-to-one sessions: the chat list, the stream, earlier pages, send, stop and the change of a
+message that waits."""
 
 import json
 import re
@@ -250,9 +251,12 @@ def send(request):
             message_id = None
         # "confirmed" when the agent has the message, "pending" while its record does not show it yet. Codex keeps a message
         # from its answer on, also one that waits in its queue for the next turn.
-        word = session.send(message, generation, message_id)
+        word = session.send(message, generation, message_id, device=_upload_owner(request.device))
         delivery = "confirmed" if word in ("turn", "queue") else word
-        return {**({"delivery": delivery} if delivery else {}), **({"queued": True} if word == "queue" else {})}
+        # `on_session` holds the lock of the session, so this is the reference of this send.
+        edit = session.sent_edit if word == "queue" else None
+        return {**({"delivery": delivery} if delivery else {}), **({"queued": True} if word == "queue" else {}),
+                **({"edit": edit} if edit else {})}
 
     return writing(request, act)
 
@@ -288,7 +292,33 @@ def change_setting(request):
     return replace(response, audit=fields)
 
 
+def change_queued(request):
+    """Edit or remove a message that waits in the queue of Codex, for the device that sent it. `edit` is the reference
+    from the receipt of the send. Every answer but a done change names its reason: 409 when nothing was changed, and 503
+    `uncertain` when it may have been, so the page waits for the transcript and does not ask again."""
+    body, action = request.body, request.body["action"]
+    keys = {"session", "action", "edit", "generation"} | ({"text"} if action == "edit" else set())
+    if set(body) != keys or any(not isinstance(body[key], str) or not re.fullmatch(r"[a-f0-9]{32}", body[key])
+                                for key in ("edit", "generation")):
+        raise ValueError("Invalid change of a queued message")
+
+    def act(session):
+        return {"result": session.change_queued(action, body["edit"], body["generation"], _upload_owner(request.device),
+                                                body.get("text"))}
+
+    response = writing(request, act)
+    if response.code != 200:
+        return response
+    word = response.data["result"]
+    if word in ("edited", "removed"):
+        return replace(response, audit={"code": word})
+    return Response(503 if word == "uncertain" else 409, {"error": word}, audit={"code": word})
+
+
 def control(request):
+    if request.body.get("action") in ("edit", "remove"):
+        return change_queued(request)
+
     def act(session):
         action, token, generation = (request.body.get(key) for key in ("action", "token", "generation"))
         if (action != "stop" or
