@@ -41,6 +41,16 @@ Changes made for Parlor Room:
 - The helpers `_is_text`, `_text_problem`, `_range_problem`, `_choice_problem`, `_named`, `_offered_choices` and
   `entry_problem` are written for this repository; they hold the limits above and are not from this source.
 
+Browser adaptation: parlor_room/web/approvals/questions.js
+
+Upstream file: codex-cli-worker/web/assets/chat-thread.js
+Permalink: https://github.com/fatherdoctor/ha_codex/blob/c2d381147c03/codex-cli-worker/web/assets/chat-thread.js
+Ranges: lines 3–4 (questionFields), 497–528 (questionField and questionContent), and 551–553 (reuse of the fields).
+Revision and license: c2d381147c03, MIT.
+
+The page uses native radio buttons and checkboxes in place of the select and supports a typed alternative.
+The draft store is scoped to the chat's state object. Values are gathered only when the answer is sent.
+
 MIT License
 
 Copyright (c) 2026 Yoav Mor

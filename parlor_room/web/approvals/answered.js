@@ -7,7 +7,7 @@ import { isStep } from "../messages/transcript-view.js";
 import { partNodes } from "./ui-approvals.js";
 
 const WORDS = { allowed: "Allowed once", denied: "Denied", expired: "Expired", unsure: "Not sure it arrived",
-  terminal: "Answered in the terminal" };
+  terminal: "Answered in the terminal", answered: "Answered", approved: "Plan approved", declined: "Declined" };
 const NOTES = {
   expired: "Nobody answered on the page in time. The terminal still asks.", unsure: "Look in the terminal.",
 };
@@ -52,7 +52,8 @@ function lineNode(item) {
   caret.setAttribute("aria-hidden", "true");
   const words = textElement("span", `: ${item.short}`, "answered-line");
   const applied = item.word === "allowed" || item.word === "denied";
-  const answer = applied && (item.by || item.summary.startsWith("Gemini wants "))
+  const question = ["answered", "approved", "declined"].includes(item.word);
+  const answer = question || (applied && (item.by || item.summary.startsWith("Gemini wants ")))
     ? `${WORDS[item.word]} on the page${typeof item.by === "string" && item.by ? ` (${item.by})` : ""}`
     : WORDS[item.word];
   words.prepend(textElement("span", answer, "answered-word"));
