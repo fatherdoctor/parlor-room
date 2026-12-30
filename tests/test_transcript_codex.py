@@ -4,6 +4,7 @@ All rows are invented. The long files are sparse (a seek past the end): their si
 """
 
 import base64
+import errno
 import json
 import os
 import random
@@ -12,6 +13,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
@@ -50,8 +52,8 @@ def event(word, hours=1, **fields):
     return record("event_msg", {"type": word, **fields}, hours)
 
 
-def item(kind, hours=1, **fields):
-    return event("item_completed", hours, thread_id=THREAD, turn_id="turn-1", item={"type": kind, **fields})
+def item(item_type, /, hours=1, **fields):
+    return event("item_completed", hours, thread_id=THREAD, turn_id="turn-1", item={"type": item_type, **fields})
 
 
 def told(body, role="assistant", **fields):
@@ -79,6 +81,56 @@ def encode(row, size=None):
 
 def texts(events):
     return [row["text"] for row in events]
+
+
+class SparseFile:
+    """In-memory sparse byte source when the host file size limit refuses a sparse file over 2 GiB."""
+
+    def __init__(self, head, size, tail, ino):
+        self.head = head
+        self.tail_start = size - len(tail)
+        self.tail = bytearray(tail)
+        self.ino = ino
+        self.pos = 0
+
+    @property
+    def size(self):
+        return self.tail_start + len(self.tail)
+
+    def info(self):
+        return SimpleNamespace(st_dev=1, st_ino=self.ino, st_size=self.size)
+
+    def append(self, data):
+        self.tail.extend(data)
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        if whence == os.SEEK_CUR:
+            offset += self.pos
+        elif whence == os.SEEK_END:
+            offset += self.size
+        if offset < 0:
+            raise ValueError("negative seek")
+        self.pos = offset
+        return self.pos
+
+    def read(self, count=-1):
+        start = self.pos
+        end = self.size if count is None or count < 0 else min(self.size, start + count)
+        if start >= end:
+            return b""
+        self.pos = end
+        parts = []
+        if start < len(self.head):
+            stop = min(end, len(self.head))
+            parts.append(self.head[start:stop])
+            start = stop
+        if start < self.tail_start and start < end:
+            stop = min(end, self.tail_start)
+            parts.append(b"\x00" * (stop - start))
+            start = stop
+        if start < end:
+            parts.append(bytes(self.tail[start - self.tail_start:end - self.tail_start]))
+        return b"".join(parts)
 
 
 class CodexTranscriptTests(unittest.TestCase):
@@ -337,17 +389,28 @@ class CodexTranscriptTests(unittest.TestCase):
         fresh = self.fresh_bytes()
         for size in (378 * 1000 * 1000, 2 * 1024 ** 3 + MAX_TAIL):
             with self.subTest(size=size):
-                adapter = self.adapter(encode(meta()))
-                with adapter.path.open("r+b") as target:
-                    target.seek(size - len(end))
-                    target.write(end)
-                self.assertEqual(adapter.path.stat().st_size, size)
+                head = encode(meta())
+                adapter = self.adapter(head)
+                sparse = None
+                try:
+                    with adapter.path.open("r+b") as target:
+                        target.seek(size - len(end))
+                        target.write(end)
+                except OSError as exc:
+                    if exc.errno != errno.EFBIG:
+                        raise
+                    sparse = SparseFile(head, size, end, self.files)
+                self.assertEqual(sparse.size if sparse else adapter.path.stat().st_size, size)
                 taken, expected = {}, texts_of(tail)
                 for name, added in (("cold", []), ("unchanged", []), ("appended", [said("one more")])):
-                    self.append(adapter, added)
+                    if sparse is None:
+                        self.append(adapter, added)
+                    else:
+                        sparse.append(b"".join(encode(row) for row in added))
                     expected = expected + texts_of(added)
                     fresh.clear()
-                    events, earlier = self.read(adapter)
+                    events, earlier = (adapter.history(sparse, sparse.info(), sparse.size) if sparse
+                                       else self.read(adapter))
                     taken[name] = sum(fresh)
                     self.assertLessEqual(taken[name], MAX_HISTORY_SCAN, name)
                     self.assertEqual(texts(events), expected, name)
