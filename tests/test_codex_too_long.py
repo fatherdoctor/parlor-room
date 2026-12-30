@@ -373,6 +373,34 @@ class TooLongTests(unittest.TestCase):
             self.assertEqual(held["status"], TOO_LONG_STATUS)
             self.assertEqual([row["id"] for row in held["events"]], ["one"])
             self.assertEqual(held["generation"], first["generation"])
+            # The next light read answers over a new connection. The verdict still stands, so no history call can
+            # bring the rows back: the kept ones and their generation stay.
+            vars(fake).update(read_fails_from=None)
+            items = self.asks(fake, "thread/items/list")
+            back = session.read()
+            self.assertEqual(self.asks(fake, "thread/items/list"), items)
+            self.assertEqual(back["status"], TOO_LONG_STATUS)
+            self.assertEqual([row["id"] for row in back["events"]], ["one"])
+            self.assertEqual(back["generation"], first["generation"])
+
+    def test_a_list_that_does_not_come_leaves_time_for_the_status(self):
+        adapter, fake = self.stand(history=[MESSAGE])
+        fake.status = "idle"
+        receive = fake.receive
+
+        def slow(deadline, **options):
+            if fake.writes[-1]["method"] == "model/list":
+                time.sleep(max(0, deadline - time.monotonic()))
+                raise TimeoutError("App-server response timed out")
+            return receive(deadline, **options)
+
+        fake.receive = slow
+        with (patch("parlor_room.codex_adapter.SNAPSHOT_SECONDS", 1),
+              patch("parlor_room.codex_adapter.RECOVERY_SECONDS", 0.5)):
+            view = adapter.snapshot()
+        self.assertEqual(self.asks(fake, "model/list"), 1)
+        self.assertEqual((view["status"], view["send"]), ("Connected", True))
+        self.assertEqual([row["id"] for row in view["events"]], ["one"])
 
 
 if __name__ == "__main__":

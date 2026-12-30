@@ -225,7 +225,8 @@ class CodexAdapter:
         self._resolved = deque(maxlen=128)
         # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
         self._reopen = False
-        self._thread_path = self._too_long = None
+        # `_kept` is the view of the last too-long snapshot: its generation, its rows and the times of its turns.
+        self._thread_path = self._too_long = self._kept = None
 
     def _disconnect(self):
         if self._ws is not None:
@@ -346,7 +347,8 @@ class CodexAdapter:
         apart = CodexAdapter(self.socket_path, self.thread_id, owner_uid=self.owner_uid)
         apart._open = self._open
         try:
-            rows = apart._call(SETTINGS[field][0], params).get("data")
+            # In a snapshot, a list that does not come must leave time for the status read after it.
+            rows = apart._call(SETTINGS[field][0], params, deadline=_rpc_deadline.get() - RECOVERY_SECONDS).get("data")
         finally:
             apart.close()
         choices = {}
@@ -472,10 +474,16 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
+                verdict = self._too_long
+                if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
+                        and self._kept[0] != self._generation):
+                    # The connection was lost after the verdict and opened again. It is the same conversation, and no
+                    # history call may bring its rows back, so the kept rows and their generation stay.
+                    self._generation, rows, turn_times = self._kept
+                    self._events, self._turn_times = OrderedDict(rows), {**turn_times, **self._turn_times}
                 generation, known_times = self._generation, dict(self._turn_times)
                 known = {**self._events, **self._live}
                 context = self._context
-                verdict = self._too_long
                 if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
                         and time.monotonic() < verdict[1] and self._rollout_too_long()):
                     # While the verdict stands on this path: the light read above and this size check are all it
@@ -543,6 +551,8 @@ class CodexAdapter:
                 self._pending.clear()
             turn = None
             events = {**self._events, **self._live}
+            if too_long:
+                self._kept = self._generation, events, dict(self._turn_times)
             if status == "active" and not too_long:
                 generation = self._generation
                 try:
