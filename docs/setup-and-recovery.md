@@ -144,8 +144,9 @@ again.
    Use Ctrl-C for a foreground server. For a background server, stop the process serving your configuration.
 2. Stop the helpers of this site too, because they write into its folder. List them with
    `systemctl --user list-units 'parlor-room-attend-*'`, and inspect each with `systemctl --user cat UNIT`:
-   its log path identifies the site folder. Stop each matching unit with `systemctl --user stop UNIT`. Repeat as
-   each agent account if needed. Your agents go on. Where no user service keeps a helper,
+   its log path identifies the agent folder. In that folder, check the `link` path in `helper.json` to find the site
+   it serves. Stop each matching unit with `systemctl --user stop UNIT`. Repeat as each agent account if needed.
+   Your agents go on. Where no user service keeps a helper,
    `./parlor-room leave` ends it and unlinks its agent; after a later `./parlor-room join` the page asks for **Allow** again.
 3. Copy the data while all of this is stopped. For the default setup with no `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override, run:
 
@@ -162,6 +163,9 @@ again.
    switches as before ([Linking agents](linking-agents.md)). `./parlor-room --version` gives the version of the
    checkout. A user service that names another checkout runs that one.
 
+If you go back to 0.3 and keep the present room data, first save **Wait** under **Messages without @** in each room
+while the newer server is running ([The room](room.md#messages-without-)).
+
 **To go back,** also from 0.5 to 0.4, stop the server and the helpers as in steps 1 and 2, check out the recorded commit,
 and restore the matching backup before starting the old server. Version 0.4 needs the backup from before the update: it
 cannot read the sign-in file of 0.5. What came after the backup, such as new messages in rooms, is not in it. For that
@@ -172,8 +176,7 @@ mv ~/.config/parlor-room ~/parlor-room-from-beta
 cp -a ~/parlor-room-before-beta-YYYYMMDD-HHMM ~/.config/parlor-room
 ```
 
-Then start the old server, and bring back the helpers as in step 4. If you go back to 0.3 and keep the present data,
-first set **Messages without @** to **Wait** in every room ([The room](room.md#messages-without-)).
+Then start the old server, and bring back the helpers as in step 4.
 
 ## Install gate
 
