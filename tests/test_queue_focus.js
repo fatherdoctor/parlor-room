@@ -4,13 +4,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
+const signInPrompt = declarations(["GUIDE", "askOwner"], moduleScript("sessions/ui-sessions.js"));
 const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain"];
 const outbox = moduleScript("messages/ui-outbox.js");
 // Everything that waits for an answer has run.
 // An array of the page's own context, as one of this file.
 const plain = value => JSON.parse(JSON.stringify(value));
 const settled = () => new Promise(resolve => setImmediate(resolve));
-const code = outbox + declarations(["accessRequired", "showSignIn", "unsentTexts", "leftDrafts", "signInEnded", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+const code = outbox + signInPrompt + "\n" + declarations(["accessRequired", "showSignIn", "unsentTexts", "leftDrafts", "signInEnded", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
   "logBlockReason", "syncComposer", "showDraftRecovery", ...SEND]);
 
 // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
@@ -56,7 +57,7 @@ function openComposer() {
     renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {}, clearLinks() {},
     renderContextChips() {}, closeView() {}, signInAgain() {}, document: { querySelectorAll: () => [] }, signedOutShown: false,
     element: id => elements[id] ?? {},
-    textElement: (tag, text) => ({ tag, text }),
+    textElement: (tag, text) => ({ tag, text, append() {} }),
     renderFooter() { env.syncComposer(); env.showDraftRecovery(state); },
     reconcileSubmission() {},
     // This page has no room.
