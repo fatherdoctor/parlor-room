@@ -33,9 +33,8 @@ export const UNREAD_FILE = "Add the file again.";
 export const UNREAD_PICTURES = "Nobody read it. It was pictures alone, and its files are gone.";
 // A message that waits in the queue of Codex can be changed there. These lines stand in the menu of a row when it is not
 // known what became of the message: after a lost answer to the change, or when it left the queue and no entry shows it.
-export const LEFT_QUEUE = "It left the queue";
-export const LEFT_LOOKING = "It left the queue. Looking for it in the conversation.";
-export const LEFT_BACK = "It left the queue, and the conversation does not show it. The text is back in the box.";
+export const NOT_SEEN = "Not sure it arrived";
+export const NOT_SEEN_BACK = "Not sure it arrived. The text is back in the box.";
 export const CHANGE_DOUBT = { edit: "Not sure it was changed", remove: "Not sure it was removed" };
 // A message that nobody confirmed and an entry with the same text belong together only when the entry came soon after it.
 // Another device can send the same words. The clocks of the device and the server can differ.
@@ -391,8 +390,10 @@ function changeOf(state, copy, change) {
 // only while its message can be changed.
 export function outboxRows(state, again, change) {
   return (state.outbox ?? []).map(copy => ({
-    id: copy.id, role: "user", text: copy.text, sent: copy.delivery === "sent", delivery: copy.delivery,
-    line: copy.leftAt ? LEFT_LOOKING : copy.line,
+    id: copy.id, role: "user", text: copy.text,
+    // A message that just left the queue was most likely read, and the conversation shows it in a moment: no warning yet.
+    ...(copy.leftAt ? { sent: true, delivery: "sent", line: "" }
+      : { sent: copy.delivery === "sent", delivery: copy.delivery, line: copy.line }),
     again: copy.line && !copy.leftAt && copy.line !== NOT_REPEATED && !["sent", "delivered"].includes(copy.delivery)
       ? copy.again ??= (action) => again(state, copy, action) : undefined,
     canResend: !picturesLost(copy),

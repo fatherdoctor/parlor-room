@@ -10,7 +10,7 @@ import { followPictures } from "../lib/pictures.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  CHANGE_DOUBT, LEFT_BACK, LEFT_QUEUE, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES,
+  CHANGE_DOUBT, NOT_SEEN, NOT_SEEN_BACK, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES,
   addToOutbox, askFor, attached, canChange, doubtChange, editReference, picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox,
   sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
@@ -465,7 +465,7 @@ const drawChat = state => {
 // What the refusal of a change means. After no answer, or one of a server that failed, the change can have been made.
 function refusedChange(action, error) {
   if (!(error.status >= 400 && error.status < 500)) return { doubt: CHANGE_DOUBT[action] };
-  if (error.error === "gone") return { doubt: LEFT_QUEUE, left: true };
+  if (error.error === "gone") return { doubt: NOT_SEEN, left: true };
   const fixed = error.error === "not_editable";
   const why = fixed ? "It can no longer be changed here." : error.error === "write_off" ? "Writing to this agent is off."
     : error.status === 422 ? error.message : "Try again.";
@@ -561,7 +561,7 @@ function recoverDeparted(session, state) {
   }
   for (const copy of left.filter(item => item.leftAt + LEFT_WAIT_MS <= Date.now())) {
     copy.leftAt = null;
-    backToBox(session, state, copy, LEFT_BACK);
+    backToBox(session, state, copy, NOT_SEEN_BACK);
   }
   saveOutbox(state);
   drawChat(state);

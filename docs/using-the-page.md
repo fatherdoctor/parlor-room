@@ -11,7 +11,7 @@ Send types the message into the agent's session at once, also during a turn: the
 
 On a phone or tablet, Enter starts a new line and the arrow sends, while with a mouse, Enter sends and Shift+Enter starts a new line. Ctrl+Enter and Cmd+Enter send on every device, and Claude and Gemini accept messages with several lines and expand each tab to four spaces. Text typed in a chat or a room stays on this device until it is sent or you sign out.
 
-Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. The page does not show that queue and cannot change it.
+Codex also reads the message in the turn that runs, with the model and the permissions of that turn. When Codex cannot take it there, for example during a review or a compaction, the message waits in Codex's own queue for the next turn. The message then has the line "Queued: Codex reads it after this step" until the conversation shows it. While it waits, Edit changes its text in place and Remove takes it out. When Codex has read it in the meantime, the conversation shows it as usual. If the conversation does not show it, the message says "Not sure it arrived", and its text is back in the box or in the menu of the message.
 
 ## Stop a turn
 

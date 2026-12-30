@@ -96,10 +96,12 @@ const CASES = [
     await until(async () => await field(page).inputValue() === SAID, "the text is in the box");
   }, [OTHER]],
 
-  ["a departed message leaves an open draft alone and offers its text", async ({ page, emit, act, replies, menu }) => {
+  ["a departed message leaves an open draft alone and offers its text", async ({ page, emit, act, replies, menu, actions }) => {
     await field(page).fill("Half a thought");
     replies.push([409, { error: "gone" }]);
     await act("remove").click();
+    await until(async () => await actions().count() === 2, "the row offers no change any more");
+    assert.equal(await mine(page).nth(0).locator(".receipt .again").count(), 0, "no warning while the entry can still come");
     await emit(live());
     await mine(page).nth(0).locator(".receipt .again").waitFor();
     assert.equal(await field(page).inputValue(), "Half a thought");
