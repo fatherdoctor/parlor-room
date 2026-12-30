@@ -462,11 +462,11 @@ class Handler(SignIn, BaseHTTPRequestHandler):
         if url.path in assets.TABLE:
             name, content_type = assets.TABLE[url.path]
             try:
-                body, etag, gzipped = assets.payload(WEB / name, self.headers.get("Accept-Encoding", ""))
+                body, etag, gzipped = assets.payload(WEB / name, ",".join(self.headers.get_all("Accept-Encoding", [])))
             except FileNotFoundError:
                 self.json_response(404, {"error": "Asset unavailable"})
                 return
-            if assets.matches_etag(self.headers.get("If-None-Match", ""), etag):
+            if assets.matches_etag(",".join(self.headers.get_all("If-None-Match", [])), etag):
                 self.headers_for(304, content_type, cache="no-cache", etag=etag, vary="Accept-Encoding")
                 return self.end_headers()
             self.headers_for(200, content_type, len(body), cache="no-cache", etag=etag, vary="Accept-Encoding")

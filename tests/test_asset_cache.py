@@ -46,6 +46,7 @@ class MatchesEtagTests(unittest.TestCase):
         for sent, expected in (
             ("", False),
             (tag, True),
+            (f'W/{tag}', True),
             ("*", True),
             (f"other, {tag}", True),
             (f"{tag}, other", True),
@@ -84,7 +85,6 @@ class PayloadTests(unittest.TestCase):
                 self.assertEqual(assets.payload(path), (raw, tag(raw), False))
                 sent, sent_tag, sent_gz = assets.payload(path, "gzip, deflate")
                 self.assertEqual((sent_tag, sent_gz), (tag(raw, "-gz" if compressible else ""), compressible))
-                # The gzip header holds the moment of compressing, so the bytes compare after decompressing.
                 self.assertEqual(gzip.decompress(sent) if compressible else sent, raw)
                 self.assertEqual(assets.payload(path, "gzip;q=0"), (raw, tag(raw), False))
 
@@ -95,6 +95,7 @@ class PayloadTests(unittest.TestCase):
         raw, gz, digest = assets.CACHE[key]
         self.assertEqual(raw, b"console.log(1)")
         self.assertEqual(gzip.decompress(gz), b"console.log(1)")
+        self.assertEqual(gz[4:8], bytes(4))
         self.assertEqual(digest, hashlib.sha256(raw).hexdigest()[:16])
 
     def test_an_edit_is_served_fresh_at_once(self):

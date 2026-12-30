@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room import assets
+from parlor_room.access import COOKIE
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 
@@ -125,11 +126,15 @@ class ServedTypeTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def request(self, path, **headers):
+    def request(self, path, *fields, **headers):
         """`(status, headers, body)` of a GET with extra request headers."""
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
         try:
-            connection.request("GET", path, headers={"Host": "parlor-room.test", **headers})
+            connection.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
+            connection.putheader("Host", "parlor-room.test")
+            for name, value in (*fields, *headers.items()):
+                connection.putheader(name, value)
+            connection.endheaders()
             response = connection.getresponse()
             return response.status, dict(response.getheaders()), response.read()
         finally:
@@ -149,7 +154,6 @@ class ServedTypeTests(unittest.TestCase):
                     self.assertEqual(headers["Vary"], "Accept-Encoding")
                     self.assertEqual(headers.get("Content-Encoding"), "gzip" if gzipped else None)
                     self.assertEqual(headers["ETag"], etag(raw, "-gz" if gzipped else ""))
-                    # The gzip header holds the moment of compressing, so the bytes compare after decompressing.
                     self.assertEqual(gzip.decompress(body) if gzipped else body, raw)
 
     def test_if_none_match_answers_304_with_an_empty_body(self):
@@ -171,13 +175,21 @@ class ServedTypeTests(unittest.TestCase):
         for route in ("/", "/app.js"):
             raw = (assets.WEB / assets.TABLE[route][0]).read_bytes()
             own = etag(raw)
-            for sent in ("*", f"other, {own}", f"{own}, other"):
+            for sent in ("*", f'"other", {own}', f'{own}, "other"', f'W/{own}'):
                 with self.subTest(route=route, sent=sent):
                     status, _, body = self.request(route, **{"If-None-Match": sent})
                     self.assertEqual((status, body), (304, b""))
-            with self.subTest(route=route, sent="other, thing"):
-                status, _, body = self.request(route, **{"If-None-Match": "other, thing"})
+            with self.subTest(route=route, sent='"other", "thing"'):
+                status, _, body = self.request(route, **{"If-None-Match": '"other", "thing"'})
                 self.assertEqual((status, body), (200, raw))
+
+    def test_repeated_negotiation_and_validator_fields(self):
+        status, headers, raw = self.request("/app.js", ("Accept-Encoding", "*"), ("Accept-Encoding", "gzip;q=0"))
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, (assets.WEB / assets.TABLE["/app.js"][0]).read_bytes())
+        self.assertNotIn("Content-Encoding", headers)
+        status, _, body = self.request("/app.js", ("If-None-Match", '"other"'), ("If-None-Match", headers["ETag"]))
+        self.assertEqual((status, body), (304, b""))
 
     def test_an_edit_moves_the_etag_and_answers_200_again(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -197,10 +209,13 @@ class ServedTypeTests(unittest.TestCase):
                 self.assertEqual((status, body), (200, b"first, and a second"))
 
     def test_api_routes_stay_no_store_without_etag_or_encoding(self):
-        for path in ("/api/me", "/api/nope"):
+        access = self.server.settings.access
+        value = access.redeem(access.issue())
+        cases = (("/api/me", (), 401), ("/api/nope", (), 404), ("/api/me", (("Cookie", f"{COOKIE}={value}"),), 200))
+        for path, fields, expected in cases:
             with self.subTest(path=path):
-                status, headers, body = self.request(path, **{"Accept-Encoding": "gzip"})
-                self.assertIn(status, (401, 404))
+                status, headers, body = self.request(path, *fields, **{"Accept-Encoding": "gzip"})
+                self.assertEqual(status, expected)
                 self.assertEqual(headers["Cache-Control"], "no-store")
                 self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
                 self.assertNotIn("ETag", headers)

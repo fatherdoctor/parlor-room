@@ -95,8 +95,10 @@ def accepts_gzip(accept_encoding):
 
 def matches_etag(if_none_match, etag):
     """Whether the `If-None-Match` header holds for `etag`: `*` matches any current form, and a list matches when
-    one of its tags equals `etag`."""
-    return if_none_match.strip() == "*" or any(token.strip() == etag for token in if_none_match.split(","))
+    one of its tags equals `etag` under weak comparison."""
+    return if_none_match.strip() == "*" or any(
+        token.strip().removeprefix("W/") == etag for token in if_none_match.split(",")
+    )
 
 
 def payload(path, accept_encoding=""):
@@ -114,8 +116,9 @@ def payload(path, accept_encoding=""):
         entry = CACHE.get(key)
     if entry is None:
         raw = path.read_bytes()
-        entry = (raw, gzip.compress(raw) if os.path.splitext(path)[1] in GZIPPABLE else None,
-                 hashlib.sha256(raw).hexdigest()[:16])
+        # Keep the compressed bytes stable across cache misses for the same strong ETag.
+        gz = gzip.compress(raw, mtime=0) if path.suffix in GZIPPABLE else None
+        entry = (raw, gz, hashlib.sha256(raw).hexdigest()[:16])
         with CACHE_LOCK:
             if len(CACHE) >= CACHE_LIMIT:
                 CACHE.clear()
