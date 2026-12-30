@@ -14,8 +14,9 @@ followSessions(entry => {
   active = entry;
 });
 
-// A call into the module above this one (see core/legacy-dom.js): a press on the line of a message that did not arrive.
-const { sendAgain } = upcalls("sendAgain");
+// Calls into the module above this one (see core/legacy-dom.js): a press on the line of a message that did not arrive, and
+// one on Edit or Remove of a message that waits in the queue.
+const { changeWaiting, sendAgain } = upcalls("changeWaiting", "sendAgain");
 
 let workingClock = null;
 let workingSince = null;
@@ -104,7 +105,7 @@ export function renderSessionStatus(state, label) {
   // heartbeat after a stall, a status without a new event) must re-run the rows, so the last fields are kept on the
   // function. The page tests run this function without the transcript.
   const visibility = [state.id, state.connection, state.status, state.pendingCount ?? state.pending?.length ?? 0,
-    Boolean(state.controls?.active)].join("|");
+    Boolean(state.controls?.active), Boolean(state.canSend)].join("|");
   if ((renderSessionStatus.seen !== undefined || (typeof displayedActivity !== "undefined" && displayedActivity?.state === state))
       && renderSessionStatus.seen !== visibility
       && typeof renderEvents === "function") renderEvents(state);
@@ -160,12 +161,12 @@ function saveMessageSelection(selection, next) {
   return () => selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
 }
 
-// The rows of `next` with a picture or a file that did not change are those of the page: a new one would load its picture
-// again, and would close the fold of its file.
+// The rows of `next` with a picture, a file or a waiting message that did not change are those of the page: a new one would
+// load its picture again, would close the fold of its file, and would take the focus out of its editor.
 function keepPictureRows(next, previous, rows) {
   const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
   const before = new Map(previous.map(item => [item.id, item]));
-  const same = new Set(rows.filter(item => (item.pictures?.length || item.file) && before.has(item.id)
+  const same = new Set(rows.filter(item => (item.pictures?.length || item.file || item.change) && before.has(item.id)
     && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
   return next.map(row => {
     const kept = same.has(row.dataset.messageId) && old.get(row.dataset.messageId);
@@ -195,7 +196,9 @@ export function renderEvents(state, resetScroll = false) {
     if (item.kind === "picture") return { ...shown, session: state.id, role: "assistant" };
     return item.pictures?.length ? { ...shown, session: state.id } : shown;
   });
-  const rows = found ? transcript : [...transcript, ...outboxRows(state, sendAgain)];
+  // The page tests run this function without the change of a waiting message.
+  const rows = found ? transcript : [...transcript,
+    ...outboxRows(state, sendAgain, typeof changeWaiting === "function" ? changeWaiting : undefined)];
   const sameView = drawnBefore !== null && drawnBefore.generation === state.generation && drawnBefore.found === found;
   const previous = sameView ? displayedActivity.rows : [];
   let append = !resetScroll && previous.length > 0 && previous.length <= rows.length
@@ -226,6 +229,7 @@ export function renderEvents(state, resetScroll = false) {
   let focusedActivityId;
   let focusedChipId;
   let focusedFileId;
+  let focusedWaiting;
   if (tail || (sameView && !append)) {
     for (const disclosure of tail ? [tail] : events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
@@ -235,6 +239,11 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     if (!append && document.activeElement) {
+      const waiting = document.activeElement.closest?.(".message[data-waiting]");
+      if (waiting) {
+        const { dataset: { action }, selectionStart, selectionEnd } = document.activeElement;
+        focusedWaiting = { id: waiting.dataset.messageId, action, selectionStart, selectionEnd };
+      }
       focusedFileId = document.activeElement.closest?.("details.file-box > summary")?.parentElement.dataset.file;
       for (const chip of events.querySelectorAll("details.turn-diff")) {
         if (document.activeElement === chip.firstElementChild) focusedChipId = chip.dataset.replyId;
@@ -258,11 +267,19 @@ export function renderEvents(state, resetScroll = false) {
     events.append(...eventRows(rows, activityStates, from, view));
   } else if (rows.length) {
     const drawn = eventRows(rows, activityStates, 0, view);
-    const next = previous.some(item => item.pictures?.length || item.file) ? keepPictureRows(drawn, previous, rows) : drawn;
+    const next = previous.some(item => item.pictures?.length || item.file || item.change)
+      ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
     const restore = selecting && saveMessageSelection(selection, next);
-    events.replaceChildren(...next);
+    // A row that stays and holds the focus never leaves the page: the others change around it. Else each part of a reply
+    // would close the keyboard of a phone and break off a word of an input method in the editor.
+    const held = next !== drawn && document.activeElement?.closest?.(".message");
+    if (held && held.parentNode === events && next.includes(held)) {
+      for (const row of [...events.children]) if (row !== held) row.remove();
+      held.before(...next.slice(0, next.indexOf(held)));
+      held.after(...next.slice(next.indexOf(held) + 1));
+    } else events.replaceChildren(...next);
     if (restore) restore();
   } else {
     events.replaceChildren(textElement("p", "No conversation messages yet.", "empty"));
@@ -311,6 +328,16 @@ export function renderEvents(state, resetScroll = false) {
       break;
     }
   }
+  if (focusedWaiting) {
+    const row = [...events.querySelectorAll(".message[data-waiting]")].find(item => item.dataset.messageId === focusedWaiting.id);
+    if (!row?.contains(document.activeElement)) {
+      // The same control, else the first one of the row. When the row or its actions are gone, the conversation has the focus.
+      const { action, selectionStart, selectionEnd } = focusedWaiting;
+      const control = row?.querySelector(`[data-action="${action}"]`) ?? row?.querySelector("[data-action]");
+      (control ?? conversationHistory).focus({ preventScroll: true });
+      if (control?.dataset.action === "text" && action === "text") control.setSelectionRange(selectionStart, selectionEnd);
+    }
+  }
   if (focusedFileId !== undefined) {
     for (const box of events.querySelectorAll("details.file-box")) {
       if (box.dataset.file === focusedFileId) {
@@ -331,7 +358,8 @@ export function renderEvents(state, resetScroll = false) {
 
 function sameTranscriptEvent(previous, current) {
   // Stream objects are recreated for each snapshot; all displayed fields but the file and the lists of pictures and changes are
-  // primitives.
+  // primitives. The actions of a waiting message and its open editor stay the same objects while nothing about them changes,
+  // and their keys come and go with them (outboxRows).
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
     && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
@@ -385,7 +413,7 @@ export function initReplyActions() {
   events.addEventListener("pointerdown", event => {
     suppressTap = false;
     if (!phone.matches || !event.isPrimary || event.button !== 0 ||
-        event.target.closest("button, a, pre") || !getSelection().isCollapsed) return;
+        event.target.closest("button, a, pre, textarea") || !getSelection().isCollapsed) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
   });
   events.addEventListener("pointermove", event => {
@@ -424,7 +452,7 @@ export function initReplyActions() {
       event.preventDefault();
       return;
     }
-    if (phone.matches && !event.target.closest("button, a, summary") && getSelection().isCollapsed) {
+    if (phone.matches && !event.target.closest("button, a, summary, textarea") && getSelection().isCollapsed) {
       toggleActions(event.target.closest(".message"));
     }
   }, true);

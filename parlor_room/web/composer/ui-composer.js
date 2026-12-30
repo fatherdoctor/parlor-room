@@ -10,8 +10,9 @@ import { followPictures } from "../lib/pictures.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
-  picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox, sendOnceMore, settle,
+  CHANGE_DOUBT, NOT_SEEN, NOT_SEEN_BACK, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES,
+  addToOutbox, askFor, attached, canChange, doubtChange, editReference, picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox,
+  sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -20,7 +21,9 @@ import { SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waiting
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
 let states;
+let chatSelection = 0;
 followSessions((entry, chats) => {
+  if (active?.id !== entry?.id) chatSelection++;
   active = entry;
   states = chats;
   // With no agent there is no box: the empty view stands alone. A page test can run without the element.
@@ -30,8 +33,8 @@ followSessions((entry, chats) => {
 // function has one plain declaration, in the module that owns it.
 const { accessRequired } = upcalls("accessRequired");
 // approvals/ui-approvals.js is below this module and redraws the footer after a decision.
-// messages/ui-messages.js draws the line of a message that did not arrive.
-answerUpcalls({ renderFooter, sendAgain });
+// messages/ui-messages.js draws the line of a message that did not arrive, and the actions of one that waits in the queue.
+answerUpcalls({ changeWaiting, renderFooter, sendAgain });
 
 // What the Stop button shows. renderTurnControls writes it and drawBox hands it to the box; it is not the element.
 const stopButton = { hidden: true, disabled: false };
@@ -280,6 +283,7 @@ export function renderFooter() {
   syncComposer();
   // Messages that waited for a snapshot.
   if (state.outbox?.some(copy => copy.stage === "queued")) void emptyOutbox(active, state);
+  if (state.outbox?.some(copy => copy.leftAt)) recoverDeparted(active, state);
 }
 
 export function showDraftRecovery(state) {
@@ -375,6 +379,7 @@ async function put(session, state, copy) {
     // A sign-out can have dropped this state. Its texts must not come back into the tab's storage (reconcileOutbox saves).
     if (states.get(session.id) !== state) return;
     settle(copy, answer?.delivery === "confirmed" ? "delivered" : "sent", answer?.queued === true ? QUEUED : "");
+    copy.edit = answer?.delivery === "confirmed" && answer.queued === true ? editReference(answer.edit) : null;
     state.answerPending = answer?.delivery === "pending" && state.deliveryId !== copy.mark;
     // A snapshot can have brought the message while the request ran, so the row goes now, as in putAttached: an entry
     // that arrived during the request is matched after the answer, and not at the next snapshot.
@@ -447,6 +452,119 @@ function sendAgain(state, copy, action = "send") {
   saveOutbox(state);
   renderEvents(state);
   renderFooter();
+}
+
+// --- A message that waits in the queue of Codex ---
+
+const drawChat = state => {
+  if (!active || states.get(active.id) !== state) return;
+  renderEvents(state);
+  renderFooter();
+};
+
+// What the refusal of a change means. After no answer, or one of a server that failed, the change can have been made.
+function refusedChange(action, error) {
+  if (!(error.status >= 400 && error.status < 500)) return { doubt: CHANGE_DOUBT[action] };
+  if (error.error === "gone") return { doubt: NOT_SEEN, left: true };
+  const fixed = error.error === "not_editable";
+  const why = fixed ? "It can no longer be changed here." : error.error === "write_off" ? "Writing to this agent is off."
+    : error.status === 422 ? error.message : "Try again.";
+  return { fixed, line: `${action === "edit" ? "Not changed." : "Not removed."} ${why}` };
+}
+
+// A press on a waiting row. `edit` and `generation` are those that the row was drawn with. "open" and "cancel" are about the
+// editor alone; "edit" and "remove" ask the server once, and the row is locked until the answer. The turn that runs is
+// not touched.
+async function changeWaiting(state, copy, { edit, generation }, action, text = "") {
+  const session = active;
+  if (!session || states.get(session.id) !== state || !state.outbox?.includes(copy) || copy.edit !== edit
+    || state.generation !== generation || copy.change || !canChange(state, copy)) return;
+  if (action === "open") {
+    copy.editor = { text: copy.text };
+    copy.line = QUEUED;
+    drawChat(state);
+    const field = events.querySelector(`[data-message-id="${copy.id}"] textarea`);
+    field?.focus();
+    field?.setSelectionRange(field.value.length, field.value.length);
+    return;
+  }
+  if (action === "cancel" || (action === "edit" && text === copy.text)) {
+    copy.editor = null;
+    copy.line = QUEUED;
+    return drawChat(state);
+  }
+  if (action === "edit" && !text.trim()) return;
+  if (state.connection !== "connected" || globalThis.navigator?.onLine === false) {
+    copy.line = `${action === "edit" ? "Not changed." : "Not removed."} Waiting for connection…`;
+    return drawChat(state);
+  }
+  Object.assign(copy, { change: action, tried: action === "edit" ? text : null, line: QUEUED });
+  // Before the request, so that a reload knows that a change was asked for.
+  saveOutbox(state);
+  drawChat(state);
+  const selection = chatSelection;
+  let refusal = null;
+  try {
+    const answer = await answered(request("/api/control", { session: session.id, action, edit, generation,
+      ...(action === "edit" ? { text } : {}) }), SEND_ANSWER_MS);
+    if (answer?.result !== { edit: "edited", remove: "removed" }[action]) refusal = { doubt: CHANGE_DOUBT[action] };
+  } catch (error) {
+    if (states.get(session.id) !== state) return;
+    if (error.status === 401) return signInEnded(state);
+    refusal = refusedChange(action, error);
+  }
+  if (states.get(session.id) !== state) return;
+  if (selection !== chatSelection || !state.outbox?.includes(copy) || state.generation !== generation) {
+    // The reply belongs to an earlier view. A copy that is still held must not stay locked.
+    doubtChange(copy, CHANGE_DOUBT[action]);
+    saveOutbox(state);
+    return drawChat(state);
+  }
+  copy.change = null;
+  if (!refusal) {
+    if (action === "remove") state.outbox = state.outbox.filter(item => item !== copy);
+    else Object.assign(copy, { text, tried: null, editor: null });
+  } else if (refusal.doubt) {
+    doubtChange(copy, refusal.doubt);
+    if (refusal.left) Object.assign(copy, { tried: null, leftAt: Date.now() });
+  } else {
+    // Nothing was changed. The editor keeps what was typed, unless no change is possible any more.
+    Object.assign(copy, { line: refusal.line, tried: null }, refusal.fixed ? { edit: null, editor: null } : {});
+  }
+  // A snapshot can have brought the message while the request ran.
+  reconcileOutbox(state);
+  saveOutbox(state);
+  drawChat(state);
+}
+
+// The return of a waiting text to the box of its chat is adapted from `returnMessage`.
+// Source: https://github.com/fatherdoctor/ha_codex, codex-cli-worker/web/assets/chat-shell.js
+// Revision: c2d381147c03
+// License: MIT, its full text is in NOTICE.
+// Copyright (c) 2026 Yoav Mor
+// Copyright (c) 2026 The Backshop
+// Changed: the transcript gets the first chance to show the message, and the text goes only into an empty box (backToBox).
+// Beside an open draft the row stays, and its menu offers the text.
+
+// This long after the server said that the message left the queue, a snapshot of a connected stream has shown its entry.
+const LEFT_WAIT_MS = 5000;
+
+function recoverDeparted(session, state) {
+  clearTimeout(state.leftTimer);
+  // The next snapshot can hold the entry, and it draws the footer again.
+  if (state.connection !== "connected") return;
+  const left = state.outbox.filter(copy => copy.leftAt);
+  const wait = Math.min(...left.map(copy => copy.leftAt)) + LEFT_WAIT_MS - Date.now();
+  if (wait > 0) {
+    state.leftTimer = setTimeout(() => drawChat(state), Math.min(wait, LEFT_WAIT_MS));
+    return;
+  }
+  for (const copy of left.filter(item => item.leftAt + LEFT_WAIT_MS <= Date.now())) {
+    copy.leftAt = null;
+    backToBox(session, state, copy, NOT_SEEN_BACK);
+  }
+  saveOutbox(state);
+  drawChat(state);
 }
 
 // After each edit of the field: typing, a paste, or the dictation of the keyboard.
