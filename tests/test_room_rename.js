@@ -354,10 +354,15 @@ test("name conflicts identify the holder and how to recover the name", async () 
     { error: "handle_reserved", value: "kite", reserved: true, out: true },
     { error: "handle_reserved", value: "pebble", older: true },
     { error: "handle_taken", value: "juniper", out: true },
-    { error: "name_taken", value: "Rivet", out: true },
+    { error: "name_taken", value: "Juniper", out: true },
+    // The label, which no dialog changes, and a chat name that the snapshot does not have.
+    { error: "name_taken", value: "Rivet", out: true, label: true },
+    { error: "handle_taken", value: "rivet", out: true, label: true },
+    { error: "name_taken", value: "Scout", out: true },
+    { error: "handle_taken", value: "scout", out: true },
   ];
   const holder = { id: juniper.id, handle: juniper.handle, label: "Rivet", provider: juniper.provider };
-  for (const { error, value, reserved, older, out } of cases) {
+  for (const { error, value, reserved, older, out, label } of cases) {
     const json = { error, ...(reserved && !older && { agent: holder.id, name: "Juniper", until: LAST_DAY }) };
     await withRoom(async ({ sends, dialog, open, face, at, field, button }) => {
       const input = error === "name_taken" ? field : at;
@@ -374,10 +379,12 @@ test("name conflicts identify the holder and how to recover the name", async () 
         assert.match(words, /@kite/);
         assert.match(words, /January 21/);
         assert.match(words, /free/i);
+        assert.doesNotMatch(words, /Rivet/, "one name for one agent");
       }
       if (older && !reserved) assert.doesNotMatch(words, /January 21/);
-      if (out) assert.match(words, /Agents/);
-      if (!older || reserved) assert.match(words, /Name and icon/);
+      if (label) assert.doesNotMatch(words, /Agents|Name and icon/, "no way that the server refuses again");
+      else if (out) assert.match(words, /Agents/);
+      if (!label && (!older || reserved)) assert.match(words, /Name and icon/);
       assert.equal(sends.length, 1);
       assert.equal(sends[0][1][error === "name_taken" ? "name" : "handle"], value);
     }, { list: out ? [withHandles[1]] : [juniper, withHandles[1]], removed: out ? [holder] : [],

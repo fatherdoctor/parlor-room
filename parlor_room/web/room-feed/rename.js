@@ -61,8 +61,8 @@ const nameKey = name => text(name)?.normalize("NFKC").toLowerCase().replace(/^[@
 function refusal(error, values = {}, others = [], removed = []) {
   const roster = [...others, ...removed];
   const handle = values.handle;
-  const bringBack = holder => removed.includes(holder)
-    ? ` ${memberName(holder)} is out of this room. Bring it back from Agents first.` : "";
+  const bringBack = (holder, name) => removed.includes(holder)
+    ? ` ${name} is out of this room. Bring it back from Agents first.` : "";
   if (error.error === "handle_reserved") {
     const holder = error.agent ? roster.find(other => other.id === error.agent)
       : roster.find(other => oldNames(other).some(entry => entry.handle.toLowerCase() === handle));
@@ -70,7 +70,7 @@ function refusal(error, values = {}, others = [], removed = []) {
     const until = error.until ?? oldNames(holder).find(entry => entry.handle.toLowerCase() === handle)?.until;
     if (name && Number.isSafeInteger(until) && Math.abs(until) <= 8.64e12) {
       return { field: "handle", note: `${handle ? `@${handle}` : "This @ name"} is kept for ${name} until ${day(until)}.${
-        bringBack(holder)} You can free it in ${name}'s Name and icon dialog.` };
+        bringBack(holder, name)} You can free it in ${name}'s Name and icon dialog.` };
     }
     return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
   }
@@ -85,11 +85,21 @@ function refusal(error, values = {}, others = [], removed = []) {
       if (matches.length === 1) {
         const [holder] = matches;
         const name = memberName(holder);
-        const change = nameKey(holder.handle) === key
-          ? "Change its @ name and free the old one"
-          : "Change the conflicting name";
+        // The server always counts the label (Profiles.names in roster.py), and this dialog cannot change it.
+        if (nameKey(holder.label) === key) {
+          return { field, note: `This is the standard name of ${name}${
+            removed.includes(holder) ? ", which is out of this room" : ""}. No other agent can have it. Choose another one.` };
+        }
+        const chatName = nameKey(holder.profile?.name) === key;
+        const change = nameKey(holder.handle) !== key ? "Change its name in rooms"
+          : `Change its @ name${chatName ? " and its name in rooms" : ""}${field === "handle" ? ", and free the old @ name," : ""}`;
         return { field, note: `${name} has this ${field === "handle" ? "@ name" : "name"}.${
-          bringBack(holder)} ${change} in ${name}'s Name and icon dialog, or choose another name.` };
+          bringBack(holder, name)} ${change} in ${name}'s Name and icon dialog, or choose another name.` };
+      }
+      // The snapshot does not have the chat name of an agent that was taken out, so the page can only say who it can be.
+      if (!matches.length && removed.length) {
+        return { field, note: `${note} An agent that is out of this room can have it: ${removed.map(memberName).join(", ")}. ${
+          "To free it, bring that agent back from Agents and change its name in its Name and icon dialog."}` };
       }
     }
   }
