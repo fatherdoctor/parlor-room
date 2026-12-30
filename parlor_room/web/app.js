@@ -51,7 +51,7 @@ async function start() {
     } catch (error) {
       // The server gives one answer for a used, an expired and a replaced link: the sign-in screen says what to do
       // there. An address that the site refuses, and no answer at all, have words of their own.
-      if (error.status === 401) return accessRequired();
+      if (error.status === 401) return accessRequired("link-over");
       return accessRequired({
         403: "Parlor Room does not accept this address. Open the link exactly as it was printed.",
       }[error.status] ?? "Parlor Room did not answer. Open the link again.");

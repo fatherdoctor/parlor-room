@@ -190,6 +190,10 @@ test("the sign-in screen holds no draft and no transcript", () => {
   assert(link, "the sentence has one link");
   assert.equal(link.href, "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md");
   assert.equal([link.target, link.rel].join(" "), "_blank noopener noreferrer");
+  vm.runInContext('showSignIn([], "link-over");', env);
+  const [expired] = env.events.children;
+  assert.equal(expired.textContent, "This link no longer works.\nAsk the owner for a new one.How to make a sign-in link");
+  assert.equal(expired.all(node => node.localName === "a")[0].href, "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md");
   assert.deepEqual(recovered, []);
   assert.notEqual(nodes["draft-recovery"]?.open, true);
 });
@@ -281,7 +285,7 @@ seen.line = events.all(node => node.getAttribute("class") === "passkey-line")[0]
 // that is used, expired or replaced leaves the words of the sign-in screen; the others have words of their own.
 test("a sign-in link that the server refuses leaves the words of the sign-in screen", async () => {
   for (const [name, refusal, shown, done] of [
-    ["used, expired or replaced", Object.assign(new Error("refused"), { status: 401 }), [undefined], []],
+    ["used, expired or replaced", Object.assign(new Error("refused"), { status: 401 }), ["link-over"], []],
     ["an address the site refuses", Object.assign(new Error("refused"), { status: 403 }),
       ["Parlor Room does not accept this address. Open the link exactly as it was printed."], []],
     ["no answer at all", new TypeError("No connection"), ["Parlor Room did not answer. Open the link again."], []],

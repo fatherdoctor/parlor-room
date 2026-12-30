@@ -115,8 +115,10 @@ const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-i
 
 // A sign-in link is the one way to a browser that is not signed in. The command leaves the page, and one plain
 // sentence stays, with a link to the page of the guide that has the command.
-function askOwner() {
-  const box = textElement("p", "This browser is not signed in.\nAsk the owner for a sign-in link.", "empty ask-owner");
+function askOwner(expired = false) {
+  const words = expired ? "This link no longer works.\nAsk the owner for a new one."
+    : "This browser is not signed in.\nAsk the owner for a sign-in link.";
+  const box = textElement("p", words, "empty ask-owner");
   const link = textElement("a", "How to make a sign-in link");
   link.href = GUIDE;
   link.target = "_blank";
@@ -148,7 +150,7 @@ function showSignIn(recoveredDrafts, text) {
   approvals.hidden = true;
   approvals.replaceChildren();
   // A refusal with words of its own keeps them; else the plain sentence with the link stands.
-  events.replaceChildren(text ? textElement("p", text, "empty") : askOwner());
+  events.replaceChildren(text && text !== "link-over" ? textElement("p", text, "empty") : askOwner(text === "link-over"));
   drawer.close();
   setNotice("");
   activityStatus.hidden = true;
