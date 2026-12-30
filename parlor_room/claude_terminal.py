@@ -130,6 +130,7 @@ class ClaudeGate(RegisteredGate):
         self.transcript_root = Path(root) if root is not None else self.transcript.parent
         # Requests of the send socket pass one at a time; only a running picture send lets others go by.
         self.turnstile, self.picturing = threading.RLock(), False
+        self.late_picture = None
 
         # An attended gate starts through the helper instead of serve(). Its wake socket is separate.
         if hasattr(self, "helper") and not hasattr(self, "wake"):
@@ -148,8 +149,24 @@ class ClaudeGate(RegisteredGate):
         """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
         the socket of the new process."""
         super().relinked()
+        self.late_picture = None
         if getattr(self, "announced", False):
             self.announce()
+
+    def paste(self, message, state, deadline):
+        if self.late_picture is None or self.trial.word is not None:
+            return super().paste(message, state, deadline)
+        attempt = pictures.Attempt([])
+        delivery = PictureSend(self, state, deadline, attempt)
+        try:
+            sent = delivery.type_message(message, text_only=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain:
+                raise DeliveryUnconfirmed from error
+            return self.refused()
+        if not sent and (attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain):
+            raise DeliveryUnconfirmed
+        return sent
 
     def received(self, source, message, sent_at, deadline):
         """`Gate.received`, and whether the row that proved the send was the enqueue at Enter or the prompt itself.
@@ -158,6 +175,8 @@ class ClaudeGate(RegisteredGate):
         start = source.tell()
         seen = super().received(source, message, sent_at, deadline)
         stop = source.tell()
+        if seen:
+            self.late_picture = None
         self.queued = bool(seen) and self.enqueued(source, start, stop, message, sent_at)
         return seen
 
