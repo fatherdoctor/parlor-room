@@ -12,7 +12,7 @@
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
 import { useStore } from "../core/store.js";
-import { crossedLine, outboundLine as rowLine } from "../room-feed/message.js";
+import { crossedLine, outboundLine } from "../room-feed/message.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 // The mirrors of the tuples of records.py that this module draws.
@@ -67,51 +67,8 @@ export function reasonNotice(reason, partner = PARTNER) {
   }
 }
 
-// The two lines of a message row stand in room-feed/message.js, which draws the row: the feed draws its rows without
-// asking this folder for a module, as tests/test_exchange_page_skeleton.js holds the page to. This folder re-exports
-// the line of the crossing. The other stands in both files until the wiring of the page asks this folder for it: the
-// states of the row in room-feed/message.js, and the two states of this exchange below. That wiring is its own
-// change, and tests/test_exchange_state_words.js holds the words of this folder to; the names of this folder stay as
-// they are.
-export { crossedLine };
-
-// The two words of a removal that stay under the message (design 5.4): the words of the room when the other site can
-// no more be told, and the words of the room with the fact that the line never had a number. A word this release does
-// not name draws no line, and the body of the message already says the words of the room.
-const REMOVED_WAYS = {
-  here_only: "Removed here only",
-  not_sent: `${REMOVED_WORDS}. It was not sent.`,
-};
-// A place of the settings, from 1 up to the last one, and a name that is not empty: what a sentence below needs.
-const placed = (file, of) => Number.isSafeInteger(file) && Number.isSafeInteger(of) && file > 0 && file <= of;
-const named = name => typeof name === "string" && name.trim() !== "";
-
-// The reason of a waiting line while the secret check cannot run (records.WAITS_FOR_FILE, records.WAITS_FOR_ACCESS),
-// beside records.NOT_CONFIRMED, and the sentence of each. A secret file is named by its place in the settings and
-// never by its path, and the name of a writer is the chat name of this site's own list of people, as plain text. A
-// reason this release does not name, or a number or a name that is not there, leaves a waiting line at "Waits here".
-const WAITS = {
-  access: () => "Waits here: the sign-in list cannot be read, so the secret check cannot run",
-  secret_files: ({ file, of }) => placed(file, of)
-    ? `Waits here: secret file ${file} of ${of} cannot be read, so the secret check cannot run`
-    : "Waits here",
-  not_confirmed: ({ name }) => named(name) ? `Waits until the other house confirms ${name}` : "Waits here",
-};
-
-// The line under one own message. `waiting` is a line that has no number yet (design 3.10, the first confirmations)
-// and `removed` a line this site took out of the room (design 5.4). The two stand beside the five states of
-// `OUTBOX_STATES`, as records.py stands WAITING and NOT_SENT beside its own list and outbox.py names the removed
-// line; tests/test_exchange_status.js reads that list from records.py word for word, so the two are not added to it.
-// `partner` names the other site in the words of the row alone, and the words below name no site of their own.
-export function outboundLine(entry, partner) {
-  const { state, why } = entry ?? {};
-  if (state === "removed") return Object.hasOwn(REMOVED_WAYS, why) ? REMOVED_WAYS[why] : null;
-  if (state === "waiting") return Object.hasOwn(WAITS, why) ? WAITS[why](entry) : "Waits here";
-  if (state === NOT_SENT && why === "not_confirmed" && named(entry.name)) {
-    return `Not sent: the other house has not confirmed ${entry.name} yet`;
-  }
-  return rowLine(entry, partner);
-}
+// The message row owns and draws both lines.
+export { crossedLine, outboundLine };
 
 // The held banner (F17, F19, F31): `held` is the snapshot's `held` value {origin, epoch, n, why}, the reasons of
 // HELD_REASONS. A reason this release does not name is still held, and the banner says so in plain words.

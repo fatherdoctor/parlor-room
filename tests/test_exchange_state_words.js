@@ -21,6 +21,7 @@ test("each entry of the two new states has its sentence, and the states of today
   globalThis.document = fakeDocument([]);
   t.after(() => { globalThis.document = before; });
   const { outboundLine } = await load("exchange/status.js");
+  const { outboundLine: rowLine } = await load("room-feed/message.js");
 
   // One table. Each row: what the `outbound` entry of the snapshot is, and the sentence under the message. The name
   // is the chat name of the writer, from the list of people of this site; a secret file is named by its place in the
@@ -58,6 +59,7 @@ test("each entry of the two new states has its sentence, and the states of today
     // The partner names the other site in the words of the row alone, and the sentences of the two new states name
     // no site of their own, so the label of the other site changes none of them.
     assert.equal(outboundLine(entry), sentence, step);
+    assert.equal(rowLine(entry), sentence, step);
     assert.equal(outboundLine(entry, "South"), sentence, step);
   }
 });

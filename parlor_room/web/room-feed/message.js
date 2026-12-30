@@ -34,6 +34,8 @@ const NOT_TAKEN_WAYS = {
 };
 // The site of the other side, for the one line that names it and for a room whose snapshot has no label yet.
 const OTHER_SITE = "the partner";
+const named = name => typeof name === "string" && name.trim() !== "";
+const placed = (file, of) => Number.isSafeInteger(file) && Number.isSafeInteger(of) && file > 0 && file <= of;
 // The state of one own message. `entry` is one `outbound` value of the snapshot: {state, why?}. `unconfirmed` says
 // "not confirmed" and infers no failure, and nothing is sent again because of it.
 export function outboundLine(entry, partner = OTHER_SITE) {
@@ -44,21 +46,26 @@ export function outboundLine(entry, partner = OTHER_SITE) {
   if (state === "taken") return "Taken";
   if (state === "unconfirmed") return "Not confirmed";
   if (state === "waiting") {
-    if (why === "access") return "Waiting for the device and invitation check";
-    if (why === "secret_files") {
-      const { file, of } = entry;
-      if (Number.isSafeInteger(file) && Number.isSafeInteger(of) && file > 0 && file <= of) {
-        return `Waiting for the secret check (file ${file} of ${of})`;
-      }
-      return "Waiting for the secret check";
+    if (why === "not_confirmed" && named(entry.name)) return `Waits until the other house confirms ${entry.name}`;
+    if (why === "access") return "Waits here: the sign-in list cannot be read, so the secret check cannot run";
+    if (why === "secret_files" && placed(entry.file, entry.of)) {
+      return `Waits here: secret file ${entry.file} of ${entry.of} cannot be read, so the secret check cannot run`;
     }
-    return "Waiting";
+    return "Waits here";
+  }
+  if (state === "removed") {
+    if (why === "here_only") return "Removed here only";
+    if (why === "not_sent") return "Removed from the room. It was not sent.";
+    return null;
   }
   if (state === "not_taken") {
     const way = Object.hasOwn(NOT_TAKEN_WAYS, why) ? NOT_TAKEN_WAYS[why] : null;
     return way ? `Not taken: ${way}` : "Not taken";
   }
   if (state === "not_sent") {
+    if (why === "not_confirmed" && named(entry.name)) {
+      return `Not sent: the other house has not confirmed ${entry.name} yet`;
+    }
     if (why === "secret") return "Not sent: looked like a secret; stayed local";
     if (why === "unsupported") return `Not sent: ${partner}'s release does not read this`;
     return "Not sent: it stayed local";
