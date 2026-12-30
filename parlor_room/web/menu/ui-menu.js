@@ -7,7 +7,7 @@ import { createSlice, getState, useStore } from "../core/store.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { SettingValue, startSettingsDetails } from "./live-settings.js";
-import { detailRows } from "./session-details.js";
+import { detailRows, setPhoneOpener, shortModel } from "./session-details.js";
 import { SettingList } from "./setting-list.js";
 
 const menuSlice = createSlice("ui.menu", { open: false });
@@ -31,24 +31,49 @@ const settingFields = new Map([["Model", "model"], ["Permissions", "permission_m
 function DetailRows({ rows, session, choices }) {
   return rows.map(([term, value]) => {
     const field = choices && settingFields.get(term);
-    const content = field ? html`<${SettingValue} key=${session} session=${session} field=${field} value=${value} />`
-      : String(value);
+    // The phone bar shows a known model name short; the dialog shows it the same way, also when it changes live.
+    const content = field ? html`<${SettingValue} key=${session} session=${session} field=${field} value=${value}
+      short=${field === "model" ? shortModel : undefined} />` : String(value);
     return html`<dt>${term}</dt><dd>${content}</dd>`;
   });
 }
 
 // The rows are those of the moment the dialog opens. On a phone, a value that the session lets a user change follows it
 // and has its choices here. A wide page has them at the labels under the message box.
-function showDetails() {
+// `field` is what a tap on the phone bar asked for: startSettingsDetails checks the chat and its offer again, and the
+// list opens here when it still stands. A choice or a question never goes along to another chat.
+let detailsOpener = null;
+
+function showDetails(field) {
   const active = selectedEntry(getState());
   const state = active && getState().chats?.[active.id];
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
     : [["Status", element("session-status-text").textContent]];
-  startSettingsDetails(active, state);
+  startSettingsDetails(active, state, field);
   render(html`<${DetailRows} rows=${rows} session=${active?.id}
     choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
-  element("open-menu").focus();
+  const wrapper = field && element("connection-details").querySelector(`[data-field="${field}"]`);
+  const control = wrapper?.querySelector("button");
+  detailsOpener = field ?? null;
+  // The dialog gives the focus back where it stood when it opened: the target of the bar, or the More button.
+  closeTarget().focus();
   element("details-dialog").showModal();
+  if (control) {
+    // The list a tap asked for has the focus and stands in view, also when the rows above it are tall.
+    control.focus();
+    wrapper.scrollIntoView({ block: "nearest" });
+  }
+}
+
+// Where closing gives the focus back: the target of the bar that opened the dialog, or the More button. The bar is
+// rebuilt when what it says changes, so its node is looked up again; a hidden node cannot take the focus.
+function closeTarget() {
+  const node = detailsOpener && document.querySelector(`.phone-context [data-field="${detailsOpener}"]`);
+  return node && node.offsetParent !== null ? node : element("open-menu");
+}
+
+function closeDetails() {
+  closeTarget().focus();
 }
 
 // The part above the page's own entries: the entries of the open room (rooms/room-menu.js). It draws nothing without such a
@@ -70,7 +95,7 @@ function Actions({ actions = [] }) {
 function Details({ details = [] }) {
   return html`
     <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
-            aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
+            aria-controls="details-dialog" onClick=${() => showDetails()}>Connection details</button>
     ${details.map(Entry => html`<${Entry} />`)}
   `;
 }
@@ -118,6 +143,9 @@ function Menu() {
 export function initMenu() {
   provide("menu:all", { id: "actions", order: -20, component: Actions });
   provide("menu:all", { id: "details", order: -10, component: Details });
+  // The bar of a phone opens the dialog with the field a tap asked for (session-details.js).
+  setPhoneOpener(showDetails);
+  element("details-dialog").addEventListener("close", closeDetails);
   render(html`<${Menu} />`, document.querySelector(".menu-anchor"));
   document.addEventListener("click", event => {
     if (menuOpen(getState()) && !event.target.closest(".menu-anchor")) setMenuOpen(false);

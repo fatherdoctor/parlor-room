@@ -82,7 +82,7 @@ test("the permission modes have words, and an unknown one stays as it is", async
 });
 
 test("the line for a phone is short and holds only what the session gives", async () => {
-  const { contextChips, phoneLine } = await load();
+  const { contextChips, phoneLine, shortModel } = await load();
   for (const [context, line] of [
     [{ model: "claude-opus-5-6", effort: "high", permission_mode: "default", branch: "main" }, "Opus 5.6 · high · main"],
     [{ model: "claude-opus-5-20260101", permission_mode: "plan", branch: "main" }, "Opus 5 · Plan · main"],
@@ -92,7 +92,12 @@ test("the line for a phone is short and holds only what the session gives", asyn
   ]) {
     assert.equal(phoneLine(contextChips({ id: "s", label: "S", send: true }, { connection: "connected", context })), line);
   }
+  // The bar of a phone and the dialog shorten a known model with this one function; a name of another form stays.
+  assert.equal(shortModel("claude-opus-5-6"), "Opus 5.6");
+  assert.equal(shortModel("claude-sonnet-4-20260101"), "Sonnet 4");
+  assert.equal(shortModel("gpt-5"), "gpt-5");
 });
+
 
 // A test that measures the page needs Chromium, so a computer without Playwright skips only those.
 function chromiumOrNull() {
@@ -168,7 +173,8 @@ test("a phone has the line in the message box beside the arrow, a wide page has 
         await emit({ context });
         await line.click();
         const details = await page.locator("#connection-details").innerText();
-        for (const value of ["claude-opus-5-6", "high", "Asks first", branch]) assert.ok(details.includes(value), value);
+        // The dialog of a phone shows the model as the bar does, short.
+        for (const value of ["Opus 5.6", "high", "Asks first", branch]) assert.ok(details.includes(value), value);
         await page.locator("#details-dialog button").click();
         await emit({});
         assert.equal(await line.isVisible(), false, "the values are gone, and so is the line");
@@ -207,7 +213,8 @@ async function openWithOffers(browser, view, offers) {
   { status: "Connected", send: true, generation: "demo-generation", events: [], pending: [], context,
     setting_offers: offers, ...extra });
   await emit();
-  assert.equal(await page.locator("#composer-context button").count(), 2, "the page has its own sender");
+  const expected = offers ? Object.keys(offers).length : 0;
+  assert.equal(await page.locator("#composer-context button").count(), expected, "the page has its own sender");
   await page.evaluate(async () => {
     window.asked = [];
     (await import("/menu/live-settings.js")).connectSettings(async change => {
@@ -228,6 +235,137 @@ const OFFERS = {
     { id: "open", label: "Everything", full_access: true }] },
 };
 
+test("on a phone each offered field has its own target on the bar, and one tap opens its list in Connection details",
+  { skip: chromium ? false : "Playwright is not installed" }, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const view = { viewport: { width: 390, height: 844 } };
+      // One table. Each row: what the session offers, the targets of the bar in order, and the quiet summary of the rest.
+      for (const [offers, targets, summary] of [
+        [OFFERS, ["model", "permission_mode"], null],
+        [{ model: OFFERS.model }, ["model"], null],
+        [{ permission_mode: OFFERS.permission_mode }, ["permission_mode", "summary"], "example-1"],
+        [null, ["summary"], "example-1"],
+      ]) {
+        const { page } = await openWithOffers(browser, view, offers);
+        const bar = page.locator(".phone-context");
+        assert.deepEqual(await bar.locator("button").evaluateAll(all => all.map(node => node.dataset.field)), targets,
+          `the offers: ${JSON.stringify(offers)}`);
+        const quiet = bar.locator('[data-field="summary"]');
+        assert.equal(await quiet.count(), summary ? 1 : 0);
+        if (summary) assert.equal(await quiet.textContent(), summary);
+        const sizes = await bar.locator("button").evaluateAll(all => all.map(node => node.offsetHeight));
+        assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
+        assert.ok(await bar.evaluate(node => node.scrollWidth <= node.clientWidth), "the bar fits the phone");
+        await page.close();
+      }
+
+      const { page, emit, context, asked } = await openWithOffers(browser, view, OFFERS);
+      const bar = page.locator(".phone-context");
+      const dialog = page.locator("#details-dialog");
+      const rows = page.locator("#connection-details");
+      const model = rows.getByRole("button", { name: /^Model: / });
+      const permissions = rows.getByRole("button", { name: /^Permissions: / });
+
+      // One tap on the Model target: the dialog opens with that list expanded, in view and focused.
+      await bar.locator('[data-field="model"]').click();
+      assert.equal(await dialog.evaluate(node => node.open), true);
+      assert.equal(await model.getAttribute("aria-expanded"), "true");
+      assert.equal(await page.evaluate(() => document.activeElement?.closest("[data-field]")?.dataset.field), "model",
+        "the list a tap asked for has the focus");
+      const [list, box] = await Promise.all(
+        [rows.locator(".live-setting-options").boundingBox(), dialog.boundingBox()]);
+      assert.ok(list.y >= box.y && list.y + list.height <= box.y + box.height, "the expanded list is in view");
+      const sizes = await rows.locator("button").evaluateAll(all => all.map(node => node.offsetHeight));
+      assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "the dialog fits the phone");
+
+      // The choice goes out; the value waits for the snapshot of the provider, then shows short as on the bar.
+      await rows.getByRole("button", { name: "<b>Example 2</b>" }).click();
+      await rows.getByText("Asked the session.").waitFor();
+      assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+      assert.equal(await model.textContent(), "example-1", "the session has not said it");
+      await emit({ context: { ...context, model: "claude-opus-5-6" } });
+      await rows.getByText("Now: claude-opus-5-6").waitFor();
+      assert.equal(await model.textContent(), "Opus 5.6", "the reported value, short as on the bar");
+      assert.equal(await model.evaluate(node => node === document.activeElement), true, "the value keeps the focus");
+
+      // One tap on the Permissions target opens its list; every permission still needs its own confirmation.
+      await page.getByRole("button", { name: "Done" }).click();
+      assert.equal(await dialog.evaluate(node => node.open), false);
+      await bar.locator('[data-field="permission_mode"]').click();
+      assert.equal(await permissions.getAttribute("aria-expanded"), "true");
+      assert.deepEqual(await rows.locator(".live-setting-options small").allTextContents(), ["May give broader access."]);
+      await rows.getByRole("button", { name: "Everything" }).click();
+      await rows.getByText("Full access:").waitFor();
+      assert.equal((await asked()).length, 1, "the question is not a request");
+      // Cancel backs out of the question and keeps the list; Escape backs out of the list and keeps the dialog.
+      await rows.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(await permissions.getAttribute("aria-expanded"), "true", "cancel keeps the list");
+      await page.keyboard.press("Escape");
+      assert.equal(await dialog.evaluate(node => node.open), true, "Escape backs out of the list, not the dialog");
+      assert.equal(await permissions.getAttribute("aria-expanded"), "false");
+
+      // The confirmation sends, and closing gives the focus back to the target of the bar.
+      await permissions.click();
+      await rows.getByRole("button", { name: "Everything" }).click();
+      await rows.getByText("Full access:").waitFor();
+      await rows.getByRole("button", { name: "Change to Everything" }).click();
+      await rows.getByText("Asked the session.").waitFor();
+      assert.deepEqual((await asked()).at(-1),
+        { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });
+      await page.getByRole("button", { name: "Done" }).click();
+      assert.equal(await dialog.evaluate(node => node.open), false);
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset?.field), "permission_mode",
+        "closing gives the focus back to the tap target");
+
+      // The picture and the send buttons stay usable with long labels.
+      const long = "example-model-with-a-very-long-name-that-cannot-be-shortened-0123456789";
+      await emit({ context: { ...context, model: long }, pictures: true });
+      await page.locator("#message").fill("A text");
+      const plus = page.locator(".add-picture");
+      await plus.waitFor();
+      const targets = bar.locator("button");
+      const [add, send, boxes] = await Promise.all([plus.boundingBox(), page.locator("#send").boundingBox(),
+        targets.evaluateAll(all => all.map(node => node.getBoundingClientRect()))]);
+      for (const own of boxes) {
+        assert.ok(own.x >= add.x + add.width && own.x + own.width <= send.x,
+          "the bar stands between the two buttons");
+      }
+      assert.ok(await targets.evaluateAll(all => all.some(node => node.scrollWidth > node.clientWidth)),
+        "a long label is cut");
+      const form = await page.locator("#composer").boundingBox();
+      for (const own of boxes) assert.ok(own.y + own.height <= form.y + form.height, "the row holds them");
+
+      // Three targets: both fields offered, and the branch left for the quiet summary. They stand between the two
+      // buttons too, which is what the three-part rule of the bar is for.
+      await emit({ context: { ...context, model: long, branch: "main" }, pictures: true });
+      const three = bar.locator("button");
+      assert.equal(await three.count(), 3, "the two fields and the summary");
+      const [add3, send3, boxes3] = await Promise.all([plus.boundingBox(), page.locator("#send").boundingBox(),
+        three.evaluateAll(all => all.map(node => node.getBoundingClientRect()))]);
+      for (const own of boxes3) {
+        assert.ok(own.x >= add3.x + add3.width && own.x + own.width <= send3.x,
+          "three targets stand between the two buttons");
+      }
+
+      // The dialog opened from a target of the bar, and the page becomes wide while it is open: the target is hidden
+      // then and cannot take the focus, so closing gives it to the More button. A page that became wide has the row of
+      // facts below the box, and no bar.
+      await bar.locator('[data-field="model"]').click();
+      assert.equal(await dialog.evaluate(node => node.open), true);
+      await page.setViewportSize({ width: 1280, height: 844 });
+      assert.equal(await bar.isVisible(), false, "the bar is for a phone");
+      assert.equal(await page.locator("#composer-context").isVisible(), true);
+      await page.getByRole("button", { name: "Done" }).click();
+      assert.equal(await dialog.evaluate(node => node.open), false);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "open-menu",
+        "the hidden target of the bar cannot take the focus");
+    } finally {
+      await browser.close();
+    }
+  });
+
 test("on a phone a value with an offer has its choices in Connection details, and changes only with the next snapshot",
   { skip: chromium ? false : "Playwright is not installed" }, async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -235,7 +373,9 @@ test("on a phone a value with an offer has its choices in Connection details, an
       const { page, emit, context, asked } = await openWithOffers(browser, { viewport: { width: 390, height: 844 } }, OFFERS);
       const details = page.locator("#connection-details");
       const value = details.getByRole("button", { name: /^Model: / });
-      await page.locator(".phone-context button").click();
+      // The entry of the menu opens the dialog without a field, as the quiet line of the bar always did.
+      await page.locator("#open-menu").click();
+      await page.locator("#open-details").click();
       await value.click();
       assert.equal(await value.getAttribute("aria-expanded"), "true");
       const sizes = await details.locator("button").evaluateAll(list => list.map(node => node.offsetHeight));
@@ -374,7 +514,8 @@ for (const [name, view, row] of [
           if (asks) await rows.nth(2).click();
           await page.setViewportSize({ width: 390, height: 844 });
           await list.waitFor({ state: "detached" });
-          await focused(page.locator(".phone-context button"), "a page that became narrow has its line");
+          await focused(page.locator('.phone-context button[data-field="permission_mode"]'),
+            "a page that became narrow has its target on the bar");
           await page.setViewportSize(view.viewport);
         }
       } finally {

@@ -1,5 +1,5 @@
-// What the provider says about one session: the one quiet row of facts under the message box of a wide page, the short
-// line in the message box of a phone, and the rows of the Connection details dialog. All read this one model, so they
+// What the provider says about one session: the one quiet row of facts under the message box of a wide page, the bar
+// in the message box of a phone, and the rows of the Connection details dialog. All read this one model, so they
 // never disagree. A provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share
 // one layout and differ only in which facts appear.
 // A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
@@ -47,12 +47,13 @@ export function detailRows(session, state, status) {
 }
 
 // "claude-opus-5-6" is "Opus 5.6" where there is little room. A name of another form stays as it is.
-function shortModel(name) {
+export function shortModel(name) {
   const [, family, major, minor] = name.match(/^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/) ?? [];
   return family ? `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}` : name;
 }
 
-// The one line for a phone. The branch is last, because the end of a long line is cut.
+// The quiet summary of the bar of a phone: the fields that have no target of their own. The branch is last, because
+// the end of a long line is cut.
 export function phoneLine(chips) {
   const { model, effort, permission_mode: mode, branch } = Object.fromEntries(chips.map(chip => [chip.key, chip.value]));
   return [model && shortModel(model), effort, ![permissionLabel("default"), NOT_KNOWN].includes(mode) && mode, branch]
@@ -60,9 +61,10 @@ export function phoneLine(chips) {
 }
 
 // The row of the arrow is inside the form, and each draw of the form removes every node that Preact did not put there.
-// So the line is a layer of the footer, over the empty left part of that row: the form is the last thing that a phone
+// So the bar is a layer of the footer, over the empty left part of that row: the form is the last thing that a phone
 // shows in the footer. The layer inherits the padding of the footer, so its corner is the corner of the form, also
-// while somebody types. The two margins are the border and the padding of the form (composer/composer.css).
+// while somebody types. The two margins are the border and the padding of the form (composer/composer.css). Each
+// target keeps a share of the room before the send button, and a long label ends in three dots.
 const PHONE_LINE_CSS = `
 .phone-context { display: none; }
 @media (max-width: 44rem) {
@@ -70,6 +72,8 @@ const PHONE_LINE_CSS = `
   .phone-context { display: flex; position: absolute; inset: auto 0 0; padding: inherit; pointer-events: none; }
   .phone-context button {
     display: block;
+    flex: 0 1 auto;
+    min-inline-size: 0;
     max-inline-size: calc(100% - var(--tap) - 1.25rem);
     block-size: var(--tap);
     margin: 0 0 calc(.25rem + 1px) calc(.3rem + 1px);
@@ -84,13 +88,37 @@ const PHONE_LINE_CSS = `
     white-space: nowrap;
     pointer-events: auto;
   }
-  /* The "+" for a picture stands in the same corner. */
+  /* Two or three targets share the room before the send button; each gives up a little more so all of them stay clear
+     of it, also with their margins. */
+  .phone-context[data-parts="2"] button { max-inline-size: calc((100% - var(--tap) - 1.6rem) / 2); }
+  .phone-context[data-parts="3"] button { max-inline-size: calc((100% - var(--tap) - 2.1rem) / 3); }
+  /* The "+" for a picture stands in the same corner; the first target clears it, the others keep their small margin. */
+  .conversation-footer:has(.add-picture) .phone-context button:first-child {
+    margin-inline-start: calc(var(--tap) + .3rem + 1px);
+  }
   .conversation-footer:has(.add-picture) .phone-context button {
     max-inline-size: calc(100% - 2 * var(--tap) - 1.5rem);
-    margin-inline-start: calc(var(--tap) + .3rem + 1px);
+  }
+  .conversation-footer:has(.add-picture) .phone-context[data-parts="2"] button {
+    max-inline-size: calc((100% - 2 * var(--tap) - 2.25rem) / 2);
+  }
+  .conversation-footer:has(.add-picture) .phone-context[data-parts="3"] button {
+    max-inline-size: calc((100% - 2 * var(--tap) - 2.75rem) / 3);
   }
 }`;
 const phoneLayers = new WeakMap();
+
+// The menu tells the bar how Connection details opens, with the field a tap asked for (ui-menu.js). Without it the bar
+// falls back to the entry of the menu itself.
+let opener = null;
+export function setPhoneOpener(open) {
+  opener = typeof open === "function" ? open : null;
+}
+
+function openPhone(list, field) {
+  if (opener) opener(field);
+  else list.ownerDocument.getElementById("open-details").click();
+}
 
 function phoneLayer(list) {
   const doc = list.ownerDocument;
@@ -101,27 +129,49 @@ function phoneLayer(list) {
   doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
   const layer = doc.createElement("div");
   layer.className = "phone-context";
-  const button = doc.createElement("button");
-  button.type = "button";
-  button.setAttribute("aria-haspopup", "dialog");
-  // The text field keeps the focus until the dialog opens, so nothing moves under the finger.
-  button.addEventListener("mousedown", event => event.preventDefault());
-  button.addEventListener("click", () => doc.getElementById("open-details").click());
-  layer.append(button);
   list.after(layer);
   return layer;
 }
 
-function renderPhoneLine(list, text) {
+// One target of the bar. The field is null for the summary, which opens the dialog as the whole line always did.
+function phoneButton(list, field, words, label) {
+  const doc = list.ownerDocument;
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.dataset.field = field ?? "summary";
+  button.setAttribute("aria-haspopup", "dialog");
+  // The text field keeps the focus until the dialog opens, so nothing moves under the finger.
+  button.addEventListener("mousedown", event => event.preventDefault());
+  button.addEventListener("click", () => openPhone(list, field));
+  button.textContent = words;
+  button.setAttribute("aria-label", label);
+  return button;
+}
+
+// The bar of a phone: a target for each offered field, then the quiet summary of the rest. The targets are built again
+// when what they say changes, and the finger's place is kept.
+function renderPhoneLine(list, chips) {
+  const fields = chips.filter(chip => chip.offered).map(chip => ({
+    key: chip.key,
+    words: `${chip.label}: ${chip.key === "model" ? shortModel(chip.value) : chip.value}`,
+  }));
+  const summary = phoneLine(chips.filter(chip => !chip.offered));
   if (!phoneLayers.has(list)) {
-    if (!text) return;
+    if (!fields.length && !summary) return;
     phoneLayers.set(list, phoneLayer(list));
   }
   const layer = phoneLayers.get(list);
   if (!layer) return;
-  layer.hidden = !text;
-  layer.firstChild.textContent = text;
-  layer.firstChild.setAttribute("aria-label", `Session details: ${text}`);
+  layer.hidden = !fields.length && !summary;
+  const key = JSON.stringify([fields.map(part => [part.key, part.words]), summary]);
+  if (layer.phoneKey === key) return;
+  layer.phoneKey = key;
+  layer.dataset.parts = String(fields.length + (summary ? 1 : 0));
+  const doc = list.ownerDocument;
+  const held = layer.contains(doc.activeElement) ? doc.activeElement.dataset.field : null;
+  layer.replaceChildren(...fields.map(part => phoneButton(list, part.key, part.words, `${part.words}. Change`)),
+    ...(summary ? [phoneButton(list, null, summary, `Session details: ${summary}`)] : []));
+  if (held) (layer.querySelector(`[data-field="${held}"]`) ?? layer.querySelector("button"))?.focus();
 }
 
 // The page allows no inline style and no image from a `data:` address, so an icon is an SVG node with plain attributes.
@@ -138,11 +188,12 @@ function factIcon(doc, key) {
 }
 
 // The fact of a field after the list was built again, or what is near it when the session offers nothing there now. On a
-// page that became narrow, that is the line in the message box. A hidden node does not take the focus.
+// page that became narrow, that is a target of the bar. A hidden node does not take the focus.
 export function focusChip(list, field) {
   const doc = list.ownerDocument;
+  const layer = phoneLayers.get(list);
   for (const node of [list.querySelector(`[data-key="${field}"] button`), list.querySelector("button"),
-    phoneLayers.get(list)?.firstChild, doc.getElementById("open-menu")]) {
+    layer?.querySelector(`[data-field="${field}"]`), layer?.querySelector("button"), doc.getElementById("open-menu")]) {
     node?.focus();
     if (node && doc.activeElement === node) return;
   }
@@ -155,7 +206,7 @@ export function renderContextChips(list, session, state) {
   const key = JSON.stringify(chips);
   if (list.dataset.chips === key) return;
   list.dataset.chips = key;
-  renderPhoneLine(list, phoneLine(chips));
+  renderPhoneLine(list, chips);
   const doc = list.ownerDocument;
   const focused = doc.activeElement && list.contains(doc.activeElement)
     ? doc.activeElement.closest("[data-key]")?.dataset.key : null;

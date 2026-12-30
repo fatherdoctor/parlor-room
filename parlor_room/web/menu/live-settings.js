@@ -200,9 +200,16 @@ subscribe(() => {
   followSettings(followedSession, followedState);
 });
 
-export function startSettingsDetails(session, state) {
+// Opens the details dialog. `field` is what a tap on the phone bar asked for: the chat and its offer are checked again
+// here, and the list opens when it still stands. A choice or a question never goes along to another chat.
+export function startSettingsDetails(session, state, field) {
   followSettings(session, state);
-  slice.update(ui => ui.open || ui.above ? { ...ui, open: null, above: false, question: null } : ui);
+  slice.update(ui => {
+    if (field && settingOpens(field)) {
+      return withNotice({ ...ui, open: field, above: false, question: null }, field, unseen(ui, field));
+    }
+    return ui.open || ui.above ? { ...ui, open: null, above: false, question: null } : ui;
+  });
 }
 
 // Whether a press on a label has something to show: choices, or the answer to a change that nobody saw yet.
@@ -302,11 +309,14 @@ function showList(session, field) {
   });
 }
 
-export function SettingValue({ session, field, value }) {
+export function SettingValue({ session, field, value, short }) {
   const ui = useStore(state => state[name]);
   const own = ui.session === session;
   const reported = own ? ui.fields[field] : null;
-  const shown = reported?.value ?? String(value);
+  const told = reported?.value ?? String(value);
+  // The phone bar shows a known model name short; the dialog shows it the same way, also when the session reports a
+  // new one. A name of another form stays as it is.
+  const shown = short ? short(told) : told;
   const offer = reported?.offer;
   const open = Boolean(offer && ui.open === field && !ui.above);
   const question = open ? ui.question : null;
@@ -348,7 +358,7 @@ export function SettingValue({ session, field, value }) {
     ? `Full access: the agent can then do everything without asking you. Change to ${choice.label}?`
     : choice && `${widerWords(choice, reported)} Change the permissions to ${choice.label}?`.trim();
   return html`
-    <div class="live-setting" tabindex="-1" ref=${wrapper} onKeyDown=${escape}>
+    <div class="live-setting" data-field=${field} tabindex="-1" ref=${wrapper} onKeyDown=${escape}>
       ${offer ? html`
         <button type="button" ref=${trigger} aria-expanded=${String(open)} aria-label=${`${label}: ${shown}. Change`}
                 aria-describedby=${open && disabled ? noteId : undefined}
