@@ -15,7 +15,17 @@ class Node {
     for (const child of children) { if (typeof child !== 'string') child.parentNode = this; this.children.push(child); }
   }
   appendChild(child) { this.append(child); return child; }
-  replaceChildren(...children) { this.children = []; this.append(...children); }
+  replaceChildren(...children) {
+    for (const child of this.children) if (typeof child !== 'string') child.parentNode = null;
+    this.children = [];
+    this.append(...children);
+  }
+  get isConnected() { return this.parentNode?.isConnected ?? this.tag === 'body'; }
+  cloneNode(deep) {
+    const copy = Object.assign(new Node(this.tag), this, { children: [], parentNode: null });
+    if (deep) copy.append(...this.children.map(child => typeof child === 'string' ? child : child.cloneNode(true)));
+    return copy;
+  }
   // Code bars are the subject of test_code_blocks.js; here no block is found for one.
   querySelectorAll() { return []; }
   setAttribute(key, value) {
@@ -166,6 +176,7 @@ const wholeText = drawn => [drawn.textContent, descendants(drawn, 'blockquote').
 const cell = words => `| a |\n| --- |\n| ${words} |`;
 const tasks = '- [x] done\n- [ ] open';
 const overLimit = `> ${'word '.repeat(10001)}`;
+const partial = 'First paragraph\n\n> **Second block**\n\nLast paragraph';
 for (const [what, source, read, expected, { literal = false, slow = null, step = 1000 } = {}] of [
   ['a quote', '> one\n> **two**\n\nthree', texts('blockquote'), ['one\ntwo']],
   ['a list in a quote', '> one\n> - two', drawn => descendants(drawn, 'blockquote').flatMap(texts('li')), ['two']],
@@ -190,10 +201,9 @@ for (const [what, source, read, expected, { literal = false, slow = null, step =
   ['the literal path', '> **a**', texts('code'), ['> **a**'], { literal: true }],
   ['a text over the limit', overLimit, wholeText, [overLimit, 0]],
   ['no time left after reading', '> slow **one**', wholeText, ['> slow **one**', 0], { slow: 'reading' }],
-  ['no time left while drawing', '> slow **two**', wholeText, ['> slow **two**', 0], { slow: 'drawing' }],
-  ['the same text with time enough', '> slow **two**', texts('blockquote'), ['slow two']],
-  // The third look at the clock is too late, and the first block is there by then.
-  ['no time left after the first block', 'slow\n\n> **three**', wholeText, ['slow\n\n> **three**', 0], { slow: 'drawing', step: 120 }],
+  ['no time left between blocks', partial, texts('p'), [partial], { slow: 'drawing', step: 110 }],
+  ['the same text with time enough', partial, texts('blockquote'), ['Second block']],
+  ['no time left during the second block', partial, texts('p'), [partial], { slow: 'drawing', step: 65 }],
 ]) {
   // A text that was read before is only drawn.
   if (slow === 'drawing') context.renderMarkdown(source);
@@ -232,3 +242,99 @@ for (const file of require('./web_source.js').scripts) {
   assert.equal(/\(\?<[=!]/.test(fs.readFileSync(path.join(web, file), 'utf8')), false, `${file} must avoid lookbehind regex`);
 }
 console.log('Markdown fixtures cover all three providers, required elements, and unsafe HTML/links.');
+
+async function checkMath() {
+  const requests = new Node('head');
+  const body = new Node('body');
+  const timers = [];
+  Object.assign(context, { MathMLElement: Node, setTimeout: run => timers.push(run) });
+  Object.assign(context.document, {
+    head: requests,
+    compatMode: 'CSS1Compat',
+    createElementNS: (namespace, tag) => new Node(tag),
+    createElement: tag => Object.assign(new Node(tag), { style: {} }),
+  });
+  const katex = fs.readFileSync(path.join(web, 'vendor/katex.min.js'), 'utf8');
+  const inline = String.raw`Before \(x^2\) after`;
+  const bracket = String.raw`\[\frac{1}{2}\]`;
+  const bad = String.raw`\(\frac{1}\)`;
+  const replacedRow = new Node('body');
+  let old;
+  let newer;
+  for (const [what, source, tag, expected, count, before, codes = [bracket, '$$x$$']] of [
+    ['plain answer', 'A plain answer with $5', 'p', 0, 0],
+    ['a tilde fence after a delimiter', '$$ open\n~~~sh\n$$\n~~~', 'pre', 0, 0],
+    ['a tilde fence in a list after a delimiter', '$$ open\n- ~~~\n  $$\n  ~~~', 'pre', 0, 0],
+    ['multiline code span', '`one\n$$x$$\ntwo`', 'code', 0, 0, null, ['one\n$$x$$\ntwo']],
+    ['multiline code in a list', '- `one\n  $$x$$\n  two`', 'code', 0, 0, null, ['one\n$$x$$\ntwo']],
+    ['code spans and fences', 'Code `' + bracket + '`\n\n```\n$$x$$\n```', 'code', 0, 0],
+    ['a delimiter before code spans', '$$ is the PID: `' + bracket + '` and `$$x$$`', 'code', 0, 0],
+    ['empty delimiters are text', 'It costs $$$$', 'p', 0, 0],
+    ['a sign before a delimiter', '$$$ for two', 'p', 0, 0],
+    ['failed load keeps the source', inline, 'p', 0, 1, 'failure'],
+    ['first draw keeps the source', inline, 'p', 0, 1],
+    ['another draw while loading', bracket, 'body', 0, 1, 'discarded'],
+    ['same live placeholder after loading', null, 'p', 1, 1, 'load'],
+    ['bracket delimiters', bracket, 'body', 1, 1],
+    ['double dollar delimiters', '$$\na+b\n$$\n\nAfter', 'body', 1, 1],
+    ['list item', '- ' + inline, 'li', 1, 1],
+    ['table cell', cell(bracket), 'td', 1, 1],
+    ['bad formula keeps the source', bad, 'p', 0, 1],
+    ['spaces of a formula are no fence', String.raw`\(a~~~b\)`, 'p', 1, 1],
+    ['formulas past the time of the draw are filled later', String.raw`\(a\) \(b\) \(c\)`, 'p', 3, 1, 'slow'],
+    ['untrusted link command',String.raw`\(\href{https://example.org}{x}\)`, 'p', 1, 1],
+    ['late load leaves the newer draw in place', 'New answer', 'p', 0, 1, 'check replacement'],
+  ]) {
+    const row = before === 'discarded' || before === 'check replacement' ? replacedRow : body;
+    if (before === 'load') {
+      old = replacedRow.firstChild;
+      replacedRow.replaceChildren(...context.renderMarkdown('New answer').childNodes);
+      newer = replacedRow.firstChild;
+      const placeholder = descendants(body, 'span')[0];
+      // The source names no host, but the formula will read as one: the host of the link stands there from the first draw.
+      const words = String.raw`\(\text{example}\text{.org}\)`;
+      assert.equal(context.renderMarkdown(`[${words}](https://pebble.example/)`).textContent, `${words} (pebble.example)`);
+      vm.runInContext(katex, context);
+      requests.firstChild.onload();
+      await Promise.resolve();
+      assert.equal(descendants(placeholder, 'math')[0], descendants(body, 'math')[0], what);
+    } else if (before === 'check replacement') {
+      // The pending bracket draw was detached when the newer paragraph was attached.
+      assert.equal(descendants(old, 'math').length, 0, what);
+      assert.equal(old.textContent, bracket, what);
+      assert.equal(replacedRow.firstChild, newer, what);
+    } else {
+      // A text that was read before is only drawn. The time for its formulas ends after the first one.
+      if (before === 'slow') {
+        context.renderMarkdown(source);
+        clock.step = 26;
+      }
+      row.replaceChildren(...context.renderMarkdown(source).childNodes);
+      if (before === 'slow') {
+        assert.equal(descendants(row, 'math').length, 1, what);
+        // Each turn has time for one formula.
+        clock.step = 60;
+        while (timers.length) timers.shift()();
+        clock.step = 0;
+      }
+      if (before === 'failure') {
+        requests.firstChild.onerror();
+        await Promise.resolve();
+      }
+    }
+    assert.equal(requests.children.length, count, what);
+    if (count) assert.equal(requests.firstChild.src, '/vendor/katex.min.js', what);
+    assert.equal(descendants(row, 'math').length, expected, what);
+    if (expected && tag !== 'body') assert.equal(descendants(row, tag).flatMap(texts('math')).length, expected, what);
+    if (expected) assert.equal(descendants(row, 'a').length, 0, what);
+    else if (tag === 'pre') assert.deepEqual(texts('pre')(row), ['$$'], what);
+    else if (tag === 'code') assert.deepEqual(texts('code')(row), codes, what);
+    else assert.equal(row.textContent, source, what);
+    if (before === 'failure') {
+      // The next rows are those of a page that did not try yet.
+      requests.replaceChildren();
+      vm.runInContext('mathScript = mathLibrary = undefined;', context);
+    }
+  }
+}
+checkMath().catch(error => { console.error(error); process.exitCode = 1; });

@@ -58,10 +58,36 @@
 /* A text that is too long to draw stands as it was typed, with its lines. */
 .copy.markdown p.markdown-plain { white-space: pre-wrap; }
 
+/* The math font and display styling are adapted from fatherdoctor/ha_codex,
+   codex-cli-worker/web/assets/chat-messages.css.
+   Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
+   Revision: c2d381147c036c231de1 + afc02aca62730a7acc83 (joined).
+   License: MIT. The text of the license is in NOTICE.
+   Copyright (c) 2026 Yoav Mor
+   Copyright (c) 2026 The Backshop */
+@font-face {
+  font-family: "Noto Sans Math";
+  src: url("../vendor/noto-sans-math.woff2") format("woff2");
+  font-display: swap;
+}
+.markdown-math math { font-family: "Noto Sans Math", math; }
+.markdown-math-display {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+  scrollbar-width: thin;
+}
+.markdown-math-display > code { white-space: pre; }
+
 @media (min-width: 44.0625rem) {
   .markdown > * + * { margin-block-start: .75rem; }
   .markdown :is(strong, b, th, h1, h2, h3, h4, h5, h6) { font-weight: 600; }
   .markdown pre { border-radius: .5rem; background: var(--panel); }
   .markdown pre code { font-size: .78rem; line-height: 1.1875rem; }
   .code-copy:not([data-done])::after { background: var(--panel); }
+  /* Use the table line from the group bubble on the person's own Markdown borders. */
+  .room .message[data-kind="message"][data-role="operator"]:not([data-other]) .markdown :is(blockquote, hr, th, td) {
+    border-color: color-mix(in srgb, var(--text) 20%, transparent);
+  }
 }
