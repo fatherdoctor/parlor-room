@@ -29,7 +29,7 @@ from .windows_pipe import KERNEL, PipeServer, check, check_handle, check_name, f
 
 
 # The only calls that may reach Codex. Each one reads, and none of them loads or resumes a conversation.
-READ_METHODS = frozenset({"initialize", "initialized", "thread/read", "thread/turns/list", "thread/items/list"})
+READ_METHODS = frozenset({"initialize", "initialized", "thread/read"})
 CONFIG_KEYS = {"app_socket", "thread", "read_pipe"}
 # How long the room waits for each step on the pipe.
 REPLY_SECONDS = 10
@@ -344,7 +344,6 @@ class WindowsCodexAdapter(CodexAdapter):
         super().__init__(path, thread, rollout_root=home / "sessions")
         if windows_pipe.WINDOWS:
             self._file_owner = windows_pipe.process_identity(os.getpid()).sid
-            self._legacy = False
 
     def _keep_made(self, images):
         # The pipe carries no picture receipts and must not store image files.

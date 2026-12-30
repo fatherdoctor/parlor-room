@@ -49,7 +49,7 @@ from pathlib import Path
 
 from . import files, pictures
 from .audit import audit
-from .codex_adapter import TOO_LARGE_ID, CodexAdapter, CodexRejected
+from .codex_adapter import CodexAdapter, CodexRejected
 # The size limit of a snapshot line and the small checks lie in the parts module; this module still gives each name.
 from .codex_read_bridge_parts import (CUT_MARK, SIZE_NOTICE, check_endpoint, checked_events, cut_text, input_enabled,
                                       recent_rows, server_at, snapshot_bytes, stamped_before, stamped_since, wire_json)
@@ -421,10 +421,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 return
             elif request == REQUEST:
                 state = self.snapshot_state()
-                # `status` passes on as it is, and the too-long sentence is a status like any other: the size check
-                # of that verdict runs here, under the agent account, inside the adapter's snapshot. An older
-                # helper sends no such status, and its read stays on its existing path.
-                data = {key: state[key] for key in ("events", "status", "generation")}
+                data ={key: state[key] for key in ("events", "status", "generation")}
                 if "earlier" in state:
                     data["earlier"] = state["earlier"]
                 if "turn_started_at" in state:

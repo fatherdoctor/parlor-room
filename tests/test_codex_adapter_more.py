@@ -1,4 +1,7 @@
-"""The CodexAdapterTests of test_codex_adapter.py, split so that each file stays under 600 working lines."""
+"""The CodexAdapterTests of test_codex_adapter.py, split so that each file stays under 600 working lines.
+
+The app-server of these tests names no file of the thread, so every row here comes from a live notification. The
+rows of a saved file are in test_codex_rollout.py."""
 
 import json
 import time
@@ -7,7 +10,11 @@ from unittest.mock import patch
 
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.masking import MASKED
-from test_codex_adapter import MOCK_SOCKET, ScriptedWebSocket, THREAD, approval_event, started
+from test_codex_adapter import MOCK_SOCKET, ScriptedWebSocket, THREAD, approval_event, completed, started
+
+
+def ended(turn):
+    return {"method": "turn/completed", "params": {"threadId": THREAD, "turn": turn}}
 
 
 class CodexAdapterTests(unittest.TestCase):
@@ -42,34 +49,22 @@ class CodexAdapterTests(unittest.TestCase):
         self.socket.return_thread = "different"
         self.assertNotIn("context", self.adapter.snapshot(), "the values of a lost connection")
 
-    def test_history_pages_to_two_hours_or_the_existing_floor(self):
-        now = int(time.time())
-        for interval, expected in [(60, 121), (600, 80)]:
-            self.adapter.close()
-            self.socket.turns = [{"id": str(i), "startedAt": now - i * interval} for i in range(200)]
-            self.socket.history = [{"turnId": str(i), "item": {"id": str(i), "type": "agentMessage",
-                                    "text": "reply"}} for i in range(200)]
-            with patch("parlor_room.codex_adapter.time.time", return_value=now):
-                events = self.adapter.snapshot()["events"]
-            self.assertEqual([e["id"] for e in events], list(map(str, reversed(range(expected)))))
-
-    def test_reconnect_replaces_history_and_generation(self):
-        self.socket.history = [{"item": {"id": "old", "type": "agentMessage", "text": "old"}}]
+    def test_reconnect_replaces_the_rows_and_the_generation(self):
+        self.socket.next_read_events = [completed({"id": "old", "type": "agentMessage", "text": "old"})]
         first = self.adapter.snapshot()
+        self.assertEqual([row["id"] for row in first["events"]], ["old"])
         self.socket.return_thread = "different"
         self.assertEqual(self.adapter.snapshot()["events"], [])
         self.socket.return_thread = THREAD
-        self.socket.history = [{"item": {"id": "new", "type": "agentMessage", "text": "new"}}]
+        self.socket.next_read_events = [completed({"id": "new", "type": "agentMessage", "text": "new"})]
         current = self.adapter.snapshot()
         self.assertNotEqual(first["generation"], current["generation"])
         self.assertEqual([row["id"] for row in current["events"]], ["new"])
 
-    def test_history_and_stream_are_ordered_and_bound_to_thread(self):
-        self.socket.history = [
-            {"item": {"id": "tool", "type": "commandExecution", "command": "true", "status": "failed"}},
-            {"item": {"id": "user", "type": "userMessage", "content": [{"type": "text", "text": "hello"}]}},
-        ]
+    def test_the_stream_is_ordered_and_bound_to_the_thread(self):
         self.socket.next_read_events = [
+            completed({"id": "user", "type": "userMessage", "content": [{"type": "text", "text": "hello"}]}),
+            completed({"id": "tool", "type": "commandExecution", "command": "true", "status": "failed"}),
             {"method": "item/agentMessage/delta",
              "params": {"threadId": "other", "itemId": "bad", "delta": "foreign"}},
             {"method": "item/agentMessage/delta",
@@ -80,16 +75,15 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(view["events"][1]["kind"], "tool")
         self.assertEqual(view["events"][1]["summary"], "Tool failed: Command")
         self.assertEqual(view["events"][2]["text"], "hello back")
-        self.assertEqual(self.methods(), [
-            "initialize", "initialized", "thread/read", "thread/items/list", "thread/turns/list",
-        ])
-        self.socket.history.insert(0, {"item": {"id": "live", "type": "agentMessage", "text": "hello"}})
-        self.assertEqual(self.adapter.snapshot()["events"][-1]["text"], "hello back")
+        self.assertEqual(self.methods(), ["initialize", "initialized", "thread/read"])
+        self.socket.next_read_events = [{"method": "item/agentMessage/delta", "params": {
+            "threadId": THREAD, "itemId": "live", "delta": " again"}}]
+        self.assertEqual(self.adapter.snapshot()["events"][-1]["text"], "hello back again")
 
     def test_transcript_details_use_structured_provider_fields(self):
         output = "line\n" + "x" * 20_000 + "\nlast\x00 line"
         peer_message = "First\n" + "y" * 20_000 + "\nLast"
-        self.socket.history = [{"item": item} for item in (
+        self.socket.next_read_events = [completed(item) for item in (
             {"id": "tool", "type": "commandExecution", "command": "example", "aggregatedOutput": output,
              "cwd": "/unused", "status": "completed"},
             {"id": "dynamic", "type": "dynamicToolCall", "tool": "fixture", "arguments": {"private": True},
@@ -135,16 +129,11 @@ class CodexAdapterTests(unittest.TestCase):
             ("person", {"type": "userMessage", "content": [{"type": "text", "text": note}]}, note, None),
             ("peer", {"type": "collabAgentToolCall", "tool": "sendInput", "prompt": note}, note, "Peer message"),
         )
-        items = [{"id": name, **item} for name, item, _, _ in cases]
-        live = [{"method": "item/completed", "params": {"threadId": THREAD, "turnId": "turn-1", "item": item}}
-                for item in items]
-        for source, history, events in (("history", [{"item": item} for item in items], []), ("live", [], live)):
-            self.adapter.close()
-            self.socket.history, self.socket.next_read_events = history, events
-            rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
-            for name, _, text, summary in cases:
-                with self.subTest(source=source, case=name):
-                    self.assertEqual((rows[name]["text"], rows[name].get("summary")), (text, summary))
+        self.socket.next_read_events = [completed({"id": name, **item}) for name, item, _, _ in cases]
+        rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
+        for name, _, text, summary in cases:
+            with self.subTest(case=name):
+                self.assertEqual((rows[name]["text"], rows[name].get("summary")), (text, summary))
 
     def test_an_approval_prompt_shows_the_exact_command_with_a_token_shape(self):
         # Every character of the command stays, except that the token shape is hidden while the prompt waits.
@@ -165,12 +154,12 @@ class CodexAdapterTests(unittest.TestCase):
             "threadId": THREAD, "turnId": "turn-1", "item": file_item}}
         cases = (
             # The prompt of the change, and the finished step of the same text.
-            ("the prompt", [], [started(), started_item, file_approval], True),
-            ("the finished step", [{"item": {**file_item, "status": "completed"}}], [], False),
+            ("the prompt", [started(), started_item, file_approval], True),
+            ("the finished step", [completed({**file_item, "status": "completed"})], False),
         )
-        for name, history, events, prompt in cases:
+        for name, events, prompt in cases:
             self.adapter.close()
-            self.socket.history, self.socket.next_read_events = history, events
+            self.socket.next_read_events = events
             with self.subTest(case=name):
                 view = self.adapter.snapshot()
                 summaries = [row["summary"] for row in view["pending"]]
@@ -184,23 +173,10 @@ class CodexAdapterTests(unittest.TestCase):
                     self.assertEqual(summaries, [])
                     self.assertEqual([row["text"] for row in view["events"]], [f"/test/file\n{hidden}"])
 
-    def test_a_partial_token_row_of_the_history_stays_until_the_history_has_the_whole_step(self):
-        value = "gh" + "p_" + "x" * 40
-        partial = f"before {value[:12]}"
-        item = {"id": "tool", "type": "commandExecution", "command": "example"}
-        whole = {**item, "aggregatedOutput": f"before {value} after"}
-        self.socket.history = [{"turnId": "turn-1", "item": {**item, "aggregatedOutput": partial}}]
-        self.socket.next_read_events = [{"method": "item/completed", "params": {
-            "threadId": THREAD, "turnId": "turn-1", "item": whole}}]
-        self.assertEqual([row["text"] for row in self.adapter.snapshot()["events"]], [f"example\n{partial}"])
-        self.socket.history = [{"turnId": "turn-1", "item": whole}]
-        self.assertEqual([row["text"] for row in self.adapter.snapshot()["events"]],
-                         [f"example\nbefore {MASKED} after"])
-
     def test_duration_uses_completed_turn_and_only_its_final_displayed_reply(self):
         now = int(time.time())
         self.socket.status = "idle"
-        self.socket.turns = [
+        turns = [
             {"id": key, "startedAt": now - 10, "status": "completed", **timing}
             for key, timing in (
                 ("complete", {"completedAt": now - 2, "durationMs": 8625}),
@@ -215,80 +191,39 @@ class CodexAdapterTests(unittest.TestCase):
                 ("unfinished", {"status": "inProgress", "durationMs": 5000}),
             )
         ]
-        self.socket.history = [{"turnId": turn["id"], "item": {
-            "id": turn["id"], "type": "agentMessage", "text": "Reply",
-            "startedAtMs": 1000, "completedAtMs": 2375,
-        }} for turn in self.socket.turns]
-        self.socket.history.insert(1, {"turnId": "complete", "item": {
-            "id": "intermediate", "type": "agentMessage", "text": "Earlier reply"
-        }})
+        events = [completed({"id": "intermediate", "type": "agentMessage", "text": "Earlier reply"}, "complete")]
+        for turn in turns:
+            events += [completed({"id": turn["id"], "type": "agentMessage", "text": "Reply",
+                                  "startedAtMs": 1000, "completedAtMs": 2375}, turn["id"]), ended(turn)]
+        self.socket.next_read_events = events
         view = self.adapter.snapshot()
         self.assertEqual({row["id"]: row["duration_seconds"] for row in view["events"]
                           if "duration_seconds" in row}, {"complete": 8.625, "legacy": 4, "instant": 0})
-        page = self.adapter.earlier_page(view["generation"], "complete")
-        intermediate = next(row for row in page["events"] if row["id"] == "intermediate")
-        self.assertNotIn("duration_seconds", intermediate)
-        self.assertNotIn("_reply", intermediate)
+        self.assertFalse([row for row in view["events"] if "_reply" in row])
 
-    def test_live_completion_details_survive_incomplete_history(self):
-        source = [
-            {"id": "reply", "type": "agentMessage", "text": "Complete"},
-            {"id": "tool", "type": "commandExecution", "command": "example"},
-        ]
-        self.socket.history = [{"turnId": "turn-1", "item": item} for item in source]
+    def test_live_completion_details_stay_in_later_looks(self):
         self.socket.next_read_events = [
-            {"method": "item/completed", "params": {"threadId": THREAD, "turnId": "turn-1", "item": item}}
-            for item in (
-                {**source[0], "startedAtMs": 1000, "completedAtMs": 1450},
-                {**source[1], "aggregatedOutput": "Result"},
-            )
-        ] + [{"method": "turn/completed", "params": {"threadId": THREAD, "turn": {
-            "id": "turn-1", "status": "completed", "startedAt": 1700000000,
-            "completedAt": 1700000003, "durationMs": 3450,
-        }}}]
+            completed({"id": "reply", "type": "agentMessage", "text": "Complete",
+                       "startedAtMs": 1000, "completedAtMs": 1450}),
+            completed({"id": "tool", "type": "commandExecution", "command": "example", "aggregatedOutput": "Result"}),
+            ended({"id": "turn-1", "status": "completed", "startedAt": 1700000000,
+                   "completedAt": 1700000003, "durationMs": 3450}),
+        ]
         for _ in range(2):
             rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
             self.assertEqual(rows["reply"]["duration_seconds"], 3.45)
             self.assertEqual(rows["tool"]["text"], "example\nResult")
 
-    def test_turn_completion_is_refreshed_without_a_live_completion_event(self):
-        turn = {"id": "turn", "status": "inProgress", "startedAt": int(time.time())}
-        self.socket.turns = [turn]
-        self.socket.history = [
-            {"turnId": "turn", "item": {"id": key, "type": "agentMessage", "text": key, "phase": phase}}
-            for key, phase in (("reply", "final_answer"), ("notice", "commentary"))
-        ]
-        self.assertTrue(all("duration_seconds" not in row for row in self.adapter.snapshot()["events"]))
-        turn.update(status="completed", completedAt=turn["startedAt"] + 1, durationMs=1234)
-        self.socket.status = "idle"
-        rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
-        self.assertEqual(rows["reply"]["duration_seconds"], 1.234)
-        self.assertNotIn("duration_seconds", rows["notice"])
-
-    def test_snapshot_reads_start_time_for_only_the_active_turn(self):
+    def test_snapshot_shows_the_start_time_of_only_the_active_turn(self):
         self.socket.turns = [{"id": "first", "status": "inProgress", "startedAt": 1700000000}]
         self.assertEqual(self.adapter.snapshot()["turn_started_at"], 1700000000)
         self.socket.turns = [{"id": "second", "status": "inProgress", "startedAt": 1700000045}]
         self.assertEqual(self.adapter.snapshot()["turn_started_at"], 1700000045)
-        self.socket.turns[0]["startedAt"] = None
+        self.socket.turns = [{"id": "third", "status": "inProgress", "startedAt": None}]
         self.assertNotIn("turn_started_at", self.adapter.snapshot())
         self.socket.status = "idle"
         self.socket.turns[0].update(status="completed", startedAt=1700000045)
         self.assertNotIn("turn_started_at", self.adapter.snapshot())
-
-    def test_history_rows_use_native_turn_start_without_refetching_known_times(self):
-        self.socket.status = "idle"
-        self.socket.turns = [{"id": "finished", "status": "completed", "startedAt": 1700000000}]
-        self.socket.history = [
-            {"turnId": "finished", "item": {"id": "reply", "type": "agentMessage", "text": "Done"}},
-            {"turnId": "missing", "item": {"id": "other", "type": "agentMessage", "text": "Older"}},
-        ]
-        snapshot = self.adapter.snapshot()
-        self.assertEqual(snapshot["events"][-1]["timestamp"], 1700000000)
-        self.assertEqual(snapshot["events"][-1]["time_source"], "turn_start")
-        self.assertNotIn("timestamp", snapshot["events"][0])
-        self.assertEqual(self.adapter.snapshot(), snapshot)
-        self.assertEqual(self.methods().count("thread/turns/list"), 1)
 
     def test_live_tool_steps_keep_their_own_receive_time_across_snapshots_and_reconnects(self):
         self.socket.turns = [{"id": "turn-1", "status": "inProgress", "startedAt": 1700000000}]
@@ -301,11 +236,12 @@ class CodexAdapterTests(unittest.TestCase):
         expected = {"a": 1700000060, "b": 1700000120, "c": 1700000180}
         self.assertEqual({row["id"]: (row["timestamp"], row["time_source"]) for row in events},
                          {key: (stamp, "received") for key, stamp in expected.items()})
-        self.socket.history = [{"turnId": "turn-1", "item": {"id": key, "type": "commandExecution",
-                                                              "status": "completed"}} for key in expected]
         self.socket.return_thread = "different"
         self.adapter.snapshot()
         self.socket.return_thread = THREAD
+        # The new connection brings the same steps once more, as finished ones.
+        self.socket.next_read_events = [completed({"id": key, "type": "commandExecution", "status": "completed"})
+                                        for key in expected]
         with patch("parlor_room.codex_adapter.time.time", return_value=1700000900):
             events = self.adapter.snapshot()["events"]
         self.assertEqual({row["id"]: (row["timestamp"], row["time_source"]) for row in events},
@@ -314,19 +250,18 @@ class CodexAdapterTests(unittest.TestCase):
     def test_send_reaches_the_running_turn_and_uses_the_queue_only_after_a_clear_no(self):
         text = " first line\nsecond line "
         running = [{"id": "turn-1", "status": "inProgress"}]
-        ended = [{"id": "turn-1", "status": "completed"}]
-        steer, add = "turn/steer", "thread/queue/add"
+        over = [{"id": "turn-1", "status": "completed"}]
+        steer, add, start = "turn/steer", "thread/queue/add", "turn/start"
         for name, status, turns, outcomes, calls, answer in (
                 ("a turn runs", "active", running, {}, [steer], "turn"),
-                ("idle", "idle", ended, {}, [add], "turn"),
-                ("active, but no turn found", "active", ended, {}, [add], "queue"),
-                ("the turn cannot be read", "active", running, {"thread/turns/list": "refused"}, [add], "queue"),
+                ("idle", "idle", over, {}, [start], "turn"),
+                ("active, but no turn is known", "active", over, {}, [add], "queue"),
                 ("the turn ended, a review or a compaction", "active", running, {steer: "refused"},
                  [steer, add], "queue"),
                 ("no answer to the steer", "active", running, {steer: "lost"}, [steer], None),
                 ("another turn answers", "active", running, {steer: {"turnId": "turn-2"}}, [steer], None),
                 ("an answer without a turn", "active", running, {steer: {}}, [steer], None),
-                ("no answer to the queue", "idle", ended, {add: "lost"}, [add], None)):
+                ("no answer to the start", "idle", over, {start: "lost"}, [start], None)):
             with self.subTest(name):
                 self.adapter.close()
                 self.socket.status, self.socket.turns, self.socket.outcomes = status, turns, {}
@@ -338,9 +273,9 @@ class CodexAdapterTests(unittest.TestCase):
                         self.adapter.send(text, generation)
                 else:
                     self.assertEqual(self.adapter.send(text, generation), answer)
-                sent = [row for row in self.socket.writes if row.get("method") in (steer, add)]
+                sent = [row for row in self.socket.writes if row.get("method") in (steer, add, start)]
                 self.assertEqual([row["method"] for row in sent], calls)
-                self.assertLessEqual(set(self.methods()), {"thread/read", "thread/turns/list", steer, add})
+                self.assertLessEqual(set(self.methods()), {"thread/read", steer, add, start})
                 for row in sent:
                     params = dict(row["params"])
                     self.assertTrue(params.pop("clientUserMessageId"))
@@ -355,8 +290,7 @@ class CodexAdapterTests(unittest.TestCase):
                 ("not loaded", True, "notLoaded", False, {}),
                 ("switch off", False, "active", False, {}),
                 ("no answer to the thread read", True, "active", False, {"thread/read": "lost"}),
-                ("the thread read is refused", True, "active", False, {"thread/read": "refused"}),
-                ("no answer to the turn read", True, "active", False, {"thread/turns/list": "lost"})):
+                ("the thread read is refused", True, "active", False, {"thread/read": "refused"})):
             with self.subTest(name):
                 self.adapter.close()
                 self.adapter.allow_send, self.socket.status, self.socket.outcomes = True, "active", {}
@@ -364,7 +298,7 @@ class CodexAdapterTests(unittest.TestCase):
                 self.adapter.allow_send, self.socket.status, self.socket.outcomes = allowed, status, outcomes
                 with self.assertRaises(ValueError):
                     self.adapter.send("Sample", "0" * 32 if old else generation)
-                self.assertFalse({"turn/steer", "thread/queue/add"} & set(self.methods()))
+                self.assertFalse({"turn/steer", "turn/start", "thread/queue/add"} & set(self.methods()))
 
     def test_stop_is_bound_to_the_displayed_turn(self):
         self.adapter.allow_controls = True
@@ -390,6 +324,8 @@ class CodexAdapterTests(unittest.TestCase):
                                      ("idle", "completed", False)):
             with self.subTest(status=status, turn=turn):
                 self.socket.status, self.socket.turns = status, [{"id": "turn-1", "status": turn}]
+                if turn == "completed":  # Only a live event says that the turn of the last look has ended.
+                    self.socket.next_read_events = [ended({"id": "turn-1", "status": "completed"})]
                 snapshot = self.adapter.snapshot()
                 self.assertEqual(set(snapshot["controls"]), {"active", "stop"})
                 self.assertIs(snapshot["controls"]["active"], active)
@@ -519,54 +455,14 @@ class CodexAdapterTests(unittest.TestCase):
             ("a path of 513 characters", "completed", [change(patch_text, path="p" * 513)], unknown),
             ("a count of 100,001", "completed", [change("\n" * 100_001, "add")], unknown),
         )
-        items = [{"id": name, "type": "fileChange", "status": status, "changes": changes}
-                 for name, status, changes, _ in cases]
-        live = [{"method": "item/completed", "params": {"threadId": THREAD, "turnId": "turn-1", "item": item}}
-                for item in items]
-        for source, history, events in (("history", [{"turnId": "turn-2", "item": item} for item in items], []),
-                                        ("live", [], live)):
-            self.adapter.close()
-            self.socket.history, self.socket.next_read_events = history, events
-            rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
-            for name, _, _, expected in cases:
-                with self.subTest(source=source, case=name):
-                    self.assertEqual({key: rows[name][key] for key in ("changes", "diff_unavailable") if key in rows[name]},
-                                     expected)
-
-    def test_the_counts_of_a_file_change_outlast_a_history_copy_that_lacks_them(self):
-        whole = {"id": "file", "type": "fileChange", "status": "completed",
-                 "changes": [{"path": "/work/a.py", "diff": "@@ -1 +1 @@\n-old\n+new", "kind": {"type": "update"}}]}
-        no_status = {key: value for key, value in whole.items() if key != "status"}
-        # The same words, but the text of the file comes with no hunk mark in its own field.
-        no_count = {**whole, "changes": [{"path": "/work/a.py\n@@ -1 +1 @@\n-old\n+new", "kind": {"type": "update"}}]}
-        known = [{"path": "/work/a.py", "added": 1, "removed": 1}]
-        for name, copy, turn, expected in (
-                ("no fields", no_status, "turn-1", (known, None)),
-                ("no count", no_count, "turn-1", (known, None)),
-                ("failed", {**whole, "status": "failed"}, "turn-1", (None, None)),
-                ("another turn", no_status, "turn-2", (None, None))):
-            with self.subTest(name):
-                adapter = CodexAdapter(MOCK_SOCKET, THREAD)
-                self.addCleanup(adapter.close)
-                self.socket.history = [{"turnId": turn, "item": copy}]
-                self.socket.next_read_events = [{"method": "item/completed", "params": {
-                    "threadId": THREAD, "turnId": "turn-1", "item": whole}}]
-                # The live copy is gone after the first look.
-                for _ in range(2):
-                    rows = adapter.snapshot()["events"]
-                    self.assertEqual([row["id"] for row in rows], ["file"])
-                    self.assertEqual(rows[0]["text"], "/work/a.py\n@@ -1 +1 @@\n-old\n+new")
-                    self.assertEqual((rows[0].get("changes"), rows[0].get("diff_unavailable")), expected)
-
-    def test_a_history_copy_gives_its_counts_to_a_live_copy_with_more_text(self):
-        change = {"path": "/work/a.py", "diff": "one", "kind": {"type": "add"}}
-        item = {"id": "file", "type": "fileChange", "status": "completed", "changes": [change]}
-        self.socket.history = [{"turnId": "turn-1", "item": item}]
-        self.socket.next_read_events = [{"method": "item/started", "params": {"threadId": THREAD, "turnId": "turn-1", "item": {
-            **item, "status": "inProgress", "changes": [{**change, "diff": "one\ntwo"}]}}}]
-        rows = self.adapter.snapshot()["events"]
-        self.assertEqual([(row["text"], row["changes"]) for row in rows],
-                         [("/work/a.py\none\ntwo", [{"path": "/work/a.py", "added": 1, "removed": 0}])])
+        self.socket.next_read_events = [
+            completed({"id": name, "type": "fileChange", "status": status, "changes": changes})
+            for name, status, changes, _ in cases]
+        rows = {row["id"]: row for row in self.adapter.snapshot()["events"]}
+        for name, _, _, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual({key: rows[name][key] for key in ("changes", "diff_unavailable") if key in rows[name]},
+                                 expected)
 
     def test_stale_draft_and_old_turn_are_refused_after_refresh(self):
         generation = self.adapter.snapshot()["generation"]
@@ -577,7 +473,7 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(view["pending"], [])
         with self.assertRaises(ValueError):
             self.adapter.send("stale", generation)
-        self.assertNotIn("thread/queue/add", self.methods())
+        self.assertFalse({"turn/steer", "turn/start", "thread/queue/add"} & set(self.methods()))
 
 
 if __name__ == "__main__":

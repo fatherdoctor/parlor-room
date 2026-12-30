@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import test_claude_terminal as terminal
 from picture_delivery_rig import PNG, DeliveryRig, batch, value
-from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_codex_adapter import ScriptedWebSocket, THREAD, completed
 from parlor_room import pictures, sessions_api
 from parlor_room.claude_terminal import ClaudeHandler
 from parlor_room.codex_adapter import CodexAdapter
@@ -315,8 +315,8 @@ class Delivery(DeliveryRig):
         wire = ScriptedWebSocket(None)
         wire.status = "idle"
         session.adapter._open = lambda: wire
-        wire.history = [{"turnId": "Kite", "item": {"type": "imageGeneration", "id": "Pebble",
-                                                    "savedPath": "ignored"}}]
+        # Each item comes as a live notification: no call lists the items of the thread.
+        wire.next_read_events = [completed({"type": "imageGeneration", "id": "Pebble", "savedPath": "ignored"}, "Kite")]
         view = session.read()
         self.assertNotIn("pictures", view["events"][0])
         self.assertNotIn("ignored", json.dumps(view))
@@ -361,12 +361,9 @@ class Delivery(DeliveryRig):
                         row["startedAtMs"] = int((now + item) * 1000)
 
                     def arrive():
-                        if notice is None:
-                            wire.history = [{"turnId": "Kite", "item": row}]
-                        else:
-                            wire.next_read_events = [{"method": "item/completed", "params": {
-                                "threadId": THREAD, "turnId": "Kite", "item": row,
-                                "completedAtMs": int((now + notice) * 1000)}}]
+                        # A notification brings the item, with a clock of its own or without one.
+                        clock = {} if notice is None else {"completedAtMs": int((now + notice) * 1000)}
+                        wire.next_read_events = [completed(row, "Kite", **clock)]
 
                     if not late:
                         arrive()
@@ -415,8 +412,8 @@ class Delivery(DeliveryRig):
         wire.status = "idle"
         wire.outcomes["turn/start"] = {"turn": {"id": "Kite"}}
         encoded = base64.b64encode(PNG).decode()
-        wire.history = [{"turnId": "Kite", "item": {"id": "Scout", "type": "imageGeneration",
-                                                    "result": encoded, "savedPath": "ignored"}}]
+        wire.next_read_events = [completed({"id": "Scout", "type": "imageGeneration", "result": encoded,
+                                            "savedPath": "ignored"}, "Kite")]
         adapter._open = lambda: wire
         self.serve(path, SnapshotRequest, adapter=adapter, caller_uid=os.getuid(), send_switch=lambda: True)
         session = Session({"id": "rivet", "provider": "codex", "label": "Rivet", "read_socket": str(path),
@@ -428,9 +425,8 @@ class Delivery(DeliveryRig):
         picture = self.store.save("rivet", "kite", value(), PNG, "image/png")
         session.send_pictures(self.store, "kite", "Moss", snap["generation"], value(), [picture["id"]])
         params = next(row["params"] for row in wire.writes if row["method"] == "turn/start")
-        wire.history.insert(0, {"turnId": "Kite", "item": {"id": "Pebble", "type": "userMessage",
-                                                          "startedAtMs": int(time.time() * 1000),
-                                                          "content": params["input"]}})
+        wire.next_read_events = [completed({"id": "Pebble", "type": "userMessage",
+                                            "startedAtMs": int(time.time() * 1000), "content": params["input"]}, "Kite")]
         snap = session.read()
         self.assertEqual(snap["events"][-1]["pictures"][0]["id"], picture["id"])
         self.assertNotIn(str(self.owner), json.dumps(snap))

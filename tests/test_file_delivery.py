@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import test_claude_terminal as terminal
 import test_gemini_terminal as gemini
-from test_codex_adapter import THREAD, ScriptedWebSocket
+from test_codex_adapter import THREAD, ScriptedWebSocket, completed
 
 from parlor_room import files, pictures, sessions_api
 from parlor_room.claude_terminal import ClaudeHandler
@@ -424,13 +424,14 @@ class Codex(Case):
         snap = session.read()
         self.assertEqual(snap["files"], files.capability("codex"))
         self.assertEqual(self.send(session, record, generation=snap["generation"]), {"state": "sent"})
-        sent = next(row["params"] for row in wire.writes if row["method"] == "thread/queue/add")
+        # The thread is idle, so the send starts a turn.
+        sent = next(row["params"] for row in wire.writes if row["method"] == "turn/start")
         line = f'Attached file: "{self.kept(record)}" (sent from the chat)'
         self.assertEqual(sent["input"][0]["text"], f"What is in it?\n\n{line}")
         self.assertEqual(self.kept(record).read_bytes(), DATA)
-        wire.history = [{"turnId": "Kite", "item": {"id": "Pebble", "type": "userMessage",
-                                                    "startedAtMs": int(time.time() * 1000),
-                                                    "content": sent["input"]}}]
+        # The message comes back as a live notification: no call lists the items of the thread.
+        wire.next_read_events = [completed({"id": "Pebble", "type": "userMessage",
+                                            "startedAtMs": int(time.time() * 1000), "content": sent["input"]}, "Kite")]
         session.refreshed = 0
         snap = session.read()
         self.assertEqual((snap["events"][-1]["text"], snap["events"][-1]["file"]["name"]), ("What is in it?", NAME))

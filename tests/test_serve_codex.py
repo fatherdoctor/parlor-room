@@ -33,9 +33,9 @@ if not hasattr(socket, "SO_PEERCRED"):
 from parlor_room.access import COOKIE, Access
 from parlor_room.codex_read_bridge import HEALTH_REQUEST, CodexBridgeAdapter
 from parlor_room.room.wake_paste import WAKE_LINE
+from test_transcript_codex import THREAD, encode, meta, told
 
 ROOT = Path(__file__).resolve().parents[1]
-THREAD = "known-thread"
 MEMBER = "codex-c"
 ASK = f"@{MEMBER} please read"
 ANSWER = "Two points."
@@ -47,8 +47,9 @@ class AppServer(socketserver.ThreadingUnixStreamServer):
 
     daemon_threads = True
 
-    def __init__(self, path, member_file, status):
+    def __init__(self, path, member_file, status, rollout):
         self.member_file, self.status = member_file, status  # "idle", "active" or "notLoaded"
+        self.rollout = rollout  # the saved file of the thread: no call of this stand-in lists its messages
         self.added = []  # the parameters of each `thread/queue/add`
         self.steered = []  # the parameters of each `turn/steer`
         self.steer = "taken"  # what a `turn/steer` gets: "taken", "refused" or "lost" (it arrives, no answer comes)
@@ -60,11 +61,6 @@ class AppServer(socketserver.ThreadingUnixStreamServer):
         self.turns = [{"id": "turn-1", "status": "completed", "startedAt": now - 60, "completedAt": now - 30}]
         if status == "active":
             self.turns.insert(0, {"id": "turn-2", "status": "inProgress", "startedAt": now - 10})
-        # The newest first, as the bridge asks for them.
-        self.items = [
-            {"turnId": "turn-1", "item": {"id": "item-2", "type": "agentMessage", "text": "The plan has two parts."}},
-            {"turnId": "turn-1", "item": {"id": "item-1", "type": "userMessage",
-                                          "content": [{"type": "text", "text": "What is the plan?"}]}}]
         super().__init__(str(path), AppConnection)
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
@@ -75,12 +71,11 @@ class AppServer(socketserver.ThreadingUnixStreamServer):
         if params.get("threadId") != THREAD:
             return None
         if method == "thread/read":
-            return {"thread": {"id": THREAD, "status": {"type": self.status}, "model": "model-a",
-                               "reasoningEffort": "high"}}
-        if method == "thread/items/list":
-            return {"data": self.items, "nextCursor": None}
-        if method == "thread/turns/list":
-            return {"data": self.turns[:params["limit"]], "nextCursor": None}
+            thread = {"id": THREAD, "status": {"type": self.status}, "model": "model-a", "reasoningEffort": "high",
+                      "path": self.rollout}
+            if self.status == "active":
+                thread["activeTurn"] = self.turns[0]  # Only this answer names the turn that runs.
+            return {"thread": thread}
         if method == "turn/steer":
             with self.queue_lock:
                 self.steered.append(params)
@@ -222,7 +217,13 @@ class ServeCodexTests(unittest.TestCase):
         access = Access(str(self.folder / "access.json"))
         self.cookie = f"{COOKIE}={access.redeem(access.issue())}"
 
-        self.app = AppServer(self.folder / "app.sock", member_file, status)
+        # The two messages of the thread are in its saved file, below the Codex folder of the bridge.
+        sessions = self.folder / "codex" / "sessions"
+        sessions.mkdir(parents=True)
+        rollout = sessions / "rollout.jsonl"
+        rollout.write_bytes(encode(meta()) + encode(told("What is the plan?", role="user", id="item-1", hours=2))
+                            + encode(told("The plan has two parts.", id="item-2")))
+        self.app = AppServer(self.folder / "app.sock", member_file, status, str(rollout))
         # The cleanups run from the last to the first: the programs end, then the app-server, then this look at it.
         self.addCleanup(self.assertEqual, self.app.problems, [])
         self.addCleanup(self.app.server_close)
@@ -240,7 +241,8 @@ class ServeCodexTests(unittest.TestCase):
     def start(self, name, *arguments):
         with open(self.folder / f"{name}.log", "ab") as log:
             program = subprocess.Popen([sys.executable, "-B", "-m", *arguments], cwd=ROOT, stdin=subprocess.DEVNULL,
-                                       stdout=log, stderr=log)
+                                       stdout=log, stderr=log,
+                                       env={**os.environ, "CODEX_HOME": str(self.folder / "codex")})
         self.programs[name] = program
         self.addCleanup(self.kill, program)
 

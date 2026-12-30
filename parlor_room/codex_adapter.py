@@ -13,7 +13,6 @@ import math
 import os
 import secrets
 import socket
-import stat
 import struct
 import threading
 import time
@@ -32,17 +31,14 @@ from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_
 from .messages import MAX_TEXT, approval_field, display_text, validate_message
 from .codex_adapter_more import FULL_WARNING, LIST_RETRY, OWN_WARNING, PROFILES, SETTINGS, is_wider, short_line
 from .codex_adapter_parts import (
-    APPROVALS, MAX_EVENTS, MAX_FRAME, MAX_ITEM_REPLY, OPEN_SECONDS, PAGE_LIMITS, TOOLS, TOO_LARGE, TOO_LARGE_ID,
-    TOO_LARGE_TEXT,TOO_LARGE_TYPE, CodexRejected, FrameTooLarge, TurnTiming, change_row, display_events,
-    item_clock, item_diff, keep_diff, large_row, reply_item, tool_detail, turn_timing,
+    APPROVALS, MAX_EVENTS, MAX_FRAME, OPEN_SECONDS, TOOLS, TOO_LARGE_ID, TOO_LARGE_TEXT, CodexRejected,
+    FrameTooLarge, TurnTiming, change_row, display_events, item_clock, item_diff, keep_diff, reply_item,
+    tool_detail, turn_timing,
 )
 
 
 WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-TOO_LONG_BYTES = 32 * 1024 * 1024
-TOO_LONG_STATUS = "This conversation is too long to read. Start a new one."
-TOO_LONG_SECONDS = 30
 # Leave time for the recovery read and for the helper to return its reply to the bridge.
 SNAPSHOT_SECONDS = 9
 RECOVERY_SECONDS = 2
@@ -133,10 +129,9 @@ class UnixWebSocket:
     def send(self, message):
         self._send_frame(1, json.dumps(message, separators=(",", ":")).encode())
 
-    def receive(self, deadline, *, item_reply=None):
+    def receive(self, deadline):
         parts = bytearray()
         fragmented = False
-        limit = MAX_ITEM_REPLY if item_reply is not None else MAX_FRAME
         while True:
             first, second = self._take(2, deadline)
             final = bool(first & 128)
@@ -146,7 +141,7 @@ class UnixWebSocket:
                 raise ConnectionError("Invalid frame from app-server")
             if length in (126, 127):
                 length = int.from_bytes(self._take(2 if length == 126 else 8, deadline), "big")
-            if length > limit - len(parts):
+            if length > MAX_FRAME - len(parts):
                 raise FrameTooLarge("App-server frame exceeded its limit")
             if opcode >= 8 and (not final or length > 125):
                 raise ConnectionError("App-server frame exceeded its limit")
@@ -165,12 +160,6 @@ class UnixWebSocket:
                 message = json.loads(parts)
                 if not isinstance(message, dict):
                     raise ConnectionError("Invalid app-server JSON-RPC message")
-                if len(parts) > MAX_FRAME:
-                    if type(message.get("id")) is not int or message["id"] != item_reply or "method" in message:
-                        return {}
-                    result = message.get("result")
-                    if isinstance(result, dict) and isinstance(result.get("data"), list):
-                        result["data"] = [large_row(row) for row in result["data"]]
                 return message
             fragmented = True
 
@@ -182,7 +171,7 @@ class CodexAdapter:
     supports_settings = True
 
     def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
-                 allow_controls=False, *, rollout_root=None, legacy_history=False):
+                 allow_controls=False, *, rollout_root=None):
         if not Path(socket_path).is_absolute() or not isinstance(thread_id, str) or not thread_id.strip():
             raise ValueError("The Codex adapter requires an absolute socket path and registered thread")
         if owner_uid is not None and (type(owner_uid) is not int or owner_uid <= 0):
@@ -227,9 +216,9 @@ class CodexAdapter:
         self._resolved = deque(maxlen=128)
         # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
         self._reopen = False
-        # `_kept` is the view of the last too-long snapshot: its generation, its rows and the times of its turns.
-        self._init_history(rollout_root, legacy_history)
-        self._thread_path = self._too_long = self._kept = None
+        self._init_history(rollout_root, False)
+        # The saved file is the only history, on each system. `_select_history` still reads the name `_too_long`.
+        self._legacy, self._saved, self._too_long = False, True, None
 
     def _disconnect(self):
         if self._ws is not None:
@@ -286,7 +275,7 @@ class CodexAdapter:
         self._resolved.clear()
         self._permissions = None  # The next connection can miss a change.
 
-    def _call(self, method, params, *, check_connection=True, recover_item=False, deadline=None):
+    def _call(self, method, params, *, check_connection=True, deadline=None):
         deadline = min(_rpc_deadline.get(), deadline if deadline is not None else math.inf)
         limit = _rpc_deadline.set(deadline)
         generation = self._generation
@@ -301,10 +290,7 @@ class CodexAdapter:
             check_write(self, method, params, generation)
             self._ws.send({"id": request_id, "method": method, "params": params})
             while True:
-                if recover_item:
-                    message = self._ws.receive(wait, item_reply=request_id)
-                else:
-                    message = self._ws.receive(wait)
+                message = self._ws.receive(wait)
                 if "method" in message:
                     self._event(message)
                 elif type(message.get("id")) is int and message["id"] == request_id:
@@ -334,8 +320,8 @@ class CodexAdapter:
             _rpc_deadline.reset(limit)
 
     from .codex_adapter_parts import (
-        _keep_view, _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
-        _turn_rows, _remember_turn_time, _pages, _history, earlier_page, _active_turn, _current_turn,
+        _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
+        _remember_turn_time, earlier_page, _active_turn, _current_turn,
     )
     from .codex_adapter_third import (_init_history, _reset_history, _saved_page, _select_history, change_setting,
                                       _keep_made, _place_live, _shown_rows, _with_live,
@@ -391,162 +377,54 @@ class CodexAdapter:
             choices.setdefault(name, choice)
         return list(choices.values())
 
-    def _rollout_too_long(self):
-        """True only when the rollout the last light read named is a regular file of `TOO_LONG_BYTES` or more.
-        `os.lstat` never follows a symlink, and the file is never opened or read; no path, a denied look or a
-        smaller file says nothing about the length of the conversation, so a bare timeout is never this verdict."""
-        path = self._thread_path
-        if not path or "\x00" in path:
-            return False
-        try:
-            info = os.lstat(path)
-        except OSError:
-            return False
-        return stat.S_ISREG(info.st_mode) and info.st_size >= TOO_LONG_BYTES
-
-    def _legacy_snapshot(self, status, history_budget, budget):
-        earlier, too_long = None, False
-        verdict = self._too_long
-        if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
-                and self._kept[0] != self._generation):
-            # The connection was lost after the verdict and opened again. It is the same conversation, and no
-            # history call may bring its rows back, so the kept rows and their generation stay.
-            self._generation, rows, turn_times = self._kept
-            self._events, self._turn_times = OrderedDict(rows), {**turn_times, **self._turn_times}
-        generation, known_times = self._generation, dict(self._turn_times)
-        known = {**self._events, **self._live}
-        context = self._context
-        if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
-                and time.monotonic() < verdict[1] and self._rollout_too_long()):
-            # While the verdict stands on this path: the light read above and this size check are all it
-            # takes, and no history call runs until it expires.
-            too_long, times = True, known_times
-        else:
-            # A new path, an expired verdict or a file below the limit clears the verdict at once, and the
-            # first snapshot after the expiry retries the history under the same deadline.
-            self._too_long = None
+    def snapshot(self) -> Snapshot:
+        earlier = None
+        times = {}
+        unsupported = False
+        with self._lock:
             try:
-                self._events, earlier, times, _ = self._history(budget=history_budget)
-            except RuntimeError as exc:
-                # Keep the confirmed status and the last rows when history fails. Check for an unloaded
-                # thread on reconnect, and keep the confirmed view if that check fails too.
-                earlier, times = None, known_times
-                timed_out = isinstance(exc.__cause__, TimeoutError)
-                answered = False
-                if self._ws is None:
-                    self._keep_view(generation, known)
-                    try:
-                        status = self._status(deadline=budget)
-                    except RuntimeError as check:
-                        if check.__cause__ is None and not isinstance(check, CodexRejected):
-                            raise
-                        self._keep_view(generation, known)
-                        self._context = context
-                    else:
-                        answered = True
-                    if status not in {"active", "idle"}:
-                        self._disconnect()
-                        raise RuntimeError("The registered Codex thread is not loaded") from None
-                    # Only a timeout of the walk whose light read answers is this verdict; a failed light
-                    # read says the provider is slow or down, and keeps the result of today.
-                    too_long = timed_out and answered and self._rollout_too_long()
-                    if too_long:
-                        self._turn_times = known_times
-                        self._too_long = ((self._thread_path, self.thread_id),
-                                          time.monotonic() + TOO_LONG_SECONDS)
-            else:
+                # One budget for the status, the lists and the second status together, below the ten seconds after
+                # which the bridge client gives up. The saved file is on the local disk and takes none of it.
+                budget = time.monotonic() + SNAPSHOT_SECONDS
+                # Only retry a read on a stale connection. Never replay a submission or approval.
+                connected = self._ws is not None
+                try:
+                    status = self._status(deadline=budget - RECOVERY_SECONDS)
+                except RuntimeError as exc:
+                    if not connected or not isinstance(exc.__cause__, ConnectionError):
+                        raise
+                    status = self._status(deadline=budget - RECOVERY_SECONDS)
+                if status not in {"active", "idle"}:
+                    self._disconnect()
+                    raise RuntimeError("The registered Codex thread is not loaded")
                 if status == "idle" and self.supports_settings and self.allow_send:
                     limit = _rpc_deadline.set(budget)
                     try:
                         status = self._read_choices(status)
                     finally:
                         _rpc_deadline.reset(limit)
-                    if status not in {"active", "idle"}:
-                        self._disconnect()
-                        raise RuntimeError("The registered Codex thread is not loaded")
-        return earlier, times, status, too_long
-
-    def snapshot(self) -> Snapshot:
-        earlier = None
-        times = {}
-        too_long = unsupported = False
-        with self._lock:
-            try:
-                # One budget for status, history and the second status together, below the ten seconds after which
-                # the bridge client gives up.
-                budget = time.monotonic() + SNAPSHOT_SECONDS
-                history_budget = budget - RECOVERY_SECONDS
-                # Only retry a read on a stale connection. Never replay a submission or approval.
-                connected = self._ws is not None
-                turn_before = self._turn_id
-                try:
-                    status = self._status(deadline=history_budget)
-                except RuntimeError as exc:
-                    if not connected or not isinstance(exc.__cause__, ConnectionError):
-                        raise
-                    status = self._status(deadline=history_budget)
-                if status == "idle" and self._turn_id not in (None, turn_before):
-                    status = "active"  # A turn began after Codex wrote the status, and its events came first.
-                if status != "active":
-                    self._pending.clear()
-                    self._changes.clear()
-                    self._turn_id = None
-                if status not in {"active", "idle"}:
-                    self._disconnect()
-                    raise RuntimeError("The registered Codex thread is not loaded")
-                if self._saved:
-                    if status == "idle" and self.supports_settings and self.allow_send:
-                        limit = _rpc_deadline.set(budget)
-                        try:
-                            status = self._read_choices(status)
-                        finally:
-                            _rpc_deadline.reset(limit)
-                    earlier, unsupported, status = self._saved_page(status)
-                    times = self._turn_times
-                else:
-                    earlier, times, status, too_long = self._legacy_snapshot(status, history_budget, budget)
+                earlier, unsupported, status = self._saved_page(status)
+                times = self._turn_times
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
-                    if self._saved:
-                        keep_diff(live, stored)
-                        if stored.get("duration_seconds") is not None and live.get("_reply"):
-                            live["duration_seconds"] = stored["duration_seconds"]
-                        if live["role"] != "assistant" or len(live["text"]) >= len(stored["text"]):
-                            continue
+                    keep_diff(live, stored)
+                    if stored.get("duration_seconds") is not None and live.get("_reply"):
+                        live["duration_seconds"] = stored["duration_seconds"]
+                    if live["role"] == "assistant" and len(live["text"]) < len(stored["text"]):
+                        # The file has more of this answer than the live copy, so the saved row is shown.
                         stored["_reply"] = live.get("_reply", False)
-                    more_live_text = (stored["role"] == live["role"] == "assistant"
-                                      and live["text"].startswith(stored["text"])
-                                      and stored["text"] != live["text"])
-                    same_turn = stored.get("turn_id") == live.get("turn_id")
-                    more_live_detail = (same_turn and stored["kind"] == live["kind"] == "tool"
-                                        and "summary" in live and ("summary" not in stored
-                                            or (live["text"] != stored["text"]
-                                                and live["text"].startswith(stored["text"]))))
-                    if not (more_live_text or more_live_detail):
                         self._live.pop(item_id)
-                    elif same_turn:
-                        keep_diff(live, stored)
             except RuntimeError:
                 status = "unavailable"
                 self._pending.clear()
-            turn = None
             events = self._shown_rows()
             self._place_live(events)
-            if too_long:
-                self._kept = self._generation, events, dict(self._turn_times)
-            if status == "active" and not too_long:
-                generation = self._generation
-                try:
-                    turn = self._active_turn(budget)
-                    events = self._shown_rows()
-                except (ValueError, RuntimeError):
-                    self._keep_view(generation, events)
+            turn = self._active_turn() if status == "active" else None
             result: Snapshot = {
                 "events": display_events(events, times),
                 "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()],
-                "status": (TOO_LONG_STATUS if too_long
-                           else {"active": "Working", "idle": "Connected"}.get(status, "Codex unavailable")),
-                "send": not too_long and self.allow_send and status in {"active", "idle"},
+                "status": {"active": "Working", "idle": "Connected"}.get(status, "Codex unavailable"),
+                "send": self.allow_send and status in {"active", "idle"},
                 "generation": self._generation,
                 "delivery": None,
             }
@@ -567,7 +445,7 @@ class CodexAdapter:
                 result["earlier"] = earlier
             if turn and type(turn.get("startedAt")) is int and turn["startedAt"] > 0:
                 result["turn_started_at"] = turn["startedAt"]
-            if self.allow_controls and not too_long and status in {"active", "idle"}:
+            if self.allow_controls and status in {"active", "idle"}:
                 result["controls"] = self._controls(status, turn["id"] if turn else None)
             return result
 
@@ -613,23 +491,14 @@ class CodexAdapter:
                     self._remember_turn_time(started, pending=True)
                     for item in started.get("items") or []:
                         self._remember(item, self._live, turn)
-                # An acknowledgement alone proves no attachment. The notification can precede it,
-                # otherwise look once at the newest thread items. Later snapshots also match them.
-                def receipt():
-                    for item, proof in self.picture_evidence.items():
-                        if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
-                                and proof["hash"] == pictures.digest(text)
-                                and sent_at - 2 <= proof["time"] <= time.time() + 2):
-                            return item
-
-                item = receipt()
-                if not item and not self._saved:
-                    for row in next(self._pages("thread/items/list")):
-                        if isinstance(row, dict) and row.get("turnId") == turn:
-                            self._remember(row.get("item"), {}, turn)
-                    item = receipt()
-                if item:
-                    attempt.state, attempt.message = "delivered", item
+                # An acknowledgement alone proves no attachment. The notification can precede it; otherwise a
+                # later snapshot matches the item, from a notification or from the saved file.
+                for item, proof in self.picture_evidence.items():
+                    if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
+                            and proof["hash"] == pictures.digest(text)
+                            and sent_at - 2 <= proof["time"] <= time.time() + 2):
+                        attempt.state, attempt.message = "delivered", item
+                        break
 
         return pictures.attempt(submission, records, submit)
 

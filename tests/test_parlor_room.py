@@ -88,24 +88,25 @@ class ConsoleUserReachTests(unittest.TestCase):
 
 class CodexEarlierTests(unittest.TestCase):
     def test_read_only_bridge_pages_registered_history_and_rejects_stale_generation(self):
-        import time
-        now = int(time.time())
-        adapter = CodexAdapter("/example/socket", "one-thread")
-        adapter._generation = "a" * 32
-        turns = [{"id": str(i), "startedAt": now - i * 3600} for i in range(200)]
-        items = [{"turnId": str(i), "item": {"type": "agentMessage", "id": str(i), "text": str(i)}}
-                 for i in range(200)]
-
-        def pages(method, **options):
-            rows = turns if method == "thread/turns/list" else items
-            return (rows[start:start + 40] for start in range(0, len(rows), 40))
-
-        with tempfile.TemporaryDirectory() as folder, patch.object(adapter, "_pages", pages), \
-                patch.object(adapter, "_status", return_value="idle"), \
-                patch("parlor_room.codex_adapter.time.time", return_value=now), \
+        from test_transcript_codex import THREAD, encode, meta, told
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CODEX_HOME=folder), \
                 patch("parlor_room.codex_read_bridge.peer_uid", return_value=1234):
+            # The saved file of the thread: 200 answers, an hour apart, the oldest first. No call lists them.
+            root = Path(folder) / "sessions"
+            root.mkdir()
+            rollout = root / "rollout.jsonl"
+            rollout.write_bytes(encode(meta()) + b"".join(
+                encode(told(str(i), id=str(i), hours=i + 0.5)) for i in reversed(range(200))))
+            adapter = CodexAdapter("/example/socket", THREAD)
+            adapter._generation = "a" * 32
+            asked = []
+
+            def call(method, params, *, deadline=None):
+                asked.append(method)
+                return {"thread": {"id": THREAD, "path": str(rollout), "status": {"type": "idle"}}}
+
             path = str(Path(folder) / "bridge.sock")
-            with socketserver.UnixStreamServer(path, SnapshotRequest) as server:
+            with patch.object(adapter, "_call", call), socketserver.UnixStreamServer(path, SnapshotRequest) as server:
                 server.caller_uid = 1234
                 server.enable_file = None
                 server.adapter = adapter
@@ -119,9 +120,11 @@ class CodexEarlierTests(unittest.TestCase):
                     last = client.earlier_page(snapshot["generation"], first["earlier"])
                     self.assertIsNone(last["earlier"])
                     all_rows = last["events"] + first["events"] + snapshot["events"]
-                    self.assertEqual([int(row["id"]) for row in all_rows], list(reversed(range(169))))
+                    # The pages end at the answers of a week ago.
+                    self.assertEqual([int(row["id"]) for row in all_rows], list(reversed(range(168))))
                     with self.assertRaises((RuntimeError, ValueError)):
                         client.earlier_page("b" * 32, snapshot["earlier"])
+                    self.assertEqual(set(asked), {"thread/read"})
                 finally:
                     server.shutdown()
                     thread.join()

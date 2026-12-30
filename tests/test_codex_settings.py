@@ -9,6 +9,9 @@ from parlor_room.windows_codex import PipeCodexAdapter, WindowsCodexAdapter
 
 
 UPDATE = "thread/settings/update"
+# In a change of a setting: the read of the thread after the list, which is the last look before the write.
+AFTER_LIST = "thread/read after the list"
+LISTS = ("model/list", "permissionProfile/list")
 
 
 def report(profile, thread="t"):
@@ -24,7 +27,6 @@ class Socket:
         self.profiles = []
         self.sent = []
         self.pages = {None: {"data": [{"id": "a"}, {"id": "b", "displayName": "Second"}]}}
-        self.turns = []
         self.reject = self.lost = self.began = self.asks = self.reports = self.unread = None
         self.notices = []
 
@@ -45,32 +47,35 @@ class Socket:
             result = self.pages[params.get("cursor")]
         elif method == "permissionProfile/list":
             result = {"data": self.profiles}
-        elif method in ("thread/items/list", "thread/turns/list"):
-            result = {"data": self.turns if method == "thread/turns/list" else []}
-        elif method in ("initialize", "thread/queue/add", UPDATE):
+        elif method in ("initialize", "thread/queue/add", "turn/start", UPDATE):
             result = {}
         else:
-            raise AssertionError(method)
+            raise AssertionError(method)  # Also each read of the turns or the items of the thread.
         self.reply["result"] = result
 
+    def last(self):
+        """The last call, as the name that `reports`, `unread`, `began` and `asks` use for it."""
+        names = [name for name, _ in self.calls[-2:]]
+        return AFTER_LIST if len(names) == 2 and names[0] in LISTS and names[1] == "thread/read" else names[-1]
+
     def receive(self, deadline):
-        if self.reports and self.calls[-1][0] == self.reports[0]:  # A report of the permissions before the reply.
+        if self.reports and self.last() == self.reports[0]:  # A report of the permissions before the reply.
             _, profile = self.reports
             self.reports = None
             return report(profile)
-        if self.unread and self.calls[-1][0] == self.unread[0]:  # A report behind the reply, for the next read.
+        if self.unread and self.last() == self.unread[0]:  # A report behind the reply, for the next read.
             self.notices.append(report(self.unread[1]))
             self.unread = None
             return self.reply
         if self.calls[-1][0] == self.lost:
             raise TimeoutError
-        if self.calls[-1][0] == self.began:
+        if self.last() == self.began:
             self.began = None
             self.status = "active"
             self.notices = [{"id": 9, "method": "item/commandExecution/requestApproval",
                              "params": {"threadId": "t", "turnId": "new", "itemId": "i", "command": "ls", "cwd": "/"}},
                             {"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "new"}}}]
-        if self.calls[-1][0] == self.asks:  # An approval request alone, with no other sign of a turn.
+        if self.last() == self.asks:  # An approval request alone, with no other sign of a turn.
             self.asks = None
             return {"id": 9, "method": "item/fileChange/requestApproval",
                     "params": {"threadId": "t", "turnId": "new", "itemId": "i"}}
@@ -153,7 +158,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual((view["status"], view["send"], view["generation"]), ("Connected", True, generation))
         self.assertEqual(len(self.ws.writes("model/list")), 1)
         adapter.send("typed while the agent worked", generation)
-        self.assertEqual(len(self.ws.writes("thread/queue/add")), 1)
+        self.assertEqual(len(self.ws.writes("turn/start")), 1)
         self.ws.lost = None
         adapter._listed_after.clear()
         self.assertTrue(self.offer(adapter))
@@ -199,7 +204,7 @@ class SettingsTests(unittest.TestCase):
         for case, expected in (
                 ("field", "refused"), ("old", "gone"), ("removed", "gone"), ("invented", "refused"),
                 ("active", "busy"), ("turn", "busy"), ("unreadable", "refused"),
-                ("odd turns", "refused"), ("odd turn", "refused"), ("began", "busy"), ("late", "refused"), ("pending", "busy"), ("disabled", "refused"),
+                ("began", "busy"), ("late", "refused"), ("pending", "busy"), ("disabled", "refused"),
                 (HealthCodexAdapter, "refused"), (WindowsCodexAdapter, "refused")):
             with self.subTest(case=case):
                 adapter = self.adapter(case if isinstance(case, type) else CodexAdapter, case != "disabled")
@@ -214,16 +219,13 @@ class SettingsTests(unittest.TestCase):
                     self.ws.pages[None]["data"].pop()
                 if case == "active":
                     self.ws.status = "active"
-                if case == "turn":
-                    self.ws.turns = [{"id": "running", "status": "inProgress"}]
-                if case == "odd turns":
-                    self.ws.turns = None
-                if case == "odd turn":
-                    self.ws.turns = [{}]
+                if case == "turn":  # The thread still says idle, and a live event names the turn that runs.
+                    self.ws.notices = [{"method": "turn/started",
+                                        "params": {"threadId": "t", "turn": {"id": "running"}}}]
                 if case == "began":
-                    self.ws.began = "thread/turns/list"
+                    self.ws.began = AFTER_LIST
                 if case == "unreadable":
-                    self.ws.lost = "thread/turns/list"
+                    self.ws.lost = "thread/read"
                 if case == "pending":
                     adapter._pending["one"] = (1, "item", "turn", "Approve")
                 word = adapter.change_setting("effort" if case == "field" else "model",
@@ -302,7 +304,7 @@ class PermissionTests(unittest.TestCase):
                 self.report(adapter, FULL)
                 offer = self.permissions(adapter)
                 self.assertFalse(offer["choices"][1]["wider"])
-                self.ws.unread = ("thread/turns/list", READ)
+                self.ws.unread = (AFTER_LIST, READ)
                 self.assertEqual(adapter.change_setting("permission_mode", offer["id"], WORK, confirmed=confirmed),
                                  "sent" if confirmed else "refused")
                 self.assertIsNone(self.ws.unread)
@@ -348,16 +350,14 @@ class PermissionTests(unittest.TestCase):
                 self.assertFalse(self.permissions(adapter)["choices"][0]["wider"], "a new report counts again")
 
     def test_the_page_sees_the_permissions_that_decide(self):
-        for method in ("thread/turns/list", "thread/items/list"):
+        for status in ("active", "idle"):
             for before, after in ((READ, FULL), (FULL, None), (None, READ)):
-                with self.subTest(method=method, before=before, after=after):
+                with self.subTest(status=status, before=before, after=after):
                     adapter = self.adapter()
                     adapter.snapshot()
                     self.report(adapter, before)
-                    self.ws.turns = []
-                    self.ws.reports = (method, after)
-                    if method == "thread/turns/list":
-                        self.ws.status = "active"
+                    self.ws.reports = ("thread/read", after)  # A live report, in front of the status of this look.
+                    self.ws.status = status
                     view = adapter.snapshot()
                     self.assertIsNone(self.ws.reports)
                     self.assertEqual(view["context"].get("permission_mode"), after)
@@ -397,7 +397,7 @@ class PermissionTests(unittest.TestCase):
                 if case == "active":
                     self.ws.status = "active"
                 if case == "began":
-                    self.ws.began = "thread/turns/list"
+                    self.ws.began = AFTER_LIST
                 if case == "not allowed":
                     self.ws.profiles[1]["allowed"] = False
                 if case == "rejected":
@@ -424,7 +424,7 @@ class PermissionTests(unittest.TestCase):
 
     def test_an_approval_request_stops_the_change(self):
         for approvals in (False, True):
-            for asks, word, updates in (("thread/read", "busy", 0), ("thread/turns/list", "busy", 0), (UPDATE, "sent", 1)):
+            for asks, word, updates in (("thread/read", "busy", 0), (AFTER_LIST, "busy", 0), (UPDATE, "sent", 1)):
                 with self.subTest(approvals=approvals, asks=asks):
                     adapter = self.adapter()
                     adapter.allow_approvals = approvals
@@ -438,7 +438,7 @@ class PermissionTests(unittest.TestCase):
     def test_the_terminal_keeps_its_approval_requests(self):
         """Parlor Room does not join the thread for this, and a request that reaches it all the same gets no answer."""
         for approvals in (False, True):
-            for began in ("thread/read", "permissionProfile/list", "thread/turns/list", UPDATE):
+            for began in ("thread/read", "permissionProfile/list", AFTER_LIST, UPDATE):
                 with self.subTest(approvals=approvals, began=began):
                     adapter = self.adapter()
                     adapter.allow_approvals = approvals
