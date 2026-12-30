@@ -1,5 +1,6 @@
-"""`parlor-room show` as a real process, with a stand-in for the gate of the session, and one picture that an agent
-showed in the chat. The process of this test plays the agent. All pictures and sessions are invented."""
+"""`parlor-room show` as a real process, with a stand-in for the gate of the session, one picture that an agent
+showed in the chat, and the gate's own read of the end of a long transcript. The process of this test plays the
+agent. All pictures and sessions are invented."""
 
 import io
 import json
@@ -15,12 +16,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import test_claude_terminal
 from parlor_room import pictures
+from parlor_room.claude_terminal import SHOW_TAIL
 from parlor_room.main import main
 from parlor_room.pictures import Owner
 from parlor_room.sessions import Session
 from parlor_room.terminal_owner import process_identity
-from parlor_room.transcript import GateUnreachable
+from parlor_room.transcript import GateUnreachable, MAX_RECORD
 
 from test_pictures import GIF, JPEG_WITH_PLACE
 from test_room_images import JPEG, chunk, png
@@ -41,6 +44,30 @@ class Gate(socketserver.StreamRequestHandler):
             answer = {"accepted": True, "caption": request["caption"],
                       "picture": self.server.owner.issue(data, request["caption"], "rivet", "call-1")}
         self.wfile.write(json.dumps({"id": request["id"], **answer}).encode() + b"\n")
+
+
+class CountedEnd:
+    """A transcript file that counts the bytes a read takes, so a test can prove how much of it `show` reads."""
+
+    def __init__(self, source):
+        self.source, self.read_bytes = source, 0
+
+    def fileno(self):
+        return self.source.fileno()
+
+    def seek(self, place):
+        return self.source.seek(place)
+
+    def readline(self, limit=-1):
+        line = self.source.readline(limit)
+        self.read_bytes += len(line)
+        return line
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *words):
+        return self.source.__exit__(*words)
 
 
 @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and process_identity(os.getpid(), os.geteuid()),
@@ -133,6 +160,82 @@ class ShowTests(unittest.TestCase):
             main(["show", str(self.folder / "none")])
         self.assertEqual(ended.exception.code, 2)
         self.assertTrue(said.getvalue().startswith("parlor-room show: "), said.getvalue())
+
+
+@unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and process_identity(os.getpid(), os.geteuid()),
+                     "needs SO_PEERCRED and a readable process table")
+class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
+    """`ClaudeGate.show` reads only the end of the transcript. The agent waits for this command, so its open call
+    stands in the last bytes: a history before them costs no read, and an open call older than them does not
+    count. The first piece of a cut line is skipped; a record over MAX_RECORD inside the end, or a last line that
+    is not whole, refuses as before."""
+
+    FILLER = 64 * 1024  # the text of one old record, in bytes
+    OLD = 280           # old records of one case: 280 of 64 KiB, more than the 16 MiB end
+
+    def show_call(self, identifier="Scout"):
+        """One open tool call of the `show` command, as Claude Code records it."""
+        return {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": identifier, "name": "Bash",
+             "input": {"command": "parlor-room show Kite.png"}}]}}
+
+    def old(self, count=OLD):
+        """`count` serialized old records of 64 KiB text each, with no tool call in any of them."""
+        row = json.dumps({"type": "user", "message": {"role": "user", "content": "x" * self.FILLER}}) + "\n"
+        return (row,) * count
+
+    def big(self, size):
+        """One serialized record of about `size` bytes, with no tool call in it."""
+        return json.dumps({"type": "user", "message": {"role": "user", "content": "x" * (size - 128)}}) + "\n"
+
+    def write(self, *rows):
+        """The transcript of these records, each a JSON record or ready text of lines."""
+        with self.transcript.open("w", encoding="utf-8") as out:
+            for row in rows:
+                out.write(row if isinstance(row, str) else json.dumps(row) + "\n")
+
+    def ask(self):
+        """One `show` request through the gate, with the bytes of the transcript that it read counted."""
+        data = png()
+        counted = []
+        real = self.gate.open_transcript
+
+        def opening(request):
+            source = CountedEnd(real(request))
+            counted.append(source)
+            return source
+
+        with patch.object(self.gate, "open_transcript", opening), \
+                patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.root)}):
+            reply = self.gate.show({"type": "show", "size": len(data), "caption": "Moss"},
+                                   io.BytesIO(data), os.getpid(), os.geteuid())
+        self.assertEqual(len(counted), 1)
+        return reply, counted[0].read_bytes
+
+    def test_the_gate_reads_only_the_end_of_a_long_transcript(self):
+        """One table of like cases: `(name, records, accepted, reason)`. Every case reads no more than the end."""
+        cases = (
+            ("a long history before the call", (*self.old(), self.show_call()), True, None),
+            ("an old call does not count", (self.show_call(), *self.old()), False, "Run it alone"),
+            ("an old record over MAX_RECORD before the end", (self.big(MAX_RECORD + 4096), *self.old(),
+                                                              self.show_call()), True, None),
+            ("two open calls in the end", (*self.old(), self.show_call("Scout"), self.show_call("Juniper")),
+             False, "Run it alone"),
+            ("the end starts in the middle of a line", (self.big(SHOW_TAIL + 8 * 1024 * 1024), self.show_call()),
+             True, None),
+            ("a record over MAX_RECORD inside the end", (self.big(MAX_RECORD + 4096), self.show_call()),
+             False, None),
+            ("a last line that is not whole", (self.show_call(), '{"type": "user", "messag'), False, None),
+        )
+        for name, rows, accepted, reason in cases:
+            with self.subTest(case=name):
+                self.write(*rows)
+                reply, read_bytes = self.ask()
+                self.assertEqual((reply.get("accepted"), reply.get("reason")), (accepted, reason))
+                self.assertLessEqual(read_bytes, SHOW_TAIL, "show reads no more than the end")
+                if accepted:
+                    data, caption = Owner(self.root).redeem(reply["picture"], self.gate.picture_session(), "Scout")
+                    self.assertEqual((data, caption), (png(), "Moss"))
 
 
 class ShownPictureTests(unittest.TestCase):
