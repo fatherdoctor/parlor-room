@@ -47,8 +47,9 @@ account, this session and the account's revision. No time counts as "fresh".
 |---|---|
 | **Allow** of agents; a power switch turned on | Yes |
 | A new person, a role change, a mail grant, access turned on, a sign-in link, **Add a device** | Yes |
+| A computer connected by its number | Yes |
 | Removing a passkey, reporting one as lost, removing what it allowed, signing out another person's device | Yes |
-| Reading, messages, **Stop**, answers to prompts, rooms, taking away (a switch off, access off, own sign-out) | No |
+| Reading, messages, **Stop**, answers to prompts, rooms, taking away (a switch off, access off, own sign-out, **Not me**) | No |
 
 **How many challenges wait.** A challenge waits in memory for its answer, for at most two minutes. The server counts
 two groups apart, and each has a limit of 4 for one address and 64 for the site:
@@ -62,7 +63,8 @@ So pages that are not signed in take no place of a link or a touch. A page whose
 more press. The address is the one of the connection: users behind one proxy share the 4 places.
 
 **What a stolen cookie can still do** until its session ends: everything of its role that needs no touch. It can read,
-send messages, stop a turn and answer prompts. It can make no passkey, no link and no new right.
+send messages, stop a turn and answer prompts. With the role of an owner it can dismiss a waiting request of a computer
+(**Not me**), and it cannot approve one or try a number. It can make no passkey, no link and no new right.
 
 **A lost device.** "This device is lost" ends the passkey, its sessions and streams, and the links and challenges that
 it made, and lists what it authorized with a touch in the last 30 days: links that were used with the passkeys made by
@@ -98,6 +100,43 @@ sends it, `Sec-Fetch-Site: same-origin`. The passkey's answer names the origin a
 **Link mode closes none of this.** A link from the terminal signs a browser in, and whoever holds a session's cookie
 does every act of its role with no touch. There is no way in when nobody can reach the terminal.
 
+## Connecting by number
+
+A new computer shows a number, and an owner approves it on another device
+([A second device](sign-in.md#a-second-device)). This works in `passkey` mode only. An approval needs the role of an
+owner, a touch and the right number, and the server compares the number only after the touch. One request takes one
+number: a wrong one ends it. No number stands on the cards of two waiting requests. An approval makes a one-time link
+for the chosen account, and only the computer that asked gets it.
+
+The limits are counted in memory. A restart of the server ends every request and starts the counts at zero.
+
+| What | Limit | At the limit |
+|---|---|---|
+| Requests that wait at one moment | 4 for one address, 16 for the site | A new one is refused with `429` |
+| Starts in an hour, also of requests that were cancelled, dismissed or ran out | 10 for one address, 30 for the site | A new one is refused with `429` until the oldest is an hour old |
+| Wrong numbers in an hour | 3 for the account that touches | Approvals by that account are refused with `429` until the oldest is an hour old |
+| Approvals in an hour | 6 for the account that touches | The same |
+| The time that a request waits | 180 seconds | The request ends |
+| The time that an approved request waits for its computer | 60 seconds | The request ends, and the computer starts again |
+| The time that the server keeps a "no" for the computer | 30 seconds | The request is forgotten |
+
+The address is the one of the connection, so users behind one proxy share its limits. No limit of the number way closes
+the one-time link, the sign-in or `parlor-room key`.
+
+**The device word on the card** is what the other browser says about itself. It is a hint, and no proof. The number on
+the screen in front of the person is what counts.
+
+**What the server holds.** Between the approval and the next poll of the computer, the server holds one link value for
+that request in memory, for at most 60 seconds. It is in no file. Of the poll word, the private word of the computer's
+request, the server keeps only a digest.
+
+**After a wrong approval.** The other computer can make a passkey on the chosen account and then has the role of that
+account, with touches. The new passkey is in **Settings** > **Devices** at once, with its device word and day.
+Removing it ends its sessions and streams. Reporting it as lost lists what it made in the last 30 days, and a report for the
+device that approved lists the new passkey too. These lists hold no **Allow** and no switch of an agent, so look at the
+agents by hand. What was read or sent stays read and sent. An owner who cannot sign in any more runs `parlor-room key`
+at the terminal; another person asks an owner for a new link.
+
 ## Every route and its role
 
 There are three roles. A **viewer** reads, an **operator** also writes, and an **owner** also administers; each role can
@@ -107,7 +146,7 @@ with a route that has no row there.
 
 "A touch" says when the route asks for a passkey in `passkey` mode. In `link` mode no route asks for one.
 
-**Without a session.** These four are the way in. They check the Host and the Origin, and limit the tries.
+**Without a session.** These seven are the way in. They check the Host and the Origin, and limit the tries.
 
 | Route | Role | A touch | What it does |
 |---|---|---|---|
@@ -321,6 +360,24 @@ The tests run as one account. They show that it cannot name another account as t
 The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, `host_id` (the ID of another computer), `session_id` (the ID of a linked session), `passkey` (the short ID of a passkey, never its credential ID or key), and `permissions` (the name of a Codex permission profile).
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
+
+**Connecting a computer by its number** has five action words. `correlation_id` is the ID of the request, and `code` is
+a fixed reason word.
+
+| Action | Result, with its reason words |
+|---|---|
+| `connect_start` | `accepted`; `refused` with `link_mode`, `name` or `invalid_input`; `throttled` with `places`, `hour` or `numbers`, or with no word at the limit of sign-in tries |
+| `connect_poll` | `accepted` with `claimed`, when the computer gets its link; `unauthorized`; `throttled` |
+| `connect_cancel` | `accepted`; `unauthorized`; `throttled` |
+| `connect_approve` | `accepted`; `refused` with `wrong_number`, `unknown_request`, `account_off`, `passkeys_full`, `history_full`, `link_mode`, `passkey_needed` or `not_allowed`; `throttled` with `connect_closed`; and the words of the touch, such as `unauthorized` with `touch_needed` for the request that only asks for it |
+| `connect_deny` | `accepted`; `refused` with `unknown_request` or `not_allowed` |
+
+As with every write, a request from another origin is `origin_refused`, and a malformed one is `refused`. A poll that
+finds the request still waiting, or dismissed, writes no record.
+
+No record holds the number, the poll word or the link value. No answer to a signed-in page holds the poll word or the
+link value, or says which of the four numbers is the right one. Only the computer that asked gets these: the number and
+the poll word when it starts, and the link value once, after the approval.
 
 ## Isolated input probe
 

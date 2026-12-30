@@ -37,8 +37,8 @@ copy. Stop Parlor Room, copy the folder `~/.config/parlor-room`, and then update
 - Search in one chat or in all of them, and a result opens its chat at that message.
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
 - Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
-- [Passkeys](docs/sign-in.md) instead of a password, a one-time link for a new device, and one command to revoke
-  the owner's sign-ins. A new site starts with one owner; adding new people from the page comes in a later version.
+- [Passkeys](docs/sign-in.md) instead of a password. Add a computer by tapping its number on your phone, or add a
+  device with a one-time link. One command revokes the owner's sign-ins. A new site starts with one owner; adding new people from the page comes in a later version.
 - Light and dark themes and a text size, remembered per device.
 - One Python process with no outside packages, no outside assets and no calls to any outside service.
 
@@ -66,7 +66,8 @@ Gemini, the session's owner runs a small gate that takes one message, checks tha
 the pane, types the message there and reports back. Codex takes the message into its own queue through the owner's endpoint,
 and only while the owner keeps sending switched on. No report means no retry, so a message is never sent twice.
 
-Each browser gets in with a passkey of its person, or with its own one-time link ([Sign-in with passkeys](docs/sign-in.md)).
+Each browser gets in with a passkey of its person. A new one is connected by the number that it shows, or with its own
+one-time link ([Sign-in with passkeys](docs/sign-in.md)).
 `parlor-room key` is the way back from the terminal.
 
 ## Documentation

@@ -36,15 +36,37 @@ site name and OpenSSL. Read the command's error for problems with the owner, acc
 
 ## A second device
 
-There are three ways. Use the first that works.
+With passkeys on, add a computer by the number that it shows. You need a phone, or another device, where an owner is
+signed in with a passkey.
+
+1. **On the computer,** open the site and press **Connect from another device**. The page shows a number of two digits.
+   It counts for three minutes.
+2. **On the phone of an owner,** open Parlor Room. A card says that a new device wants to connect. It has four numbers
+   and **Not me**. Tap the number that the computer shows.
+3. **Still on the phone,** confirm with the touch of your passkey.
+4. **On the computer,** press **Make a passkey**, use it once to prove that it works, and name the device.
+
+**The one rule of the card:** tap the number on the screen in front of you; if you did not just press Connect, tap
+**Not me**.
+
+- Only an owner sees the card. Another person asks an owner to approve the computer or to make a link.
+- When more than one account can get a passkey, the owner can choose another account on the card. The computer then
+  signs in as that account, so look at the choice before you tap.
+- A wrong number ends the request. Press **Connect from another device** on the computer to start again.
+- An approval ends another one-time link that still waits for the same account. If you approve a second computer
+  before the first one has made its passkey, press **Connect from another device** on the first one again.
+- After too many tries the number way closes for a while ([the limits](security-model.md#connecting-by-number)). The
+  other ways stay open.
+
+**Other ways:**
 
 - **Your passkey is on the new device already**, because your devices share it (one keychain or password manager):
   open the site and press **Sign in with a passkey**.
 - **Your phone has the passkey and the computer does not:** press **Sign in with a passkey** on the computer. The
   browser may offer to use a phone. The browser decides this; not every device offers it.
-- **The new device shares nothing:** on a signed-in device open **Settings**, **Devices**, **Add a device**, and touch.
-  On a wide page the link opens in a window. Scan the code if shown, or copy the link and open it on the new
-  device. Press **Make a passkey**, then name the device.
+- **A one-time link:** on a signed-in device open **Settings**, **Devices**. Under **Or make a one-time link instead**,
+  press **Add a device**, and touch. On a wide page the link opens in a window. Scan the code if shown, or copy the
+  link and open it on the new device. Press **Make a passkey**, then name the device.
 
 ## A new person
 
@@ -71,11 +93,12 @@ When passkeys are on, Parlor Room asks for your passkey again for each of these 
 
 - **Allow** for an agent that wants to join (one touch for **Allow all**), and a switch that you turn on.
 - In **People**, changing a role, giving a mailbox, turning access on or making a sign-in link.
+- Connecting a computer by its number.
 - **Add a device**, removing a passkey, reporting one as lost and removing what it allowed.
 - Signing out the device of another person.
 
-It never asks for: reading, a message, **Stop**, an answer to a prompt, rooms, a switch that you turn off, a mailbox
-taken away, access turned off, or signing out your own device.
+It never asks for: reading, a message, **Stop**, an answer to a prompt, rooms, **Not me**, a switch that you turn off,
+a mailbox taken away, access turned off, or signing out your own device.
 
 ## How long a sign-in lasts
 
