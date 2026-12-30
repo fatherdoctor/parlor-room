@@ -6,7 +6,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 const origin = "http://localhost";
@@ -84,7 +83,19 @@ test("the people of a shared room are offered after @ and are never counted as a
     members: [kite], persons: [person("moss", "Moss", "local"), person("out.81f3c6d07a2e", "Pebble", "outside")],
     exchange: { state: "confirmed" } };
   assert.deepEqual(choicesFor(mentionAt("@", 1), shared).map(row => row.handle), ["kite", "moss", "pebble", "everyone"]);
-  assert.equal(askWords("@everyone", shared.members), "Asks all 1");
+  const outsideAgent = agent("juniper", "Juniper", { site: "outside" });
+  const cases = [
+    ["@everyone", shared.members, /^Asks\b.*\b1$/],
+    ["@moss", shared.members, /^(?!Asks\b)/],
+    ["@pebble", shared.members, /^$/],
+    ["@juniper", [...shared.members, outsideAgent], /^$/],
+    ["@pebble @kite", shared.members, /^Asks\b.*\bKite$/],
+  ];
+  for (const everybody of [false, true]) {
+    for (const [draft, members, expected] of cases) {
+      assert.match(askWords(draft, members, everybody, shared.persons), expected, draft);
+    }
+  }
 });
 
 // --- In the page ---
@@ -108,6 +119,7 @@ const ROWS = [
 ];
 
 async function withRoom(width, run, { members = four, room = {} } = {}) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const phone = width < 700;

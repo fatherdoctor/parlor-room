@@ -93,7 +93,8 @@ function MessageBar({ roomId, snapshot, members, mention, needed, field }) {
   const paused = snapshot.policy?.paused === true;
   const outside = !paused && snapshot.policy?.active === false;
   const asked = paused ? members.map(member => ({ ...member, paused: true })) : members;
-  const base = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked, !needed) : "";
+  const base = hasAsks && members.length && !reason
+    ? askWords(cleanText(draft), asked, !needed, snapshot.persons) : "";
   const words = outside && base.startsWith("Asks ") ? `${base} — not woken now` : base;
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open. In a direct room, and
   // with one agent that every message is for, there is nobody to pick (`takesMention` in row.js).

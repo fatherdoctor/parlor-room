@@ -78,8 +78,7 @@ function wordsOf(block) {
   return words;
 }
 
-// A plain "@handle" names one member of either site. Whether one of the other site is asked is decided there, so this
-// page cannot say it, and "@everyone" wakes nobody there.
+// A shared handle names one member of either site. The other site decides whether to ask its agent.
 const isLocal = member => member.site !== "outside";
 
 // { everyone, named, outside }: whether the text asks the whole room, the members of this site that it names, in the
@@ -109,21 +108,21 @@ export function askedBy(text, everybody) {
 const awayWord = member => member.state === "offline" ? "offline" : member.muted === true ? "muted"
   : member.paused === true ? "paused" : null;
 
-// The line for a text: "" for an empty one, and for one that names members of the other site alone. `everybody` says that
-// the room takes a text that names nobody for the whole room, as `@everyone` does; a text that names a member of either
-// site still asks that one alone.
-export function askWords(text, members, everybody = false) {
+// The line is empty for a blank draft or a draft that names only members of the other site. When `everybody` is true,
+// a draft with no recognized name asks all local agents. A person's name counts for matching the draft.
+export function askWords(text, members, everybody = false, persons = []) {
   if (!text.trim()) return "";
-  const { everyone, named, outside } = askedBy(text, members);
+  const { everyone, named, outside } = askedBy(text, [...members, ...persons]);
   const own = members.filter(isLocal);
   const whole = own.length > 0 && (everyone || (everybody && !named.length && !outside));
-  const reached = (whole ? own : named).filter(member => !awayWord(member));
+  const agents = named.filter(member => member.role !== "operator");
+  const reached = (whole ? own : agents).filter(member => !awayWord(member));
   if (whole) {
     return reached.length === own.length ? `Asks all ${own.length}` : `Asks ${reached.length} of ${own.length}`;
   }
   if (reached.length > 2) return `Asks ${reached.length}`;
   if (reached.length) return `Asks ${reached.map(memberName).join(" and ")}`;
-  return named.map(member => `${memberName(member)} is ${awayWord(member)}`).join(", ")
+  return agents.map(member => `${memberName(member)} is ${awayWord(member)}`).join(", ")
     || (outside ? "" : "No one is asked");
 }
 
