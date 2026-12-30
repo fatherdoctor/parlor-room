@@ -182,7 +182,8 @@ test("every link word and every link_reason has its line", async () => {
     force_refused: "Clean-up rewrite refused by repository rules: chat goes on, and old messages stay longer on your branch.",
     habit_broken: `Stopped: an unexpected commit appeared on your branch, or ${PARTNER_LABEL}'s message numbers `
       + "jumped back. The carrier stops until the owner inspects and clears the stop or cuts the pairing.",
-    secret_blocked: "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent.",
+    secret_blocked: "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent. "
+      + "The link goes on when the message that looks like a secret is removed from the room.",
   };
   assert.deepEqual(shared.link_reasons, Object.keys(notices), "the table holds every link_reason");
   for (const reason of shared.link_reasons) {
@@ -284,14 +285,19 @@ test("the habit stop shows its banner and Clear the stop; a blocked push shows i
   await page.end();
 
   // secret_blocked (F39): the notice says the carrier blocked a push that looked like a secret and that nothing
-  // was sent; no button is offered, and the text of a matched secret is never named (C5.5).
+  // was sent; no button is offered, and the text of a matched secret is never named (C5.5). An owner and a reader both
+  // read the step that frees the link, which tests/test_exchange_blocked_push.py proves.
   const blocked = { ...fixture.snapshot, link: "stopped", link_reason: "secret_blocked" };
-  const other = await start(owner, answers({ snapshot: blocked }), blocked);
-  assert.ok(other.host.textContent.includes("Stopped: the carrier blocked a push that looked like a secret. Nothing was sent."));
-  assert.equal(button(other.host, "Clear the stop"), undefined);
-  assert.equal(button(other.host, "Fetch again"), undefined);
-  assert.equal(button(other.host, "Skip"), undefined);
-  await other.end();
+  for (const person of [owner, viewer]) {
+    const other = await start(person, answers({ snapshot: blocked }), blocked);
+    assert.ok(other.host.textContent.includes("Stopped: the carrier blocked a push that looked like a secret. Nothing was sent."),
+      person.role);
+    assert.match(other.host.textContent, /link goes on when the message .* is removed/, person.role);
+    assert.equal(button(other.host, "Clear the stop"), undefined, person.role);
+    assert.equal(button(other.host, "Fetch again"), undefined, person.role);
+    assert.equal(button(other.host, "Skip"), undefined, person.role);
+    await other.end();
+  }
 });
 
 test("the cut asks once, says that the link is cut off, and keeps the removal after it", async () => {

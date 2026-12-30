@@ -47,8 +47,9 @@ export function linkLine(link, partner = PARTNER) {
   return typeof link === "string" && Object.hasOwn(LINK_LINES, link) ? LINK_LINES[link](partner) : null;
 }
 
-// The notice of one `link_reason` (F33, F37, F38, F39): the page shows the exact cause. `habit_broken` and
-// `secret_blocked` stop the carrier; the page says so until the owner inspects and clears or cuts (3.10).
+// The notice of one `link_reason` (F33, F37, F38, F39): the page shows the exact cause. `habit_broken` stops the carrier
+// until the owner inspects and clears or cuts (3.10). `secret_blocked` comes back on each pass until the message is
+// removed (tests/test_exchange_blocked_push.py). An owner and a reader get the same sentence, so it names no button.
 export function reasonNotice(reason, partner = PARTNER) {
   switch (reason) {
     case "too_large":
@@ -59,7 +60,8 @@ export function reasonNotice(reason, partner = PARTNER) {
       return `Stopped: an unexpected commit appeared on your branch, or ${partner}'s message numbers jumped back. `
         + "The carrier stops until the owner inspects and clears the stop or cuts the pairing.";
     case "secret_blocked":
-      return "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent.";
+      return "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent. "
+        + "The link goes on when the message that looks like a secret is removed from the room.";
     default:
       return null;
   }
