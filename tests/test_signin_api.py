@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 from parlor_room import enroll_limit
 from parlor_room.access import COOKIE, SESSION_SECONDS, digest, public_id
 from parlor_room.passkey_verify import ES256, verification_slot
-from parlor_room.routes import CEREMONIES, Response
+from parlor_room.routes import CEREMONIES, PASSKEY_CEREMONIES, Response
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from passkey_fakes import Authenticator, text
@@ -28,7 +28,7 @@ NAME = "parlor.localhost"
 HOST = f"{NAME}:8447"
 ALIAS = "127.0.0.1:8447"  # An allowed address of the same site, where no passkey can be.
 ORIGIN = f"http://{HOST}"
-OPTIONS, REGISTER, SIGN_IN = CEREMONIES
+OPTIONS, REGISTER, SIGN_IN = PASSKEY_CEREMONIES
 UNKNOWN = "k" * 43
 FIELD = "key"  # The member of a request that holds the value of a link.
 
@@ -77,9 +77,10 @@ class SignInApiTests(unittest.TestCase):
         return response.status, body, fresh and fresh.partition(";")[0].partition("=")[2]
 
     def records(self):
-        """The audit records of the three routes."""
+        """The audit records of the ceremonies."""
         rows = [json.loads(line) for line in self.log.getvalue().splitlines() if line.startswith("{")]
-        return [row for row in rows if row["action"] in ("passkey_options", "passkey_register", "passkey_sign_in")]
+        return [row for row in rows if row["action"] in ("passkey_options", "passkey_register", "passkey_sign_in",
+                                             "connect_start", "connect_poll", "connect_cancel")]
 
     def device(self, number=1):
         return Authenticator(lambda data: sign(self.private, data), account=self.owner, ident=bytes([number]) * 16,
@@ -325,8 +326,8 @@ class SignInApiTests(unittest.TestCase):
                 status, body, cookie = self.call(path, {})
                 self.assertEqual((status, cookie), (429, None))
                 self.assertIn(body["retry_after"], range(1, enroll_limit.WINDOW_SECONDS + 1))
-        # Each of the five answers 429 left its record.
-        self.assertEqual([row["result"] for row in self.records()].count("throttled"), 5)
+        # Each of the eight answers 429 left its record.
+        self.assertEqual([row["result"] for row in self.records()].count("throttled"), 8)
 
     def test_the_checks_of_a_changing_request_come_before_the_ceremony(self):
         handler = Mock(return_value=Response(200, {"ok": True}))

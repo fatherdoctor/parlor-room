@@ -79,6 +79,12 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/agents/not-now"): "agent_not_now",
             ("POST", "/api/agents/powers"): "agent_powers",
             ("POST", "/api/agents/take-back"): "agent_take_back",
+            ("POST", "/api/connect/approve"): "connect_approve",
+            ("POST", "/api/connect/cancel"): "connect_cancel",
+            ("POST", "/api/connect/deny"): "connect_deny",
+            ("POST", "/api/connect/poll"): "connect_poll",
+            ("POST", "/api/connect/start"): "connect_start",
+            ("GET", "/api/connect/waiting"): None,
             ("POST", "/api/control"): "turn_control",
             ("POST", "/api/decision"): "decision",
             ("GET", "/api/events"): None,
@@ -176,10 +182,12 @@ class PermissionTests(unittest.TestCase):
         routes.check_permissions(table)
         self.assertEqual(set(routes.PERMISSIONS) - set(table), {("POST", "/api/enroll")})
         self.assertIsNone(routes.PERMISSIONS["POST", "/api/enroll"])
-        # No cookie: the enrollment, and the three steps of the passkey ceremonies by name.
+        # No cookie: the enrollment, and the passkey and connection ceremonies by name.
         self.assertEqual({key for key, role in routes.PERMISSIONS.items() if role is None},
                          {("POST", "/api/enroll"), ("POST", "/api/passkey/options"),
-                          ("POST", "/api/passkey/register"), ("POST", "/api/passkey/sign-in")})
+                          ("POST", "/api/passkey/register"), ("POST", "/api/passkey/sign-in"),
+                          ("POST", "/api/connect/start"), ("POST", "/api/connect/poll"),
+                          ("POST", "/api/connect/cancel")})
 
     def test_a_table_and_rows_that_differ_are_an_error_that_names_the_route(self):
         table = api_table()
@@ -353,7 +361,7 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(self.server.routes)
         for method, path in self.server.routes:
             with self.subTest(method=method, path=path):
-                # The steps of the passkey ceremonies have no cookie; every other check comes before them too.
+                # The ceremonies have no cookie; every other check comes before them too.
                 if routes.PERMISSIONS[method, path] is not None:
                     self.assertEqual(self.call(method, path),
                                      (401, {"error": "Open a one-time Parlor Room link"}))

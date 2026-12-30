@@ -115,6 +115,9 @@ with a route that has no row there.
 | `POST /api/passkey/options` | none | No | Gives the browser what it needs to make a passkey from a link, or to sign in with one |
 | `POST /api/passkey/register` | none | No | Checks a new passkey that a link allows and asks for its proof; does not store the passkey yet |
 | `POST /api/passkey/sign-in` | none | No | Checks a passkey and signs the browser in; with a link, it first stores the new passkey |
+| `POST /api/connect/start` | none | No | Starts a three-minute request in passkey mode, up to four waiting and ten starts per hour per address, sixteen waiting and thirty starts per hour per site |
+| `POST /api/connect/poll` | none | No | Checks the computer's request and returns an approved link once within sixty seconds. Sign-in limits apply |
+| `POST /api/connect/cancel` | none | No | Ends the computer's own request with its private word. Sign-in limits apply |
 
 **The person and their devices.**
 
@@ -195,6 +198,9 @@ with a route that has no row there.
 | Route | Role | A touch | What it does |
 |---|---|---|---|
 | `GET /api/accounts` | owner | No | Lists the accounts with their roles, mail grants and devices |
+| `GET /api/connect/waiting` | owner | No | Lists waiting requests and enabled accounts with fewer than eight passkeys |
+| `POST /api/connect/approve` | owner | Yes | Makes a passkey link for the chosen account in passkey mode. Each owner can approve six requests or miss three numbers per hour |
+| `POST /api/connect/deny` | owner | No | Dismisses one request while it is waiting |
 | `POST /api/accounts` | owner | Yes | Is kept for adding a person; this version adds nobody and answers `503 not_built` |
 | `POST /api/accounts/update` | owner | When it names a role, turns access on or adds a mail grant | Changes an account's name, role, access or mail grants |
 | `POST /api/accounts/link` | owner | Yes | Makes a one-time link that adds a passkey to the account it names; `passkey` mode only |
