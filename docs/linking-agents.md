@@ -501,7 +501,7 @@ Update the helper and the server together. A writable Claude Code session or Cod
 in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers
 cannot take pictures. For Gemini the way is built and switched off, see below. Text sends still work as before.
 
-A send can include one to four uploaded pictures, each at most 1 MiB, with or without text. The helper checks the
+A send can include one to four uploaded pictures, each at most 1 MiB, with or without text; Gemini needs a text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
 a draft aside with Ctrl+S. The Claude helper hides Stop while a picture send holds its input lock and reports busy
 if a Stop request is already on its way.
@@ -517,15 +517,15 @@ Neither the server nor the helper tries again on its own.
 ### Gemini (Antigravity CLI)
 
 `GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page takes no pictures for Gemini and
-the gate refuses them. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and
-a tmux server of its own:
+the gate refuses them until a full hand trial with a real `agy` passes in a scratch folder and a tmux server of its own.
+What the trial with `agy` 1.5.30 showed:
 
-| Try | What the gate does until it is known |
-| --- | --- |
-| Ctrl+U with one and with two attached pictures and a text | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more |
-| A draft of one and of two lines in the box | It refuses the send. It cannot put a draft aside |
-| The copy of a picture: the same bytes, in `.user_uploaded` beside `.system_generated` of the conversation | A copy that it does not find, or with other bytes, leaves the send `unsure` |
-| Pictures with no text | The changelog of `agy` names this first for 1.6.1. When Enter does nothing, the send stays `unsure` |
+| Try | Seen in `agy` 1.5.30 | What the gate does |
+| --- | --- | --- |
+| Ctrl+U with one and with two attached pictures and a text | Ctrl+U takes away the text only; the pictures stay attached, also after a second press | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more and the page says so |
+| A draft of one and of two lines in the box | With a draft of one or two lines the send is refused and the draft stays | It refuses the send and leaves the draft. It cannot put a draft aside |
+| The copy of a picture in `.user_uploaded` beside `.system_generated` of the conversation | The copies in `.user_uploaded` have the same bytes | A copy that it does not find, or with other bytes, leaves the send `unsure` |
+| Pictures with no text | Pictures with no text are not sent by 1.5.30; Enter does nothing (the changelog of `agy` names this first for 1.6.1) | It refuses the send before anything is attached, with words that say text is needed |
 
 The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
 picture. The gate never presses Escape. When a picture stays in the box, the page says "A picture is still in the box
