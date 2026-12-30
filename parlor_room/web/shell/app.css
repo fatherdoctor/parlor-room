@@ -81,7 +81,8 @@
 
 * { box-sizing: border-box; }
 html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
-body { margin: 0; }
+/* text-wrap: pretty, so a sentence does not wrap for one word. */
+body { margin: 0; text-wrap: pretty; }
 [hidden] { display: none !important; }
 
 .workspace {
