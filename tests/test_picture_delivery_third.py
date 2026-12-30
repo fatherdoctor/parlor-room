@@ -16,6 +16,7 @@ from picture_delivery_rig import PNG, DeliveryRig, batch, value
 from test_picture_delivery import Box, SIGNS, prompt
 from parlor_room import pictures
 from parlor_room.sessions import Session
+from parlor_room.terminal_gate import DeliveryUnconfirmed
 from parlor_room.terminal_readiness import cells, picture_box, shows
 from parlor_room.transcript import picture_prompt
 
@@ -262,6 +263,7 @@ class BoxAndReceiptDelivery(DeliveryRig):
             (9, "", "text", "", "unsent", "attached", ["Moss"], ""),
             (9, folded, "picture", "", "unsent", "attached", ["[Image #49]"], folded),
             (9, "", "text", "[Image #48]x", "unsent", "attached", [], "[Image #48]x"),
+            (9, "", "text", "[Image\n #48]", "unsent", "attached", [], "[Image\n #48]"),
             (9, "", "picture", "[Image #48][Image #49]", "unsent", "attached", [], "[Image #48][Image #49]"),
             (9, folded, "picture", "[Image #46]", "unsent", "attached", [], "[Image #46]"),
             (None, folded, None, "", "unsent", "attached", [], ""),
@@ -302,9 +304,33 @@ class BoxAndReceiptDelivery(DeliveryRig):
                     self.assertEqual((box.entered, box.draft, box.off), (entered, end, False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_text_paste_without_a_reply_is_unconfirmed(self):
+        gate, _ = self.gate()
+        clock = SleepClock()
+        box = LatePicture(gate, clock, 9)
+
+        def call(command, *args, **kwargs):
+            result = box.call(command, *args, **kwargs)
+            if result == b"pasted" and box.text == "Moss":
+                raise TimeoutError
+            return result
+
+        gate.call = call
+        with (patch("parlor_room.claude_terminal_parts.time", clock),
+              patch("parlor_room.claude_terminal.time", clock), patch("parlor_room.terminal_gate.time", clock)):
+            self.assertEqual(self.send(gate, batch(), "").get("reason"), "attached")
+            clock.sleep(1.1)
+            info = gate.transcript.stat()
+            with self.assertRaises(DeliveryUnconfirmed):
+                gate.send({"type": "send", "text": "Moss", "owner_generation": gate.generation,
+                           "transcript": f"{info.st_dev}:{info.st_ino}"}, gate.caller_uid)
+            self.assertEqual((box.draft, box.keys), ("Moss", ["path", "clear", "text"]))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_slow_picture_after_another_or_in_a_moving_pane(self):
         for count, delay, moves, keys, reason in (
                 (2, None, [], "path path clear", "attached"), (2, 6, [], "path path clear clear", ""),
+                (1, 5.1, [5.01, 5.02], "path clear", ""),
                 (1, 7.9, [], "path", "attached"), (1, 9, [1, 2], "path", "attached")):
             with self.subTest(count=count, delay=delay):
                 gate, _ = self.gate()
@@ -318,6 +344,8 @@ class BoxAndReceiptDelivery(DeliveryRig):
                         box.delay = delay
                     if command == "capture-pane" and moves and clock.now >= moves[0]:
                         moves.pop(0)
+                        if delay == 5.1 and not moves:
+                            clock.sleep(0.1)
                     if delay == 7.9 and command == "if-shell" and "select-pane -d" in args[4]:
                         clock.sleep(0.2)  # The terminal answers after the deadline.
                     return box.call(command, *args, **kwargs)

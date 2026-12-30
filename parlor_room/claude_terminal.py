@@ -157,13 +157,14 @@ class ClaudeGate(RegisteredGate):
         if self.late_picture is None or self.trial.word is not None:
             return super().paste(message, state, deadline)
         attempt = pictures.Attempt([])
+        delivery = PictureSend(self, state, deadline, attempt)
         try:
-            sent = PictureSend(self, state, deadline, attempt).type_message(message, text_only=True)
+            sent = delivery.type_message(message, text_only=True)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            if attempt.state == "unsure" or attempt.reason == "attached":
+            if attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain:
                 raise DeliveryUnconfirmed from error
             return self.refused()
-        if not sent and (attempt.state == "unsure" or attempt.reason == "attached"):
+        if not sent and (attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain):
             raise DeliveryUnconfirmed
         return sent
 

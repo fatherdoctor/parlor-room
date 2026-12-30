@@ -76,8 +76,10 @@ class PictureSend:
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
         self.ours = ""
         self.pasted = False
+        self.paste_uncertain = False
         self.unseen_picture = self.late = False
         self.picture_number = None
+        self.picture_sign = None
         self.wait_until = deadline
         self.pane = gate.pane
 
@@ -116,11 +118,13 @@ class PictureSend:
             raise PictureBoxMoving
         return box, (marker, *self.state[1:]), x, y
 
-    def whole_box(self, until, *, off=False):
+    def whole_box(self, until, *, off=False, moving=False):
         while time.monotonic() < until:
             try:
                 look = self.look(off)
-            except PictureBoxRedrawing:
+            except (PictureBoxRedrawing, PictureBoxMoving) as error:
+                if isinstance(error, PictureBoxMoving) and not moving:
+                    raise
                 pause = until - time.monotonic()
                 if pause > 0:
                     time.sleep(min(0.025, pause))
@@ -183,14 +187,18 @@ class PictureSend:
                 raise ValueError
             condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
             flags = "-p -r" if "\n" in value else "-p"
+            timeout = gate.remaining(self.deadline)
+            self.paste_uncertain = True
             result = gate.call("if-shell", "-F", "-t", self.pane, condition,
                                f"paste-buffer {flags} -b {name} -t {self.pane} ; display-message -p pasted",
-                               "display-message -p stale", timeout=gate.remaining(self.deadline))
+                               "display-message -p stale", timeout=timeout)
+            self.paste_uncertain = result.strip() not in (b"pasted", b"stale")
             if result.strip() != b"pasted":
                 raise ValueError
             self.pasted = True
             self.unseen_picture = picture_number is not None
             self.picture_number = picture_number
+            self.picture_sign = wanted if self.unseen_picture else None
         finally:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
@@ -215,6 +223,7 @@ class PictureSend:
                     seen = box
                 if bare(box) != bare(self.ours):
                     self.unseen_picture = False
+                    self.late = picture_number is not None and fits
             finally:
                 self.ours = seen
             raise
@@ -265,8 +274,8 @@ class PictureSend:
             if pending is not None and time.monotonic() - since > LATE_SIGN_GRACE:
                 gate.late_picture = None
             return box, state, x, y, shown_number(box)
-        sign = LAST_SIGN.fullmatch(box.replace("\n", ""))
-        if not sign or int(sign[1]) <= number or box.endswith(" ") or box.strip("\n") != box:
+        sign = LAST_SIGN.fullmatch(box)
+        if not sign or int(sign[1]) <= number or box.endswith(" "):
             self.attempt.reason = "draft"
             raise ValueError
         self.ours = box
@@ -328,7 +337,11 @@ class PictureSend:
 
     def emptied(self):
         """Take out what is ours, and say whether the box is empty."""
-        if self.ours is None:
+        if self.unseen_picture:
+            box = self.whole_box(self.deadline, moving=True)[0]
+            if self.picture_sign(box):
+                self.ours, self.unseen_picture, self.late = box, False, True
+        elif self.ours is None:
             # Without an identified paste, only an already empty box permits restoring a draft.
             box = self.look()[0]
         else:
