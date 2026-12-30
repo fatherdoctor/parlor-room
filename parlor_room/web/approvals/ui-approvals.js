@@ -7,6 +7,7 @@
 // not all of it is here.
 import { answered, request } from "../core/api.js";
 import { approvals, conversationHistory, followSessions, textElement, upcalls } from "../core/legacy-dom.js";
+import { forgetClosedQuestions, forgetQuestion, knownFields, knownLink, questionContent } from "./questions.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -25,11 +26,15 @@ const heldItems = new WeakSet();
 // The question that a terminal card shows, as text. A card whose question changed is built again and never patched, so a
 // button cannot get another meaning.
 const shownQuestions = new WeakMap();
+const invalidQuestions = new WeakMap();
 let scopeCount = 0;
 
-// The question of a terminal entry, or null when a part is missing. Then no part is shown: a card with one choice less
-// would be another question.
-function terminalQuestion({ summary, choices, parts, cut }) {
+function terminalEntry(item) {
+  return ["choices", "kind", "fields", "link"].some(key => Object.hasOwn(item, key));
+}
+
+// The question of a terminal entry, or null when a part is missing. A card with one choice less would be another question.
+function terminalQuestion({ summary, choices, parts, cut, kind, fields, link }) {
   const word = value => typeof value === "string" && value.trim() !== "";
   if (!word(summary) || !Array.isArray(choices) || !choices.length) return null;
   if (!choices.every(choice => word(choice?.id) && word(choice.label)
@@ -39,8 +44,20 @@ function terminalQuestion({ summary, choices, parts, cut }) {
     && parts.every(part => word(part?.name) && typeof part.text === "string"))) return null;
   // Nobody can allow what they cannot read as a whole.
   if (cut && choices.some(choice => choice.id === "allow")) return null;
+  if (kind !== undefined && kind !== "question" && kind !== "plan") return null;
+  if (kind === "question") {
+    if (cut || (fields === undefined) === (link === undefined)
+      || (fields !== undefined && !knownFields(fields)) || (link !== undefined && !knownLink(link))
+      || choices.length !== 2 || choices[0].id !== "answer" || choices[1].id !== "deny") return null;
+  } else {
+    if (fields !== undefined || link !== undefined) return null;
+    if (kind === "plan" && (!parts || choices.length !== (cut ? 1 : 2)
+      || choices.at(-1).id !== "deny" || (!cut && choices[0].id !== "allow"))) {
+      return null;
+    }
+  }
   return {
-    summary, choices: choices.map(({ id, label, scope }) => ({ id, label, scope: scope ?? "" })),
+    kind, fields, link, summary, choices: choices.map(({ id, label, scope }) => ({ id, label, scope: scope ?? "" })),
     parts: parts?.map(({ name, text }) => ({ name, text })), cut: Boolean(cut),
   };
 }
@@ -49,7 +66,7 @@ function terminalQuestion({ summary, choices, parts, cut }) {
 export function cardsCover(session, state) {
   const pending = state.pending ?? [];
   return Boolean(session.approvals) && pending.length > 0 && pending.every(item =>
-    !heldItems.has(item) && (!Object.hasOwn(item, "choices") || terminalQuestion(item) !== null));
+    !heldItems.has(item) && (!terminalEntry(item) || terminalQuestion(item) !== null));
 }
 
 // A card that comes, goes or changes can put another button under the finger. A press that began sooner than this after
@@ -68,11 +85,15 @@ function takePresses(button, act) {
     if (event.repeat) pressedAt ??= -Infinity;
     else pressedAt = event.timeStamp;
   });
-  button.addEventListener("click", event => {
+  const press = event => {
     // A screen reader can click with no pointer and no key before it. That click is the whole press.
     const began = pressedAt ?? event.timeStamp;
     pressedAt = null;
-    if (began >= cardsChangedAt + CARD_GUARD_MS) act();
+    if (began < cardsChangedAt + CARD_GUARD_MS || act() === false) event.preventDefault();
+  };
+  button.addEventListener("click", press);
+  button.addEventListener("auxclick", event => {
+    if (event.button === 1) press(event);
   });
 }
 
@@ -129,10 +150,17 @@ export function partNodes(parts) {
 }
 
 // The buttons of a permission request stay in sight while its card scrolls, and the one that allows is the main one.
-function permissionNodes(sessionId, id, question) {
+function permissionNodes(sessionId, id, question, content, feedback) {
   // The sentence about what is asked stands in the place of the name of the main part.
-  const [main, ...others] = question.parts;
-  const nodes = partNodes([{ ...main, name: question.summary }, ...others]);
+  const [main, ...others] = question.parts ?? [];
+  const nodes = main ? partNodes([{ ...main, name: question.summary }, ...others])
+    : [textElement("p", question.summary, "copy")];
+  if (content) nodes.push(content.box);
+  if (question.link) {
+    nodes.push(textElement("p", question.link.host, "approval-name"),
+      textElement("p", question.link.address, "approval-link-address"));
+  }
+  nodes.push(feedback);
   if (question.cut) {
     // Before the parts, so that it is read first.
     nodes.unshift(textElement("p",
@@ -141,10 +169,15 @@ function permissionNodes(sessionId, id, question) {
   const actions = document.createElement("div");
   actions.className = "approval-actions approval-foot";
   for (const choice of question.choices) {
-    const button = textElement("button", choice.label, choice.id === "allow" ? "" : "secondary");
-    button.type = "button";
+    const opensLink = question.link && choice.id === "answer";
+    const button = opensLink ? textElement("a", "Open link", "approval-link")
+      : textElement("button", choice.label, ["allow", "answer"].includes(choice.id) ? "" : "secondary");
+    if (opensLink) Object.assign(button, { href: question.link.address, target: "_blank", rel: "noopener noreferrer" });
+    else button.type = "button";
+    button.dataset.decision = choice.id;
     if (choice.scope.trim()) button.setAttribute("aria-description", choice.scope);
-    takePresses(button, () => decide(sessionId, id, choice.id));
+    takePresses(button, () => button.isConnected && button.getAttribute("aria-disabled") !== "true"
+      && decide(sessionId, id, choice.id, choice.id === "answer" ? content?.values() : undefined));
     actions.append(button);
   }
   return [...nodes, actions];
@@ -176,13 +209,18 @@ function choiceList(sessionId, id, question) {
   return list;
 }
 
-function makeTerminalCard(session, id, question) {
+function makeTerminalCard(session, state, id, question) {
   const card = document.createElement("article");
-  card.className = `approval terminal-question${question.parts ? " permission-request" : ""}`;
+  const detailed = question.parts || question.kind;
+  card.className = `approval terminal-question${detailed ? " permission-request" : ""}`;
   card.dataset.id = id;
-  card.append(textElement("strong", "Permission required"),
-    ...(question.parts ? permissionNodes(session.id, id, question)
-      : [textElement("p", question.summary, "copy"), choiceList(session.id, id, question)]));
+  const heading = question.kind === "plan" ? "Plan" : question.kind === "question" ? "Question" : "Permission required";
+  const feedback = textElement("p", "", "approval-feedback");
+  feedback.setAttribute("aria-live", "polite");
+  const content = question.fields && questionContent(state, id, question.fields);
+  card.append(textElement("strong", heading),
+    ...(detailed ? permissionNodes(session.id, id, question, content, feedback)
+      : [textElement("p", question.summary, "copy"), choiceList(session.id, id, question), feedback]));
   return card;
 }
 
@@ -191,25 +229,35 @@ function renderTerminalCard(session, state, item, question, old) {
   const shown = JSON.stringify(question);
   let card = old;
   if (!card || shownQuestions.get(card) !== shown) {
-    card = makeTerminalCard(session, id, question);
+    card = makeTerminalCard(session, state, id, question);
     shownQuestions.set(card, shown);
     if (old) old.replaceWith(card);
     else approvals.append(card);
   }
   const disabled = state.connection !== "connected" || state.deciding.has(id) || heldItems.has(item);
-  for (const button of card.querySelectorAll("button")) button.disabled = disabled;
+  for (const control of card.querySelectorAll("button, fieldset")) control.disabled = disabled;
+  for (const link of card.querySelectorAll("a")) link.setAttribute("aria-disabled", String(disabled));
+  const feedback = card.querySelector(".approval-feedback");
+  const message = invalidQuestions.get(state)?.get(id) ?? "";
+  if (feedback.textContent !== message) feedback.textContent = message;
 }
 
 export function renderApprovals(session, state) {
   const pending = session.approvals ? state.pending : [];
   const toEnd = holdEnd();
   const before = Array.from(approvals.children);
+  if (state.connection === "connected") {
+    const ids = new Set(state.pending.map(item => String(item.id)));
+    forgetClosedQuestions(state, ids);
+    const invalid = invalidQuestions.get(state);
+    if (invalid) for (const id of invalid.keys()) if (!ids.has(id)) invalid.delete(id);
+  }
   const current = new Map(before.map(card => [card.dataset.id, card]));
   let changed = false;
   for (const item of pending) {
     const id = String(item.id);
     let card = current.get(id);
-    if (Object.hasOwn(item, "choices")) {
+    if (terminalEntry(item)) {
       const question = terminalQuestion(item);
       // An old card of a question that is no longer whole goes with the others below.
       if (!question) continue;
@@ -252,6 +300,7 @@ const DECISION_ANSWER_MS = 15000;
 // What an answer of the server means for the entry.
 function decisionOutcome(error) {
   if (!error) return "taken";
+  if (error.status === 422) return "invalid";
   // The word comes first: a status alone cannot tell a write that is off from a question that closed.
   if (error.status === 403 || error.error === "disabled") return "off";
   return [404, 409, 410].includes(error.status) ? "closed" : "unsure";
@@ -272,19 +321,25 @@ const APPROVAL_LINES = {
 };
 
 // Both kinds of entry. One press sends one request, and nothing here sends it again.
-async function decide(sessionId, id, decision) {
+function decide(sessionId, id, decision, values) {
   const state = states.get(sessionId);
-  const find = () => state.pending.find(item => String(item.id) === id);
-  if (active?.id !== sessionId || !state || state.connection !== "connected" || state.deciding.has(id)) return;
-  const item = find();
-  if (!item || heldItems.has(item)) return;
-  const lines = Object.hasOwn(item, "choices") ? DECISION_LINES : APPROVAL_LINES;
+  if (active?.id !== sessionId || !state || state.connection !== "connected" || state.deciding.has(id)) return false;
+  const item = state.pending.find(item => String(item.id) === id);
+  if (!item || heldItems.has(item)) return false;
   state.deciding.add(id);
   state.feedback = null;
+  invalidQuestions.get(state)?.delete(id);
   renderFooter();
+  finishDecision(state, item, { session: sessionId, id, decision, values });
+  return true;
+}
+
+async function finishDecision(state, item, body) {
+  const { session: sessionId, id } = body;
+  const lines = terminalEntry(item) ? DECISION_LINES : APPROVAL_LINES;
   let failure = null;
   try {
-    const answer = await answered(request("/api/decision", { session: sessionId, id, decision }), DECISION_ANSWER_MS);
+    const answer = await answered(request("/api/decision", body), DECISION_ANSWER_MS);
     if (answer?.ok !== true) failure = new Error("The answer confirms nothing");
   } catch (error) {
     failure = error;
@@ -297,7 +352,20 @@ async function decide(sessionId, id, decision) {
     return;
   }
   const outcome = decisionOutcome(failure);
-  const waiting = find();
+  const waiting = state.pending.find(item => String(item.id) === id);
+  if (outcome === "invalid") {
+    if (terminalEntry(item)) {
+      if (waiting || state.connection !== "connected") {
+        let invalid = invalidQuestions.get(state);
+        if (!invalid) invalidQuestions.set(state, invalid = new Map());
+        invalid.set(id, failure.message);
+      }
+    } else {
+      state.feedback = { text: failure.message, error: true };
+    }
+    if (active?.id === sessionId) renderFooter();
+    return;
+  }
   // A snapshot came before this answer and has the question no more. A wait that the page still knows is then another one.
   // Without a connection the list is empty and says nothing.
   const passed = !waiting && ["connected", "stalled"].includes(state.connection);
@@ -305,6 +373,7 @@ async function decide(sessionId, id, decision) {
     // Only a confirmed decision hides the ID from later snapshots. After "closed" the next snapshot has the last word.
     if (outcome === "taken" && !passed) state.resolved.add(id);
     state.pending = state.pending.filter(row => String(row.id) !== id);
+    forgetQuestion(state, id);
   } else if (waiting) heldItems.add(waiting);
   // What this line belongs to, so that it goes when another question comes (renderFooter in composer/ui-composer.js): the
   // list that is shown now, and the questions that the person knew. A question that closed and is back counts as new.
