@@ -19,8 +19,28 @@ When a systemd user service starts successfully, Parlor Room starts at sign-in. 
 `loginctl enable-linger`, that also lets the service start at boot and keep running after sign-out. Otherwise,
 setup can start a background process and prints the restart command. Run `parlor-room doctor` to check the site and agents.
 
-On Windows, use WSL 2 for the room. On native Windows the named-pipe modules and read-only Codex link can show
-one Codex conversation. See [Linking agents](linking-agents.md) for that setup.
+### On Windows
+
+Use WSL 2, and keep the room, the agent and the join command in **the same WSL distribution, under the same Linux
+account**. Only the browser runs on Windows. An agent that runs on Windows itself, or in another distribution, is not
+found by these steps.
+
+1. Open a terminal of the distribution as your normal Linux user. It needs Python 3.11 or newer, Git, and the agent
+   program installed and signed in there. An agent that the page can write to also needs tmux.
+2. In your Linux home folder, run the three commands of the [README](../README.md#quick-start). Accept the start of
+   the server. If setup prints an SSH command although your browser is on this same Windows computer, you do not need
+   that command: press Enter in setup to get the link.
+3. Open the link in your Windows browser, and select **Make a passkey** or **Sign in**.
+4. Open a second terminal of the same distribution, go to your work folder and run `parlor-room start-agent claude`.
+   Press Enter to open the agent, and answer its first questions. If Claude Code already runs in this distribution and
+   has answered you once, run `parlor-room join` in the second terminal instead; in a plain terminal the page can only
+   read it. If setup said that a new terminal does not find `parlor-room`, use the full path that it printed.
+5. On the page, press **Allow** for the agent. Its chat appears in the list. Send a message there, or type one in the
+   agent's terminal if the page can only read it, and see the message and the answer in the chat.
+
+There is no supported setup on native Windows: the interactive `setup` stops there, and `key` and `enroll-device`
+cannot give a sign-in link. The Windows Codex bridge does not change that, and a room in WSL cannot read its pipe
+([Linking agents](linking-agents.md#on-windows-read-only)).
 
 ## Get a newer version
 

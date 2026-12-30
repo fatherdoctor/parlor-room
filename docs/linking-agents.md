@@ -6,6 +6,9 @@ Run `parlor-room join` to link a running agent. For a new writable session, open
 and run `parlor-room start-agent claude`. Review the request on the page, choose its write and wake powers, and
 press **Allow**. An agent in a plain terminal is read-only. Run `parlor-room leave` to unlink a session.
 
+On Windows, run the room, the agent and these commands in the same WSL distribution, under the same Linux account.
+[Setup and recovery](setup-and-recovery.md#on-windows) has the steps.
+
 On a new site, the first agent page offers Claude Code, Codex and Antigravity. Choose a program and copy its
 start command into the terminal; Antigravity uses `agy` in that command. An agent that asks to join shows its
 program and folder name beside its @ name. Choose whether to allow writing and, where available, let rooms wake it.
@@ -231,13 +234,18 @@ The page does not show the queue and cannot edit or remove a message in it. An o
 
 ### On Windows (read-only)
 
-Run `python -m parlor_room.windows_codex OWNER_CONFIG` under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
+**To use Parlor Room on Windows, do not start here.** Run Codex in the same WSL distribution as the room, with `parlor-room start-agent codex`, and follow [the steps for Windows](setup-and-recovery.md#on-windows). This part describes a building block for native Windows, and it does not give you a page that you can sign in to:
+
+- The bridge serves only a Windows named pipe. Only a reader on native Windows, under the same Windows account, can open it. A room in WSL refuses `read_pipe` and asks for a Unix socket, so never put the pipe's name into a site in WSL.
+- Native Windows has no supported setup or sign-in for the page: the interactive `parlor-room setup` stops there, and `key` and `enroll-device` need a call that Python has only on Unix.
+
+To run the bridge for work on native Windows support, run `python -m parlor_room.windows_codex OWNER_CONFIG` on native Windows under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
 
 - `app_socket`: the app-server's Unix socket. A Codex that uses its background server has it at `app-server-control\app-server-control.sock` in the Codex home folder. Give its real path on a fixed disk of this computer. The bridge refuses network and `subst` drives, and any path with a link or junction in it.
 - `thread`: the ID of the registered conversation.
-- `read_pipe`: a pipe name for the room, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
+- `read_pipe`: a pipe name for the native reader, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
 
-Set the same `read_pipe` in the console session. The room must run under the same account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
+A session row on native Windows names the same `read_pipe`, and its reader must run under the same Windows account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
 
 ## Registered terminal owner
 
