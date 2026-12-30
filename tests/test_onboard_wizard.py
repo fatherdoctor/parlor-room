@@ -178,10 +178,45 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual((self.config()["site"]["name"], self.linked()), ("Juniper", ["Moss"]))
         port = self.config()["port"]
-        line = re.search(rf"ssh -N -p 2222 -L {port}:127\.0\.0\.1:{port} \S+@192\.0\.2\.7", text)
+        line = re.search(rf"ssh -N -o ExitOnForwardFailure=yes -p 2222 -L {port}:127\.0\.0\.1:{port} \S+@192\.0\.2\.7",
+                         text)
         self.assertIsNotNone(line, text)
         self.assertLess(line.end(), LINK.search(text).start())
         self.assert_link_works(text)
+
+    def test_the_line_ends_when_the_forward_cannot_be_set_on_the_other_computer(self):
+        """The command on the other computer asks SSH to end at once when the port there is taken, and setup says to
+        free the port and run it again; it names the Enter only when it asks for one. A run at this computer prints
+        neither."""
+        port = 8447
+        for name, environ, wait, ssh, enters in (
+                ("the browser on another computer", THROUGH_SSH, True, True, True),
+                ("the browser on another computer, with no question", THROUGH_SSH, False, True, False),
+                ("the browser here", DESKTOP, False, False, False)):
+            with self.subTest(name), patch.dict(os.environ, environ, clear=True):
+                made, pressed = [], []
+
+                def make_link():
+                    made.append("the link")
+                    return "the link"
+
+                def ask(prompt):
+                    pressed.append(prompt)
+                    return ""
+
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said), patch("builtins.input", ask):
+                    browser_place.show_link(port, make_link, wait=wait)
+                text, prompted = said.getvalue(), "".join(pressed)
+                self.assertEqual(("ssh -N" in text, "ExitOnForwardFailure=yes" in text,
+                                  f"port {port} is taken" in text, "press Enter" in text + prompted),
+                                 (ssh, ssh, ssh, enters), text + prompted)
+                self.assertEqual(pressed, [browser_place.WORDS["enter"]] if enters else [], text)
+                if ssh:
+                    self.assertLess(text.index("run it again"), text.index("the link"), text)
+                else:
+                    self.assertIn(browser_place.WORDS["here"], text)
+                self.assertEqual(made, ["the link"])
 
     def test_two_agents_in_one_run_get_two_names(self):
         for name, answers, expected in (

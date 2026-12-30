@@ -14,7 +14,9 @@ WORDS = {
     "here": "Open this link in your browser here. It works once.",
     "elsewhere": "Your browser is on another computer. In a terminal on THAT computer run:\n"
                  "  {line}\n"
-                 "and leave it open. It carries the page through your SSH sign-in; nothing is opened to the network.",
+                 "and leave it open. It carries the page through your SSH sign-in; nothing is opened to the network.\n"
+                 "If that command ends at once, port {port} is taken on THAT computer: free the port there and "
+                 "run it again.",
     "enter": "Then press Enter here. ",
     "there": "Open it in the browser of your own computer. It works once.",
 }
@@ -46,10 +48,13 @@ def account():
 
 
 def ssh_line(port, environ=os.environ):
-    """The line for the other computer. The port is the same on both sides: the page answers only to its own address."""
+    """The line for the other computer. The port is the same on both sides: the page answers only to its own address.
+    It asks SSH to end at once when the forward cannot be set there, which setup says before it waits and makes the
+    link; with `--yes` it says it where no Enter comes."""
     host, ssh_port = reached_by(environ)
     other = [] if ssh_port == SSH_PORT else ["-p", str(ssh_port)]
-    return shlex.join(["ssh", "-N", *other, "-L", f"{port}:127.0.0.1:{port}", f"{account()}@{host}"])
+    return shlex.join(["ssh", "-N", "-o", "ExitOnForwardFailure=yes", *other, "-L", f"{port}:127.0.0.1:{port}",
+                       f"{account()}@{host}"])
 
 
 def show_link(port, make_link, wait=True):
@@ -59,7 +64,7 @@ def show_link(port, make_link, wait=True):
         print(WORDS["here"])
         print(make_link(), flush=True)
         return
-    print(WORDS["elsewhere"].format(line=ssh_line(port)), flush=True)
+    print(WORDS["elsewhere"].format(line=ssh_line(port), port=port), flush=True)
     if wait:
         input(WORDS["enter"])
     print(make_link())
