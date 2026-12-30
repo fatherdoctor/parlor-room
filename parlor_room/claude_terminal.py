@@ -55,6 +55,9 @@ STOP_PAUSE = 5
 STOP_DEADLINE = 1.3
 # How many pressed turns the gate remembers. Only the latest turn of the transcript can be stopped at all.
 PRESSED_TURNS = 64
+# How much of the end of the transcript `show` reads. The agent waits for this command, so its open call of the
+# command stands in the end; a history of gigabytes before it costs no read.
+SHOW_TAIL = 16 * 1024 * 1024
 
 
 def record_text(row):
@@ -243,7 +246,8 @@ class ClaudeGate(RegisteredGate):
         return source
 
     def rows(self, source, start=None):
-        """Complete JSON rows from start (default: the bounded tail) to the end."""
+        """Complete JSON rows from start (default: the bounded tail) to the end. `show` reads its own wider
+        window the same way, line by line, so that it can refuse a cut record."""
         size = os.fstat(source.fileno()).st_size
         tail = start is None
         if tail:
@@ -353,10 +357,21 @@ class ClaudeGate(RegisteredGate):
                 self.helper.keep_up()
         calls = {}
         with self.open_transcript(None) as source:
-            # A partial tail cannot exclude a second open call.
-            if os.fstat(source.fileno()).st_uid != self.uid:
+            info = os.fstat(source.fileno())
+            if info.st_uid != self.uid:
                 return {"accepted": False}
+            # The open call stands in the end of the transcript, because the agent waits for this command:
+            # only the last SHOW_TAIL bytes are read, and an open call older than them does not count. The
+            # window is the one of `rows()`, wider and read line by line, because a cut record must refuse
+            # here, not be skipped.
+            start = max(0, info.st_size - SHOW_TAIL)
+            source.seek(start)
+            if start > 0:
+                # The end can start inside a record; the first piece of a cut line is no whole line.
+                source.readline()
             while line := source.readline(MAX_RECORD + 1):
+                # A last line without its end can hold a second open call, so it refuses; a record over
+                # MAX_RECORD refuses too.
                 if len(line) > MAX_RECORD or not line.endswith(b"\n"):
                     return {"accepted": False}
                 if b'"tool_use"' not in line and b'"tool_result"' not in line:
