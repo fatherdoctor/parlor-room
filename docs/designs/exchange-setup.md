@@ -789,7 +789,7 @@ first `hello`, which is `operator_name` of the other (`keys.py:320`).
 of the whole site in the page and is no longer read by the exchange.
 
 **Show only the side's display name.** No screen asks for or shows a short name. Each agent keeps its own
-@ name without a site prefix. The room's existing naming rule resolves equal @ names.
+@ name without a site prefix. The separate naming card sets the rule for equal @ names.
 
 **Parlor derives `site_slug` silently.** Lowercase the name, remove accents, keep ASCII letters and digits,
 and turn each run of other characters into one hyphen. Trim outer hyphens, limit the result to 20 characters
@@ -837,7 +837,7 @@ sees one set of values.
 | Case | What happens |
 |---|---|
 | Different display names give the same `site_slug` | Silently number the accepting side's internal identifier (section 11.2). Both display names stay as entered. |
-| Both sides chose the same name | Before connecting, the accepting owner sees "Choose a different name for your side." The comparison is the one of chat names (`chat_name_key`, `site_config.py:165`). |
+| Both sides chose the same name | Silently number the accepting side's internal identifier (section 11.2). Both display names stay as entered. |
 | This side changes its name to the other's | Refused: `409 name_taken`, "The other side has this name." |
 | The other side adopts this side's display name | Show the other side as "Team 2" locally. This display suffix leaves both internal identifiers unchanged. This side has "(your side)" behind its name in the Exchange window, and the chip **External** stays on every line of the other side, from stored fields (3.8). |
 | An old message after a change of a name | Show the current display name on old messages. At the time of the change, add one room notice such as "North desk is now called North Lab." |
