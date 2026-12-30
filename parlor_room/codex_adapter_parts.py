@@ -20,6 +20,10 @@ MAX_ITEM_REPLY = 16 * 1024 * 1024
 MAX_EVENTS = 80
 # The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
 PAGE_LIMITS = (40, 10, 1)
+# One deadline for the whole history walk, in seconds of the monotonic clock: several slow pages together are a
+# timeout of the walk too. The snapshot also caps the walk by its own budget, so that status, history and the
+# second status together stay below the ten seconds after which the bridge client gives up.
+HISTORY_SECONDS = 4
 # One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
 # the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
 TOO_LARGE_TYPE = "tooLargeToShow"
@@ -404,9 +408,9 @@ def _event(self, message):
                            self._live, params.get("turnId"))
 
 
-def _status(self):
+def _status(self, deadline=None):
     self._context = {}
-    response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False})
+    response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False}, deadline=deadline)
     thread = response.get("thread")
     if not isinstance(thread, dict) or thread.get("id") != self.thread_id:
         self._disconnect()
@@ -414,6 +418,9 @@ def _status(self):
     # No branch: `gitInfo` holds that of the moment when the thread was created. This answer has no permissions.
     self._context = session_context({"model": thread.get("model"), "effort": thread.get("reasoningEffort")})
     self._cwd = thread.get("cwd")
+    # The rollout path of this answer, remembered for the size check of a too-long verdict; no other probe is needed.
+    path = thread.get("path")
+    self._thread_path = path if isinstance(path, str) and path else None
     status = thread.get("status")
     return status.get("type") if isinstance(status, dict) else None
 
@@ -434,13 +441,13 @@ def _remember_turn_time(self, row, *, pending=False):
             self._turn_times.pop(next(iter(self._turn_times)))
 
 
-def _pages(self, method, **options):
+def _pages(self, method, deadline=None, **options):
     params = {"threadId": self.thread_id, "sortDirection": "desc", **options}
     seen = set()
     while True:
         for limit in PAGE_LIMITS:
             try:
-                result = self._call(method, dict(params, limit=limit))
+                result = self._call(method, dict(params, limit=limit), deadline=deadline)
                 break
             except RuntimeError as exc:
                 if not isinstance(exc.__cause__, FrameTooLarge):
@@ -450,7 +457,7 @@ def _pages(self, method, **options):
                 return
             # Recover the real item ID and continuation cursor from the single-item reply.
             try:
-                result = self._call(method, dict(params, limit=1), recover_item=True)
+                result = self._call(method, dict(params, limit=1), recover_item=True, deadline=deadline)
             except RuntimeError as exc:
                 if not isinstance(exc.__cause__, FrameTooLarge):
                     raise
@@ -471,7 +478,13 @@ def _pages(self, method, **options):
         params["cursor"] = cursor
 
 
-def _history(self, before=None):
+def _history(self, before=None, budget=None):
+    # One deadline for the whole walk: an ask that begins past it is a timeout of the walk, with the timeout as
+    # its cause, and several slow pages together count as that timeout too. `budget` caps the walk from the start
+    # of the snapshot, so status, history and the second status together stay below the bridge client's ten seconds.
+    deadline = time.monotonic() + HISTORY_SECONDS
+    if budget is not None:
+        deadline = min(deadline, budget)
     now = time.time()
     week = now - 7 * 86400
     cutoff = now - 7200
@@ -481,9 +494,9 @@ def _history(self, before=None):
     times = dict(self._turn_times)
     checked = {turn_id for turn_id, timing in times.items() if not timing.pending}
     newer_replies = set()
-    turns = self._pages("thread/turns/list", itemsView="notLoaded")
+    turns = self._pages("thread/turns/list", deadline=deadline, itemsView="notLoaded")
     events = OrderedDict()
-    for page in self._pages("thread/items/list"):
+    for page in self._pages("thread/items/list", deadline=deadline):
         missing = {row["turnId"] for row in page
                    if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - checked
         while missing:

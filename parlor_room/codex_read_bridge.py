@@ -347,6 +347,9 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 return
             elif request == REQUEST:
                 state = self.snapshot_state()
+                # `status` passes on as it is, and the too-long sentence is a status like any other: the size check
+                # of that verdict runs here, under the agent account, inside the adapter's snapshot. An older
+                # helper sends no such status, and its read stays on its existing path.
                 data = {key: state[key] for key in ("events", "status", "generation")}
                 if "earlier" in state:
                     data["earlier"] = state["earlier"]

@@ -16,13 +16,15 @@ from unittest.mock import MagicMock, Mock, patch
 
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import sessions_api
-from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME, TOO_LARGE_TEXT
+from parlor_room.codex_adapter import (CodexAdapter, MAX_FRAME, TOO_LARGE_TEXT, TOO_LONG_BYTES, TOO_LONG_SECONDS,
+                                       TOO_LONG_STATUS)
 from parlor_room.codex_read_bridge import (CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
 from parlor_room.masking import MASKED
 from parlor_room.onboard import member_files
 from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_codex_too_long import PAGES, SlowHistory, make_sparse, rollout_clock
 
 
 NOW = 1797724800.0
@@ -382,6 +384,84 @@ class CodexBridgeTests(unittest.TestCase):
             reply = self.client.exchange(wake_line(), 1024)
         self.assertEqual(reply, {"id": WAKE_ID, "accepted": False, "reason": "off"})
         self.assertEqual([name for name, _, _ in self.server.adapter.mock_calls], [])
+
+
+@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid(), "requires an unprivileged socket peer")
+class TooLongBridgeTests(unittest.TestCase):
+    """The too-long sentence crosses the bridge: the helper runs under the agent account and does the size check,
+    and the client passes the status on. The rollout file is sparse: its size holds zero disk blocks."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.path = str(self.folder / "snapshot.sock")
+        self.server = socketserver.UnixStreamServer(self.path, SnapshotRequest)
+        self.addCleanup(self.server.server_close)
+        self.server.caller_uid = os.geteuid()
+        self.server.enable_file = self.folder / "send-enable"
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+        self.client = CodexBridgeAdapter(self.path, os.geteuid())
+
+    def serve(self, **options):
+        fake = SlowHistory("/unused")
+        vars(fake).update(options)
+        adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True, allow_controls=True)
+        self.addCleanup(adapter.close)
+        self.server.adapter = adapter
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=fake))
+        return adapter, fake
+
+    @staticmethod
+    def asks(fake, method):
+        return sum(1 for row in fake.writes if row.get("method") == method)
+
+    def test_the_sentence_and_its_expiry_cross_the_bridge(self):
+        rollout = make_sparse(self.folder, "rollout.jsonl", TOO_LONG_BYTES)
+        adapter, fake = self.serve(hang=True, settings={"path": rollout})
+        with patch("parlor_room.codex_adapter_parts.HISTORY_SECONDS", 0.1):
+            first = self.client.snapshot()
+            self.assertEqual(first["status"], TOO_LONG_STATUS)
+            self.assertIs(first["send"], False)
+            self.assertIsInstance(first["generation"], str)
+            items = self.asks(fake, "thread/items/list")
+            self.assertGreaterEqual(items, 1)
+            again = self.client.snapshot()
+            self.assertEqual(again["status"], TOO_LONG_STATUS)
+            self.assertEqual(self.asks(fake, "thread/items/list"), items,
+                             "no history call while the verdict stands on the same unchanged file")
+            # A fake clock past the bounded interval: the history retries, and a healthy read restores the view.
+            fake_time, clock, offset = rollout_clock()
+            self.enterContext(patch("parlor_room.codex_adapter.time", fake_time))
+            self.enterContext(patch("parlor_room.codex_adapter_parts.time", fake_time))
+            self.enterContext(patch.object(SlowHistory, "clock", staticmethod(clock)))
+            offset[0] = TOO_LONG_SECONDS + 1
+            fake.hang = False
+            fake.history = [{"turnId": "turn-1", "item": {"id": "one", "type": "agentMessage", "text": "Hello"}}]
+            view = self.client.snapshot()
+            self.assertEqual(view["status"], "Working")
+            self.assertIs(view["send"], True, "a healthy read restores the send rules through the bridge")
+            self.assertEqual([row["id"] for row in view["events"]], ["one"])
+            self.assertGreater(self.asks(fake, "thread/items/list"), items)
+
+    def test_several_slow_pages_past_the_deadline_cross_the_bridge(self):
+        # One deadline for the whole walk, not one per ask: eighty-five messages are three pages of forty, forty and
+        # five, each a tenth of a second slow, and the deadline ends the walk on the third. So the conversation is
+        # too long through the bridge as well. Were every ask allowed its own wait, all three pages would land and
+        # the helper would report a healthy conversation instead.
+        rollout = make_sparse(self.folder, "rollout.jsonl", TOO_LONG_BYTES)
+        adapter, fake = self.serve(delay=0.1, history=PAGES, settings={"path": rollout})
+        with patch("parlor_room.codex_adapter_parts.HISTORY_SECONDS", 0.25):
+            view = self.client.snapshot()
+        self.assertEqual(view["status"], TOO_LONG_STATUS)
+        self.assertIs(view["send"], False)
+        self.assertGreaterEqual(self.asks(fake, "thread/items/list"), 2,
+                                "the walk read page after page before its one deadline ended it")
 
 
 class BridgeFileTests(unittest.TestCase):

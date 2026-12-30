@@ -59,6 +59,8 @@ class CodexBridgeAdapter:
                 or not isinstance(data.get("status"), str)
                 or (data.get("generation") is not None and not isinstance(data["generation"], str))):
             raise ValueError("The Codex snapshot is invalid")
+        # The status passes on as it is, and the too-long sentence is one of them: the helper under the agent
+        # account did the size check. An older helper sends no such status, and its read stays as it is.
         result = Snapshot(events=checked_events(data["events"]), pending=[], status=data["status"],
                           send=data.get("send") is True, generation=data.get("generation"), delivery=None)
         self.pictures = data.get("pictures") is True and result["send"] and self.carries_files
