@@ -30,8 +30,8 @@ from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_
 from .messages import MAX_TEXT, approval_field, display_text, validate_message
 from .codex_adapter_more import FULL_WARNING, LIST_RETRY, OWN_WARNING, PROFILES, SETTINGS, is_wider, short_line
 from .codex_adapter_parts import (
-    APPROVALS, MAX_EVENTS, MAX_FRAME, MAX_ITEM_REPLY, PAGE_LIMITS, TOOLS, TOO_LARGE, TOO_LARGE_ID,
-    TOO_LARGE_TEXT, TOO_LARGE_TYPE, CodexRejected, FrameTooLarge, TurnTiming, change_row, display_events,
+    APPROVALS, MAX_EVENTS, MAX_FRAME, MAX_ITEM_REPLY, OPEN_SECONDS, PAGE_LIMITS, TOOLS, TOO_LARGE, TOO_LARGE_ID,
+    TOO_LARGE_TEXT,TOO_LARGE_TYPE, CodexRejected, FrameTooLarge, TurnTiming, change_row, display_events,
     item_clock, item_diff, keep_diff, large_row, reply_item, tool_detail, turn_timing,
 )
 
@@ -54,15 +54,16 @@ SNAPSHOT_SECONDS = 9
 class UnixWebSocket:
     """The app-server's local JSON-RPC transport, with bounded reads."""
 
-    def __init__(self, path, owner_uid=None):
+    def __init__(self, path, owner_uid=None, seconds=OPEN_SECONDS):
+        deadline = time.monotonic() + seconds
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.buffer = bytearray()
         try:
-            self.socket.settimeout(4)
+            self.socket.settimeout(seconds)
             self.socket.connect(path)
             if peer_uid(self.socket) != (os.geteuid() if owner_uid is None else owner_uid):
                 raise ConnectionError("The Codex socket belongs to a different user")
-            self._upgrade(time.monotonic() + 4)
+            self._upgrade(deadline)
         except BaseException:
             self.close()
             raise
@@ -224,9 +225,8 @@ class CodexAdapter:
         self._reopen = False
         # The rollout path of the last light read, for the size check of a too-long verdict, and that verdict
         # itself: `(path, monotonic time it expires at)`, or None. Both outlive a reconnect: a history timeout
-        # ends the connection alone.
-        self._thread_path = None
-        self._too_long = None
+        # ends the connection alone. `_open_by` is the deadline of the connection that `_connect` opens now, or None.
+        self._thread_path = self._too_long = self._open_by = None
 
     def _disconnect(self):
         if self._ws is not None:
@@ -250,17 +250,20 @@ class CodexAdapter:
             self._disconnect()
 
     def _open(self):
-        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
+        # An opening ends by itself after OPEN_SECONDS; only a read with less time than that shortens it.
+        left = OPEN_SECONDS if self._open_by is None else self._open_by - time.monotonic()
+        shorter = {"seconds": max(left, 0.01)} if left < OPEN_SECONDS else {}
+        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid, **shorter)
 
     def _connect(self, deadline=None):
         if self._ws is None:
             if deadline is not None and time.monotonic() >= deadline:
-                # Opening costs seconds of its own, which the budget does not cap, so a read that begins with no
-                # time left does not try: the status, the walk and the second status stay inside the budget.
+                # A read that begins with no time left does not try to open.
                 raise TimeoutError("The snapshot ran out of time before it could open")
-            reopen = self._reopen
-            self._reopen = False
+            reopen, self._reopen = self._reopen, False
+            self._open_by = deadline
             self._ws = self._open()
+            self._open_by = None  # `_choices` lends `_open` to a connection that has no deadline.
             if not reopen or self._generation is None:
                 self._generation = secrets.token_hex(16)
             self._call("initialize", {
@@ -541,7 +544,7 @@ class CodexAdapter:
             if status == "active" and not too_long:
                 generation = self._generation
                 try:
-                    turn = self._active_turn()
+                    turn = self._active_turn(budget)
                     events = {**self._events, **self._live}
                 except (ValueError, RuntimeError):
                     self._keep_view(generation, events)

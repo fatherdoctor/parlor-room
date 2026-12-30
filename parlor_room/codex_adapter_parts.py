@@ -24,6 +24,8 @@ PAGE_LIMITS = (40, 10, 1)
 # timeout of the walk too. The snapshot also caps the walk by its own budget, so that status, history and the
 # second status together stay below the ten seconds after which the bridge client gives up.
 HISTORY_SECONDS = 4
+# The longest wait to open one connection, from the connect to the end of the upgrade.
+OPEN_SECONDS = 4
 # One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
 # the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
 TOO_LARGE_TYPE = "tooLargeToShow"
@@ -425,9 +427,9 @@ def _status(self, deadline=None):
     return status.get("type") if isinstance(status, dict) else None
 
 
-def _turn_rows(self, limit):
-    return self._call("thread/turns/list", {"threadId": self.thread_id, "sortDirection": "desc",
-                                           "limit": limit, "itemsView": "notLoaded"}).get("data")
+def _turn_rows(self, limit, deadline=None):
+    return self._call("thread/turns/list", {"threadId": self.thread_id, "sortDirection": "desc", "limit": limit,
+                                           "itemsView": "notLoaded"}, deadline=deadline).get("data")
 
 
 def _remember_turn_time(self, row, *, pending=False):
@@ -594,8 +596,8 @@ def earlier_page(self, generation, before):
         return {"events": display_events(events, times, newer_replies), "earlier": earlier}
 
 
-def _active_turn(self):
-    rows = self._turn_rows(1)
+def _active_turn(self, deadline=None):
+    rows = self._turn_rows(1, deadline)
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
         row = rows[0]
         if row.get("status") == "inProgress" and isinstance(row.get("id"), str):

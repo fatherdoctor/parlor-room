@@ -6,6 +6,7 @@ cold sentence, several slow pages past the deadline, and the expiry retry that r
 
 import json
 import os
+import socket
 import tempfile
 import time
 import unittest
@@ -199,9 +200,8 @@ class TooLongTests(unittest.TestCase):
             self.assertIs(view["send"], False)
 
     def test_a_read_with_no_time_left_does_not_open_the_connection(self):
-        # The snapshot's budget caps the reads of the status, the walk and the second status, but opening a
-        # connection costs seconds of its own that the budget does not cap. So a read that begins with no time left
-        # does not try: it is a timeout of that read before the ask goes out, and no connection is opened for it.
+        # A read that begins with no time left does not try to open: it is a timeout of that read before the ask goes
+        # out, and no connection is opened for it.
         built = []
 
         def build(path, owner_uid=None):
@@ -217,6 +217,21 @@ class TooLongTests(unittest.TestCase):
                 adapter._status(deadline=time.monotonic() - 1)
         self.assertEqual(built, [], "a read with no time left must not open the connection")
         self.assertIsInstance(caught.exception.__cause__, TimeoutError, "it is a timeout of that read")
+
+    def test_an_opening_that_hangs_ends_with_the_time_of_the_read(self):
+        # The real transport against a server that takes the connection and never answers the upgrade. The opening is
+        # a part of the time of the read, so it ends long before the seconds that an opening may take by itself.
+        path = self.folder / "silent.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(path))
+            server.listen()
+            adapter = CodexAdapter(path, THREAD)
+            self.addCleanup(adapter.close)
+            begun = time.monotonic()
+            with self.assertRaises(RuntimeError) as caught:
+                adapter._status(deadline=begun + 0.2)
+            self.assertLess(time.monotonic() - begun, parts.OPEN_SECONDS / 2)
+        self.assertIsInstance(caught.exception.__cause__, TimeoutError)
 
     def test_an_immediate_repeat_makes_no_history_call(self):
         with patch.object(parts, "HISTORY_SECONDS", SHORT):
@@ -273,6 +288,7 @@ class TooLongTests(unittest.TestCase):
             view = adapter.snapshot()
             self.assertEqual(view["status"], "Working", "a failure that is not a timeout is never the verdict")
             self.assertIs(view["send"], True)
+
     def test_a_too_long_snapshot_offers_no_control(self):
         # The too-long snapshot is the sentence, the kept rows, send off and the generation - nothing else. The walk
         # that ended in a timeout never reached the turn in progress, so a Stop control would carry no token anyway.

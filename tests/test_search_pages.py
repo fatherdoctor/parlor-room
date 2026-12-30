@@ -302,7 +302,7 @@ class CodexAdapterTests(unittest.TestCase):
         turns = [{"id": str(n), "startedAt": now - n * 600, "status": "completed",
                  "completedAt": now - n * 600 + 30} for n in range(99, -1, -1)]
 
-        def call(method, params, *, check_connection=True):
+        def call(method, params, *, check_connection=True, deadline=None):
             if method == "thread/read":
                 return {"thread": {"id": THREAD, "status": {"type": "idle"}}}
             if method in ("thread/items/list", "thread/turns/list"):
