@@ -58,6 +58,9 @@ PRESSED_TURNS = 64
 # How much of the end of the transcript `show` reads. The agent waits for this command, so its open call of the
 # command stands in the end; a history of gigabytes before it costs no read.
 SHOW_TAIL = 16 * 1024 * 1024
+# Claude Code can write the record of the call a moment after the command has started: how long `show` looks for it,
+# and the pause between two looks, in seconds.
+SHOW_WAIT, SHOW_PAUSE = 2, 0.1
 
 
 def record_text(row):
@@ -374,11 +377,37 @@ class ClaudeGate(RegisteredGate):
         if hasattr(self, "helper"):
             with self.turnstile:
                 self.helper.keep_up()
+        # The turnstile is free from here on: a send of a person does not wait for these looks.
+        deadline = time.monotonic() + SHOW_WAIT
+        calls = self.show_calls()
+        missing = {"accepted": False, "reason": "The call is not in the chat yet. Try again"}
+        while True:
+            if calls is None:
+                return {"accepted": False}
+            if len(calls) > 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
+                return {"accepted": False, "reason": "Run it alone"}
+            if calls:
+                break
+            if time.monotonic() + SHOW_PAUSE > deadline:
+                return missing
+            time.sleep(SHOW_PAUSE)
+            if time.monotonic() > deadline:
+                return missing
+            calls = self.show_calls()
+            if time.monotonic() > deadline:
+                return missing
+        caption = pictures.one_line(request["caption"])
+        value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
+        return {"accepted": True, "picture": value, "caption": caption}
+
+    def show_calls(self):
+        """The IDs of the open calls of the `show` command in the end of the transcript, from one look. None when
+        the file is another account's, or a record in the end is cut or too long."""
         calls = {}
         with self.open_transcript(None) as source:
             info = os.fstat(source.fileno())
             if info.st_uid != self.uid:
-                return {"accepted": False}
+                return None
             # The open call stands in the end of the transcript, because the agent waits for this command:
             # only the last SHOW_TAIL bytes are read, and an open call older than them does not count. The
             # window is the one of `rows()`, wider and read line by line, because a cut record must refuse
@@ -392,7 +421,7 @@ class ClaudeGate(RegisteredGate):
                 # A last line without its end can hold a second open call, so it refuses; a record over
                 # MAX_RECORD refuses too.
                 if len(line) > MAX_RECORD or not line.endswith(b"\n"):
-                    return {"accepted": False}
+                    return None
                 if b'"tool_use"' not in line and b'"tool_result"' not in line:
                     continue
                 row = json.loads(line)
@@ -411,11 +440,7 @@ class ClaudeGate(RegisteredGate):
                         if (isinstance(command, str) and re.search(r"(?:^|[\s/])parlor-room\s+show(?:\s|$)", command)
                                 and pictures.is_name(block.get("id"))):
                             calls[block["id"]] = True
-        if len(calls) != 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
-            return {"accepted": False, "reason": "Run it alone"}
-        caption = pictures.one_line(request["caption"])
-        value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
-        return {"accepted": True, "picture": value, "caption": caption}
+        return calls
 
     def send_pictures(self, request, uid, records):
         if uid != self.caller_uid:
