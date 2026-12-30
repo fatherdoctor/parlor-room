@@ -122,6 +122,16 @@ class CheckHoldsTests(join.JoinTests):
             self.assertEqual(self.page("north")["exchange"]["outbound"][str(waiting)],
                              {"state": "waiting", "why": "access"})
 
+            # The record stays away for a whole pass, and the page is read before it comes back.
+            access.path.rename(away)
+            try:
+                self.settle()
+                self.assertEqual(self.settled(), before)
+                self.assertEqual(self.page("north")["exchange"]["outbound"][str(waiting)],
+                                 {"state": "waiting", "why": "access"})
+            finally:
+                away.rename(access.path)
+
             self.settle()
             self.assertEqual(self.settled()[0], before[0])
             self.assertEqual(self.rows("north", "SELECT why, name FROM exchange_unsent WHERE seq = ?", waiting),
