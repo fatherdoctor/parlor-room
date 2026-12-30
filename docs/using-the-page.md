@@ -2,7 +2,8 @@
 
 What the browser page does once a session is listed.
 
-When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden.
+When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden. The message box
+shows only while a chat or a room is open. For an agent that takes no messages from the page it says "View-only agent".
 
 ## Send while an agent works
 
@@ -266,8 +267,8 @@ message does not arrive:
 - "The terminal has a draft."
 - "Codex takes no picture in this step. Send it again in a moment."
 
-When it says "Your draft is put aside there. Ctrl+S brings it back.", the text that stood in the terminal is safe, and that
-key in the terminal shows it again. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
+When it says "Your terminal draft was saved. Restore it in the terminal.", the text that stood in the terminal is safe: press
+Ctrl+S there to show it again. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
 for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
 pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
 whose pictures had yet to reach the server gives only its text back.

@@ -10,18 +10,33 @@ test("phone composer stays pinned during touch scrolling and keyboard resize", a
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    // The box shows only with an agent. Its stream gives one snapshot and then a heartbeat each second, as the server does.
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() {
+          super();
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent("snapshot",
+            { data: JSON.stringify({ status: "Connected", send: true, generation: "gen-1", events: [] }) })));
+          this.beat = setInterval(() => this.dispatchEvent(new Event("heartbeat")), 1000);
+        }
+
+        close() { clearInterval(this.beat); }
+      };
+    });
     await page.route("http://parlor.test/**", route => {
       const file = new URL(route.request().url()).pathname;
-      if (file === "/api/sessions") return route.fulfill({ json: { sessions: [] } });
+      if (file === "/api/sessions") return route.fulfill({ json: { sessions: [{ id: "kite", label: "Kite", send: true }] } });
       return serveApp(route, file);
     });
     await page.goto("http://parlor.test");
+    await page.waitForFunction(() => document.querySelector("#message").placeholder === "Message Kite");
     await page.evaluate(() => {
       document.querySelector("#events").style.minHeight = "2200px";
       const input = document.querySelector("#message");
-      input.disabled = false;
       input.value = "A long draft\n".repeat(30);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       input.scrollTop = 0;
+      document.querySelector("#history").scrollTop = 0;
     });
 
     const composer = page.locator("#composer");

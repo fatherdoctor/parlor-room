@@ -10,7 +10,7 @@ import { followPictures } from "../lib/pictures.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
+  PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
   picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
@@ -23,6 +23,8 @@ let states;
 followSessions((entry, chats) => {
   active = entry;
   states = chats;
+  // With no agent there is no box: the empty view stands alone. A page test can run without the element.
+  if (composer) composer.hidden = !active;
 });
 // A call into the module above this one (see core/legacy-dom.js). The name is bound through a pattern because the
 // function has one plain declaration, in the module that owns it.
@@ -42,13 +44,14 @@ export const STALE_DRAFT = "The session changed after you typed this. Check the 
 export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Press Send again to send it.";
 
 export function sendBlockReason(session, state, draft = "") {
-  if (!session || !state) return "Select a session.";
-  if (!session.send) return state.status && state.status !== "Connected" ? state.status : "Read-only session.";
+  if (!session || !state) return "Choose an agent.";
+  // Before `send`: an agent that is away has none either, and only a snapshot says which of the two it is.
   if (state.connection !== "connected") {
     if (state.connection === "connecting") return "Connecting…";
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
     return "Connection lost. Reconnecting…";
   }
+  if (!session.send) return state.status && state.status !== "Connected" ? state.status : "View-only agent.";
   const hasDraft = Boolean(draft.trim() || state.draftPictures?.length || state.draftFile);
   if (hasDraft && state.generation && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
@@ -100,15 +103,19 @@ export function syncComposer() {
   const canSubmit = active?.send && (state.canSend || state.delivery === "pending") && state.connection === "connected";
   const reason = sendBlockReason(active, state, message.value);
   if (active) logBlockReason(active, state, reason);
+  // The words of parlor_room/link_health.py for an agent that is away. Its row has no `send` until it is back, also when
+  // it takes messages, so it is not called view-only.
+  const away = !active?.send && /^Reconnecting|did not come back/.test(state?.status ?? "");
   drawBox({
     text: message.value,
-    // Only a missing or read-only session locks the field. A field locked while connecting drops
+    // Only a missing, view-only or away agent locks the field. A field locked while connecting drops
     // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,
     reason,
     multiline: active?.multiline !== false,
-    placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
-      state.connection !== "connected" ? "Waiting for connection…" :
+    placeholder: !active ? "Choose an agent" :
+      state.connection !== "connected" || away ? "Waiting for connection…" :
+      !active.send ? "View-only agent" :
       canSubmit ? `Message ${active.label}` :
       !state.lastGeneration ? "Send from the terminal" : "Draft a message…",
   });
@@ -132,6 +139,8 @@ function drawBox(controls) {
   render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
     ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine, pictures: waitingPictures(),
   }} />`, boxRoot);
+  // The first draw takes over the form and drops an attribute that the box does not know, so it is set again here.
+  composer.hidden = !active;
 }
 
 function renderActivity(state) {
@@ -250,9 +259,10 @@ export function renderFooter() {
     // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
     const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
     // Nor does any other line that stays, such as the word on a stop. Only "Stopping…" stands alone: its verdict comes.
+    // The line about a saved draft names the terminal too, but not the question.
     const anotherWaits = inTerminal && (decision
       ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
-      : text !== "Stopping…" && !text.includes("in the terminal"));
+      : text !== "Stopping…" && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
     setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
@@ -460,7 +470,8 @@ function refuseLine() {
   renderFooter();
 }
 
-// The box needs no start here: index.html holds it locked and empty, and the first syncComposer draws over it.
+// The box needs no start here: index.html holds it locked and empty, followSessions above hides it while no agent is
+// open, and the first syncComposer draws over it.
 export function initComposer() {
   const chosen = () => active && states.get(active.id);
   if (composer) followPictures(composer, {
