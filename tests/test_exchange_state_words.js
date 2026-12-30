@@ -30,6 +30,8 @@ class Row extends FakeNode {
   append(...nodes) {
     return super.append(...nodes.map(node => typeof node === "string" ? new FakeNode(null, node) : node));
   }
+  get textContent() { return super.textContent; }
+  set textContent(text) { this.replaceChildren(String(text)); }
   querySelector() { return null; }
   querySelectorAll() { return []; }
   removeEventListener() {}
