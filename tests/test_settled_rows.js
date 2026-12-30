@@ -14,11 +14,9 @@ const old = Array.from({ length: 30 }, (_, index) => [
 const asked = said("ask", "user", "The last question");
 const reply = text => said("reply", "assistant", text);
 
-// `outbox` has the messages that the tab sent before and that the transcript does not have yet.
-async function openChat(browser, outbox = []) {
+async function openChat(browser) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await page.addInitScript(saved => {
-    if (saved.length) sessionStorage.setItem("parlor-room:outbox:demo", JSON.stringify(saved));
+  await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
       constructor() {
         super();
@@ -27,7 +25,7 @@ async function openChat(browser, outbox = []) {
 
       close() {}
     };
-  }, outbox);
+  });
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
     if (file === "/api/sessions") {
@@ -90,7 +88,7 @@ test("only settled rows are skipped, and a reader keeps the place", async () => 
     const page = await openChat(browser);
     await emit(page, [...old, asked, reply("Working on it")]);
     const wrappers = [["#history", false], ["#events", false]];
-    await check(page, [...wrappers, [row("q0"), true], [row("a0"), true], [row("a29"), true], [row("ask"), false], [row("reply"), false]]);
+    await check(page, [...wrappers, [row("q0"), true], [row("a0"), true], [row("a29"), false], [row("ask"), false], [row("reply"), false]]);
     // Far above the end, the words are not laid out, and the row has its height all the same.
     await page.waitForFunction(selector => !document.querySelector(selector).checkVisibility({ contentVisibilityAuto: true }), `${row("a0")} .copy`);
     await checkHeights(page, "at the end");
@@ -112,29 +110,24 @@ test("only settled rows are skipped, and a reader keeps the place", async () => 
     // The time of a tapped row can hang over its edge, where a skipped row is cut.
     await page.locator(row("a12")).evaluate(node => node.classList.add("show-actions"));
     await check(page, [[row("a12"), false], [row("a0"), true]]);
-
-    // The next message of the person settles the reply.
-    await emit(page, [...old, asked, reply("Working on it, and more"), said("next", "user", "Thanks")]);
-    await check(page, [...wrappers, [row("ask"), true], [row("reply"), true], [row("next"), false]]);
   } finally {
     await browser.close();
   }
 });
 
-test("a message on its way does not settle the reply that still grows", async () => {
+test("the last 20 rows are never skipped, so a reply can grow above messages that were sent after it", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const words = "One more thing";
-    const page = await openChat(browser, [{ text: words, mark: "m1", at: 1, generation: "demo", delivery: "delivered",
-      stage: "answered", line: "", before: [] }]);
+    const page = await openChat(browser);
+    const later = Array.from({ length: 5 }, (_, index) => said(`more${index}`, "user", `One more thing ${index}`));
     for (const text of ["Working on it", "Working on it, and more"]) {
-      await emit(page, [...old, asked, reply(text)]);
-      await check(page, [[row("a0"), true], [row("a29"), true], [row("reply"), false], [row("sent-1"), false]]);
+      await emit(page, [...old, asked, reply(text), ...later]);
+      const settled = await page.locator("#events > .message").evaluateAll(
+        rows => rows.map(node => getComputedStyle(node).contentVisibility === "auto"));
+      assert.equal(settled.length, 67);
+      assert.deepEqual(settled, settled.map((_, index) => index < 47));
+      await check(page, [[row("reply"), false]]);
     }
-    // The transcript has the message now, so the reply above it is settled.
-    await emit(page, [...old, asked, reply("Working on it, and more"), said("next", "user", words)]);
-    await check(page, [[row("reply"), true], [row("next"), false]]);
-    assert.equal(await page.locator(row("sent-1")).count(), 0);
   } finally {
     await browser.close();
   }
