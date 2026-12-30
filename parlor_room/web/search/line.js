@@ -33,7 +33,20 @@ function When({ timestamp }) {
   return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${(today ? rowClock : rowDate).format(date)}</time>`;
 }
 
+// A preview without the marks of its text. Backticks go. Two pipes with only spaces between them are the end of one table
+// row and the start of the next: then pipes and divider dashes go too. Any other pipe stays, as in a command.
+// The match is shown as it is, because it is what was searched.
+function plain({ before = "", match = "", after = "" }) {
+  const table = /\| +\|/.test(`${before}${match}${after}`);
+  const clean = part => {
+    const words = part.replace(/`+/g, "");
+    return (table ? words.replace(/\|/g, " ").replace(/(^|\s):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
+  };
+  return { before: clean(before), after: clean(after) };
+}
+
 function Result({ result, entries, choose }) {
+  const shown = plain(result);
   const entry = entries.get(result.chat);
   const room = useStore(state => state.rooms?.[result.chat]);
   const account = useStore(state => me(state).account);
@@ -41,7 +54,7 @@ function Result({ result, entries, choose }) {
   return html`<li><button type="button" class="search-result" onClick=${() => choose(result)}>
     <span class="search-head"><strong>${entry.label}</strong> <${When} timestamp=${result.timestamp} /></span>
     ${who && html`<span class="search-who">${who}</span>`}
-    <span class="search-preview">${result.before}<mark>${result.match}</mark>${result.after}</span>
+    <span class="search-preview">${shown.before}<mark>${result.match}</mark>${shown.after}</span>
   </button></li>`;
 }
 

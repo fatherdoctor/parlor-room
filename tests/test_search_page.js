@@ -297,3 +297,66 @@ test("the keyboard reaches each result in order, and long words wrap on a narrow
     }, { width: 320, hash, chats, answer });
   }
 });
+
+test("the preview drops the marks of the text and keeps the words, the hit and the punctuation", async () => {
+  const at = 1797724800;
+  // The name of the case, the three parts as the server clips and folds them, and the words the line shows.
+  const CASES = [
+    ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it"],
+    ["a table", "| name | size | | --- | :---: | | ", "tide", " | 12 |", " name size tide 12 "],
+    ["a table without its divider", "… | one | two | | ", "tide", " | four |", "… one two tide four "],
+    ["a fenced command", "try ``` ls | ", "grep", " tide ``` now", "try ls | grep tide now"],
+    ["a searched mark", "try `", "``", "sh echo tide", "try ``sh echo tide"],
+    ["ordinary punctuation", "…well, 5 | 3 - and it is ", "tide", " fine --- really?…", "…well, 5 | 3 - and it is tide fine --- really?…"],
+    ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second"],
+    ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon"],
+  ];
+  const answer = () => found(CASES.map(([name, before, match, after], index) =>
+    hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
+  const events = CASES.map(([name, before, match, after], index) =>
+    ({ id: `case-${index}`, kind: "message", role: "assistant", text: `${before}${match}${after}`, timestamp: at }));
+  for (const width of [1280, 390]) {
+    await withPage(async page => {
+      // The messages of the hits stand in the chat, so opening a result needs no request.
+      await page.waitForFunction(() => window.testStream);
+      await page.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })),
+        JSON.stringify({ status: "Connected", send: true, generation: "demo", pending: [], events, earlier: null }));
+      await page.locator(".message").nth(CASES.length - 1).waitFor();
+      if (width === 390) await openDrawer(page);
+      const place = width === 390 ? drawer(page) : rail(page);
+      const field = place.locator("input");
+      const adds = page.locator(width === 390 ? "#session-drawer .add-another button" : "#session-rail .add-another button");
+      const list = page.locator(width === 390 ? "#mobile-session-list" : "#session-list");
+      await adds.waitFor();
+      assert.equal(await adds.isVisible(), true, `${width}: the button that adds an agent stands before a search`);
+      await field.fill("tide");
+      await says(place, `${CASES.length} messages found`);
+      assert.equal(await adds.isVisible(), false, `${width}: a search hides the button`);
+      assert.equal(await list.isVisible(), false, `${width}: a search hides the list`);
+      const rows = results(place);
+      for (const [index, [name, , match, , shown]] of CASES.entries()) {
+        const preview = rows.nth(index).locator(".search-preview");
+        assert.equal(await preview.textContent(), shown, name);
+        // Only the mark is an element: the words of the message are text, never a node the page builds from them.
+        assert.deepEqual(await preview.evaluate(node => [...node.children].map(child => child.tagName)), ["MARK"], name);
+        assert.equal(await rows.nth(index).locator("mark").textContent(), match, name);
+      }
+      // The mark stays on the hit that was searched, not on the same word that stands earlier in the text.
+      assert.deepEqual(await rows.nth(6).locator(".search-preview").evaluate(node => [...node.childNodes].map(part => part.textContent)),
+        ["tide is the first ", "tide", " is the second"], "the mark is on the hit, not on the first word");
+      // Clearing brings the list and the button back.
+      await field.fill("");
+      assert.equal(await adds.isVisible(), true, `${width}: clearing brings the button back`);
+      assert.equal(await list.isVisible(), true, `${width}: clearing brings the list back`);
+      assert.equal(await results(place).count(), 0);
+      // Opening a hit reaches its message and its chat, and the text of the field stays.
+      await field.fill("tide");
+      await says(place, `${CASES.length} messages found`);
+      await rows.nth(0).click();
+      if (width === 390) await page.locator("#session-drawer[open]").waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.getElementById("session-title").textContent === "Demo chat");
+      await page.waitForFunction(() => document.querySelector("[data-found]")?.dataset.messageId === "case-0");
+      assert.equal(await field.inputValue(), "tide");
+    }, { width, answer, serve: async pathname => (pathname === "/api/agents" ? { agents: [] } : null) });
+  }
+});
