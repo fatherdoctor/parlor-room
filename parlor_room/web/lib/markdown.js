@@ -89,8 +89,8 @@ function linkToken(text, lexer) {
   lexer.state.inLink = true;
   const tokens = lexer.inlineTokens(words);
   lexer.state.inLink = outer;
-  // The words can name another place than the address.
-  return { type: 'link', raw, address, title: words === address ? null : host, tokens };
+  // The words can name another place than the address. A formula in them can read differently once its library is there.
+  return { type: 'link', raw, address, title: words === address ? null : host, tokens, formula: /\\\(|\$\$/.test(words) };
 }
 
 // The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
@@ -329,7 +329,7 @@ function markdownLink(parent, token, inCell, depth) {
   }
   parent.append(node);
   // A touch screen shows no title. The host stands after the link, because a long address is cut at its end.
-  if (namesOtherHost(token.authority ?? node.textContent, token.address)) parent.append(` (${linkHost(token.address)})`);
+  if (token.formula || namesOtherHost(token.authority ?? node.textContent, token.address)) parent.append(` (${linkHost(token.address)})`);
 }
 
 function markdownInline(parent, tokens, inCell = false, depth = 0) {

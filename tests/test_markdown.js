@@ -286,6 +286,9 @@ async function checkMath() {
       replacedRow.replaceChildren(...context.renderMarkdown('New answer').childNodes);
       newer = replacedRow.firstChild;
       const placeholder = descendants(body, 'span')[0];
+      // The source names no host, but the formula will read as one: the host of the link stands there from the first draw.
+      const words = String.raw`\(\text{example}\text{.org}\)`;
+      assert.equal(context.renderMarkdown(`[${words}](https://pebble.example/)`).textContent, `${words} (pebble.example)`);
       vm.runInContext(katex, context);
       requests.firstChild.onload();
       await Promise.resolve();
