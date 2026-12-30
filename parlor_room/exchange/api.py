@@ -29,12 +29,23 @@ from . import border, inbox, outbox, receipts, records, retention
 
 
 FAILURES = (*store.DATABASE_ERRORS, Refusal, RecursionError)
+# The `exchange` key of a room whose owner made or accepted no invitation yet. The key file has no such state: there is
+# no key file.
+UNPAIRED = {"pair": None, "state": "unpaired"}
+# What `carrier` says while no report came. Without a pairing no report can belong to one.
+NO_REPORT = {"fetch": None, "push": None, "rewrite_supported": None, "habit_broken": False}
 
 
 def running(room_id):
     """The active exchange of this room, if any."""
     from .running import get
     return get(room_id)
+
+
+def unpaired(site):
+    """Whether this exchange has no pairing file yet. A file that is there and cannot be read raises, as `Keys.peek`
+    does: it is never read as "no pairing"."""
+    return site.keys.peek() is None
 
 
 def _error(word):
@@ -151,6 +162,11 @@ def status(request):
     if site is None:
         return _error("no_exchange")
     try:
+        if unpaired(site):
+            answer = {"exchange": UNPAIRED, "carrier": NO_REPORT}
+            if _owner(request):
+                answer.update(revision=None, pending_confirm=None, repository=repository(site.exchange.repository))
+            return Response(200, answer)
         with site._writer() as (tx, record):
             answer = {"exchange": snapshot(tx, record, site.reports), "carrier": carrier(site)}
             if _owner(request):

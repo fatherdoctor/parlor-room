@@ -107,8 +107,9 @@ def called_members(tx):
 def exchange_key(gates, tx, locks):
     """The snapshot key `exchange` of a room that has an `exchange` block (exchange design, section 3.12), read in
     the transaction of the snapshot. `exchange/receipts.py` owns it; gates that hold `exchange_snapshot` give their
-    own. A local room has no such key, and nothing of the exchange family is read for it. A state that cannot be
-    read refuses the snapshot: nothing is assumed about the other site."""
+    own. A local room has no such key, and nothing of the exchange family is read for it. Before the first invitation
+    the key says that there is no pairing. A state that cannot be read refuses the snapshot: nothing is assumed about
+    the other site."""
     from .. import exchange
     from ..exchange import records
     from . import store
@@ -122,6 +123,8 @@ def exchange_key(gates, tx, locks):
             site = api.running(tx.room.id)
             if site is None:
                 raise Refusal(records.ERRORS[word], word)
+            if api.unpaired(site):
+                return api.UNPAIRED
             locks.enter_context(site.keys.locked())
             value = api.snapshot(tx, site.keys.record(), site.reports)
         except (exchange.NotBuilt, *store.DATABASE_ERRORS, RecursionError) as error:

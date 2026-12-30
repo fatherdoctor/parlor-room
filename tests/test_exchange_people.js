@@ -189,7 +189,29 @@ test("the window goes from the repository to the end of the link, with no text a
   });
 });
 
-test("the cut asks first, goes once at a double press, says its refusal, and leaves the removal alone", async () => {
+test("a room without a pairing says the next step, a failed read offers another try, and an invitation waits", async () => {
+  const refused = { refused: 503, error: "exchange_unavailable" };
+  const unpaired = {
+    status: { exchange: { pair: null, state: "unpaired" }, carrier: {}, revision: null, pending_confirm: null,
+      repository: "both/record" },
+    members: { pair: null, local: [], outside: [], takes: null, roster_refusal: null },
+  };
+  const step = /parlor-room exchange invite/;
+  const failure = /Could not load the exchange of this room/;
+  const waiting = /Waiting for the other site/;
+  for (const [what, site, said, tries] of [["no pairing", unpaired, step, 0],
+    ["a failed read", { status: refused, members: refused }, failure, 1],
+    ["a pairing that waits", siteOf({ state: "invited", link: "pending" }), waiting, 0]]) {
+    await withPeople(site, async ({ part, button }) => {
+      await part.locator("p").filter({ hasText: said }).waitFor();
+      const words = await part.textContent();
+      for (const other of [step, failure, waiting]) assert.equal(other.test(words), other === said, `${what}: ${other}`);
+      assert.equal(await button("Try again").count(), tries, what);
+    });
+  }
+});
+
+test("the cut asks first,goes once at a double press, says its refusal, and leaves the removal alone", async () => {
   const site = siteOf();
   let refused = { status: 409, json: { error: "stale_revision" } };
   await withPeople(site, async ({ part, sends, button, says }) => {
