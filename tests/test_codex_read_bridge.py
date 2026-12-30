@@ -521,6 +521,17 @@ class QueueBridgeTests(unittest.TestCase):
             with self.subTest(request=bad):
                 self.assertEqual(self.client.exchange(wire_json(bad) + b"\n", 1024), {"accepted": False})
         self.assertEqual((self.changes(), self.provider.waiting()), ([], []))
+        # The client retains the handle availability from `send` for that generation alone without re-querying.
+        self.assertEqual(self.send(generation, "send-3"), "queue")
+        self.provider.status, self.provider.queue = "idle", []
+        self.assertEqual(self.send(generation, "send-4"), "turn")
+        with patch.object(self.client, "exchange", side_effect=AssertionError("unexpected request")):
+            self.assertTrue(self.client.queued_handle("send-3", generation))
+            self.assertFalse(self.client.queued_handle("send-4", generation))
+            self.assertFalse(self.client.queued_handle(None, generation))
+        self.start()
+        self.assertNotEqual(self.negotiate(), generation)
+        self.assertFalse(self.client.queued_handle("send-3", generation))
 
     def test_a_refused_packet_never_writes_and_an_old_helper_falls_back_to_the_existing_packet(self):
         # The switch off at the send: the negotiated packet is refused before any write, and the client sends no more.
