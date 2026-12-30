@@ -13,8 +13,8 @@ const NUDGED = {
 };
 // What the endpoint of the agent said afterwards: the answer of a nudge comes before anybody asked it.
 const REFUSED = {
-  off: "Its wakes are switched off.", unavailable: "It cannot be woken now. Look at its session.",
-  unknown: "It cannot be woken now. Look at its session.",
+  off: "Its wakes are switched off.", unavailable: "It cannot be woken now. Look at its chat.",
+  unknown: "It cannot be woken now. Look at its chat.",
 };
 const FAILED = "This did not work. Try again.";
 
@@ -115,7 +115,7 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
     onClick=${event => !byHabit(event) && run("remove")}>Remove</button>`;
   const item = (words, onClick) => html`<button type="button" class="quiet" role="menuitem" onClick=${onClick}>${words}</button>`;
   const entries = [
-    openChat && item("Open session", openChat),
+    openChat && item("Open chat", openChat),
     offers.includes("nudge") && item("Nudge", () => run("nudge")),
     offers.includes("mute") && item(member.muted ? "Unmute" : "Mute",
       () => run("mute", { muted: !member.muted }, member.muted ? "Unmuted." : "Muted.")),
@@ -138,7 +138,7 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
           <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}${site && html` · <bdi class="site-label">${site}</bdi>`}</small>
         </div>
         ${asking ? html`
-          <p>Remove ${name} from this room? Its session goes on.</p>
+          <p>Remove ${name} from this room? Its chat goes on.</p>
           <div class="actions desktop-actions">
             ${isSheet() && asking === "start" ? [remove, cancel] : [cancel, remove]}
           </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}>${entries}</div>`}

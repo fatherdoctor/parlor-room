@@ -446,7 +446,7 @@ pauses the room with `POST /api/room/limits` and mutes one member with `POST /ap
 
 ## The menu at a face
 
-The menu can show **Open session**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
+The menu can show **Open chat**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
 (for a linked agent that is not in the room). The server offers each role only what it may do: Nudge needs the role
 operator, and Mute, Remove and Add need the role owner. A one-to-one chat offers only Nudge and Mute.
 
@@ -454,8 +454,8 @@ The server checks the Host, Origin, cookie and role before any write, whatever t
 request on the member socket.
 
 Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop, so it
-stops no work, and it reads no session. **Open
-session** is a link in the page to the chat that the chat list already shows, with the same access.
+stops no work, and it reads no session. **Open chat** is a link in the page to the chat that the chat list
+already shows, with the same access.
 
 ## Images
 
