@@ -11,6 +11,7 @@ import { events, textElement } from "../core/legacy-dom.js";
 import { me, signedIn } from "../core/me.js";
 import { getState } from "../core/store.js";
 import { setSessionStatus } from "../messages/ui-messages.js";
+import { connectStart } from "./connect-start.js";
 import { ANSWER_MS } from "./link-once.js";
 
 const CHALLENGE_MS = 120000;
@@ -59,9 +60,9 @@ function credentialJson({ id, rawId, type, response }) {
 // --- The server ---
 
 // `asked` is taken before the request, so the page never thinks a challenge younger than it is.
-async function askOptions(body) {
+async function askOptions(body, signal) {
   const asked = Date.now();
-  const answer = await request("/api/passkey/options", body) ?? {};
+  const answer = await request("/api/passkey/options", body, undefined, signal) ?? {};
   return { ...answer, asked };
 }
 
@@ -144,7 +145,7 @@ function isReady(view, answer, fragment) {
 
 // Runs `work` at each press, until it gives an answer. After undefined the view stays as `work` left it, and after an
 // error the button works again.
-function pressed(view, work) {
+function pressed(view, work, ended = () => false) {
   return new Promise(resolve => {
     view.button.addEventListener("click", async () => {
       view.button.disabled = true;
@@ -153,6 +154,7 @@ function pressed(view, work) {
         const answer = await work();
         if (answer !== undefined) resolve(answer);
       } catch (error) {
+        if (ended(error)) return resolve(false);
         sayFailure(view, error);
         view.button.disabled = false;
         view.button.focus();
@@ -257,9 +259,10 @@ function nameDevice({ id, label, kind }) {
 }
 
 // The page behind a link with `#passkey=`. It ends when the new passkey has signed in once. A look sends nothing.
-export function firstPasskey(key, fragment) {
+export async function firstPasskey(key, fragment, signal) {
   const view = makeView(MAKE,
     textElement("p", "This device will open Parlor Room with your finger, face or PIN. Nothing leaves this device."));
+  if (signal) view.name.textContent = "Save a passkey on this computer";
   show(view);
   // At a bare IP address over HTTP every browser hides its passkeys. The press then names the right address.
   if (window.isSecureContext && !hasPasskeys()) showNoPasskeys(view);
@@ -269,24 +272,38 @@ export function firstPasskey(key, fragment) {
     proof = value;
     view.button.textContent = proof ? SIGN_IN : MAKE;
   };
-  return pressed(view, async () => {
+  let leave;
+  const left = new Promise(resolve => {
+    leave = () => {
+      key = null;
+      setProof(null);
+      resolve(false);
+    };
+    signal?.addEventListener("abort", leave, { once: true });
+  });
+  const ceremony = pressed(view, async () => {
+    if (signal?.aborted) return false;
     view.unauthorized = linkOver();
     if (!proof || isOld(proof)) {
       setProof(null);
-      const answer = await askOptions({ key });
-      view.name.textContent = answer.publicKey.rp.name;
+      const answer = await askOptions({ key }, signal);
+      if (!signal) view.name.textContent = answer.publicKey.rp.name;
       if (!isReady(view, answer, fragment)) return undefined;
-      const made = await navigator.credentials.create({ publicKey: publicKeyOf(answer.publicKey) });
+      const made = await navigator.credentials.create({ signal, publicKey: publicKeyOf(answer.publicKey) });
+      if (signal?.aborted) return false;
       const asked = Date.now();
-      const { publicKey } = await request("/api/passkey/register", { key, credential: credentialJson(made) });
+      const { publicKey } = await request("/api/passkey/register", { key, credential: credentialJson(made) }, undefined, signal);
+      if (signal?.aborted) return false;
       setProof({ publicKey, asked });
     }
     say(view, "Made. Now sign in with it once, so that we know it works.");
-    const credential = await navigator.credentials.get({ publicKey: publicKeyOf(proof.publicKey) });
+    const credential = await navigator.credentials.get({ signal, publicKey: publicKeyOf(proof.publicKey) });
+    if (signal?.aborted) return false;
     // The server takes a challenge out before it judges the answer, so each one is good for one try.
     setProof(null);
     view.unauthorized = UNKNOWN;
-    await request("/api/passkey/sign-in", { key, credential: credentialJson(credential) });
+    await request("/api/passkey/sign-in", { key, credential: credentialJson(credential) }, undefined, signal);
+    key = null;
     say(view, "Done.");
     let current = null;
     try {
@@ -297,7 +314,13 @@ export function firstPasskey(key, fragment) {
     }
     if (current) await nameDevice(current);
     return true;
-  });
+  }, error => Boolean(signal && (signal.aborted || error.status === 401)));
+  try {
+    return await Promise.race([ceremony, left]);
+  } finally {
+    key = null;
+    signal?.removeEventListener("abort", leave);
+  }
 }
 
 // The page of a browser that nobody is signed in with. True after a sign-in, and false when this site has none with
@@ -331,7 +354,22 @@ export async function offerSignIn(shown = () => {}) {
     draw();
     sayFailure(view, error);
   }
-  return pressed(view, async () => {
+  const connected = new Promise(resolve => {
+    if (!hasPasskeys()) return;
+    const button = textElement("button", "Connect from another device", "secondary");
+    button.type = "button";
+    view.button.after(button);
+    button.addEventListener("click", async () => {
+      if (view.button.disabled) return;
+      view.button.disabled = button.disabled = true;
+      say(view, "");
+      const result = await connectStart(events, answer => isReady({ button }, answer, ""), firstPasskey);
+      view.button.disabled = button.disabled = false;
+      if (result.signedIn) return resolve(true);
+      if (!result.moved) { draw(); say(view, result.words); }
+    });
+  });
+  const signIn = pressed(view, async () => {
     if (!offer || isOld(offer)) {
       if (!await look()) return false;
     }
@@ -341,6 +379,7 @@ export async function offerSignIn(shown = () => {}) {
     await request("/api/passkey/sign-in", { credential: credentialJson(credential) });
     return true;
   });
+  return Promise.race([signIn, connected]);
 }
 
 let offered = null; // The view of the sign-in that was offered on a page that was in use.
