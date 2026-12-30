@@ -34,6 +34,28 @@
 .markdown table { width: 100%; border-collapse: collapse; }
 .markdown :is(th, td) { padding: .4em .65em; border: 1px solid var(--line); text-align: start; }
 .markdown th { background: var(--raised); }
+/* The quote, the rule, the task box and the place of the text in a cell are adapted from ha_codex,
+   codex-cli-worker/web/assets/chat-messages.css.
+   Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
+   License: MIT. The text of the license is in NOTICE.
+   Copyright (c) 2026 Yoav Mor
+   Copyright (c) 2026 The Backshop */
+.markdown :is(th, td) { vertical-align: top; }
+.markdown :is(th, td)[data-align="left"] { text-align: left; }
+.markdown :is(th, td)[data-align="center"] { text-align: center; }
+.markdown :is(th, td)[data-align="right"] { text-align: right; }
+.markdown blockquote { margin-inline: 0; padding-inline-start: .9rem; border-inline-start: 3px solid var(--line); color: var(--muted); }
+.markdown hr { border: 0; border-block-start: 1px solid var(--line); }
+.markdown .markdown-task { list-style: none; }
+.markdown .markdown-task > input, .markdown .markdown-task > p > input { inline-size: 1em; block-size: 1em; margin: 0 .4em 0 -1.4em; vertical-align: -.1em; }
+/* End of the adapted part. */
+.markdown :is(li, blockquote) > :is(p, ul, ol, pre, blockquote, hr, h1, h2, h3, h4, h5, h6) { margin-block: 0; }
+.markdown :is(li > p, blockquote > *) + :is(p, ul, ol, pre, blockquote, hr, div, h1, h2, h3, h4, h5, h6) { margin-block-start: .5em; }
+.markdown li > pre { margin-block: .4em; }
+/* A room keeps the lines of a paragraph (room-feed.css), and so it does in a quote. */
+.room .markdown blockquote p { white-space: pre-line; }
+/* A text that is too long to draw stands as it was typed, with its lines. */
+.copy.markdown p.markdown-plain { white-space: pre-wrap; }
 
 @media (min-width: 44.0625rem) {
   .markdown > * + * { margin-block-start: .75rem; }

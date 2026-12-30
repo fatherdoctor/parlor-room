@@ -39,6 +39,7 @@ class Node {
 
 const web = path.join(__dirname, "../parlor_room/web");
 const context = vm.createContext({
+  performance,
   document: {
     createElement: tag => new Node(tag),
     createTextNode: text => { const node = new Node("#text"); node.textContent = text; return node; },
@@ -48,6 +49,7 @@ const context = vm.createContext({
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, "vendor/preact-htm.js"), "utf8").replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, context);
 vm.runInContext("const showToolSteps = false;", context);
+vm.runInContext(fs.readFileSync(path.join(web, "vendor/marked.umd.js"), "utf8"), context);
 for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/activity.js", "messages/receipt.js", "messages/bubble.js", "messages/row.js", "messages/rows.js"]) {
   vm.runInContext(fs.readFileSync(path.join(web, name), "utf8").replace(/^import .*;$/gm, "").replaceAll("export ", ""), context);
 }

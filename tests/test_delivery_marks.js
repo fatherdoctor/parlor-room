@@ -55,7 +55,7 @@ function openPage(storage = new Map()) {
   let lastId = null;
   const streams = [];
   const env = vm.createContext({
-    console, crypto,
+    console, crypto, performance,
     document: {
       hidden: false, activeElement: null,
       createElement: tag => new Node(tag),
@@ -93,6 +93,7 @@ function openPage(storage = new Map()) {
   vm.runInContext(`(() => {${read("vendor/preact-htm.js").replace(/export\s*\{([^}]*)\};?\s*$/,
     (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, env);
   vm.runInContext("const showToolSteps = false;", env);
+  vm.runInContext(read("vendor/marked.umd.js"), env);
   for (const name of ["lib/markdown.js", "messages/transcript-view.js", "messages/activity.js", "messages/receipt.js", "messages/bubble.js", "messages/row.js", "messages/rows.js"]) {
     vm.runInContext(read(name).replace(/^import .*;$/gm, "").replaceAll("export ", ""), env);
   }
