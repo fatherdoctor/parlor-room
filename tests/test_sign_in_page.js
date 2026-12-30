@@ -10,7 +10,9 @@ const HOME = "http://parlor.localhost";
 const VALUE = "x".repeat(40);
 const LINK = `#passkey=${VALUE}`;
 const [OPTIONS, REGISTER, SIGN_IN] = ["options", "register", "sign-in"].map(word => `/api/passkey/${word}`);
-const LINK_WORDS = "This browser is not signed in yet";
+const LINK_WORDS = "Ask the owner for a new sign-in link";
+// The page of the guide that holds the command of the terminal for a new sign-in link.
+const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md";
 const CANNOT = "This browser cannot make a passkey.";
 const NOTE = "Make your passkey: ask an owner for a link";
 // The bytes 251 and 255: their base64url has both letters that base64 does not have, and no padding.
@@ -165,9 +167,9 @@ test("without a link the button signs in with a passkey, and an old challenge is
 
 test("after a refusal at any step the button works again", async () => {
   const cases = [
-    [LINK, OPTIONS, 401, "This link does not work any more."],
+    [LINK, OPTIONS, 401, LINK_WORDS],
     [LINK, OPTIONS, 429, "Too many tries."],
-    [LINK, REGISTER, 401, "This link does not work any more."],
+    [LINK, REGISTER, 401, LINK_WORDS],
     [LINK, REGISTER, 503, "That did not work."],
     [LINK, SIGN_IN, 401, "That passkey is not known here."],
     ["", SIGN_IN, 401, "That passkey is not known here."],
@@ -216,6 +218,30 @@ test("a site without passkeys shows the words that ask for a link", async () => 
       await shown(LINK_WORDS);
       assert.equal(await button.count(), 0, error);
     }, { refuse: { [OPTIONS]: [{ status, json: { error } }] } });
+  }
+});
+
+// The command of the terminal leaves these two screens: one plain sentence stays, and one link goes to the page of the
+// guide that has the command.
+test("the words of a screen that is not signed in hold no command and one link to the guide", async () => {
+  const cases = [
+    ["a link that is over", true, ".passkey-line",
+      { start: `${HOME}/${LINK}`, refuse: { [OPTIONS]: [{ status: 401, json: { error: "refused" } }] } }],
+    ["a site with no passkeys", false, "#events .empty",
+      { refuse: { [OPTIONS]: [{ status: 409, json: { error: "link_mode" } }] } }],
+  ];
+  for (const [name, press, selector, options] of cases) {
+    await withPage(async ({ page, button }) => {
+      if (press) await button.click();
+      const words = page.locator(selector);
+      // The sentence and its one link are drawn together.
+      await words.locator("a").waitFor();
+      assert.equal(await words.locator("a").count(), 1, name);
+      assert.equal(await words.locator("a").textContent(), "How to make a sign-in link", name);
+      assert.equal(await words.locator("a").getAttribute("href"), GUIDE, name);
+      assert.ok((await words.textContent()).startsWith(LINK_WORDS), name);
+      assert(!/parlor-room|enroll-device/.test(await words.textContent()), name);
+    }, options);
   }
 });
 

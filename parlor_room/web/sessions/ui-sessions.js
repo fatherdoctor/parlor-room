@@ -110,7 +110,22 @@ export function endSession() {
   showSignIn([]);
 }
 
-function showSignIn(recoveredDrafts, text = "This browser is not signed in yet. Each browser signs in once. To get an access link, run parlor-room enroll-device on the computer where Parlor Room runs, then open the link in this browser. If someone else runs Parlor Room, ask them for a link.") {
+// The page of the guide that holds the command of the terminal for a new sign-in link.
+const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md";
+
+// A sign-in link is the one way to a browser that is not signed in. The command leaves the page, and one plain
+// sentence stays, with a link to the page of the guide that has the command.
+function askOwner() {
+  const box = textElement("p", "Ask the owner for a new sign-in link. ", "empty");
+  const link = textElement("a", "How to make a sign-in link");
+  link.href = GUIDE;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  box.append(link);
+  return box;
+}
+
+function showSignIn(recoveredDrafts, text) {
   if (typeof leftDrafts === "object") leftDrafts.clear();
   closeStream();
   active = null;
@@ -132,7 +147,8 @@ function showSignIn(recoveredDrafts, text = "This browser is not signed in yet. 
   if (recoveredDrafts?.length) element("draft-recovery").open = true;
   approvals.hidden = true;
   approvals.replaceChildren();
-  events.replaceChildren(textElement("p", text, "empty"));
+  // A refusal with words of its own keeps them; else the plain sentence with the link stands.
+  events.replaceChildren(text ? textElement("p", text, "empty") : askOwner());
   drawer.close();
   setNotice("");
   activityStatus.hidden = true;
@@ -229,7 +245,7 @@ function showChoice() {
   activityStatus.hidden = true;
   renderContextChips(element("composer-context"), null, null);
   element("session-title").textContent = "Parlor Room";
-  events.replaceChildren(textElement("p", "Choose a chat", "empty"));
+  events.replaceChildren(textElement("p", "Choose an agent or a room", "empty"));
   setSessionStatus("plain", "No chat is open");
   renderSessions();
   syncComposer();
