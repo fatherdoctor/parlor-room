@@ -103,6 +103,9 @@ def ensure_schema(tx):
     """Create this module's tables."""
     for statement in SCHEMA:
         tx.execute(statement)
+    tx.execute("""CREATE TABLE IF NOT EXISTS exchange_roster_seen (
+        pair TEXT NOT NULL, after_seq INTEGER NOT NULL, epoch INTEGER NOT NULL, n INTEGER NOT NULL,
+        PRIMARY KEY (pair, after_seq))""")
     if "name" not in {row["name"] for row in tx.execute("PRAGMA table_info(exchange_unsent)")}:
         tx.execute("ALTER TABLE exchange_unsent ADD COLUMN name TEXT")
     columns = {row["name"] for row in tx.execute("PRAGMA table_info(exchange_outbox)")}
@@ -254,7 +257,22 @@ def _append(tx, pairing, kind, fields, *, seq=None, sent=None):
                " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
                (pair, place.epoch, place.n, kind, seq, line, mac, int(tx.now), gone_line, gone_mac))
     _write(tx, pair, next_n=place.n + 1)
+    if kind == "roster":
+        _remember_names(tx, pair, fields["members"], place)
     return place
+
+
+def _remember_names(tx, pair, members, place):
+    """Keep the start of each current name assignment when old envelopes are pruned."""
+    book = roster.Roster(tx, pair)
+    old = book.stated_names()
+    names = {}
+    for member in members:
+        crossing, handle = member["id"], member["handle"]
+        previous = old.get(crossing)
+        names[crossing] = previous if previous and previous[0] == handle else [handle, place.epoch, place.n]
+    tx.execute("INSERT OR REPLACE INTO room_meta (key, value) VALUES (?, ?)",
+               (book.stated_names_key, json.dumps(names)))
 
 
 def _partner(tx, pair):
@@ -429,9 +447,12 @@ def _crossing_id(tx, pairing, stated, row):
 
 def _message(tx, pair, site, row, sender):
     """The fields of a `message` envelope. Each one is named here; no row is ever passed on as a whole."""
-    # What the sender could have read: the newest message of the partner that was stored before this one.
-    seen = tx.execute("SELECT epoch, n FROM exchange_seen WHERE pair = ? AND seq < ? ORDER BY epoch DESC, n DESC"
-                      " LIMIT 1", (pair, row["seq"])).fetchone()
+    # Export can lag behind the post. Use only partner positions available when its sequence was assigned.
+    seen = tx.execute("""SELECT epoch, n FROM (
+        SELECT epoch, n FROM exchange_seen WHERE pair = :pair AND seq < :seq
+        UNION ALL
+        SELECT epoch, n FROM exchange_roster_seen WHERE pair = :pair AND after_seq < :seq
+        ORDER BY epoch DESC, n DESC LIMIT 1)""", {"pair": pair, "seq": row["seq"]}).fetchone()
     fields = {"sender": sender, "msg_id": row["msg_id"], "kind": row["kind"], "body": row["body"],
               "seen": {"epoch": seen["epoch"], "n": seen["n"]} if seen else {"epoch": 1, "n": 0}}
     if row["kind"] == "working" and row["for_seq"] is not None:

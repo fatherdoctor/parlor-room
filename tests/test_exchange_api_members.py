@@ -509,7 +509,7 @@ class AsksTests(MembersCase):
 class EveryRouteTests(MembersCase):
     def test_the_writes_refuse_a_lower_role_a_stale_revision_a_cut_and_a_room_with_none(self):
         north = self.start()
-        self.local(north, LOCAL)
+        self.local(north, dict(LOCAL, handle="juniper"))
         self.assertEqual(self.deliver(north), "taken")
         self.assertTrue(self.rows()[OUT]["active"])
         def check(code, word, **more):

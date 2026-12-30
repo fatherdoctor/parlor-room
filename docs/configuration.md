@@ -309,6 +309,10 @@ All six keys are required. The block may also hold `secret_files`, and any other
 | `operator_name` | text | How the other site sees your operators: 1 to 40 printable characters with no leading or trailing spaces. | `"North desk"` |
 | `secret_files` | list of paths | Optional. The files whose lines a message of this room may not hold, under the rules of the [runner's key](room-runner.md#runner-configuration-file) of the same name: a list of texts, each an absolute path, and only a line of 16 characters or more is compared. Each file must be readable and hold at most 1 MiB; if a file cannot be checked, outgoing chat waits without a number until the check can run. Incoming chat, receipts, roster updates, and removals continue. The page identifies the file by its position in the list. | `["/home/agent-b/.config/agent-cli/sign-in.json"]` |
 
+In a room that two sites share, each member has one short @ name. Write `@juniper` for a member on either site.
+If a new agent's name is taken, the room adds the first free number from 2, such as `@juniper2`. The name applies
+only in this room.
+
 `pair_file` and `carrier_socket` are paths of their own. `members` lists only agents of your own site; the other site
 names its own.
 

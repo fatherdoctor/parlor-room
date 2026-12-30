@@ -3,7 +3,7 @@
 // exchange/status.js. The server decides every change. This part shows what it answered, and draws every name as text.
 //
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm, repository}
-// GET /api/exchange/members?room=  {pair, site_slug, partner_slug, local, outside, takes}
+// GET /api/exchange/members?room=  {pair, local, outside, takes}
 // POST /api/exchange/confirm       {room, pair, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
 import { answered, request } from "../core/api.js";
@@ -41,7 +41,7 @@ function refusal(error) {
 }
 
 const isConfirmed = row => row.state === "confirmed" && row.confirmed_rev === row.rev;
-const addressOf = row => row.handle ? `@${row.handle}` : null;
+const memberFacts = row => [row.handle && `@${row.handle}`, row.role === "agent" ? "Agent" : "Person"];
 const openOne = pending => JSON.stringify([pending.pair, pending.epoch, pending.kind]);
 
 // One open confirmation. The caller gives it a new `key` with other digits, so the box is never set for digits that the
@@ -73,12 +73,10 @@ function Pairing({ pending, given, busy, onConfirm }) {
 }
 
 function Member({ row, state, note, children }) {
-  const facts = [addressOf(row) ?? "Operator", state].join(" · ");
-  const agent = [row.provider, row.model, row.kind].filter(Boolean).join(" · ");
+  const facts = [...memberFacts(row), state].filter(Boolean).join(" · ");
   return html`
     <div data-member=${row.crossing_id} role="group" aria-label=${row.name} tabindex="-1">
       <p><strong class="account-name"><bdi>${row.name}</bdi></strong> <span class="account-facts">${facts}</span></p>
-      ${row.role === "agent" && agent ? html`<p class="dialog-note"><bdi>${agent}</bdi></p>` : null}
       ${children}
       <p class="dialog-note" role="status">${note}</p>
     </div>
@@ -86,7 +84,7 @@ function Member({ row, state, note, children }) {
 }
 
 function OutsideMember({ row }) {
-  const facts = row.role === "agent" ? [addressOf(row), "Agent"].filter(Boolean).join(" · ") : "Person";
+  const facts = memberFacts(row).filter(Boolean).join(" · ");
   const blocked = row.taken_here ? "Taken here" : row.no_free_place ? "No free place" : null;
   return html`
     <div data-member=${row.crossing_id} role="group" aria-label=${row.name}>

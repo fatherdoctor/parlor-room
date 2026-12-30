@@ -21,6 +21,7 @@ export function mentionAt(text, caret) {
   const before = /@([\p{L}\p{N}_-]*)$/u.exec(text.slice(0, caret));
   if (!before || !startsMention(text, before.index)) return null;
   const rest = /^[\p{L}\p{N}_-]*/u.exec(text.slice(caret))[0];
+  if (text[caret + rest.length] === "/") return null;
   const query = before[1].toLowerCase();
   return { start: before.index, end: caret + rest.length, query, token: query + rest.toLowerCase() };
 }
@@ -45,8 +46,12 @@ function memberOrder(snapshot, sessions) {
 // A row is { handle, member }, and Everyone has no member. Members of both sites are offered with their short "@handle".
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
   if (!mention || !takesMention(null, snapshot)) return [];
-  const members = roster(snapshot).filter(member => member.state !== "offline"
-    && HANDLE.test(member.handle ?? "") && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
+  const listed = roster(snapshot);
+  const local = new Set(listed.filter(member => member.site !== "outside").map(member => member.handle?.toLowerCase()));
+  const shared = snapshot?.exchange?.state === "confirmed";
+  const members = listed.filter(member => member.state !== "offline"
+    && HANDLE.test(member.handle ?? "") && !WHOLE_ROOM.includes(member.handle.toLowerCase())
+    && (member.site !== "outside" || shared && !local.has(member.handle.toLowerCase())));
   if (!members.length) return [];
   const { query, token } = mention;
   const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
@@ -80,7 +85,7 @@ function Choice({ row, selected, onChoose, site }) {
       ${member ? html`<${Face} member=${member} state />` : html`<${Face} member=${{ face: groupFace(look) }} />`}
       <span class="name">${member ? html`<${SiteName} name=${chat} site=${site}>${state}</${SiteName}>` : chat}</span>
       <small><span class="handle">@${handle}</span> · <span class="provider">${member ? (formal && formal !== chat
-        ? formal : providerWords(member)) : "all at once"}</span></small>
+        ? formal : member.role === "operator" ? "Person" : providerWords(member)) : "all at once"}</span></small>
     </li>
   `;
 }
@@ -180,7 +185,7 @@ export function MentionPicker({ viewId, text, field }) {
     return () => { for (const name of Object.keys(state)) node.removeAttribute(name); };
   }, [activeId]);
 
-  const siteOf = member => member && externalOrigin({}, room?.exchange, member)?.label ?? null;
+  const siteOf = member => externalOrigin({}, room?.exchange, member)?.label ?? null;
 
   if (!active) return null;
   return html`

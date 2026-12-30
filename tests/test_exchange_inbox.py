@@ -13,6 +13,7 @@ from unittest.mock import patch
 from parlor_room import exchange
 from parlor_room.exchange import inbox, keys, outbox, records, roster
 from parlor_room.room import members, mentions, pipeline, policy, store, triggers, wake
+from parlor_room.room.roster import Handles
 from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
 
 from exchange_fakes import FakeSite, FIXTURE, NOW, ROOM
@@ -86,7 +87,13 @@ class InboxTests(unittest.TestCase):
             book.sync_local([dict(AGENT, member_id=LOCAL, name="Rivet"),
                              dict(AGENT, member_id="moss", name="Moss", handle="check")])
             confirmed = [{k: m[k] for k in records.ROSTER_CONFIRMED_FIELDS} for m in book.statement()["members"]]
-        self.assertEqual(self.take(self.offer("roster", n=2, confirmed=confirmed)), "taken")
+        self.assertEqual(self.take(self.offer("roster", n=2, confirmed=confirmed,
+                                              members=[dict(AGENT, handle="juniper"), OPERATOR])), "taken")
+
+    def saw_local_roster(self):
+        with store.transaction(ROOM) as tx:
+            position = outbox.number(tx, self.file.record(), "roster", roster.Roster(tx, self.pair).statement())
+        return {"epoch": position.epoch, "n": position.n}
 
     def rekey(self, distrust=False):
         self.file.rekey(distrust=distrust)
@@ -294,6 +301,7 @@ class InboxTests(unittest.TestCase):
 
     def test_asks(self):
         self.ready()
+        seen = self.saw_local_roster()
         cases = [
             (TEXT, OPERATOR, 0, False),
             (TEXT, OPERATOR, 0, True),
@@ -321,7 +329,7 @@ class InboxTests(unittest.TestCase):
                         roster.Roster(tx, self.pair).asks(LOCAL, False)
                     if n == 12:
                         tx.execute("INSERT INTO exchange_settings VALUES ('outside_everyone',1)")
-                offer = self.offer(n=n, msg_id=secrets.token_hex(16), sender=sender["id"], sent=NOW + offset, body=body)
+                offer = self.offer(n=n, msg_id=secrets.token_hex(16), sender=sender["id"], sent=NOW + offset, body=body, seen=seen)
                 self.assertEqual(self.take(offer), "taken")
                 seq = self.rows("messages")[-1]["seq"]
                 actual = [(r["member_id"], r["source"]) for r in self.rows("reply_triggers") if r["trigger_seq"] == seq]
@@ -363,6 +371,7 @@ class InboxTests(unittest.TestCase):
 
     def test_everyone_passes_over_an_open_ask_in_the_scheduled_preset(self):
         self.ready()
+        seen = self.saw_local_roster()
         with store.transaction(ROOM) as tx:
             for member in (LOCAL, "moss"):
                 roster.Roster(tx, self.pair).asks(member, True)
@@ -372,13 +381,14 @@ class InboxTests(unittest.TestCase):
                            (policy.ROOM, key, json.dumps(value)))
         for n, body in ((3, "@check"), (4, "@everyone")):
             self.assertEqual(self.take(self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
-                                                  body=body)), "taken")
+                                                  body=body, seen=seen)), "taken")
         first, second = (row["seq"] for row in self.posts())
         self.assertEqual([(row["member_id"], row["trigger_seq"], row["round"]) for row in self.rows("reply_triggers")],
                          [("moss", first, 0), (LOCAL, second, 1)])
 
     def test_everyone_keeps_a_later_member_whose_open_ask_ends_before_its_turn(self):
         self.ready()
+        seen = self.saw_local_roster()
         with store.transaction(ROOM) as tx:
             for member in (LOCAL, "moss"):
                 roster.Roster(tx, self.pair).asks(member, True)
@@ -388,7 +398,7 @@ class InboxTests(unittest.TestCase):
                            (policy.ROOM, key, json.dumps(value)))
         for n, body in ((3, "@check"), (4, "@everyone")):
             self.assertEqual(self.take(self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
-                                                  body=body)), "taken")
+                                                  body=body, seen=seen)), "taken")
         with store.transaction(ROOM) as tx:
             for row in tx.execute("SELECT trigger_id, member_id FROM reply_triggers ORDER BY rowid").fetchall():
                 triggers.decline(tx, row["trigger_id"], row["member_id"], "declined")
@@ -433,11 +443,13 @@ class InboxTests(unittest.TestCase):
             book = roster.Roster(tx, self.pair)
             book.sync_local([dict(AGENT, member_id=LOCAL, name="Rivet", handle="juniper")])
             outbox.number(tx, self.file.record(), "roster", book.statement())
+            Handles.set(tx, LOCAL, "rivet")
             book.sync_local([dict(AGENT, member_id=LOCAL, name="Rivet", handle="rivet")])
             outbox.number(tx, self.file.record(), "roster", book.statement())
             book.asks(LOCAL, True)
             confirmed = [{k: m[k] for k in records.ROSTER_CONFIRMED_FIELDS} for m in book.statement()["members"]]
-        self.assertEqual(self.take(self.offer("roster", n=2, confirmed=confirmed)), "taken")
+        self.assertEqual(self.take(self.offer("roster", n=2, confirmed=confirmed,
+                                              members=[dict(AGENT, handle="juniper"), OPERATOR])), "taken")
         for n, seen_n, expected in ((3, 1, []), (4, 2, [(LOCAL, records.TRIGGER_SOURCE)])):
             with self.subTest(seen_n=seen_n):
                 offer = self.offer(n=n, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],

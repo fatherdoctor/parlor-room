@@ -265,7 +265,7 @@ def confirm(request):
 # --- GET /api/exchange/members ---
 
 def shown(book, site, row, blocked=None):
-    """One member row as the page reads it: the stored columns, the `@handle` of the shared room,
+    """One member row as the page reads it: the stored columns,
     whether the member is active in the exchange, and for a proposal of the partner whether its
     handle or chat name is taken here."""
     answer = {name: row[name] for name in ROW_FIELDS}
@@ -291,8 +291,7 @@ def members(request):
         listed = {where: [shown(book, site, row, blocked.get(row["crossing_id"]) if where == OUTSIDE else None)
                           for row in rows if row["site"] == where]
                   for where in records.MEMBER_SITES}
-    return Response(200, {"pair": site.pair, "site_slug": site.site_slug, "partner_slug": site.partner_slug,
-                          **listed, "takes": partner["takes"] if partner else None})
+    return Response(200, {"pair": site.pair, **listed, "takes": partner["takes"] if partner else None})
 
 
 def row_of(book, site, where, name, value):

@@ -36,6 +36,7 @@ from parlor_room.room import pipeline, store, wake
 from parlor_room.room.pipeline import PostContext, Principal
 from parlor_room.routes import Request
 from parlor_room.sessions import Settings
+from parlor_room.room.roster import Roster
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
 
 
@@ -46,7 +47,7 @@ PARTNER = {"north": "south", "south": "north"}
 
 PLAN = "The plan for the week is ready."
 ANSWER = "Thank you, it reads well."
-ASK = "@north/review please look at the plan."
+ASK = "@review please look at the plan."
 OVER = "One more line about the plan."
 LATE = "A line that is written after the cut."
 LOCAL = "A line for this site alone."
@@ -307,6 +308,13 @@ class JoinTests(unittest.TestCase):
             data = self.members(name)
             self.assertEqual([[row["active"] for row in data[where]] for where in records.MEMBER_SITES],
                              [[True, True], [True, True]], name)
+            with store.transaction(self.sites[name].room.id) as tx:
+                shown = {(row["handle"], row["site"], row.get("role", "agent")) for row in Roster.describe(tx)}
+            self.assertEqual(shown, {("review", "local" if name == "north" else "outside", "agent"),
+                                     ("notes", "local" if name == "south" else "outside", "agent"),
+                                     ("moss", "local" if name == "north" else "outside", "operator"),
+                                     ("kite", "local" if name == "south" else "outside", "operator")})
+
 
     def asks_on(self):
         self.admitted()
@@ -383,7 +391,7 @@ class JoinTests(unittest.TestCase):
     def purge(self):
         self.before = self.messages("north")
         outside = [message for message in self.before if message["sender_id"].startswith(records.OUTSIDE_PREFIX)]
-        self.assertEqual([message["body"] for message in outside], [ANSWER, ASK])
+        self.assertEqual([message["body"] for message in outside], [ASK, ANSWER])
         for removed in (len(outside), 0):
             answer = self.call("north", api.purge, revision=self.page("north")["revision"])
             self.assertEqual((answer.code, answer.data), (200, {"removed": removed}))
@@ -416,11 +424,11 @@ class JoinTests(unittest.TestCase):
              shown_as("confirmed", "current", ["hello", "roster", "roster", "roster"])),
             ("restart before the first message", self.restart, self.restarted, *both("confirmed", "current")),
             ("North lets its agent be asked", self.let_ask, self.asks_on, *both("confirmed", "current")),
+            ("an ask of South's operator after seeing the roster", partial(self.say, "south", ASK), self.asked,
+             shown_as("confirmed", "current", ["receipt"]), shown_as("confirmed", "current", ["message"])),
             ("a message of North", partial(self.say, "north", PLAN), partial(self.crossed, "north", PLAN),
              shown_as("confirmed", "current", ["message"]), shown_as("confirmed", "current", ["receipt"])),
             ("a message of South", partial(self.say, "south", ANSWER), partial(self.crossed, "south", ANSWER),
-             shown_as("confirmed", "current", ["receipt"]), shown_as("confirmed", "current", ["message"])),
-            ("an ask of South's operator", partial(self.say, "south", ASK), self.asked,
              shown_as("confirmed", "current", ["receipt"]), shown_as("confirmed", "current", ["message"])),
             ("a key change", self.change_keys, self.changed, *both("confirmed", "current", ["hello"], epoch=2)),
             ("a message over the limit", self.over_the_limit, self.not_taken,

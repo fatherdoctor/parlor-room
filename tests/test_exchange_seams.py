@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import inbox, keys, records, roster as exchange_roster
+from parlor_room.exchange import inbox, keys, outbox, records, roster as exchange_roster
 from parlor_room.room import api, fanout, members, mutes, pipeline, policy, store, triggers, wake
 from parlor_room.room.pipeline import ExternalContext, Message, PostContext, Principal, Refusal
 from parlor_room.site_config import RoomConfig, RoomExchange, RoomMember
@@ -223,13 +223,13 @@ class ExternalTriggerTests(SeamCase):
         self.asks = ["claude-a"]
         self.handoffs = 5
         seq = self.arrive("@everyone and @codex-c, please look at the plan.")
-        # `@everyone` and a bare handle from outside open no mention: the one trigger is the gate's.
+        # `@everyone` and a short name from outside open no local mention trigger: the one trigger is the gate's.
         opened = self.triggers()
         self.assertEqual([(row["member_id"], row["source"], row["source_sender_id"], row["state"]) for row in opened],
                          [("claude-a", records.TRIGGER_SOURCE, OUTSIDE_OPERATOR.member_id, "open")])
         message = self.call(ROOM, store.get, seq)
         self.assertEqual((message["sender_id"], message["standing"], message["mentions"]),
-                         (OUTSIDE_OPERATOR.member_id, None, []))
+                         (OUTSIDE_OPERATOR.member_id, None, ["codex-c"]))
         # The one reply names another agent, with handoffs on: the name is text.
         reply = PostContext(ROOM, Principal("claude-a", "agent"), self.next_id(), "@codex-c please check this.",
                             trigger_id=opened[0]["trigger_id"])
@@ -302,11 +302,14 @@ class OutsideMentionTests(unittest.TestCase):
                              dict(self.AGENT, member_id="moss", name="Moss", handle="kite")])
             confirmed = [{field: member[field] for field in records.ROSTER_CONFIRMED_FIELDS}
                          for member in book.statement()["members"]]
-        self.assertEqual(self.take(self.site.from_partner("roster", n=2, confirmed=confirmed)), "taken")
+        self.assertEqual(self.take(self.site.from_partner("roster", n=2, confirmed=confirmed,
+                                                         members=[dict(self.AGENT, handle="juniper"), self.PERSON])), "taken")
         with store.transaction(ROOM) as tx:
             book = exchange_roster.Roster(tx, self.pair)
             for member_id in ("rivet", "moss"):
                 book.asks(member_id, True)
+            position = outbox.number(tx, file.record(), "roster", book.statement())
+            self.seen = {"epoch": position.epoch, "n": position.n}
 
     @staticmethod
     def border_schema(tx):
@@ -331,7 +334,8 @@ class OutsideMentionTests(unittest.TestCase):
                            (policy.ROOM, key, json.dumps(value)))
         # The first message makes `review` busy. The second one asks everybody and names `review` once more.
         for n, body in ((3, "@review"), (4, "@everyone @review")):
-            offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body)
+            offer = self.site.from_partner(n=n, msg_id=secrets.token_hex(16), sender=self.PERSON["id"], body=body,
+                                           seen=self.seen)
             self.assertEqual(self.take(offer), "taken")
         with store.transaction(ROOM) as tx:
             first, second = (row["seq"] for row in tx.execute("SELECT seq FROM messages WHERE kind!='notice' ORDER BY seq"))

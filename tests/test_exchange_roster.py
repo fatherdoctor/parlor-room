@@ -1,5 +1,6 @@
 """Two invented sites using room transactions and the shared exchange examples."""
 
+import json
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -75,11 +76,13 @@ class ExchangeRoster(unittest.TestCase):
             north.receive(old)
             self.assertTrue(north.active("moss"))
             outside = records.OUTSIDE_PREFIX + old["members"][0]["id"]
-            for mention, expected in (("@review", "moss"), ("@draft", outside),
-                                      ("@north/review", None), ("@south/draft", None)):
+            for mention, north_id, south_id in (
+                ("@review", "moss", records.OUTSIDE_PREFIX + north.statement()["members"][0]["id"]),
+                ("@draft", outside, "kite"), ("@north/review", None, None), ("@south/draft", None, None),
+            ):
                 with self.subTest(mention=mention):
-                    self.assertEqual(north.resolve(mention), expected)
-                    self.assertEqual(south.resolve(mention), expected)
+                    self.assertEqual(north.resolve(mention), north_id)
+                    self.assertEqual(south.resolve(mention), south_id)
             first = north.statement()["members"][0]
             self.assertEqual(old["confirmed"], [dict(id=first["id"], rev=1)])
             north.sync_local([dict(LOCAL, handle="draft")])
@@ -329,18 +332,16 @@ class ExchangeRoster(unittest.TestCase):
             n_book = roster.Roster(tx, north_key.record()["pair"])
             n_book.sync_local([
                 self._entry(configs["north"], "n_kite", "kite", "Kite"),
-                self._entry(configs["north"], "n_long", long_h, "Scout"),
             ], pairing=north_key.record())
             n_book.receive({
                 "members": [dict(AGENT, id="a1" * 6, handle="kite", name="Kite"),
-                            dict(AGENT, id="b2" * 6, handle=long_h, name="Pebble")],
+                            dict(AGENT, id="b2" * 6, handle=long_h, name="Scout")],
                 "confirmed": [], "takes": None,
             }, pairing=north_key.record())
             self.assertEqual(n_book.resolve("@kite"), "n_kite")
             self.assertEqual(n_book.outside_blocks(n_book.members())["a1" * 6], "handle_taken")
             # Adding a new local agent whose 20-char handle is held by confirmed outside agent keeps length <= 20.
-            n_book.receive({"members": [dict(AGENT, id="c3" * 6, handle=long_h, name="Juniper")],
-                            "confirmed": [], "takes": None}, pairing=north_key.record())
+            self.assertTrue(n_book.confirmed("b2" * 6))
             n_book.sync_local([
                 self._entry(configs["north"], "n_kite", "kite", "Kite"),
                 self._entry(configs["north"], "n_extra", long_h, "Pebble"),

@@ -18,6 +18,7 @@ import stat
 import threading
 import time
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from urllib.parse import quote
@@ -565,6 +566,11 @@ def append(tx, message):
     named = [] if message.to is None else [message.to]
     if message.kind == "message":
         roster = import_module(f"{__package__}.members").roster(tx)
+        if getattr(getattr(tx, "room", None), "exchange", None) is not None:
+            from .roster import ExchangeRoster
+
+            if ExchangeRoster.pairing(tx.room)[0] == ExchangeRoster.PAIRED:
+                roster = tuple(replace(member, former=()) for member in roster) + ExchangeRoster.people(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
         named = import_module(f"{__package__}.mentions").parse(message.body, others)

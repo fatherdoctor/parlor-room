@@ -6,7 +6,7 @@ import secrets
 
 from ..room import roster as room_roster, triggers
 from ..room.pipeline import Refusal
-from ..site_config import chat_name_key, numbered_handle
+from ..site_config import chat_name_key, default_handle, numbered_handle
 from . import records
 
 
@@ -121,6 +121,11 @@ class Roster:
         self._decisions = _CONFIRMED_PREFIX + pair
         self._ever_confirmed = _EVER_CONFIRMED_PREFIX + pair
         self._label = "exchange_partner_label:" + pair
+        self.stated_names_key = "exchange_stated_names:" + pair
+
+    def stated_names(self):
+        saved = self.tx.execute("SELECT value FROM room_meta WHERE key=?", (self.stated_names_key,)).fetchone()
+        return json.loads(saved[0]) if saved else {}
 
     def hello(self, payload):
         self.tx.execute("""INSERT INTO exchange_partner (pair, confirmed, release, formats, features)
@@ -163,12 +168,12 @@ class Roster:
                    and row["confirmed_rev"] == row["rev"] for row in self.members())
 
     def resolve(self, mention):
-        """Resolve one `@handle` mention to a confirmed member of either site, or None."""
+        """Resolve one `@handle` mention to a local or admitted outside member, or None."""
         target = mention.lower() if isinstance(mention, str) else None
         if not target or not target.startswith("@"):
             return None
         for row in self.members():
-            if (row["state"] == CONFIRMED and row["confirmed_rev"] == row["rev"]
+            if ((row["site"] == LOCAL or row["state"] == CONFIRMED and row["confirmed_rev"] == row["rev"])
                     and row["handle"] and target == "@" + row["handle"].lower()):
                 return row["member_id"]
         return None
@@ -212,22 +217,19 @@ class Roster:
         self.tx.execute('INSERT INTO room_handles (handle, member_id, since, "current", reserved_until, automatic)'
                         ' VALUES (?, ?, ?, 1, NULL, 1)', (handle, member_id, self.tx.now))
 
-    def _reserved_room_handles(self):
+    def _reserved_room_handles(self, member_id):
         if not self.tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_handles'").fetchone():
             return set()
         return {row[0].lower() for row in self.tx.execute(
-            'SELECT handle FROM room_handles WHERE "current"=0 AND reserved_until IS NOT NULL AND reserved_until > ?',
-            (self.tx.now,))}
+            'SELECT handle FROM room_handles WHERE ("current"=1 AND member_id IS NOT ?)'
+            ' OR ("current"=0 AND reserved_until > ?)', (member_id, self.tx.now))}
 
     def _number_local(self, handle, taken, *, member_id=None):
-        reserved = taken | set(records.RESERVED_HANDLES) | self._reserved_room_handles()
-        chosen = numbered_handle(handle.lower(), reserved.__contains__)
-        if member_id is not None:
-            self._set_room_handle(member_id, chosen)
-        return chosen
+        reserved = taken | set(records.RESERVED_HANDLES) | self._reserved_room_handles(member_id)
+        return numbered_handle(handle.lower(), reserved.__contains__)
 
     def _notify_handle(self, row):
-        triggers.Room.notify(self.tx, f"exchange_handle:{self.pair}:{row['crossing_id']}:{row['handle']}",
+        triggers.Room.notify(self.tx, f"exchange_handle:{self.pair}:{row['crossing_id']}:{row['rev']}",
                              f'{row["name"]} is @{row["handle"]} here.')
 
     def sync_local(self, members, *, pairing=None):
@@ -249,6 +251,9 @@ class Roster:
         current = {r["member_id"]: r for r in existing if r["site"] == LOCAL}
         outside_handles = {r["handle"].lower() for r in existing
                            if r["site"] == OUTSIDE and r["state"] == CONFIRMED and r["handle"]}
+        agent_handles = {m["handle"].lower() for m in members if m["role"] == AGENT and m.get("handle")}
+        person_handles = {r["handle"].lower() for r in current.values()
+                          if r["role"] == OPERATOR and r["member_id"] in ids and r["handle"]}
         operators, renamed = {}, set()
         for index, member in enumerate(members):
             role = member["role"]
@@ -265,16 +270,24 @@ class Roster:
                             and self._used_id(crossing))):
                     _refuse("exchange_state")
                 operators[member_id] = crossing
+                name = self.tx.room.exchange.operator_name
+                handle = row["handle"] if row and row["role"] == OPERATOR else None
+                if not handle:
+                    handle = default_handle(name) or "person"
+                    taken = outside_handles | agent_handles | person_handles
+                    if handle in taken:
+                        handle = self._number_local(handle, taken)
+                person_handles.add(handle)
                 member = {**dict.fromkeys(PROFILE), "member_id": member_id, "role": OPERATOR,
-                          "name": self.tx.room.exchange.operator_name}
+                          "name": name, "handle": handle}
                 members[index] = member
             else:
                 row = current.get(member["member_id"])
-                if (member["handle"] and member["handle"].lower() in outside_handles
+                if (member["handle"] and member["handle"].lower() in (outside_handles | person_handles)
                         and (row is None or member["handle"] != row["handle"])):
                     other_local = {m["handle"].lower() for j, m in enumerate(members)
                                    if j != index and m.get("handle")}
-                    new_handle = self._number_local(member["handle"], outside_handles | other_local,
+                    new_handle = self._number_local(member["handle"], outside_handles | other_local | person_handles,
                                                     member_id=member["member_id"])
                     member = {**member, "handle": new_handle}
                     members[index] = member
@@ -300,9 +313,12 @@ class Roster:
             row.update(_profile(member), rev=row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(row)
             if member_id in renamed:
+                self._set_room_handle(member_id, row["handle"])
                 self._notify_handle(row)
 
         if pairing and pairing["state"] == CONFIRMED:
+            if pairing.get("accepted"):
+                self._yield_clashes(())
             self._admit(label=pairing["partner_label"])
 
     def statement(self, takes=None):
@@ -337,6 +353,7 @@ class Roster:
                            if r["crossing_id"] != local_row["crossing_id"] and r["handle"]}
             new_handle = self._number_local(local_row["handle"], outside_handles | other_local,
                                             member_id=local_row["member_id"])
+            self._set_room_handle(local_row["member_id"], new_handle)
             local_row.update(handle=new_handle, rev=local_row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(local_row)
             self._notify_handle(local_row)

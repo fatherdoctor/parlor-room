@@ -27,6 +27,7 @@ from test_room_fanout import FanoutCase
 
 DIGEST = "ab" * 32
 STATED = {member["role"]: member for member in fakes.FIXTURE["envelopes"]["roster"]["members"]}
+STATED["agent"] = dict(STATED["agent"], handle="notes")
 OUT_AGENT = records.OUTSIDE_PREFIX + STATED["agent"]["id"]
 OUT_OPERATOR = records.OUTSIDE_PREFIX + STATED["operator"]["id"]
 SHARED_ROOM = {"id": "desk", "label": "North and South", "kind": "shared", "form": "group"}
@@ -96,7 +97,7 @@ class SharedFeedCase(FanoutCase):
             partner_roster = exchange_roster.Roster(tx, self.pair,
                                                    max_outside_members=records.BORDER["max_outside_members"].default)
             partner_roster.hello(fakes.FIXTURE["envelopes"]["hello"])
-            partner_roster.receive(fakes.FIXTURE["envelopes"]["roster"])
+            partner_roster.receive(dict(fakes.FIXTURE["envelopes"]["roster"], members=list(STATED.values())))
 
     def arrive(self, body, role, n, *, pair=None, named=None):
         """One message of South as the inbox stores it: the row, its deliveries and the stamp of the pairing.
@@ -145,7 +146,7 @@ class SharedFeedTests(SharedFeedCase):
         for seq, words, external in ((local, ("operator, shared room",), False),
                                      (agent, ("agent @north/kite",), False),
                                      (operator, ("external operator", f'site "{label}"', "information only"), True),
-                                     (review, (f"external agent @{slug}/review", f'site "{label}"',
+                                     (review, (f"external agent @{slug}/notes", f'site "{label}"',
                                                "information only"), True)):
             with self.subTest(printed=seq):
                 self.assertEqual(printed[seq].startswith(f"[{seq}] external "), external)
@@ -270,7 +271,7 @@ class SharedMentionTests(unittest.TestCase):
             ("@north/review please", []),
             ("@south/juniper please", []),
             ("@review/notes and see@review", []),
-            ("`@review` and \\@review and > @review", []),
+            ("`@review` and \\@review and\n> @review", []),
             ("@north/everyone and @south/all", []),
         ]
         for body, expected in cases:
