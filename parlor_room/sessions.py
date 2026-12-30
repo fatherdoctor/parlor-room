@@ -15,7 +15,7 @@ from .access import Access
 # `CodexBridgeAdapter`, `TRANSCRIPT_FORMATS`, `TranscriptAdapter` and `PipeCodexAdapter` serve only
 # `sessions_parts.py`, and the names below moved whole to that file. They stay here so that every name of this
 # module still imports from it, as it did before the split.
-from .codex_adapter import CodexAdapter
+from .codex_adapter import CodexAdapter, TOO_LONG_STATUS
 from .codex_read_bridge import CodexBridgeAdapter
 from .onboard import powers
 from .registry import Registry, parse_grants
@@ -208,11 +208,14 @@ class Session:
     def stay(self, result, status):
         """The last read of a conversation with `status` in place of a read that shows none: the read failed, or a look
         at a helper failed. The events and the view stay, so the conversation does not vanish and the box keeps its
-        text; send is off. What the read says of the messages of the page still counts."""
+        text; send is off. What the read says of the messages of the page still counts. A known too-long status stays:
+        the conversation is still too long, and the sentence is not a word of a slow or down provider."""
         last = json.loads(self.shown)
         for key in ("controls", "pictures", "files", "setting_offers", "phase", "turn_started_at", "taken_back", "sent_as",
                     "delivery_id"):
             last.pop(key, None)
+        if last.get("status") == TOO_LONG_STATUS:
+            status = TOO_LONG_STATUS
         last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
                     **{key: result[key] for key in ("taken_back", "sent_as") if key in result})
         if last["delivery"]:
@@ -233,8 +236,10 @@ class Session:
         # called old when the same conversation comes back. The status is the honest one of the read, or the word of
         # the look when there is one. A read that answered is not held, also one that shows no conversation: a session
         # that moved or ended then says what it said, so no other conversation stands under this name and its events
-        # never mix with the old ones.
-        if result.get("generation") is None and self.shown and (away or broken):
+        # never mix with the old ones. One that shows none of a conversation known too long is an exception: the
+        # sentence, the shown events and the generation stay until a read shows another conversation.
+        if result.get("generation") is None and self.shown and (
+                away or broken or json.loads(self.shown).get("status") == TOO_LONG_STATUS):
             return self.stay(result, away or result.get("status"))
         self.decorate(result)
         if not self.approvals_enabled:
@@ -245,7 +250,9 @@ class Session:
             result["delivery_id"] = self.sent_id
         if away:
             # From the first failed look: the conversation and the box stay, and nothing is sent.
-            result.update(status=away, send=False)
+            result["send"] = False
+            if result.get("status") != TOO_LONG_STATUS:
+                result["status"] = away
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
             for key in ("controls", "pictures", "files", "setting_offers"):
@@ -309,11 +316,13 @@ class Session:
         self.last_working = (self.is_working(result), self.refreshed)
 
     def slow_snapshot(self):
-        """The last snapshot, marked as slow and with no way to send, or the unavailable one when there is none."""
+        """The last snapshot, marked as slow and with no way to send, or the unavailable one when there is none. A
+        known too-long status stays as it is: it is not a word of a provider that is slow."""
         cached = self.cached
         if cached:
             result = json.loads(cached)
-            result.update(status="Provider is slow.", send=False)
+            result.update(status=TOO_LONG_STATUS if result.get("status") == TOO_LONG_STATUS else "Provider is slow.",
+                          send=False)
             # As in read(): a snapshot that cannot send offers no stop.
             for key in ("controls", "pictures", "files", "setting_offers"):
                 result.pop(key, None)
