@@ -134,6 +134,7 @@ class Running:
         self.hello_refused = None   # and the one about the hello
         self.unchecked = None   # why the messages wait for the secret check, as the page has it now
         self.told = None        # why the secret check cannot run, as the log has it now
+        self.exporting = False  # whether an export runs now: `people` then refuses without the access record
         self.keys = keys.Keys(self.exchange.pair_file, room.id, self.exchange.site_slug, self.exchange.operator_name)
 
     def __getattr__(self, name):
@@ -237,8 +238,14 @@ class Running:
         return outbox.SecretCheck(files=self.exchange.secret_files, digests=digests)
 
     def people(self):
-        """The IDs of the accounts that may write here."""
-        access = self._access() or {"accounts": ()}
+        """The IDs of the accounts that may write here. An export refuses while the record cannot be read, because it
+        would pass over the line of a writer that it does not know. The page settles nothing: it still gets its answer,
+        with nobody in this list, and can say why the messages wait."""
+        access = self._access()
+        if access is None:
+            if self.exporting:
+                raise outbox.CheckRefusal()
+            return []
         return [account["id"] for account in access["accounts"] if account["role"] in ("owner", "operator")]
 
     def _tell(self, unchecked):
@@ -296,10 +303,14 @@ class Running:
         """Number the waiting lines, or keep them without a number while the secret check cannot run. The reason goes
         to the page, and to the log once for each change. Only the refusal of the check is caught."""
         unchecked = None
+        # The page asks for `people` in a transaction of this room too, so it never runs while this is set.
+        self.exporting = True
         try:
             outbox.export(tx, row, self.secret_check())
         except outbox.CheckRefusal as refusal:
             unchecked = refusal.reason
+        finally:
+            self.exporting = False
         # With no line to number the export runs no check, so it does not end the reason that the roster found.
         if unchecked or self.refused not in CHECK_WAITS:
             self._tell(unchecked)
