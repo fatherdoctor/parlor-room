@@ -36,7 +36,7 @@ from parlor_room.room import pipeline, store, wake
 from parlor_room.room.pipeline import PostContext, Principal
 from parlor_room.routes import Request
 from parlor_room.sessions import Settings
-from parlor_room.room.roster import Roster
+from parlor_room.room.roster import ExchangeRoster, Roster
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
 
 
@@ -309,12 +309,12 @@ class JoinTests(unittest.TestCase):
             self.assertEqual([[row["active"] for row in data[where]] for where in records.MEMBER_SITES],
                              [[True, True], [True, True]], name)
             with store.transaction(self.sites[name].room.id) as tx:
-                shown = {(row["handle"], row["site"], row.get("role", "agent")) for row in Roster.describe(tx)}
-            self.assertEqual(shown, {("review", "local" if name == "north" else "outside", "agent"),
-                                     ("notes", "local" if name == "south" else "outside", "agent"),
-                                     ("moss", "local" if name == "north" else "outside", "operator"),
-                                     ("kite", "local" if name == "south" else "outside", "operator")})
-
+                agents, persons = Roster.describe(tx), ExchangeRoster.persons(tx)
+            north, south = ("local", "outside") if name == "north" else ("outside", "local")
+            self.assertCountEqual([(row["handle"], row["site"]) for row in agents],
+                                  [("review", north), ("notes", south)])
+            self.assertCountEqual([(row["handle"], row["site"], row["role"]) for row in persons],
+                                  [("moss", north, "operator"), ("kite", south, "operator")])
 
     def asks_on(self):
         self.admitted()

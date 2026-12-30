@@ -29,6 +29,10 @@ export function mentionAt(text, caret) {
 const starts = (value, query) => typeof value === "string"
   && [value, ...value.split(/[^\p{L}\p{N}]+/u)].some(part => part.toLowerCase().startsWith(query));
 
+// The people of both sites in a shared room. They are no agents, so they stand beside `members` and never in it.
+const personsOf = snapshot => Array.isArray(snapshot?.persons)
+  ? snapshot.persons.filter(person => typeof person?.id === "string") : [];
+
 function memberOrder(snapshot, sessions) {
   const members = roster(snapshot);
   const bySession = new Map(members.filter(member => member.session).map(member => [member.session, member.id]));
@@ -45,8 +49,11 @@ function memberOrder(snapshot, sessions) {
 
 // A row is { handle, member }, and Everyone has no member. Members of both sites are offered with their short "@handle".
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
-  if (!mention || !takesMention(null, snapshot)) return [];
-  const listed = roster(snapshot);
+  const persons = personsOf(snapshot);
+  // With one agent no name is needed to ask it, but there can still be a person to name.
+  const offers = takesMention(null, snapshot) || (persons.length > 0 && snapshot.room?.form !== "direct");
+  if (!mention || !offers) return [];
+  const listed = [...roster(snapshot), ...persons];
   const local = new Set(listed.filter(member => member.site !== "outside").map(member => member.handle?.toLowerCase()));
   const shared = snapshot?.exchange?.state === "confirmed";
   const members = listed.filter(member => member.state !== "offline"
@@ -95,8 +102,10 @@ function Choice({ row, selected, onChoose, site }) {
 export function MentionPicker({ viewId, text, field }) {
   const room = useStore(state => state.rooms?.[viewId]);
   const sessions = useStore(state => state.sessions);
-  // The members with the face and the color that the rest of the room shows.
-  const snapshot = { ...room, members: useMembers(room) };
+  const personFace = useStore(currentLook)?.person;
+  // The members with the face and the color that the rest of the room shows. A person has the face of the look.
+  const snapshot = { ...room, members: useMembers(room),
+    persons: personsOf(room).map(person => ({ ...person, face: personFace })) };
   const [mention, setMention] = useState(null);
   // The row that the arrow keys marked, for one query only: other letters start again at the first row.
   const [marked, setMarked] = useState(null);

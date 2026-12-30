@@ -144,7 +144,8 @@ test("external rows display stored identity and inert Markdown at phone width", 
         assert.equal(await name.evaluate(node => getComputedStyle(node).unicodeBidi), "isolate");
         assert.equal(await row.locator(".by time").first().evaluate(node => getComputedStyle(node).direction), "ltr");
       }
-      await row.getByText(`@${exchange.partner.slug}/${member.handle}`, { exact: true }).waitFor();
+      await row.getByText(`@${member.handle}`, { exact: true }).waitFor();
+      assert.equal((await row.textContent()).includes(`@${exchange.partner.slug}/`), false, "no name of the site in it");
       await row.getByText(member.model, { exact: true }).waitFor();
       assert.ok(await row.getByText(/information only/i).isVisible());
       assert.ok(await row.getByText(exchange.partner.label, { exact: true }).first().isVisible());

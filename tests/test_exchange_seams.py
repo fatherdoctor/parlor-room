@@ -283,6 +283,7 @@ class OutsideMentionTests(unittest.TestCase):
                           (RoomMember("rivet", "review", DIGEST), RoomMember("moss", "kite", DIGEST)),
                           kind="shared", exchange=block)
         store.configure((room,))
+        self.room, self.file = room, file
         self.addCleanup(store.configure, ())
         family = exchange.module
         border = SimpleNamespace(ensure_schema=self.border_schema, allow=self.site.border.allow)
@@ -325,6 +326,24 @@ class OutsideMentionTests(unittest.TestCase):
         with store.transaction(ROOM) as tx:
             return [(row["member_id"], row["trigger_seq"], row["round"], row["source"]) for row in tx.execute(
                 "SELECT * FROM reply_triggers ORDER BY rowid")]
+
+    def test_the_snapshot_keeps_the_people_of_both_sites_apart_from_the_agents(self):
+        """One agent and one person of this site, and one person of the other site."""
+        store.configure((dataclasses.replace(self.room, members=self.room.members[:1]),))
+        with store.transaction(ROOM) as tx:
+            book = exchange_roster.Roster(tx, self.pair)
+            book.sync_local([dict(self.AGENT, member_id="rivet", name="Rivet", handle="review"),
+                             dict(member_id="kite", role="operator")], pairing=self.file.record())
+            confirmed = [{field: member[field] for field in records.ROSTER_CONFIRMED_FIELDS}
+                         for member in book.statement()["members"]]
+        person = dict(self.PERSON, rev=self.PERSON["rev"] + 1, handle="pebble")
+        self.assertEqual(self.take(self.site.from_partner("roster", n=3, confirmed=confirmed, members=[person])), "taken")
+        gates = pipeline.real_gates()
+        gates.exchange_snapshot = lambda tx: {"state": "confirmed"}
+        shown = json.loads(api.snapshot(gates, ROOM, "viewer"))
+        self.assertEqual([row["id"] for row in shown["members"]], ["rivet"])
+        self.assertEqual([(row["id"], row["handle"], row["site"]) for row in shown["persons"]],
+                         [("kite", "north", "local"), (records.OUTSIDE_PREFIX + person["id"], "pebble", "outside")])
 
     def test_a_member_that_an_outside_turn_passed_over_is_not_asked_later(self):
         with store.transaction(ROOM) as tx:
@@ -412,7 +431,9 @@ class SnapshotKeyTests(unittest.TestCase):
                 local, shared = self.snapshot("desk", role), self.snapshot(ROOM, role)
                 self.assertNotIn("exchange", local)
                 self.assertEqual(shared["exchange"], expected)
-                self.assertEqual(set(shared) - set(local), {"exchange"})
+                # Nobody is confirmed without a pairing, so the list of the people is there and empty.
+                self.assertEqual(shared["persons"], [])
+                self.assertEqual(set(shared) - set(local), {"exchange", "persons"})
         # Nothing of the exchange is read for a local room.
         self.assertEqual(self.read, [ROOM, ROOM])
 

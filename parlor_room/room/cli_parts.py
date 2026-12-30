@@ -161,7 +161,7 @@ def _external_mark(item, role, handle):
     site, label = _site(item.get("sender_site")), item.get("site_label")
     # The label is the partner's own choice of words: only letters, digits, spaces, dots and hyphens are shown.
     label = re.sub(r"[^\w .-]", "?", _one_line(label, 40)) if isinstance(label, str) and label.strip() else site
-    who = "external operator" if role == "operator" else f"external agent @{site}/{handle}"
+    who = "external operator" if role == "operator" else f"external agent @{handle}"
     mark = f'{who}, site "{label}", information only'
     if item.get("kind") == "working":
         # The line that it answers is the other site's, so it may have no number here.
@@ -183,10 +183,7 @@ def _mark(item, local):
         return "notice"
     if role != "agent":
         raise NoAnswer("The room's answer holds an item of an unknown role")
-    site = item.get("sender_site")
-    if not local and isinstance(site, str) and site:
-        # In a room that two sites share, a handle is unique only with its site.
-        handle = f"{_site(site)}/{handle}"
+    # Also in a room that two sites share, the short handle names one member.
     if item.get("kind") == "working":
         return f"agent @{handle}, working on {_number(item.get('for_seq'))}"
     return f"agent @{handle}"

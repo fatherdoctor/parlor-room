@@ -218,11 +218,12 @@ class Roster:
                         ' VALUES (?, ?, ?, 1, NULL, 1)', (handle, member_id, self.tx.now))
 
     def _reserved_room_handles(self, member_id):
+        """The handles that other members of this room have or keep. An old one of this member is free for it."""
         if not self.tx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='room_handles'").fetchone():
             return set()
         return {row[0].lower() for row in self.tx.execute(
-            'SELECT handle FROM room_handles WHERE ("current"=1 AND member_id IS NOT ?)'
-            ' OR ("current"=0 AND reserved_until > ?)', (member_id, self.tx.now))}
+            'SELECT handle FROM room_handles WHERE member_id IS NOT ? AND ("current"=1 OR reserved_until > ?)',
+            (member_id, self.tx.now))}
 
     def _number_local(self, handle, taken, *, member_id=None):
         reserved = taken | set(records.RESERVED_HANDLES) | self._reserved_room_handles(member_id)
@@ -254,7 +255,7 @@ class Roster:
         agent_handles = {m["handle"].lower() for m in members if m["role"] == AGENT and m.get("handle")}
         person_handles = {r["handle"].lower() for r in current.values()
                           if r["role"] == OPERATOR and r["member_id"] in ids and r["handle"]}
-        operators, renamed = {}, set()
+        operators, numbered, renamed = {}, set(), set()
         for index, member in enumerate(members):
             role = member["role"]
             if role not in records.MEMBER_ROLES:
@@ -291,6 +292,7 @@ class Roster:
                                                     member_id=member["member_id"])
                     member = {**member, "handle": new_handle}
                     members[index] = member
+                    numbered.add(member["member_id"])
                     if row is None or new_handle != row["handle"]:
                         renamed.add(member["member_id"])
             if _clash(member, members[:index]):
@@ -302,6 +304,9 @@ class Roster:
             member_id = member["member_id"]
             row = current.get(member_id)
             crossing = operators.get(member_id)
+            if member_id in numbered:
+                # Also when the number is the one that the partner knows already: the room must show it again.
+                self._set_room_handle(member_id, member["handle"])
             if row and (row["role"] != member["role"] or (crossing and row["crossing_id"] != crossing)):
                 self._withdraw(row)
                 row = None
@@ -313,7 +318,6 @@ class Roster:
             row.update(_profile(member), rev=row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(row)
             if member_id in renamed:
-                self._set_room_handle(member_id, row["handle"])
                 self._notify_handle(row)
 
         if pairing and pairing["state"] == CONFIRMED:

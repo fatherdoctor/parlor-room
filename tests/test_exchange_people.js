@@ -103,9 +103,11 @@ test("the list after @ offers the members of both sites and knows the site of an
   const { choicesFor, mentionAt } = await part("mention-picker");
   const { externalOrigin } = await part("external");
   const member = (id, handle, site, extra = {}) => ({ id, handle, label: handle, site, state: "active", ...extra });
-  const members = [member("rivet", "rivet", "local"), member("out.3b7a0e94d1c5", "juniper", "outside"),
-    member("out.81f3c6d07a2e", "kite", "outside", { role: "operator" })];
-  const offered = state => choicesFor(mentionAt("@", 1), { room: { form: "group" }, members, exchange: { ...snapshot, state } });
+  const agents = [member("rivet", "rivet", "local"), member("out.3b7a0e94d1c5", "juniper", "outside")];
+  const persons = [member("out.81f3c6d07a2e", "kite", "outside", { role: "operator" })];
+  const members = [...agents, ...persons];
+  const offered = state => choicesFor(mentionAt("@", 1),
+    { room: { form: "group" }, members: agents, persons, exchange: { ...snapshot, state } });
   assert.deepEqual(offered("confirmed").map(row => row.handle), ["rivet", "juniper", "kite", "everyone"]);
   assert.deepEqual(offered("cut").map(row => row.handle), ["rivet", "everyone"]);
   // This label is what draws the globe at a row.

@@ -409,6 +409,14 @@ class ExchangeRoster:
                      for site in (cls.LOCAL, cls.OUTSIDE)
                      for row in cls.confirmed(tx, site, role="operator") if row["handle"])
 
+    @classmethod
+    def persons(cls, tx):
+        """The key `persons` of the snapshot of a shared room: the people of both sites, for the list after "@". They
+        never stand in `members`, which the page and the wake controller read as the agents."""
+        return [{"id": person.member_id, "handle": person.handle, "label": person.label, "site": person.site,
+                 "kind": person.kind, "role": "operator", "state": "active", "profile": Profiles.configured(person)}
+                for person in cls.people(tx)]
+
 
 class Roster:
     """The members of a room, from its configuration, and the owner of each as it is known now."""
@@ -527,7 +535,7 @@ class Roster:
 
     @classmethod
     def describe(cls, tx):
-        """The key `members` of the stream snapshot. `muted` is always false here: the page reads the
+        """The key `members` of the stream snapshot: the agents, and no person. `muted` is always false here: the page reads the
         mutes from the key `mute`. `profile` always has
         its three keys, and the page offers Rename for a member whose `profile` has the key `face`. `handles` starts with
         the present one; the old ones after it mark old messages, also when another member has one of them now."""
@@ -556,10 +564,4 @@ class Roster:
                 "running": member.member_id in calls if member.kind == "runner" else cls.works(session),
                 # The ID of its own chat in the chat list.
                 "session": None if session is None else member.session})
-        for person in ExchangeRoster.people(tx):
-            described.append({"id": person.member_id, "handle": person.handle, "label": person.label,
-                              "site": person.site, "kind": person.kind, "role": "operator", "state": "active",
-                              "profile": Profiles.configured(person)})
         return described
-
-

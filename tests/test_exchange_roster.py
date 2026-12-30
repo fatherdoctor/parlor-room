@@ -12,6 +12,7 @@ import exchange_fakes as fakes
 from parlor_room.exchange import keys, outbox, records, roster
 from parlor_room.room import members, store
 from parlor_room.room.pipeline import Refusal
+from parlor_room.room.roster import Handles
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
 
 
@@ -288,6 +289,18 @@ class ExchangeRoster(unittest.TestCase):
                                              "rivet2": "outside" if slug == "north" else "local"})
         with store.transaction("other") as tx:
             self.assertEqual([m.handle for m in members.roster(tx)], ["rivet"])
+
+        # The owner gives the agent its first name back while the partner has it: the kept `rivet2` is still its own.
+        with store.transaction("south") as tx:
+            Handles.set(tx, "south_agent", "rivet")
+            s_book = roster.Roster(tx, south_key.record()["pair"])
+            before = s_book.statement()["members"]
+            (own,) = [m for m in members.roster(tx) if m.site == "local"]
+            self.assertEqual(own.handle, "rivet")
+            s_book.sync_local([self._entry(configs["south"], "south_agent", own.handle, "Rivet")],
+                              pairing=south_key.record())
+            self.assertEqual(s_book.statement()["members"], before)
+            self.assertEqual({m.handle: m.site for m in members.roster(tx)}, {"rivet": "outside", "rivet2": "local"})
 
         # Adding a local agent whose handle is taken gets `rivet3` when `rivet2` is also taken.
         with store.transaction("south") as tx:

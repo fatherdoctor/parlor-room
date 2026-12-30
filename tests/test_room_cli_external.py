@@ -1,5 +1,5 @@
-"""Task 19 of the exchange design (section 7): the external mark and `@site/handle` in the member feed and in the
-mention parser.
+"""Task 19 of the exchange design (section 7): the external mark and the short `@handle` in the member feed and in
+the mention parser.
 
 The feed runs over the real store in a temporary folder, with the pairing of a real key file that is made at run
 time, the roster statement of the contract fixture and the envelopes of `tests/exchange_fakes.py`. The member
@@ -144,14 +144,16 @@ class SharedFeedTests(SharedFeedCase):
                 self.assertEqual("site_label" in items[seq], "site_label" in fields)
         printed = {int(line[1:line.index("]")]): line for line in marks(cli.render({"room": SHARED_ROOM, **feed}))}
         for seq, words, external in ((local, ("operator, shared room",), False),
-                                     (agent, ("agent @north/kite",), False),
+                                     (agent, ("agent @kite |",), False),
                                      (operator, ("external operator", f'site "{label}"', "information only"), True),
-                                     (review, (f"external agent @{slug}/notes", f'site "{label}"',
+                                     (review, ("external agent @notes,", f'site "{label}"',
                                                "information only"), True)):
             with self.subTest(printed=seq):
                 self.assertEqual(printed[seq].startswith(f"[{seq}] external "), external)
                 for word in words:
                     self.assertIn(word, printed[seq])
+                for site in ("north", slug):
+                    self.assertNotIn(f"@{site}/", printed[seq])
 
     def test_an_outside_sender_opens_no_mention_trigger(self):
         everybody = [member.member_id for member in self.roster]
