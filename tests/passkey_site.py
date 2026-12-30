@@ -21,7 +21,7 @@ from unittest.mock import patch
 from parlor_room import enroll_limit
 from parlor_room.access import COOKIE, SESSION_SECONDS, digest
 from parlor_room.passkey_verify import ES256
-from parlor_room.routes import CEREMONIES
+from parlor_room.routes import PASSKEY_CEREMONIES
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from passkey_fakes import Authenticator, text
@@ -30,7 +30,7 @@ from passkey_keys import generate_key, openssl_of_root, sign
 NAME = "parlor.localhost"
 HOST = f"{NAME}:8447"
 ORIGIN = f"http://{HOST}"
-OPTIONS, REGISTER, SIGN_IN = CEREMONIES
+OPTIONS, REGISTER, SIGN_IN = PASSKEY_CEREMONIES
 
 
 def raw(value):

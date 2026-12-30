@@ -304,7 +304,7 @@ class RoleTests(unittest.TestCase):
 
     def test_a_ceremony_takes_its_place_as_the_enrollment_does_and_sets_the_cookie_of_its_answer(self):
         """The throttle is that of the links. tests/test_signin_api.py has the ceremonies and their records."""
-        options, register, sign_in = routes.CEREMONIES
+        options, register, sign_in = routes.PASSKEY_CEREMONIES
         value = self.access.sign_in("kite")
         no = Response(401, {"error": "no"})
         self.handler.side_effect = [no, Response(200, {"ok": True}, token=value), no]

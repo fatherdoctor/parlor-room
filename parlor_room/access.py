@@ -104,6 +104,11 @@ class Access:
         finally:
             self._local.seen = None
 
+    def browser_word(self):
+        """The fixed device word for this request, or None for an unknown browser."""
+        word = getattr(self._local, "seen", None)
+        return word if word in SEEN else None
+
     def _seen(self):
         """For a new session. An unknown browser is marked, which tells the session from one of an older version."""
         key = getattr(self._local, "seen", None)

@@ -21,6 +21,7 @@ from .messages import MessageError
 MODULES = (
     "access_api",
     "approvals_api",
+    "connect_api",
     "devices_api",
     "exchange.api",
     "exchange.api_members",
@@ -42,12 +43,15 @@ MODULES = (
 )
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
-# The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
-# passkey_api names them, and server.py reaches them as it reaches the enrollment. No other route is without a cookie.
+# Only the named passkey and connection ceremonies share the enrollment's cookie exemption.
 PASSKEY_OPTIONS = "/api/passkey/options"
 PASSKEY_REGISTER = "/api/passkey/register"
 PASSKEY_SIGN_IN = "/api/passkey/sign-in"
-CEREMONIES = (PASSKEY_OPTIONS, PASSKEY_REGISTER, PASSKEY_SIGN_IN)
+CONNECT_START = "/api/connect/start"
+CONNECT_POLL = "/api/connect/poll"
+CONNECT_CANCEL = "/api/connect/cancel"
+PASSKEY_CEREMONIES = (PASSKEY_OPTIONS, PASSKEY_REGISTER, PASSKEY_SIGN_IN)
+CEREMONIES = (*PASSKEY_CEREMONIES, CONNECT_START, CONNECT_POLL, CONNECT_CANCEL)
 
 
 @dataclass(frozen=True)
@@ -77,13 +81,16 @@ class Route:
 
 CAPABILITIES = ("read", "write", "administer")  # the columns of the roles, in the order of ROLES
 
-# The minimum role of every route, or None for the four routes without a cookie. This is the whole policy: a route
+# The minimum role of every route, or None for the seven routes without a cookie. This is the whole policy: a route
 # without a row here is an error (`check_permissions`), so no route is added without a decision about its role.
 PERMISSIONS = {
     ("POST", ENROLL): None,
     ("POST", PASSKEY_OPTIONS): None,
     ("POST", PASSKEY_REGISTER): None,
     ("POST", PASSKEY_SIGN_IN): None,
+    ("POST", CONNECT_START): None,
+    ("POST", CONNECT_POLL): None,
+    ("POST", CONNECT_CANCEL): None,
 
     ("GET", "/api/me"): "viewer",
     ("POST", "/api/logout"): "viewer",
@@ -119,6 +126,9 @@ PERMISSIONS = {
     ("POST", "/api/room/image"): "operator",
     ("POST", "/api/room/nudge"): "operator",
 
+    ("GET", "/api/connect/waiting"): "owner",
+    ("POST", "/api/connect/approve"): ("owner", "touch"),
+    ("POST", "/api/connect/deny"): "owner",
     ("GET", "/api/accounts"): "owner",
     ("POST", "/api/accounts"): ("owner", "touch"),
     ("POST", "/api/accounts/update"): ("owner", "touch"),  # its rule: only when the change gives something
@@ -215,7 +225,7 @@ def permission_touch(row):
 def check_permissions(table, permissions=PERMISSIONS):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
     a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
-    rows of the three CEREMONIES, by name: no other route can be without a cookie. The touches of EXCHANGE_TOUCH
+    rows of the six CEREMONIES, by name: no other route can be without a cookie. The touches of EXCHANGE_TOUCH
     are held to as well."""
     def no(key, problem):
         return ValueError(f"The route {key[0]} {key[1]} {problem}")
