@@ -1,6 +1,7 @@
 # Your first ten minutes
 
-Start with Claude Code open in a plain terminal in a work folder named Rivet. Have two more work folders,
+Start Claude Code in a plain terminal in a work folder named Rivet. Send a message and wait for its answer, so the
+session has a conversation file. Have two more work folders,
 Moss and Kite, ready for the agents you will start. Run Parlor Room as your normal Linux user. You need
 Python 3.11 or newer, and tmux for sessions that can receive messages.
 

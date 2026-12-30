@@ -141,8 +141,10 @@ again.
    For a user service, run `systemctl --user stop parlor-room`. For a page that the older `scripts/parlor-agent`
    started, run `tmux kill-session -t =parlor-page`.
    Use Ctrl-C for a foreground server. For a background server, stop the process serving your configuration.
-2. Stop the helpers of the agents too, because they write into the same folder: run
-   `systemctl --user stop 'parlor-room-attend-*'`. Your agents go on. Where no user service keeps a helper,
+2. Stop the helpers of this site too, because they write into its folder. List them with
+   `systemctl --user list-units 'parlor-room-attend-*'`, and inspect each with `systemctl --user cat UNIT`:
+   its log path identifies the site folder. Stop each matching unit with `systemctl --user stop UNIT`. Repeat as
+   each agent account if needed. Your agents go on. Where no user service keeps a helper,
    `./parlor-room leave` ends it and unlinks its agent; after a later `./parlor-room join` the page asks for **Allow** again.
 3. Copy the data while all of this is stopped. For the default setup with no `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override, run:
 
