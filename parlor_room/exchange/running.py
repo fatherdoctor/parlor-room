@@ -263,6 +263,8 @@ class Running:
     def _number_roster(self, tx, row, statement):
         held = outbox.held(tx, row, statement)
         if held:
+            if held["why"] in CHECK_WAITS:
+                self._tell(held)
             return held["why"]
         previous = _last(tx, row["pair"], "roster")
         if any(field not in previous or previous[field] != value for field, value in statement.items()):
@@ -298,7 +300,9 @@ class Running:
             outbox.export(tx, row, self.secret_check())
         except outbox.CheckRefusal as refusal:
             unchecked = refusal.reason
-        self._tell(unchecked)
+        # With no line to number the export runs no check, so it does not end the reason that the roster found.
+        if unchecked or self.refused not in CHECK_WAITS:
+            self._tell(unchecked)
         self.unchecked = unchecked
 
     def _maintain(self, tx, row):
@@ -313,7 +317,7 @@ class Running:
         statement = people.statement(takes)
         if refused in ROSTER_REFUSALS:
             refused = self._number_roster(tx, row, statement) or refused
-        # The export check reports a check that cannot run for the whole room.
+        # A check that cannot run has one record for the whole room (`_tell`).
         if refused not in CHECK_WAITS:
             self._log_change(self.refused, refused)
         self.refused = refused

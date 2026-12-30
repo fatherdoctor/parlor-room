@@ -520,6 +520,23 @@ class RunningTests(unittest.TestCase):
                     self.assertIn(name, [member["name"] for member in self.stated()])
                     self.assertIsNone(self.roster_refusal())
 
+    def test_the_log_says_once_that_the_check_cannot_run_also_with_no_message(self):
+        path, _ = self.secret_file()
+        self.pending()
+        self.hello()
+        with self.run_site():
+            before = self.lines()
+        path.unlink()
+        for what, release in (("the list waits", version()), ("a hello waits too", "an invented release")):
+            log = io.StringIO()
+            with (self.subTest(what), patch.object(running, "version", return_value=release),
+                  contextlib.redirect_stderr(log), self.run_site()):
+                for _ in range(3):
+                    api.running(self.room).need()
+                self.assertEqual(self.lines(), before)
+                self.assertEqual([row["result"] for row in map(json.loads, log.getvalue().splitlines())
+                                  if row["action"] == records.AUDIT_CARRIER], [records.WAITS_FOR_FILE])
+
     def test_a_line_of_a_member_that_the_list_has_no_place_for_says_so(self):
         self.pending()
         self.hello()
