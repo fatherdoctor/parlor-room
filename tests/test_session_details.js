@@ -337,8 +337,8 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       assert.equal(await permissions.textContent(), "open");
       await page.getByRole("button", { name: "Done" }).click();
       assert.equal(await dialog.evaluate(node => node.open), false);
-      assert.equal(await page.evaluate(() => document.activeElement?.dataset?.field), "permission_mode",
-        "closing gives the focus back to the tap target");
+      // The dialog says that it closed a moment after it did, and the focus goes back then.
+      await page.waitForFunction(() => document.activeElement?.dataset?.field === "permission_mode");
 
       // The picture and the send buttons stay usable with long labels.
       const long = "example-model-with-a-very-long-name-that-cannot-be-shortened-0123456789";
