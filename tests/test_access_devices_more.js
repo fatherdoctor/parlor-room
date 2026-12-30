@@ -266,6 +266,10 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
         assert.ok(signOut.height >= 44 && remove.height >= 44, "at least 2.75rem high");
       }
 
+      // "Add a device" stands in a fold below the boxes.
+      await dialog.getByText("Or make a one-time link instead").click();
+      await dialog.getByRole("button", { name: "Add a device" }).waitFor();
+
       // Check real rendered contrast (>= 4.5:1) on box text, pills, and buttons in both schemes.
       const ratios = await dialog.evaluate(() => {
         const parse = value => {
@@ -287,7 +291,7 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
         };
         const panel = parse(getComputedStyle(document.getElementById("settings-dialog")).backgroundColor);
         const out = [];
-        const addBtn = document.querySelector("#settings-dialog .dv-top > .device-add > button:first-child");
+        const addBtn = document.querySelector("#settings-dialog .dv-fold > .device-add > button:first-child");
         if (addBtn) {
           const style = getComputedStyle(addBtn);
           const rawBg = parse(style.backgroundColor);

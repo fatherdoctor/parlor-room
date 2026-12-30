@@ -1,16 +1,21 @@
-/* The part "Devices" of Settings: one colored box per device, and "Add a device" at the top. */
-.dv-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: .75rem;
-  margin: .35rem 0 .85rem;
+/* The part "Devices" of Settings: the cards of new devices, one colored box per device, and "Add a device" in a fold
+   below the person's own boxes. */
+.dv-top { margin: .35rem 0 .85rem; color: var(--muted); font-size: .875rem; }
+/* The cards are those of connect.css, with the space of this part around them. */
+#devices-title ~ .connect-cards:not(:empty) { margin-block: .6rem .85rem; }
+.settings-section .connect-account > select { margin-block: 0; }
+
+.dv-fold { margin-block-start: .6rem; }
+.dv-fold > summary {
+  min-block-size: var(--tap);
+  padding-block: .7rem;
+  color: var(--muted);
+  font-size: .875rem;
+  cursor: pointer;
 }
-.dv-top > p { margin: 0; color: var(--muted); font-size: .875rem; }
-.dv-top > .device-add { display: contents; }
-.dv-top > .device-add > button:first-child {
-  grid-column: 2;
-  justify-self: end;
+.dv-fold > .device-add { display: grid; grid-template-columns: minmax(0, 1fr); }
+.dv-fold > .device-add > button:first-child {
+  justify-self: start;
   min-inline-size: 0;
   min-block-size: 2.25rem;
   margin-inline-start: 0;
@@ -25,20 +30,19 @@
 }
 /* Keeps the primary ground and contrast over .secondary hover/active in shell/app.css. */
 @media (hover: hover) {
-  .dv-top > .device-add > button:first-child:hover:not(:disabled, [aria-disabled="true"]) {
+  .dv-fold > .device-add > button:first-child:hover:not(:disabled, [aria-disabled="true"]) {
     background-color: var(--accent);
     color: var(--on-accent);
     filter: brightness(1.12);
   }
 }
-.dv-top > .device-add > button:first-child:active:not(:disabled, [aria-disabled="true"]) {
+.dv-fold > .device-add > button:first-child:active:not(:disabled, [aria-disabled="true"]) {
   background-color: var(--accent);
   color: var(--on-accent);
   filter: brightness(.92);
 }
-.dv-top > .device-add > :not(button:first-child) { grid-column: 1 / -1; }
-.dv-top > .device-add > :not(button:first-child, :empty) { margin-block-start: .5rem; }
-.dv-top > .device-add > .show-current-link { justify-self: start; margin-inline-start: 0; }
+.dv-fold > .device-add > :not(button:first-child, :empty) { margin-block-start: .5rem; }
+.dv-fold > .device-add > .show-current-link { justify-self: start; margin-inline-start: 0; }
 
 .dv-list { display: grid; gap: .65rem; margin: 0; padding: 0; list-style: none; }
 .dv-lost-list { margin-block-start: .65rem; }
@@ -234,14 +238,14 @@ label.lost-entry { cursor: pointer; }
   .dv > .act .bt { flex: 1; }
   .dv .ask .act:has(> :nth-child(3)) { flex-direction: column; align-items: stretch; }
   .dv .bt.link { padding-inline: .35rem; }
-  .dv-top > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+  .dv-fold > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
 }
 @media (any-pointer: coarse) {
-  .dv-top > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+  .dv-fold > .device-add button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
 }
 /* For a finger a button looks 36 px high and takes 44: the edge that nobody sees, as in shell/app.css. */
 @media (width < 44.0625rem), (any-pointer: coarse) {
-  .dv .bt, .dv-top > .device-add > button:first-child {
+  .dv .bt, .dv-fold > .device-add > button:first-child {
     min-block-size: var(--tap);
     min-inline-size: var(--tap);
     border: var(--tap-edge) solid transparent;
@@ -249,6 +253,6 @@ label.lost-entry { cursor: pointer; }
     background-clip: padding-box;
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent);
   }
-  .dv .bt:is(.go, .fullred, .link), .dv-top > .device-add > button:first-child { box-shadow: none; }
-  .dv .bt:focus-visible, .dv-top > .device-add > button:first-child:focus-visible { outline-offset: calc(2px - var(--tap-edge)); }
+  .dv .bt:is(.go, .fullred, .link), .dv-fold > .device-add > button:first-child { box-shadow: none; }
+  .dv .bt:focus-visible, .dv-fold > .device-add > button:first-child:focus-visible { outline-offset: calc(2px - var(--tap-edge)); }
 }

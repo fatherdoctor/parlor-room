@@ -473,7 +473,11 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
       const page = await start("viewer", { more: { mode: "passkey", passkeys: [] }, link: { link: text, seconds: 0.05 } });
       const scope = () => (wide ? page.host.all(node => node.localName === "dialog")[0] : page.host);
       const drawn = () => (scope()?.all(node => node.getAttribute("class") === "device-scan" || node.localName === "code") ?? []);
-      await page.press(page.host, "Add a device");
+      const [fold] = page.host.all(node => node.localName === "details");
+      assert.equal(fold.open, false, `${name}: the fold is closed at first`);
+      // The stand-in for the page has no fold of its own, so the check opens it as the browser does.
+      fold.open = true;
+      await page.press(fold, "Add a device");
       assert.deepEqual(drawn().map(node => node.localName), coded ? ["svg", "code"] : ["code"], name);
       assert.equal(drawn().at(-1).textContent, text, name);
       if (coded) {

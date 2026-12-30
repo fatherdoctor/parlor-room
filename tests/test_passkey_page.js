@@ -51,6 +51,7 @@ test("from the first passkey and naming step to a lost device and a new person",
     let dialog = await settings(first);
     await dialog.getByRole("button", { name: "Devices", exact: true }).click();
     await dialog.getByText("Laptop").waitFor();
+    await dialog.getByText("Or make a one-time link instead").click();
     await dialog.getByRole("button", { name: "Add a device" }).click();
     const second = await device(await dialog.locator(".device-add code").textContent(), { close: true });
     await dialog.evaluate(node => node.close());

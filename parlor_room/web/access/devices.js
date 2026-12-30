@@ -14,12 +14,14 @@ import { can, me, refreshMe, setMe, signOut } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
+import { ConnectCards, followWaiting } from "./connect.js";
 import { buildOtherBoxes, buildOwnBoxes, failure, isHere, joinNames, kindColor, listOf, near, passkeyName, stateWords } from "./devices_parts.js";
 import { ANSWER_MS, LinkOnce } from "./link-once.js";
 import { LostList, LostReport, refusal } from "./lost-device.js";
 import { loadAccounts, ownerAccounts } from "./people.js";
 import { qrCells } from "./qr.js";
 
+const CONNECT_MS = 3000; // How often the requests of new devices are asked for while this part shows.
 const PASSKEYS_OFF = {
   name_needed: "Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or parlor.localhost).",
   openssl_needed: "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at /usr/bin/openssl.",
@@ -109,13 +111,28 @@ function withCode(node) {
   return node;
 }
 
+// A press on the line of an open fold closes it, but not while a link shows or is on its way: its window stands inside.
+function keepLink(event) {
+  const fold = event.currentTarget.parentNode;
+  if (fold.open && fold.querySelector("code, .show-current-link, [aria-disabled]")) event.preventDefault();
+}
+
 // DevicesSetting draws a new one, with a new `key`, when Settings closes and when the identity ends. LinkOnce is called,
-// not placed, because only what it gives back holds the link: its state is the state of this component.
-const AddDevice = () => withCode(LinkOnce({
-  className: "device-add", label: "Add a device", path: "/api/devices/link", body: {}, words: "add a device",
-  ready: "The link is ready. Open it on the new device.", hint: "Works once, for ten minutes.",
-  over: "The time of the link is over. Add a device again for a new one.", refused: linkRefusal,
-}));
+// not placed, because only what it gives back holds the link: its state is the state of this component. The browser
+// opens and closes the fold, and a new one is closed.
+function AddDevice() {
+  const link = withCode(LinkOnce({
+    className: "device-add", label: "Add a device", path: "/api/devices/link", body: {}, words: "add a device",
+    ready: "The link is ready. Open it on the new device.", hint: "Works once, for ten minutes.",
+    over: "The time of the link is over. Add a device again for a new one.", refused: linkRefusal,
+  }));
+  return html`
+    <details class="dv-fold">
+      <summary onClick=${keepLink}>Or make a one-time link instead</summary>
+      ${link}
+    </details>
+  `;
+}
 
 // One device box: tile, bold name, state line, a small line under it (the passkey the box signs in with, or the
 // command that removes the only passkey), buttons, and any open question or lost-device clean-up list inside it.
@@ -375,6 +392,7 @@ export function DevicesSetting() {
 
   const left = value => listOf(value).filter(({ id }) => !gone.has(id));
   const passkeys = person.mode === "passkey";
+  const connects = owner && passkeys;
   const ownPasskeys = listOf(person.passkeys);
   const known = listOf(person.devices).length > 0;
   const own = known ? left(person.devices) : [{ id: "current", this_device: true }];
@@ -419,6 +437,26 @@ export function DevicesSetting() {
     // The person can become known, or another one, after the opening.
     if (opened.current && owner && known) void loadAccounts({ reusePending: true });
   }, [owner, known, person.account]);
+
+  // The heading gets a size when Settings opens on this part, and loses it when Settings closes or shows another part.
+  useEffect(() => {
+    if (!connects || !globalThis.ResizeObserver) return undefined;
+    const heading = title.current;
+    let stop = null;
+    const observer = new ResizeObserver(() => {
+      const shown = heading.getClientRects().length > 0;
+      if (shown && !stop) stop = followWaiting(CONNECT_MS);
+      if (!shown && stop) {
+        stop();
+        stop = null;
+      }
+    });
+    observer.observe(heading);
+    return () => {
+      observer.disconnect();
+      stop?.();
+    };
+  }, [connects]);
 
   // With no box left to go to, the heading takes the focus.
   useLayoutEffect(() => {
@@ -491,12 +529,14 @@ export function DevicesSetting() {
     ? ownBoxes.filter(other => other.key !== target.key && other.viaPasskey?.id === target.passkey.id)
     : []);
 
+  // The cards stand after the heading: Settings takes the first heading of a part for its name in the list of parts.
   return html`
     <h3 id="devices-title" tabindex="-1" ref=${title}>Devices</h3>
-    <div class="dv-top">
-      <p>${passkeys ? "The devices that can open Parlor as you." : "Where you are signed in."}</p>
-      ${passkeys ? html`<${AddDevice} key=${round} />` : null}
-    </div>
+    <${ConnectCards} />
+    <p class="dv-top">
+      ${passkeys ? "The devices that can open Parlor as you." : "Where you are signed in."}
+      ${connects ? " To connect another computer, open Parlor there and choose Connect from another device." : null}
+    </p>
     ${person.mode === "link" ? html`
       <p class="dialog-note device-mode">${PASSKEYS_OFF[person.passkey_status] ?? "Passkeys are off."}</p>
     ` : null}
@@ -516,6 +556,7 @@ export function DevicesSetting() {
         ${reported.map(report => html`<${LostReport} key=${report.passkey} report=${report} mail=${mail} />`)}
       </ul>
     ` : null}
+    ${passkeys ? html`<${AddDevice} key=${round} />` : null}
     ${people.map(({ id, label, boxes }) => html`
       <div class="device-person" key=${id}>
         <h4 id=${`devices-of-${id}`}>${label || "No name"}</h4>
