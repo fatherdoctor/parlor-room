@@ -301,8 +301,6 @@ h2 { font-size: 1.02rem; }
   transition: none;
   cursor: grabbing;
 }
-.order-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
-.order-actions [aria-disabled="true"] { opacity: .55; }
 .order-note { color: var(--muted); font-size: .8rem; margin: .25rem .65rem; }
 
 @media (prefers-reduced-motion: reduce) {

@@ -10,11 +10,10 @@ import { agentLooks } from "../room-feed/members.js";
 import { RenameDialog, loadRenameStyle } from "../room-feed/rename.js";
 import { connectPictures } from "../rooms/room-menu.js";
 import { usePerson } from "../settings/person.js";
-import { adjacentMove } from "./arrange.js";
-import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect } from "../vendor/preact-htm.js";
 
 // A call into ui-sessions.js, which holds the list (see core/legacy-dom.js).
-const { chatNamed, moveChat } = upcalls("chatNamed", "moveChat");
+const { chatNamed } = upcalls("chatNamed");
 
 const isRoom = entry => entry.kind === "room";
 const isDirect = entry => isRoom(entry) && entry.form === "direct";
@@ -95,20 +94,6 @@ connectPictures({
 
 const slice = createSlice("ui.naming", null);
 
-function MoveButtons({ id }) {
-  const entries = useStore(state => state.sessions) ?? [];
-  const notice = useStore(state => state["ui.orderNotice"]);
-  const button = (step, label) => {
-    // A chat of another computer is no part of the order that the page can save (settings_api.py refuses it), so the
-    // arrows look at the local rows alone.
-    const before = adjacentMove(entries.filter(row => !row.host), id, step);
-    return html`<button type="button" class="secondary" aria-disabled=${String(before === undefined)}
-      onClick=${() => before !== undefined && moveChat(id, before)}>${label}</button>`;
-  };
-  return html`${button(-1, "Move up")} ${button(1, "Move down")}
-    <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>`;
-}
-
 // The two names of one agent, as `/api/settings/chat` takes them: `list_name` is the formal name of the list and
 // `room_name` the name in a room. The route calls the formal one `name`, and refuses a wrong one with `invalid_name`; the
 // dialog reads that as the field of the list, so the word becomes `invalid_list_name` here.
@@ -145,7 +130,6 @@ export async function skipName(id) {
 
 function NameDialog() {
   const id = useStore(state => state["ui.naming"]);
-  const wrapper = useRef(null);
   const entries = useStore(state => state.sessions) ?? [];
   const { byEntry, all } = useAgents(entries);
   const agent = byEntry.get(id);
@@ -154,19 +138,11 @@ function NameDialog() {
   const names = useStore(canName);
   // It closes with the right, and does not come back by itself.
   useLayoutEffect(() => { if (id !== null && !names) slice.update(() => null); }, [id, names]);
-  useLayoutEffect(() => {
-    if (!agent || !names) return;
-    // The shared dialog keeps its own form. Mount these chat-list controls beside its heading.
-    const controls = document.createElement("div");
-    controls.className = "order-actions";
-    wrapper.current.querySelector(".dialog-head").after(controls);
-    render(html`<${MoveButtons} id=${id} />`, controls);
-    return () => { render(null, controls); controls.remove(); };
-  }, [id, Boolean(agent), names]);
   if (!agent || !entry || !names) return null;
-  return html`<div ref=${wrapper}><${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
+  // The dialog edits the identity alone; the order of the list moves in Settings (onboard/agents-setting.js).
+  return html`<${RenameDialog} key=${id} subject=${agent} members=${all} onClose=${() => slice.update(() => null)}
     title=${`Name and icon of ${entry.label}`}
-    save=${values => nameAgent(id, values)} /></div>`;
+    save=${values => nameAgent(id, values)} />`;
 }
 
 let host = null;

@@ -1,4 +1,5 @@
-// The same order through mouse, touch, keyboard, and a reload.
+// The same order through mouse, touch, keyboard, the arrows of Settings, and a reload. The Rename of the chat list is
+// identity only: it offers no moves and writes no order.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
@@ -112,7 +113,11 @@ async function exercise(browser, touch) {
       assert.equal(await dialog.count(), 0);
       await finger("touchEnd");
       await dialog.waitFor();
+      // Rename offers no moves, and canceling it writes no order.
+      assert.equal(await dialog.getByRole("button", { name: "Move up" }).count(), 0);
+      assert.equal(await dialog.getByRole("button", { name: "Move down" }).count(), 0);
       await dialog.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(moves.length, 0);
 
       const kite = await point("kite");
       await finger("touchStart", rivet);
@@ -189,13 +194,22 @@ async function exercise(browser, touch) {
       assert(await row("rivet").evaluate(node => node === document.activeElement));
       refuse = null;
 
+      // Rename of the chat list is identity only: it offers no moves, and canceling it writes no order.
       await row("rivet").click({ button: "right" });
       await dialog.waitFor();
-      const movedInDialog = page.waitForResponse(response => response.url().endsWith("/api/settings/order"));
-      await dialog.getByRole("button", { name: "Move up" }).click();
-      await movedInDialog;
-      await check(["moss", "kite", "rivet", "scout", "juniper", "pebble"], 3);
+      assert.equal(await dialog.getByRole("button", { name: "Move up" }).count(), 0);
+      assert.equal(await dialog.getByRole("button", { name: "Move down" }).count(), 0);
       await dialog.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(moves.length, 2);
+      // The order moves in Settings, among the local rows alone, and the list and a reload follow it.
+      await page.locator("#rail-settings").click();
+      const settings = page.locator("#settings-dialog[open]");
+      await settings.locator(".settings-nav button").filter({ hasText: "Agents" }).click();
+      const movedThere = page.waitForResponse(response => response.url().endsWith("/api/settings/order"));
+      await settings.locator(".agents-setting-row").filter({ hasText: "Rivet" })
+        .getByRole("button", { name: "Move up" }).click();
+      await movedThere;
+      await check(["moss", "kite", "rivet", "scout", "juniper", "pebble"], 3);
     }
 
     const expected = rows.map(entry => entry.id);
