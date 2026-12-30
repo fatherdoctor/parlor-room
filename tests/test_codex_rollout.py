@@ -210,6 +210,43 @@ class SavedHistory(PairedHistory, unittest.TestCase):
         page = adapter.earlier_page(first["generation"], "item-Same")
         self.assertNotIn("Same", [row["text"] for row in page["events"]])
 
+    def test_page_before_a_live_only_row_has_each_row_once(self):
+        adapter = self.connect(True)
+        self.wire.next_read_events = [
+            dict(method="item/completed", params=dict(threadId=THREAD, turnId="turn-27", item=row))
+            for row in (dict(id="find", type="webSearch", query="first"),
+                        dict(id="item-82", type="commandExecution", command="run"),
+                        dict(id="search", type="webSearch", query="second"),
+                        dict(id="item-83", type="agentMessage", text="answer 27"))]
+        for limit in range(3000, 600, -50):  # Down to the size that keeps the search and the answer after it.
+            with patch.object(bridge, "MAX_SNAPSHOT", limit):
+                page = first = adapter.snapshot()
+            if first.get("earlier") == "search":
+                break
+        self.assertEqual(first["earlier"], "search")
+        names = [row["id"] for row in first["events"] if row["kind"] != "notice"]
+        while page["earlier"]:
+            page = adapter.earlier_page(first["generation"], page["earlier"])
+            names = [row["id"] for row in page["events"]] + names
+        saved = [row[0] for row in self.expected[1] + self.expected[0]]
+        self.assertEqual(names, [*saved[:-2], "find", "item-82", "search", "item-83"])
+
+    def test_late_reply_does_not_bring_an_ended_turn_back(self):
+        for remote in (False, True):
+            with self.subTest(remote=remote):
+                adapter = self.connect(remote)
+                self.wire.status = "active"
+                self.wire.settings["activeTurnId"] = "running"
+                self.assertTrue(adapter.snapshot()["controls"]["stop"])
+                self.wire.next_read_events = [
+                    dict(method="turn/completed", params=dict(threadId=THREAD, turn=dict(id="running")))]
+                ended = adapter.snapshot()
+                self.assertFalse(ended["controls"]["stop"])
+                self.assertEqual(adapter.send("next", ended["generation"]), "turn")
+                self.assertEqual(self.methods()[-1], "turn/start")
+                self.wire.settings["activeTurnId"] = "next"
+                self.assertTrue(adapter.snapshot()["controls"]["stop"])
+
     def test_generated_picture_keeps_its_preview(self):
         from picture_delivery_rig import PNG
         from parlor_room import pictures

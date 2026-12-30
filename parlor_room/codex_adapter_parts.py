@@ -388,13 +388,17 @@ def _event(self, message):
             self._turn_id = None
     elif method in {"turn/completed", "turn/started"}:
         turn = params.get("turn", {})
-        if isinstance(turn, dict):
+        if isinstance(turn, dict) and (method == "turn/completed" or turn.get("id") != self._ended):
             self._remember_turn_time(turn, pending=method == "turn/started")
             if method == "turn/completed":
                 self._pending = {key: row for key, row in self._pending.items() if row[2] != turn.get("id")}
+                if isinstance(turn.get("id"), str) and turn["id"]:
+                    self._ended = turn["id"]
                 if turn.get("id") == self._turn_id:
                     self._changes.clear()
                     self._turn_id = None
+                if not self._turn_id and self._live_status == "active":
+                    self._live_status = None  # That word was for the turn that ended now.
             elif isinstance(turn.get("id"), str) and turn["id"] and turn["id"] != self._turn_id:
                 self._live_status = "active"
                 self._pending.clear()
@@ -422,6 +426,7 @@ def _status(self, deadline=None):
     if self.thread_id != self._registered:
         self._disconnect()
         self._registered = self.thread_id
+        self._ended = None
         self._too_long = self._kept = None
         self._received.clear()
         self._diffs.clear()
@@ -442,20 +447,25 @@ def _status(self, deadline=None):
         # Only the owner or a notification on this connection can identify a running turn.
         if self._live_status is not None:
             state = self._live_status
+        active = thread.get("activeTurn")
+        current = thread.get("activeTurnId")
+        if isinstance(active, dict):
+            current = active.get("id")
+        if not current and isinstance(status, dict):
+            current = status.get("turnId") or status.get("activeTurnId")
+        if self._live_status == "active" and self._turn_id:
+            current = self._turn_id
+        if current and current == self._ended:
+            # The reply is from before the end of this turn. Only a later event can say that another one runs.
+            current = None
+            if state == "active" and self._live_status is None and not self._turn_id:
+                state = "idle"
         if state != "active":
             self._targets.pop("stop", None)
             self._turn_id = self._stopped = None
             self._pending.clear()
             self._changes.clear()
         else:
-            active = thread.get("activeTurn")
-            current = thread.get("activeTurnId")
-            if isinstance(active, dict):
-                current = active.get("id")
-            if not current and isinstance(status, dict):
-                current = status.get("turnId") or status.get("activeTurnId")
-            if self._live_status == "active" and self._turn_id:
-                current = self._turn_id
             if isinstance(current, str) and current and current != self._turn_id:
                 self._pending.clear()
                 self._changes.clear()

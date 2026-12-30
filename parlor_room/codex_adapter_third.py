@@ -301,6 +301,7 @@ class Superseded(ValueError):
 
 def _init_history(self, root, legacy):
     self._registered = self.thread_id
+    self._ended = None  # The last turn that ended. It stays through a reconnect: this turn never runs again.
     self._revision = 0
     self._legacy = legacy or os.name != "posix"
     self._saved = False
@@ -531,6 +532,39 @@ def _shown_rows(self):
     return rows
 
 
+def _place_live(self, shown):
+    """The cursor of a live-only row is the place of the first saved row after it, or else the end of the file."""
+    if self._rollout is None:
+        return
+    place = self._rollout.before.size
+    for name in reversed(shown):
+        if name in self._events:
+            place = self._positions.get(name, place)
+        else:
+            self._positions[name] = place
+            self._positions.move_to_end(name)
+
+
+def _with_live(self, rows, before):
+    """The saved rows of a page with the live-only rows that stand before the live-only row `before`, in the merged
+    order: the cursor of such a row skips the saved rows after it, so its place in the page must be the right one."""
+    following, waiting = {}, {}
+    for name, event in self._shown_rows().items():
+        if name == before:
+            break
+        if name not in self._events:
+            waiting[name] = event
+        elif waiting:
+            following[name], waiting = waiting, {}
+    # The rows whose next saved row is older than this page stand first.
+    page = {key: event for name, group in following.items() if name not in rows for key, event in group.items()}
+    for name, row in rows.items():
+        page.update(following.get(name, {}))
+        page[name] = row
+    page.update(waiting)
+    return page
+
+
 def _saved_page(self, status, before=None):
     if status not in ("idle", "active"):
         self._disconnect()
@@ -577,9 +611,6 @@ def _saved_page(self, status, before=None):
     if before is None or self._rollout is previous:  # A late page never replaces what a newer refresh read.
         self._rollout = reader
     self.generated.update(made)
-    if before is None:
-        for name in self._live.keys() - rows.keys():
-            positions[name] = reader.before.size
     for name, position in positions.items():
         self._positions[name] = position
         self._positions.move_to_end(name)
@@ -595,11 +626,7 @@ def _saved_page(self, status, before=None):
             row.update(transcript_diff)
     if before is not None:
         if before in self._live and before not in self._events:
-            for name, event in self._live.items():
-                if name == before:
-                    break
-                if name not in self._events:
-                    rows[name] = event
+            rows = self._with_live(rows, before)
         from .codex_adapter_parts import display_events
         return {"events": display_events(rows, self._turn_times), "earlier": earlier}
     self._events = rows
