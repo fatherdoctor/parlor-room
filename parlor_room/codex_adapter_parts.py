@@ -264,6 +264,8 @@ def _remember(self, raw, events, turn_id=None, notice=None):
             event["failed"] = True
         if role == "assistant":
             event["_reply"] = reply_item(raw)
+            if self._saved and raw.get("phase") in ("commentary", "final_answer"):
+                event["phase"] = raw["phase"]
         event.update(self._event_time(item_id, turn_id, events))
         if isinstance(turn_id, str):
             event["turn_id"] = turn_id
@@ -343,6 +345,9 @@ def _event(self, message):
     method, params = message["method"], message.get("params")
     if not isinstance(method, str) or not isinstance(params, dict) or params.get("threadId") != self.thread_id:
         return
+    if method in ("thread/closed", "turn/started", "turn/completed", "thread/status/changed"):
+        self._revision += 1
+        self._targets.pop("stop", None)
     if method in APPROVALS:
         self._asks += 1
         item_id, turn_id, request_id = params.get("itemId"), params.get("turnId"), message.get("id")
@@ -368,6 +373,7 @@ def _event(self, message):
             self._targets.pop("permission_mode", None)  # Even when a later report brings the old value back.
         self._permissions = profile
     elif method == "thread/closed":
+        self._live_status = "notLoaded"
         self._permissions = None
         self._pending.clear()
         self._live.clear()
@@ -375,20 +381,26 @@ def _event(self, message):
         self._turn_id = None
     elif method == "thread/status/changed":
         status = params.get("status")
+        self._live_status = status.get("type") if isinstance(status, dict) else None
         if not isinstance(status, dict) or status.get("type") != "active":
             self._pending.clear()
             self._changes.clear()
             self._turn_id = None
     elif method in {"turn/completed", "turn/started"}:
         turn = params.get("turn", {})
-        if isinstance(turn, dict):
+        if isinstance(turn, dict) and (method == "turn/completed" or turn.get("id") != self._ended):
             self._remember_turn_time(turn, pending=method == "turn/started")
             if method == "turn/completed":
                 self._pending = {key: row for key, row in self._pending.items() if row[2] != turn.get("id")}
+                if isinstance(turn.get("id"), str) and turn["id"]:
+                    self._ended = turn["id"]
                 if turn.get("id") == self._turn_id:
                     self._changes.clear()
                     self._turn_id = None
-            elif isinstance(turn.get("id"), str) and turn["id"] != self._turn_id:
+                if not self._turn_id and self._live_status == "active":
+                    self._live_status = None  # That word was for the turn that ended now.
+            elif isinstance(turn.get("id"), str) and turn["id"] and turn["id"] != self._turn_id:
+                self._live_status = "active"
                 self._pending.clear()
                 self._changes.clear()
                 self._turn_id = turn["id"]
@@ -411,6 +423,14 @@ def _event(self, message):
 
 
 def _status(self, deadline=None):
+    if self.thread_id != self._registered:
+        self._disconnect()
+        self._registered = self.thread_id
+        self._ended = None
+        self._too_long = self._kept = None
+        self._received.clear()
+        self._diffs.clear()
+    self._live_status = None
     self._context = {}
     response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False}, deadline=deadline)
     thread = response.get("thread")
@@ -420,11 +440,40 @@ def _status(self, deadline=None):
     # No branch: `gitInfo` holds that of the moment when the thread was created. This answer has no permissions.
     self._context = session_context({"model": thread.get("model"), "effort": thread.get("reasoningEffort")})
     self._cwd = thread.get("cwd")
-    # The rollout path of this answer, remembered for the size check of a too-long verdict; no other probe is needed.
-    path = thread.get("path")
-    self._thread_path = path if isinstance(path, str) and path else None
+    self._select_history(thread)
     status = thread.get("status")
-    return status.get("type") if isinstance(status, dict) else None
+    state = status.get("type") if isinstance(status, dict) else None
+    if self._saved:
+        # Only the owner or a notification on this connection can identify a running turn.
+        if self._live_status is not None:
+            state = self._live_status
+        active = thread.get("activeTurn")
+        current = thread.get("activeTurnId")
+        if isinstance(active, dict):
+            current = active.get("id")
+        if not current and isinstance(status, dict):
+            current = status.get("turnId") or status.get("activeTurnId")
+        if self._live_status == "active" and self._turn_id:
+            current = self._turn_id
+        if current and current == self._ended:
+            # The reply is from before the end of this turn. Only a later event can say that another one runs.
+            current = None
+            if state == "active" and self._live_status is None and not self._turn_id:
+                state = "idle"
+        if state != "active":
+            self._targets.pop("stop", None)
+            self._turn_id = self._stopped = None
+            self._pending.clear()
+            self._changes.clear()
+        else:
+            if isinstance(current, str) and current and current != self._turn_id:
+                self._pending.clear()
+                self._changes.clear()
+                self._targets.pop("stop", None)
+                self._turn_id = current
+            if isinstance(active, dict) and active.get("id") == self._turn_id:
+                self._remember_turn_time(active, pending=True)
+    return state
 
 
 def _turn_rows(self, limit, deadline=None):
@@ -582,9 +631,11 @@ def earlier_page(self, generation, before):
     if not isinstance(before, str) or not 0 < len(before) <= 256:
         raise ValueError("Invalid history position")
     with self._lock:
-        if (not generation or generation != self._generation or self._status() not in {"active", "idle"}
+        if (not generation or generation != self._generation or (status := self._status()) not in {"active", "idle"}
                 or generation != self._generation):
             raise ValueError("The conversation changed")
+        if self._saved:
+            return self._saved_page(status, before)
         known = {**self._events, **self._live}
         try:
             events, earlier, times, newer_replies = self._history(before)
@@ -597,6 +648,11 @@ def earlier_page(self, generation, before):
 
 
 def _active_turn(self, deadline=None):
+    if self._saved:
+        if not self._turn_id or self._turn_id == self._stopped:
+            return None
+        timing = self._turn_times.get(self._turn_id, TurnTiming())
+        return {"id": self._turn_id, "startedAt": timing.started_at}
     rows = self._turn_rows(1, deadline)
     if isinstance(rows, list) and rows and isinstance(rows[0], dict):
         row = rows[0]

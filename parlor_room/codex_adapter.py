@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import client_version, files, pictures
 from .local_socket import peer_uid
+from .codex_adapter_third import WriteDenied, check_write
 from .masking import mask_text
 from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_context, shown_answer,
                        transcript_detail)
@@ -181,7 +182,7 @@ class CodexAdapter:
     supports_settings = True
 
     def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
-                 allow_controls=False):
+                 allow_controls=False, *, rollout_root=None, legacy_history=False):
         if not Path(socket_path).is_absolute() or not isinstance(thread_id, str) or not thread_id.strip():
             raise ValueError("The Codex adapter requires an absolute socket path and registered thread")
         if owner_uid is not None and (type(owner_uid) is not int or owner_uid <= 0):
@@ -227,6 +228,7 @@ class CodexAdapter:
         # Set by `_drop`: the next connect keeps the generation, for a recovery from a frame over the limit.
         self._reopen = False
         # `_kept` is the view of the last too-long snapshot: its generation, its rows and the times of its turns.
+        self._init_history(rollout_root, legacy_history)
         self._thread_path = self._too_long = self._kept = None
 
     def _disconnect(self):
@@ -234,6 +236,8 @@ class CodexAdapter:
             self._ws.close()
         self._ws = None
         self._generation = None
+        self._reset_history()
+        self._queued.clear()
         self._live.clear()
         self._events.clear()
         self._turn_times.clear()
@@ -273,6 +277,9 @@ class CodexAdapter:
         if self._ws is not None:
             self._ws.close()
         self._ws = None
+        self._revision += 1
+        self._turn_id = None
+        self._targets.clear()
         self._reopen = True
         # A request of the app-server can be answered only on the connection that brought it.
         self._pending.clear()
@@ -282,6 +289,7 @@ class CodexAdapter:
     def _call(self, method, params, *, check_connection=True, recover_item=False, deadline=None):
         deadline = min(_rpc_deadline.get(), deadline if deadline is not None else math.inf)
         limit = _rpc_deadline.set(deadline)
+        generation = self._generation
         try:
             _time_left(deadline)
             if check_connection:
@@ -290,6 +298,7 @@ class CodexAdapter:
             request_id = self._next_request
             wait = min(time.monotonic() + 5, deadline)
             _time_left(wait)
+            check_write(self, method, params, generation)
             self._ws.send({"id": request_id, "method": method, "params": params})
             while True:
                 if recover_item:
@@ -307,6 +316,8 @@ class CodexAdapter:
                         raise ConnectionError("Invalid result from app-server")
                     _time_left(wait)
                     return message["result"]
+        except WriteDenied:
+            raise
         except (OSError, ValueError, RecursionError) as exc:
             if isinstance(exc, FrameTooLarge):
                 # One frame over the limit poisons the connection alone: the thread stays loaded, so the next
@@ -326,7 +337,9 @@ class CodexAdapter:
         _keep_view, _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
         _turn_rows, _remember_turn_time, _pages, _history, earlier_page, _active_turn, _current_turn,
     )
-    from .codex_adapter_third import (_change_queued, _handle, _offer, _queue_add, _read_choices, _steer, control,
+    from .codex_adapter_third import (_init_history, _reset_history, _saved_page, _select_history, change_setting,
+                                      _keep_made, _place_live, _shown_rows, _with_live,
+                                      _change_queued, _handle, _offer, _queue_add, _read_choices, _steer, control,
                                       edit_queued, put_file, queued_handle, remove_queued)
 
     def _token(self, action, target):
@@ -378,66 +391,6 @@ class CodexAdapter:
             choices.setdefault(name, choice)
         return list(choices.values())
 
-    def change_setting(self, field, offer, choice, deadline=math.inf, confirmed=False):
-        """Change the model or the permissions once: "sent", "busy", "gone" (the offer is old), "refused" or "uncertain".
-        After `deadline`, of the monotonic clock, nothing is sent: the page gave up on the answer. Each change of the
-        permissions needs `confirmed`."""
-        with self._lock:
-            if field not in SETTINGS or not self.supports_settings or not self.allow_send:
-                return "refused"
-            saved = self._targets.get(field)
-            if not saved or saved[1] != offer:
-                return "gone"
-            if time.monotonic() > deadline:
-                return "refused"
-            asks = self._asks
-            try:
-                # Before the list too: a press while the agent works gets its answer at once.
-                if self._status() == "active" or self._turn_id or self._pending:
-                    return "busy"
-                # Codex accepts even a model that it does not list. A turn can begin during the list, so the looks at the
-                # turn are the last thing before the change.
-                try:
-                    self._listed[field] = self._choices(field)
-                except RuntimeError:
-                    self._listed_after[field] = time.monotonic() + LIST_RETRY
-                    raise
-                status, turns = self._status(), self._turn_rows(1)
-                if (status not in ("active", "idle") or not isinstance(turns, list)
-                        or not all(isinstance(row, dict) and isinstance(row.get("status"), str) for row in turns)):
-                    return "refused"
-                # A turn that began during these calls is in `_turn_id`.
-                if (status == "active" or self._turn_id or self._pending or self._asks != asks
-                        or any(row["status"] == "inProgress" for row in turns)):
-                    return "busy"
-                current = self._offer(field)
-                if not current or current["id"] != offer:
-                    return "gone"
-                row = next((row for row in current["choices"] if row["id"] == choice), None)
-                if row is None or time.monotonic() > deadline:
-                    return "refused"
-                # For a narrower one too: another client can have changed the permissions in a report that is not read yet,
-                # so `wider` is for the page to show and decides nothing here.
-                if field == "permission_mode" and confirmed is not True:
-                    return "refused"
-            except (ValueError, RuntimeError):
-                return "refused"
-
-            # A second press with this offer must not send the change again.
-            self._targets.pop(field, None)
-            try:
-                self._call("thread/settings/update", {"threadId": self.thread_id, SETTINGS[field][1]: choice})
-            except CodexRejected:
-                return "refused"
-            except RuntimeError:
-                return "uncertain"
-            finally:
-                if field == "permission_mode":
-                    # Whatever the answer is, only a later report tells what holds now. One that came during the call
-                    # can be from before the change.
-                    self._permissions = None
-            return "sent"
-
     def _rollout_too_long(self):
         """True only when the rollout the last light read named is a regular file of `TOO_LONG_BYTES` or more.
         `os.lstat` never follows a symlink, and the file is never opened or read; no path, a denied look or a
@@ -451,10 +404,72 @@ class CodexAdapter:
             return False
         return stat.S_ISREG(info.st_mode) and info.st_size >= TOO_LONG_BYTES
 
+    def _legacy_snapshot(self, status, history_budget, budget):
+        earlier, too_long = None, False
+        verdict = self._too_long
+        if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
+                and self._kept[0] != self._generation):
+            # The connection was lost after the verdict and opened again. It is the same conversation, and no
+            # history call may bring its rows back, so the kept rows and their generation stay.
+            self._generation, rows, turn_times = self._kept
+            self._events, self._turn_times = OrderedDict(rows), {**turn_times, **self._turn_times}
+        generation, known_times = self._generation, dict(self._turn_times)
+        known = {**self._events, **self._live}
+        context = self._context
+        if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
+                and time.monotonic() < verdict[1] and self._rollout_too_long()):
+            # While the verdict stands on this path: the light read above and this size check are all it
+            # takes, and no history call runs until it expires.
+            too_long, times = True, known_times
+        else:
+            # A new path, an expired verdict or a file below the limit clears the verdict at once, and the
+            # first snapshot after the expiry retries the history under the same deadline.
+            self._too_long = None
+            try:
+                self._events, earlier, times, _ = self._history(budget=history_budget)
+            except RuntimeError as exc:
+                # Keep the confirmed status and the last rows when history fails. Check for an unloaded
+                # thread on reconnect, and keep the confirmed view if that check fails too.
+                earlier, times = None, known_times
+                timed_out = isinstance(exc.__cause__, TimeoutError)
+                answered = False
+                if self._ws is None:
+                    self._keep_view(generation, known)
+                    try:
+                        status = self._status(deadline=budget)
+                    except RuntimeError as check:
+                        if check.__cause__ is None and not isinstance(check, CodexRejected):
+                            raise
+                        self._keep_view(generation, known)
+                        self._context = context
+                    else:
+                        answered = True
+                    if status not in {"active", "idle"}:
+                        self._disconnect()
+                        raise RuntimeError("The registered Codex thread is not loaded") from None
+                    # Only a timeout of the walk whose light read answers is this verdict; a failed light
+                    # read says the provider is slow or down, and keeps the result of today.
+                    too_long = timed_out and answered and self._rollout_too_long()
+                    if too_long:
+                        self._turn_times = known_times
+                        self._too_long = ((self._thread_path, self.thread_id),
+                                          time.monotonic() + TOO_LONG_SECONDS)
+            else:
+                if status == "idle" and self.supports_settings and self.allow_send:
+                    limit = _rpc_deadline.set(budget)
+                    try:
+                        status = self._read_choices(status)
+                    finally:
+                        _rpc_deadline.reset(limit)
+                    if status not in {"active", "idle"}:
+                        self._disconnect()
+                        raise RuntimeError("The registered Codex thread is not loaded")
+        return earlier, times, status, too_long
+
     def snapshot(self) -> Snapshot:
         earlier = None
         times = {}
-        too_long = False
+        too_long = unsupported = False
         with self._lock:
             try:
                 # One budget for status, history and the second status together, below the ten seconds after which
@@ -479,66 +494,26 @@ class CodexAdapter:
                 if status not in {"active", "idle"}:
                     self._disconnect()
                     raise RuntimeError("The registered Codex thread is not loaded")
-                verdict = self._too_long
-                if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
-                        and self._kept[0] != self._generation):
-                    # The connection was lost after the verdict and opened again. It is the same conversation, and no
-                    # history call may bring its rows back, so the kept rows and their generation stay.
-                    self._generation, rows, turn_times = self._kept
-                    self._events, self._turn_times = OrderedDict(rows), {**turn_times, **self._turn_times}
-                generation, known_times = self._generation, dict(self._turn_times)
-                known = {**self._events, **self._live}
-                context = self._context
-                if (verdict is not None and verdict[0] == (self._thread_path, self.thread_id)
-                        and time.monotonic() < verdict[1] and self._rollout_too_long()):
-                    # While the verdict stands on this path: the light read above and this size check are all it
-                    # takes, and no history call runs until it expires.
-                    too_long, times = True, known_times
+                if self._saved:
+                    if status == "idle" and self.supports_settings and self.allow_send:
+                        limit = _rpc_deadline.set(budget)
+                        try:
+                            status = self._read_choices(status)
+                        finally:
+                            _rpc_deadline.reset(limit)
+                    earlier, unsupported, status = self._saved_page(status)
+                    times = self._turn_times
                 else:
-                    # A new path, an expired verdict or a file below the limit clears the verdict at once, and the
-                    # first snapshot after the expiry retries the history under the same deadline.
-                    self._too_long = None
-                    try:
-                        self._events, earlier, times, _ = self._history(budget=history_budget)
-                    except RuntimeError as exc:
-                        # Keep the confirmed status and the last rows when history fails. Check for an unloaded
-                        # thread on reconnect, and keep the confirmed view if that check fails too.
-                        earlier, times = None, known_times
-                        timed_out = isinstance(exc.__cause__, TimeoutError)
-                        answered = False
-                        if self._ws is None:
-                            self._keep_view(generation, known)
-                            try:
-                                status = self._status(deadline=budget)
-                            except RuntimeError as check:
-                                if check.__cause__ is None and not isinstance(check, CodexRejected):
-                                    raise
-                                self._keep_view(generation, known)
-                                self._context = context
-                            else:
-                                answered = True
-                            if status not in {"active", "idle"}:
-                                self._disconnect()
-                                raise RuntimeError("The registered Codex thread is not loaded") from None
-                            # Only a timeout of the walk whose light read answers is this verdict; a failed light
-                            # read says the provider is slow or down, and keeps the result of today.
-                            too_long = timed_out and answered and self._rollout_too_long()
-                            if too_long:
-                                self._turn_times = known_times
-                                self._too_long = ((self._thread_path, self.thread_id),
-                                                  time.monotonic() + TOO_LONG_SECONDS)
-                    else:
-                        if status == "idle" and self.supports_settings and self.allow_send:
-                            limit = _rpc_deadline.set(budget)
-                            try:
-                                status = self._read_choices(status)
-                            finally:
-                                _rpc_deadline.reset(limit)
-                            if status not in {"active", "idle"}:
-                                self._disconnect()
-                                raise RuntimeError("The registered Codex thread is not loaded")
+                    earlier, times, status, too_long = self._legacy_snapshot(status, history_budget, budget)
                 for item_id in self._live.keys() & self._events.keys():
                     stored, live = self._events[item_id], self._live[item_id]
+                    if self._saved:
+                        keep_diff(live, stored)
+                        if stored.get("duration_seconds") is not None and live.get("_reply"):
+                            live["duration_seconds"] = stored["duration_seconds"]
+                        if live["role"] != "assistant" or len(live["text"]) >= len(stored["text"]):
+                            continue
+                        stored["_reply"] = live.get("_reply", False)
                     more_live_text = (stored["role"] == live["role"] == "assistant"
                                       and live["text"].startswith(stored["text"])
                                       and stored["text"] != live["text"])
@@ -555,14 +530,15 @@ class CodexAdapter:
                 status = "unavailable"
                 self._pending.clear()
             turn = None
-            events = {**self._events, **self._live}
+            events = self._shown_rows()
+            self._place_live(events)
             if too_long:
                 self._kept = self._generation, events, dict(self._turn_times)
             if status == "active" and not too_long:
                 generation = self._generation
                 try:
                     turn = self._active_turn(budget)
-                    events = {**self._events, **self._live}
+                    events = self._shown_rows()
                 except (ValueError, RuntimeError):
                     self._keep_view(generation, events)
             result: Snapshot = {
@@ -574,6 +550,8 @@ class CodexAdapter:
                 "generation": self._generation,
                 "delivery": None,
             }
+            if unsupported:
+                result["status"] = "This Codex version is not supported yet."
             if self.pictures and result["send"]:
                 result["pictures"] = True
             if self.files and result["send"]:
@@ -615,6 +593,8 @@ class CodexAdapter:
                 if text:
                     parts.append({"type": "text", "text": text, "text_elements": []})
                 params["input"] = parts
+                if not enabled() or generation != self._generation:
+                    return
                 sent_at = time.time()
                 attempt.state = "unsure"
                 try:
@@ -643,7 +623,7 @@ class CodexAdapter:
                             return item
 
                 item = receipt()
-                if not item:
+                if not item and not self._saved:
                     for row in next(self._pages("thread/items/list")):
                         if isinstance(row, dict) and row.get("turnId") == turn:
                             self._remember(row.get("item"), {}, turn)
@@ -677,7 +657,7 @@ class CodexAdapter:
                         pass  # Only the read was refused: the queue takes the message.
             except RuntimeError as exc:
                 raise ValueError("Codex input is unavailable") from exc
-            if status not in {"active", "idle"} or generation != self._generation:
+            if not self.allow_send or status not in {"active", "idle"} or generation != self._generation:
                 raise ValueError("Codex input is unavailable")
             self._queued.pop((edit_reference, generation), None)  # The name now belongs to this send.
             # From here an input goes out, so a lost answer is a RuntimeError.
@@ -687,6 +667,8 @@ class CodexAdapter:
                     return "turn"
                 if word != "refused":
                     raise RuntimeError("Could not confirm delivery to the current turn")
+            if generation != self._generation or not self.allow_send:
+                raise ValueError("Codex input is unavailable")
             return self._queue_add(text, status, edit_reference)
 
     def decide(self, approval_id, decision):
@@ -698,6 +680,7 @@ class CodexAdapter:
             pending = self._pending.pop(approval_id, None)
             if pending is None or pending[2] != self._turn_id:
                 raise RuntimeError("The approval is no longer available")
+            self._revision += 1
             self._resolved.append(pending[0])
             try:
                 self._ws.send({"id": pending[0], "result": {"decision": decision}})

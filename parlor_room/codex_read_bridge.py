@@ -33,6 +33,8 @@ writes it. `not_open`: Codex answers, and the thread is not loaded in it. The br
 """
 
 import argparse
+from contextlib import nullcontext
+from copy import copy
 import json
 import math
 import os
@@ -52,7 +54,8 @@ from .codex_adapter import TOO_LARGE_ID, CodexAdapter, CodexRejected
 from .codex_read_bridge_parts import (CUT_MARK, SIZE_NOTICE, check_endpoint, checked_events, cut_text, input_enabled,
                                       recent_rows, server_at, snapshot_bytes, stamped_before, stamped_since, wire_json)
 # The client of the bridge lies in the more module; this module still gives each of its names.
-from .codex_read_bridge_more import CodexBridgeAdapter
+from .codex_read_bridge_more import CodexBridgeAdapter as BridgeClient
+from .codex_adapter_third import Superseded, input_gate
 from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
 from .masking import mask_text
 from .messages import MAX_JSON, validate_message
@@ -113,6 +116,46 @@ MUTATION_METHODS = ("queued_handle", "edit_queued", "remove_queued")
 # The key of a negotiated send packet that carries the name of its one send, and the longest such name.
 EDIT_KEY = "edit"
 MAX_REFERENCE = 64
+
+
+class CodexBridgeAdapter(BridgeClient):
+    read_unlocked = nullcontext
+    revision = 0
+    seen = None  # The generation of the last snapshot.
+
+    def submit(self, request):
+        self.revision += 1
+        return super().submit(request)
+
+    def send_pictures(self, *args, **kwargs):
+        self.revision += 1
+        return super().send_pictures(*args, **kwargs)
+
+    def _read(self, method, *args):
+        # The client updates capabilities and receipts while decoding. Publish them together.
+        # A page, the read with arguments, discards no refresh and publishes only what belongs to its rows.
+        page = bool(args)
+        if not page:
+            self.revision += 1
+        pending = copy(self)
+        try:
+            with self.read_unlocked():
+                result = method(pending, *args)
+        finally:
+            if (pending.seen != self.seen) if page else (pending.revision != self.revision):
+                raise Superseded()
+        if page:
+            self.picture_evidence, self.generated = pending.picture_evidence, pending.generated
+        else:
+            self.__dict__.update(vars(pending))
+            self.seen = result.get("generation")
+        return result
+
+    def snapshot(self):
+        return self._read(BridgeClient.snapshot)
+
+    def earlier_page(self, generation, before):
+        return self._read(BridgeClient.earlier_page, generation, before)
 
 
 class HealthCodexAdapter(CodexAdapter):
@@ -358,6 +401,8 @@ MAX_FILE_REPLY = 16 * 1024
 
 
 class SnapshotRequest(socketserver.BaseRequestHandler):
+    concurrent = True
+
     def handle(self):
         with self.request.makefile("rb") as stream:
             self.respond(stream)
@@ -421,10 +466,14 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 elif isinstance(payload, dict) and payload.get("type") == "wake":
                     # Never `submit`: that path takes a text, and it follows the send switch.
                     data = self.wake(payload)
-                elif isinstance(payload, dict) and payload.get("type") in MUTATIONS:
-                    data = self.mutate(payload)
+                elif isinstance(payload, dict):
+                    guard = input_gate.set((payload.get("generation"), self.send_on))
+                    try:
+                        data = self.mutate(payload) if payload.get("type") in MUTATIONS else self.submit(payload)
+                    finally:
+                        input_gate.reset(guard)
                 else:
-                    data = self.submit(payload)
+                    data = {"accepted": False}
             else:
                 return
             if page or request == REQUEST:
