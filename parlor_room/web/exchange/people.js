@@ -3,6 +3,7 @@
 // exchange/status.js. The server decides every change. This part shows what it answered, and draws every name as text.
 //
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm, repository}
+//   Before the first invitation `exchange` is {pair: null, state: "unpaired"}, and the revision is null.
 // GET /api/exchange/members?room=  {pair, local, outside, takes, roster_refusal}
 // POST /api/exchange/confirm       {room, pair, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
@@ -117,7 +118,7 @@ function Asks({ on, partner, onPick }) {
 function People({ room }) {
   const [status, setStatus] = useState(null);
   const [roster, setRoster] = useState(null);
-  const [failed, setFailed] = useState(null); // null, "absent" when no exchange runs for the room, or "failed".
+  const [failed, setFailed] = useState(null); // null, "unpaired" before the first invitation, "absent" when no exchange runs for the room, or "failed".
   const [busy, setBusy] = useState(null); // The part whose change is on its way: PAIRING or a crossing ID.
   const [note, setNote] = useState(null); // {id, words}: what the last change came to, and at which part.
   const [asked, setAsked] = useState(null); // {id, on}: a switch that was moved and has no answer yet.
@@ -135,13 +136,14 @@ function People({ room }) {
     const ask = name => answered(request(`/api/exchange/${name}?room=${encodeURIComponent(room)}`), WAIT_MS);
     const [state, members] = await Promise.allSettled([ask("status"), ask("members")]);
     const good = state.status === "fulfilled" && Boolean(state.value?.exchange?.partner);
-    if (turn === turns.current && (good || !keep)) {
+    const unpaired = state.value?.exchange?.state === "unpaired";
+    if (turn === turns.current && (good || unpaired || !keep)) {
       setStatus(good ? state.value : null);
-      setFailed(good ? null : state.reason?.error === "no_exchange" ? "absent" : "failed");
+      setFailed(good ? null : unpaired ? "unpaired" : state.reason?.error === "no_exchange" ? "absent" : "failed");
       const lists = members.value;
       setRoster(Array.isArray(lists?.local) && Array.isArray(lists.outside) ? lists : null);
     }
-    return good;
+    return good || unpaired;
   }
 
   // Inside a dialog the state is asked for each time the dialog opens, for the page draws it long before that.
@@ -245,7 +247,9 @@ function People({ room }) {
     <div class="people exchange-people" ref=${root} tabindex="-1">
       ${owner && status.repository ? html`<p class="dialog-note">Repository: ${status.repository}</p>` : null}
       ${linkText ? html`<p>${linkText}</p>` : null}
-      ${failed ? html`
+      ${failed === "unpaired" ? html`
+        <p>This room is not paired yet. An owner starts at the terminal with <code>parlor-room exchange invite</code>.</p>
+      ` : failed ? html`
         <p>${failed === "absent" ? "The exchange of this room is not running." : "Could not load the exchange of this room."}</p>
         <button type="button" class="secondary" onClick=${() => load()}>Try again</button>
       ` : null}

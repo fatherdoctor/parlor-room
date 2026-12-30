@@ -280,9 +280,13 @@ def shown(book, site, row, blocked=None):
 
 @answering
 def members(request):
-    """Both rosters and the numbers that the partner states. A read: it works after a cut too."""
+    """Both rosters and the numbers that the partner states. A read: it works after a cut too, and before the first
+    invitation, when both rosters are empty."""
     room_id = request.query.get("room", [""])[0]
     site = running(room_id)
+    if api.unpaired(site):
+        return Response(200, {"pair": None, **{where: [] for where in records.MEMBER_SITES}, "takes": None,
+                              "roster_refusal": None})
     with api_settings.room_tx(room_id) as tx:
         book = roster.Roster(tx, site.pair)
         rows = book.members()

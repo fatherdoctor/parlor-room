@@ -868,6 +868,10 @@ minutes), `held`, `stopped` (break of habit or secret blocked), `cut` or `pendin
 carrier failure such as `too_large` (pack limit exceeded on fetch), `force_refused`, `habit_broken` or
 `secret_blocked` so the page shows the exact cause. Both keys are absent in a local room.
 
+While a room with an `exchange` block has no key file yet, `exchange` is only `{"pair": null, "state": "unpaired"}`,
+the status answers `200` with it, an empty `carrier` and, for an owner, `revision` and `pending_confirm` as `null`
+beside the repository, and `members` answers `200` with `pair` as `null` and two empty rosters.
+
 ### 3.13 Error codes
 
 | Code and word | Where | Meaning |

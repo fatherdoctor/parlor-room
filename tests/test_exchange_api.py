@@ -297,6 +297,42 @@ class StatusTests(ApiCase):
         self.assertEqual(self.site.state, "invited")
 
 
+class BeforePairingTests(unittest.TestCase):
+    """A site that started with an `exchange` block before any owner made an invitation."""
+
+    def test_no_pairing_is_an_answer_and_an_unreadable_one_is_a_refusal(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
+        self.enterContext(patch.object(wake.Controller, "signal"))
+        settings = configure(folder)
+        self.addCleanup(store.configure, ())
+        site = self.enterContext(running.registered(settings.rooms[0], settings))
+        catalog.open_catalog(settings)
+        self.addCleanup(catalog.close_catalog)
+        self.assertIsNotNone(catalog.usable(settings))
+        path = site.keys.file.path
+        owner_fields = {"exchange", "carrier", "revision", "pending_confirm", "repository"}
+        for name, prepare, state in (("no file", lambda: self.assertFalse(path.exists()), "unpaired"),
+                                     ("an invitation made", site.keys.invite, "invited"),
+                                     ("a file that cannot be read", lambda: path.chmod(0o644), None)):
+            prepare()
+            status, viewed = call(api.status), call(api.status, role="viewer")
+            members = call(api_members.members, role="viewer")
+            room = call(room_api.events, settings=settings, role="viewer")
+            with self.subTest(name):
+                if state is None:
+                    for answer in (status, viewed, members, room):
+                        self.assertEqual((answer.code, answer.data["error"]), (503, "exchange_unavailable"))
+                    continue
+                pair = None if state == "unpaired" else site.pair
+                self.assertEqual((status.code, viewed.code, members.code), (200, 200, 200))
+                self.assertEqual((set(status.data), set(viewed.data)), (owner_fields, {"exchange", "carrier"}))
+                shown = json.loads(next(room.snapshots))["exchange"]
+                for exchange in (status.data["exchange"], viewed.data["exchange"], shown):
+                    self.assertEqual((exchange["state"], exchange["pair"]), (state, pair))
+                self.assertEqual((members.data["pair"], members.data["local"], members.data["outside"]),
+                                 (pair, [], []))
+
+
 class CutTests(ApiCase):
     def ask(self):
         # A live agent without a session is offline. A runner can receive a trigger without a live session.
