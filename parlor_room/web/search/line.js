@@ -40,7 +40,8 @@ function When({ timestamp }) {
 // of the match itself, so a delimiter that was searched is still shown when taking it away would erase the hit.
 const FENCE = 3;          // a run of this many marks or more opens a fence; a shorter backtick run is an inline code span
 const ROW = /[|:\-\s]/;   // the characters of a table row: a pipe, the dashes and colons of a divider, and a space
-const GLUED = /^\S*/;     // the word glued to a fence mark: the name of the language of the block, and no code
+const GLUED = /^\S*?(?=\s|…$|$)/; // the fence language ends before a space or the clipping marker
+const ESCAPED_PIPE = /(?:^|[^\\])(?:\\\\)*\\$/;
 
 // The run of the characters of a table row that starts at `index`, and whether it holds a pipe and a divider of at
 // least three dashes, as the table of lib/markdown.js reads one.
@@ -85,9 +86,9 @@ function preview({ before, match, after }) {
     keepAt(Math.max(from, start), Math.min(to, end));
     if (to > end) keep(" ", false);
   };
-  let table = false; // a preview with a divider row outside code is a table, so its outer pipes are row borders
+  let table = false;
   let code = 0;      // the length of the run of backticks that opened an inline code span, and 0 when none is open
-  let fence = null;  // the mark of a fence that is open, and null when none is open
+  let fence = null;
   for (let index = 0; index < whole.length;) {
     const mark = whole[index];
     if (mark === "`" || mark === "~") {
@@ -98,9 +99,9 @@ function preview({ before, match, after }) {
         // Inside a code span a backtick run at least as long as the one that opened it closes it; shorter runs and tildes stay.
         if (mark === "`" && run >= code) { code = 0; drop(index, stop); } else keepAt(index, stop);
       } else if (fence !== null) {
-        if (mark === fence && run >= FENCE) { fence = null; drop(index, stop); } else keepAt(index, stop);
+        if (mark === fence.mark && run >= fence.run) { fence = null; drop(index, stop); } else keepAt(index, stop);
       } else if (run >= FENCE) {
-        fence = mark;
+        fence = { mark, run };
         drop(index, stop);
         const word = GLUED.exec(whole.slice(stop))[0];
         if (word) drop(stop, stop + word.length);
@@ -122,8 +123,10 @@ function preview({ before, match, after }) {
       const { stop, pipe, dash } = rowAt(whole, index);
       if (pipe && dash) { table = true; drop(index, stop); index = stop; continue; }
       if (mark === "|") {
-        // Defer non-match pipes until the full preview decides whether a divider row makes this a table.
-        if (index >= start && index < end) keepAt(index, index + 1);
+        const escaped = ESCAPED_PIPE.test(whole.slice(0, index));
+        // A left-clipped table can retain consecutive row borders after losing its divider.
+        if (!escaped && whole.startsWith("…") && /^\| +\|/.test(whole.slice(index))) table = true;
+        if (escaped || (index >= start && index < end)) keepAt(index, index + 1);
         else keep("|", false, true);
         index += 1;
         continue;

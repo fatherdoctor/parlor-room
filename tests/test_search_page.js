@@ -306,7 +306,7 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
   const CASES = [
     ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it", "tide"],
     ["a table", "| name | size | | --- | --- | | ", "tide", " | 12 |", "name size tide 12", "tide"],
-    ["split delimiters", "try ```sh ls | ", "grep", " tide ``` now", "try ls | grep tide now", "grep"],
+    ["a fenced command", "try ```sh ls | ", "grep", " tide ``` now", "try ls | grep tide now", "grep"],
     ["a searched delimiter", "| name | size | | ---", "--", "| --- | | tide |", "name size -- tide", "--"],
     ["ordinary punctuation", "…well, the table - and it is ", "tide", " fine. Really?…", "…well, the table - and it is tide fine. Really?…", "tide"],
     ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second", "tide"],
@@ -322,6 +322,11 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
     ["a tilde in prose", "takes ~5 minutes until ", "tide", "", "takes ~5 minutes until tide", "tide"],
     // A table divider inside inline code does not turn a prose pipe outside it into a table border.
     ["a divider in code keeps a prose pipe", "check `| --- |` or 5 | 3 ", "tide", "", "check | --- | or 5 | 3 tide", "tide"],
+    ["a split fence delimiter", "try `", "``", "sh echo tide ``` now", "try `` echo tide now", "``"],
+    ["a shorter run inside a fence", "show ````sh echo ``` ", "tide", " | cat ```` done", "show echo ``` tide | cat done", "tide"],
+    ["a clipped fence language", "find ", "tide", " then ```sh…", "find tide then …", "tide"],
+    ["an escaped pipe in a cell", "| name | note | | --- | --- | | ", "tide", " | a\\|b |", "name note tide a\\|b", "tide"],
+    ["a clipped table", "… | one | two | | ", "tide", " | four |", "… one two tide four", "tide"],
   ];
   const answer = () => found(CASES.map(([name, before, match, after], index) =>
     hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
