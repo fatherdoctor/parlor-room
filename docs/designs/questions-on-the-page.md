@@ -56,7 +56,8 @@ section 5; **what came** is the result; **GO or HOLD** is the verdict.
 | C5 | not tried | not tried (5.2) | not tried | **hold** |
 | C6 | not tried | not tried (5.2) | not tried | **hold** |
 | C7 | not tried | not tried (5.2) | not tried | **hold** |
-| C8 | not tried | not tried (5.3) | not tried | **hold** |
+| C8a, plan allow with updated input | not tried | not tried (5.3) | not tried | **HOLD** |
+| C8b, plan allow with session mode default | not tried | not tried (5.3) | not tried | **HOLD** |
 | X1 | not tried | not tried (5.4) | not tried | **hold** |
 | X2 | not tried | not tried (5.4) | not tried | **hold** |
 | X3 | not tried | not tried (5.4) | not tried | **hold** |
@@ -66,7 +67,10 @@ section 5; **what came** is the result; **GO or HOLD** is the verdict.
 | X7 | not tried | not tried (5.6) | not tried | **hold** |
 | X8 | not tried | not tried (5.6) | not tried | **hold** |
 | X9 | not tried | not tried (5.6) | not tried | **hold** |
-| X10 | not tried | not tried (5.6) | not tried | **hold** |
+| X10, form | not tried | not tried (5.6) | not tried | **HOLD** |
+| X11, link | not tried | not tried (5.6) | not tried | **HOLD** |
+| X12, Codex question before a tool call | not tried | not tried (5.6) | not tried | **HOLD** |
+| X13, question after a plan | not tried | not tried (5.6) | not tried | **HOLD** |
 
 The verdict of a row that was not tried is **hold** and nothing more. It is not a result: no row here says that a
 family cannot be answered, and no row says that it can. Section 7 gives the shape that a build would use; a shape is
@@ -126,51 +130,53 @@ These are read in the files of this repository. They are the reason each step of
 ## 5. The steps that were not run
 
 Each step needs a throwaway session of its own: a scratch folder, a terminal server of its own, invented text, and
-harmless actions only. No session, setting or room of the owner is touched. Only the version goes into the page, and
-it is the output of the program's own version flag, read in that pane before anything else; no real account, path,
-name or value-like text does.
+harmless actions only. Use the program’s version flag and publish observations with invented values in place of real
+accounts, paths, names, session links and sensitive values.
 
 ### 5.1 C1 to C4: the hook and the screen
 
 - **C1.** Start Claude Code in the scratch folder in each permission mode in turn (`default`, accept edits, plan,
-  and the mode that does not ask). Ask it to answer a question of its own, and let it reach a plan. Write the hook
-  input of every ask to a file of the scratch folder, and note whether the hook ran at all for `AskUserQuestion` and
-  for `ExitPlanMode`, in each mode. The matcher of `turn_on` names five tools only, so a mode that widens the matcher
-  would be a finding of its own.
+  and the mode that does not ask), plus any other modes the installed version supports. In the scratch
+  configuration, install a `PermissionRequest` hook matching both trial tools that records the event without deciding.
+  Trigger a question and a plan. Record whether the hook fired separately for each tool in each mode.
 - **C2.** For each of the two tools, look at the pane at one, five and twenty seconds while the hook waits, and write
   the screen down. The question is whether the menu stands on the screen while the hook waits, as
   [the matrix](permission-prompt-relays.md) found for a tool permission (its step T1).
 - **C3.** Let the terminal answer first. Write down the new rows of the transcript, and the `input` of the call row
-  before and after the answer. Then answer from the page and compare. The question is whether the hook's equal-input
+  before and after the answer. In a fresh run, answer via the trial hook and compare. The question is whether the hook's equal-input
   match still finds the call: `Watch.same` breaks when the row gains a key or changes one that the hook saw.
-- **C4.** With each menu open, read what Parlor reports: the word of the screen, `question`, `ready`, and the
-  controls. Then try to send a message from the page while the menu is open, and write down what happened to the
+- **C4.** With each menu open, record Parlor’s `status`, screen state, `question`, `ready`, and whether Send is enabled.
+  Try to send a message from the page while the menu is open, and record what happened to the
   text. Section 4 says that today nothing blocks that send for Claude; the step measures it, and the build must not
   ship a form in which a message can be typed into a menu.
 
 ### 5.2 C5 to C7: the shape of the answer
 
 - **C5.** A question whose options allow more than one tick. Tick two of them and answer. Write down what the
-  transcript holds: whether the labels arrive joined with commas, in which order, and with what separator.
+  transcript holds: whether the labels arrive joined with commas, in which order, and with what separator. In a fresh session,
+  return the original `questions` and comma-joined labels in `answers` via `updatedInput`. Record whether Claude accepts it.
 - **C6.** Answer with a typed text in place of a choice. Write down the row of the transcript and whether the tool
-  input carries that text.
+  input carries that text. Repeat through the hook with the typed text as the answer and record the result.
 - **C7.** Take each optional field of the question out, one at a time, and ask again. Write down which asks still
   reach the hook and which do not, since `Watch` and the page read the fields by name.
 
 ### 5.3 C8: a plan
 
-- **C8.** Reach a plan, then answer from the page twice, in two sessions:
-  1. an allow that carries `updatedInput` alone;
-  2. an allow that also sets the mode `default` for the session in `updatedPermissions`.
-  After each, ask Claude for a change that it would ask about in the mode `default`, and write down whether it asks
-  again. The card's rule [card]: "Approve plan" may only be offered in a form after which Claude asks again before
+Reach a plan in two separate scratch sessions. Use these hook replies.
+
+1. **C8a.** `updatedInput` alone.
+2. **C8b.** `updatedInput` plus a session mode of `default` in `updatedPermissions`.
+
+Record the resulting mode for each. Compare prompts for the same harmless changes in a fresh `default` session
+  and after each plan allow, including actions covered by any permissions in the plan. Hold if any expected prompt
+  is skipped. The card's rule [card]: "Approve plan" may only be offered in a form after which Claude asks again before
   each change that it would ask about in the mode `default`. A form that fails this is not offered, whatever the
   mode says afterwards.
 
 The card also quotes the hook reference at <https://code.claude.com/docs/en/hooks> as saying that a
 `PermissionRequest` hook may allow both of these tools only with `updatedInput`, and that a question is answered by
 the original `questions` with an `answers` object from the question text to the label. **This page did not open that
-page**: no network was used. The quotation stands as **[card]**, and C1, C5 and C8 are the steps that would test it.
+page**: no network was used. The quotation stands as **[card]**, and C1, C5 and the C8 trials are the steps that would test it.
 
 ### 5.4 X1 to X5: the way in
 
@@ -184,39 +190,41 @@ from a second connection of the same account, on a conversation that `thread/rea
   to both.
 - **X3.** Open a request on the owner's connection before the resume, then resume. Write down whether the request
   that was already open is sent again on the new connection.
-- **X4.** Answer on one connection only. Write down which answer applies, and whether `serverRequest/resolved` comes
-  to the other connection, and when.
+- **X4.** Have both connections submit different answers to the same request. Test each connection going first in
+  separate runs. Record which answer applies, what happens to the later reply, and when the other connection receives
+  `serverRequest/resolved`.
 - **X5.** After the resume, read the thread again and compare the model, the permission mode and the folder with what
   they were before. A resume that changes one of them is a finding of its own.
 
 ### 5.5 X6: the danger named in the docstring
 
 - **X6.** On a conversation of the scratch account, check with `thread/read` that it is loaded, and let the owner
-  close it in the gap before the resume. Then write down: what stays open, for how long, and whether an unsubscribe
-  ends it. Watch the conversation after the owner is gone: does any turn go on, does any ask still arrive, and does
-  the app-server keep it loaded?
+  close it before sending `thread/resume` from the second connection. Record what remains loaded, whether work
+  continues or asks arrive, and how long each lasts. From the second connection, unsubscribe and observe whether the
+  thread unloads and work stops. Record the observation window if either is still running at its end.
 
 **HOLD if a conversation can go on working without its owner.** That is the rule of the card, and the reason X6
 stands on its own: a hold here drops cards 6, 7 and 8, and the Codex half of card 9.
 
-### 5.6 X7 to X10: the shapes
+### 5.6 X7 to X13: the shapes
 
-For each family of section 2, trigger one ask in a scratch session and write down the whole request as it arrived —
-every field, in the order it arrived — and the answer that was taken. Nothing may be shortened: a field that the
-page does not know is a field that the build must decide about.
+For each Codex family, trigger an ask in a scratch session and record the request method, every field and its type,
+and the reply Codex accepted. Substitute invented values before publishing the observations.
 
 - **X7.** `item/commandExecution/requestApproval`, with a command that needs no grant and one that offers extra
   permissions, so that the refusal of `_approval_summary` is seen from the outside.
 - **X8.** `item/fileChange/requestApproval`, for an added file and for a changed one.
 - **X9.** `item/tool/requestUserInput`, with one question and with several.
-- **X10.** `mcpServer/elicitation/request` three times — as a form, as a link, and as Codex's own question before a
-  tool call — and the question that follows a plan.
+- **X10.** `mcpServer/elicitation/request` as a form.
+- **X11.** `mcpServer/elicitation/request` as a link.
+- **X12.** Codex’s own question before a tool call. Record the method that actually arrives.
+- **X13.** The question after a plan. Record the method that actually arrives.
 
 ## 6. What a hold does here
 
 - A hold leaves that family in the terminal. The page offers nothing for it, and the terminal asks as before.
-- The cards behind this one do not start. With every row not tried, that is cards 6, 7 and 8, and the Codex half of
-  card 9.
+- With every row marked “not tried,” all dependent work stays on HOLD. This includes cards 6, 7 and 8 and
+  both providers’ work in card 9 wherever it depends on these trials.
 - When a family is tried and holds, its card is dropped or made smaller before it starts. When a family is tried and
   goes, its card starts with the fields and the answers of that row, and with nothing else.
 - This page changes no code. What it records is that the trials are still to be run, and what each of them would
@@ -290,7 +298,7 @@ family with no trial has no entry. The texts, ids and labels are invented.
              {"id": "terminal", "label": "Answer in the terminal", "scope": "The question stays open."}]}
 ```
 
-**F2, the same question with two ticks.** The labels arrive joined with commas; the order is C5's question.
+**F2, the same question with two ticks.** This example illustrates comma-joined labels. C5 would measure the actual separator and order.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
