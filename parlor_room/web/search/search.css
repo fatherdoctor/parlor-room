@@ -3,8 +3,12 @@
 #rail-search, #drawer-search { flex: none; min-inline-size: 0; }
 #rail-search:not(:empty), #drawer-search:not(:empty) { margin-block-end: .6rem; }
 
-/* While the field has a text the results have the place of the list and of the quick links, which stay in the page. */
-#rail-search[data-searching] ~ .rail-chats, #drawer-search[data-searching] ~ nav { display: none; }
+/* While the field has a text the results have the place of the list, of the quick links and of the button that adds
+   another agent, which stay in the page. The rail hides its list and its button together inside .rail-chats; the
+   drawer keeps them apart, so the button of onboard/index.js is named here as well. */
+#rail-search[data-searching] ~ .rail-chats,
+#drawer-search[data-searching] ~ nav,
+#drawer-search[data-searching] ~ .add-another { display: none; }
 
 /* 16px: a phone zooms into a field with smaller text. */
 .search-field {

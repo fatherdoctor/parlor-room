@@ -33,6 +33,120 @@ function When({ timestamp }) {
   return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${(today ? rowClock : rowDate).format(date)}</time>`;
 }
 
+// The marks of the text that a preview drops: a run of backticks or tildes, which is an inline code span or a fence,
+// a pipe, which is the border of a table row, and a divider row. The server clips the three parts of a preview and
+// folds its line breaks into spaces, so the walk below reads them as one text and a mark that the match splits is
+// still one mark. What is no mark stays: a pipe that is no table border, the words of a cell, and every character
+// of the match itself, so a delimiter that was searched is still shown when taking it away would erase the hit.
+const FENCE = 3;          // a run of this many marks or more opens a fence; a shorter one is an inline code span
+const ROW = /[|:\-\s]/;   // the characters of a table row: a pipe, the dashes and colons of a divider, and a space
+const GLUED = /^\S*/;     // the word glued to a fence mark: the name of the language of the block, and no code
+
+// The run of the characters of a table row that starts at `index`, and whether it holds a pipe and a divider of at
+// least three dashes, as the table of lib/markdown.js reads one.
+function rowAt(whole, index) {
+  let stop = index;
+  let pipe = false;
+  let hyphens = 0;
+  let dash = false;
+  while (stop < whole.length && ROW.test(whole[stop])) {
+    if (whole[stop] === "|") pipe = true;
+    hyphens = whole[stop] === "-" ? hyphens + 1 : 0;
+    if (hyphens >= 3) dash = true;
+    stop += 1;
+  }
+  return { stop, pipe, dash };
+}
+
+// The pieces of one preview, in the order of the text: `text`, and `hit` for the words of the match, which the line
+// draws inside a <mark>. None is empty. The hit is one piece, because every character of it is kept.
+function preview({ before, match, after }) {
+  const head = before ?? "";
+  const whole = `${head}${match ?? ""}${after ?? ""}`;
+  const start = head.length;
+  const end = start + (match?.length ?? 0);
+  // A preview that holds a divider row is a table, so its pipes are the borders of rows and not punctuation.
+  let table = false;
+  for (let index = 0; index < whole.length && !table;) {
+    const { stop, pipe, dash } = rowAt(whole, index);
+    table = pipe && dash;
+    index = stop > index ? stop : index + 1;
+  }
+  const pieces = [];
+  const keep = (text, hit) => {
+    const last = pieces.at(-1);
+    if (last && last.hit === hit) last.text += text;
+    else pieces.push({ text, hit });
+  };
+  // The words of the match are never taken away, also when they stand inside a mark: they are what was searched.
+  const keepAt = (from, to) => {
+    if (to <= start || from >= end) return keep(whole.slice(from, to), false);
+    if (from < start) keep(whole.slice(from, start), false);
+    keep(whole.slice(Math.max(from, start), Math.min(to, end)), true);
+    if (to > end) keep(whole.slice(end, to), false);
+  };
+  // A mark that goes leaves one space, so the words of a command and the words of a cell do not run together.
+  const drop = (from, to) => {
+    if (to <= start || from >= end) return keep(" ", false);
+    if (from < start) keep(" ", false);
+    keepAt(Math.max(from, start), Math.min(to, end));
+    if (to > end) keep(" ", false);
+  };
+  let code = 0;      // the length of the run of marks that opened an inline code span, and 0 when none is open
+  let fence = null;  // the mark of a fence that is open, and null when none is open
+  for (let index = 0; index < whole.length;) {
+    const mark = whole[index];
+    if (mark === "`" || mark === "~") {
+      let stop = index;
+      while (stop < whole.length && whole[stop] === mark) stop += 1;
+      const run = stop - index;
+      if (code > 0) {
+        // Inside a code span a run at least as long as the one that opened it closes it, and a shorter one is the text itself.
+        if (run >= code) { code = 0; drop(index, stop); } else keepAt(index, stop);
+      } else if (fence !== null) {
+        if (mark === fence && run >= FENCE) { fence = null; drop(index, stop); } else keepAt(index, stop);
+      } else if (run >= FENCE) {
+        fence = mark;
+        drop(index, stop);
+        const word = GLUED.exec(whole.slice(stop))[0];
+        if (word) drop(stop, stop + word.length);
+        index = stop + word.length;
+        continue;
+      } else {
+        code = run;
+        drop(index, stop);
+      }
+      index = stop;
+      continue;
+    }
+    // Inside a code span or a fence every character is the text of the code, so a pipe of a command stays.
+    if (code > 0 || fence !== null) { keepAt(index, index + 1); index += 1; continue; }
+    if (ROW.test(mark)) {
+      const { stop, pipe, dash } = rowAt(whole, index);
+      if (pipe && dash) { drop(index, stop); index = stop; continue; }
+      if (mark === "|" && table) { drop(index, index + 1); index += 1; continue; }
+    }
+    keepAt(index, index + 1);
+    index += 1;
+  }
+  // One space where a run of spaces stands and none at the ends: the marks left the spaces of the text between them.
+  const out = [];
+  for (const { text, hit } of pieces) {
+    for (const char of text) {
+      if (char === " " && (!out.length || out.at(-1).char === " ")) continue;
+      out.push({ char, hit });
+    }
+  }
+  while (out.length && out.at(-1).char === " ") out.pop();
+  const words = [];
+  for (const { char, hit } of out) {
+    const last = words.at(-1);
+    if (last && last.hit === hit) last.text += char;
+    else words.push({ text: char, hit });
+  }
+  return words;
+}
+
 function Result({ result, entries, choose }) {
   const entry = entries.get(result.chat);
   const room = useStore(state => state.rooms?.[result.chat]);
@@ -41,7 +155,7 @@ function Result({ result, entries, choose }) {
   return html`<li><button type="button" class="search-result" onClick=${() => choose(result)}>
     <span class="search-head"><strong>${entry.label}</strong> <${When} timestamp=${result.timestamp} /></span>
     ${who && html`<span class="search-who">${who}</span>`}
-    <span class="search-preview">${result.before}<mark>${result.match}</mark>${result.after}</span>
+    <span class="search-preview">${preview(result).map(({ text, hit }) => (hit ? html`<mark>${text}</mark>` : text))}</span>
   </button></li>`;
 }
 

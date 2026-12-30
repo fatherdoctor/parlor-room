@@ -297,3 +297,73 @@ test("the keyboard reaches each result in order, and long words wrap on a narrow
     }, { width: 320, hash, chats, answer });
   }
 });
+
+test("the preview drops the marks of the text and keeps the words, the hit and the punctuation", async () => {
+  const at = 1797724800;
+  // One row of the table: the name of the case, the three parts as the server clips and folds them, the words the
+  // line shows and the words inside the mark. The server folds the line breaks of a message into spaces, so a mark
+  // can stand across the three parts and the walk reads them as one text. Every part is a preview, in either scope.
+  const CASES = [
+    ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it", "tide"],
+    ["a table", "| name | size | | --- | --- | | ", "tide", " | 12 |", "name size tide 12", "tide"],
+    ["split delimiters", "try ```sh ls | ", "grep", " tide ``` now", "try ls | grep tide now", "grep"],
+    ["a searched delimiter", "| name | size | | ---", "--", "| --- | | tide |", "name size -- tide", "--"],
+    ["ordinary punctuation", "…well, the table - and it is ", "tide", " fine. Really?…", "…well, the table - and it is tide fine. Really?…", "tide"],
+    ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second", "tide"],
+    ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon", "<b>tide</b>"],
+    // A tilde fence, the one mark the rows above never open: the fence and its language word go, the hit stands inside the code, and the words of the text stay apart.
+    ["a tilde fence", "see ~~~bash ", "tide", " ~~~ end", "see tide end", "tide"],
+    // A pipe in prose and no divider row: the pipe is punctuation, not a table border, so the walk keeps it.
+    ["a pipe in prose", "the count 5 | 3 ", "tide", " is here", "the count 5 | 3 tide is here", "tide"],
+    // A run that holds a pipe and only one or two dashes is no divider row, so the pipe beside it stays as well.
+    ["a short dash is no divider", "the note 2 | - 3 ", "tide", " stands", "the note 2 | - 3 tide stands", "tide"],
+  ];
+  const answer = () => found(CASES.map(([name, before, match, after], index) =>
+    hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
+  const events = CASES.map(([name, before, match, after], index) =>
+    ({ id: `case-${index}`, kind: "message", role: "assistant", text: `${before}${match}${after}`, timestamp: at }));
+  for (const width of [1280, 390]) {
+    await withPage(async page => {
+      // The messages of the hits stand in the chat, so opening a result needs no request.
+      await page.waitForFunction(() => window.testStream);
+      await page.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })),
+        JSON.stringify({ status: "Connected", send: true, generation: "demo", pending: [], events, earlier: null }));
+      await page.locator(".message").nth(CASES.length - 1).waitFor();
+      if (width === 390) await openDrawer(page);
+      const place = width === 390 ? drawer(page) : rail(page);
+      const field = place.locator("input");
+      const adds = page.locator(width === 390 ? "#session-drawer .add-another button" : "#session-rail .add-another button");
+      const list = page.locator(width === 390 ? "#mobile-session-list" : "#session-list");
+      await adds.waitFor();
+      assert.equal(await adds.isVisible(), true, `${width}: the button that adds an agent stands before a search`);
+      await field.fill("tide");
+      await says(place, `${CASES.length} messages found`);
+      assert.equal(await adds.isVisible(), false, `${width}: a search hides the button`);
+      assert.equal(await list.isVisible(), false, `${width}: a search hides the list`);
+      const rows = results(place);
+      for (const [index, [name, , , , shown, marked]] of CASES.entries()) {
+        const preview = rows.nth(index).locator(".search-preview");
+        assert.equal(await preview.textContent(), shown, name);
+        // Only the mark is an element: the words of the message are text, never a node the page builds from them.
+        assert.deepEqual(await preview.evaluate(node => [...node.children].map(child => child.tagName)), ["MARK"], name);
+        assert.equal(await rows.nth(index).locator("mark").textContent(), marked, name);
+      }
+      // The mark stays on the hit that was searched, not on the same word that stands earlier in the text.
+      assert.deepEqual(await rows.nth(5).locator(".search-preview").evaluate(node => [...node.childNodes].map(part => part.textContent)),
+        ["tide is the first ", "tide", " is the second"], "the mark is on the hit, not on the first word");
+      // Clearing brings the list and the button back.
+      await field.fill("");
+      assert.equal(await adds.isVisible(), true, `${width}: clearing brings the button back`);
+      assert.equal(await list.isVisible(), true, `${width}: clearing brings the list back`);
+      assert.equal(await results(place).count(), 0);
+      // Opening a hit reaches its message and its chat, and the text of the field stays.
+      await field.fill("tide");
+      await says(place, `${CASES.length} messages found`);
+      await rows.nth(0).click();
+      if (width === 390) await page.locator("#session-drawer[open]").waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.getElementById("session-title").textContent === "Demo chat");
+      await page.waitForFunction(() => document.querySelector("[data-found]")?.dataset.messageId === "case-0");
+      assert.equal(await field.inputValue(), "tide");
+    }, { width, answer, serve: async pathname => (pathname === "/api/agents" ? { agents: [] } : null) });
+  }
+});
