@@ -56,7 +56,7 @@ All three are invented.
 | 1 | The screens | Three: the repository and the way; the connection; your agents. One main button each. | 2 |
 | 2 | What a user picks at GitHub | Owner and member: a fine-grained token for the one repository. A guest: GitHub gives none, so the page recommends this computer's access and says what a classic token reaches before the guest makes one. | 3 |
 | 3 | Where the token lives | In one file of the carrier account. The server passes it once and keeps none. `git` gets it from a helper over a pipe. | 4 |
-| 4 | Who may do it | An owner, with one touch of a passkey for each act. No agent can start it, and Parlor gives no agent any of it. | 5 |
+| 4 | Who may do it | An owner, with one touch of a passkey for each new act that gives something. No agent can start it, and Parlor gives no agent any of it. | 5 |
 | 5 | Invitation and number | Both are on the second screen. The terminal commands stay. | 6 |
 | 6 | After setup | The Exchange window shows the repository and nothing about access. Access is changed under Settings. | 7 |
 | 7 | Build cards | Five. | 13 |
@@ -420,9 +420,11 @@ settings in place of the person's sign-in settings, in the way it gives settings
    file.
 
 The helper is a small program of the package. For the operation `get` it reads the attributes from its input,
-and only when `protocol` is `https` and `host` is the host of the repository it reads the file and writes
-`username` and `password` to its output. For `store` and `erase` it does nothing. For another host it writes
-nothing; `http.followRedirects=false` is set already (`carrier_git.py:59`). GitHub's page says of the user name
+and only when `protocol` is `https` and `host` is `github.com` it reads the file and writes `username` and
+`password` to its output. That host is fixed in the program and is never taken from the server's answer. The
+carrier uses the token only with an address of the form `https://github.com/owner/name.git`; with any other
+address `git` gets no helper and no token. For `store` and `erase` the helper does nothing. For another host it
+writes nothing; `http.followRedirects=false` is set already (`carrier_git.py:59`). GitHub's page says of the user name
 that it "is not used to authenticate you" and that an empty one is an error, so the helper writes a fixed word;
 the trial proves it.
 
@@ -453,8 +455,9 @@ as today, and no file is made.
    Neither verb names a pair: the check of the first screen runs before a pairing exists. `need` and the other
    verbs stay as they are (3.5).
 4. For a serial above its own, the carrier writes the token to a new file, runs the check of section 2.2 with it,
-   and only after a reading that worked puts the file in the place of the old one. So a wrong new token never
-   replaces a working one. After any other result it deletes the new file. It then says `access_done`.
+   and only after both the reading and the dry-run push worked puts the file in the place of the old one. So a
+   token that fails either never replaces a working one. After any other result it deletes the new file. It then
+   says `access_done`.
 5. On `access_done`, or after 120 seconds, the server empties its variable. If the carrier did not come, the
    page says that the carrier is not running (section 2.2), and the person pastes the token again.
 
@@ -477,12 +480,14 @@ with the verb `status`, as the terminal command does today.
 ### 4.6 Replace, remove, and a token that has ended
 
 - **Replace:** **Settings → Exchange → Change** opens the choice of access alone. A new token goes the way of
-  4.4; the old file stays until the new token has read the repository.
-- **Remove:** the same place, **Remove the token**. The carrier deletes the file and the server sets the way to
-  none. The page says: "Removed from this computer. Delete the token at GitHub too." Deleting a file does not
+  4.4; the old file stays until the new token has passed the check of section 2.2.
+- **Remove:** the same place, **Remove the token**. The server sets the way to none with a new serial; the carrier
+  deletes the file at its next pass and says `access_done`. Only then the page says: "Removed from this computer.
+  Delete the token at GitHub too." Until then it says (added words): "The token file is still on this computer.
+  It is deleted when the carrier runs. Delete the token at GitHub now." Deleting a file does not
   promise that its bytes leave the disk; only the deletion at GitHub ends the token. The exchange waits with the
   line of section 10 until a way is chosen.
-- **Change of the way** to this computer's access removes the file after that access has read the repository.
+- **Change of the way** to this computer's access removes the file after that access has passed the same check.
 - **After a cut** the token stays, since the access belongs to the side and not to the pairing. The answer of
   the cut adds: "The GitHub token is still stored here." with the button **Remove the token**.
 - **A token that has ended** is refused by GitHub. The page shows the first line of section 10 and "Repair".
@@ -494,7 +499,8 @@ with the verb `status`, as the terminal command does today.
 
 ## 5. Who may do it
 
-An owner, with one touch of a passkey for each act. A touch is asked for one request and is bound to its path
+An owner. Each new write that gives something needs one touch of a passkey. The removal of a token needs none,
+and **Connect** keeps the rule of today (below). A touch is asked for one request and is bound to its path
 and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot be used for a second act.
 
 | Route | Role | Body | Answer |
@@ -513,7 +519,8 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 - **Every other new write always needs its touch.** Each gets the word `always` in `EXCHANGE_TOUCH`
   (`routes.py:167`), so a table that differs does not start.
 - **A sign-in without a passkey.** In link mode a touch route runs without a touch today
-  (`parlor_room/touch.py:51`, `:98`). The new writes of this table refuse such a sign-in with
+  (`parlor_room/touch.py:51`, `:98`). That holds for **Connect** (`confirm`), the route of today: there it needs
+  the signed-in owner and no touch. The new writes of this table refuse such a sign-in with
   `403 passkey_mode_needed`, and the page says: "This needs a passkey. Add one under Settings, or use the
   terminal." The removal is the one exception.
 - **An agent cannot start it, and Parlor gives it none of it.** Every route above needs the cookie of a signed-in
@@ -549,7 +556,8 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   is refused, as today (`refuse_second_origin`, `parlor_room/exchange/api_members.py:194-199`). The page says:
   "Two sites used this invitation. Cut off and invite again." No button passes over it.
 - **Two owners are still needed, twice.** One owner makes the invitation with a touch, the other accepts it with
-  a touch; then each compares the number and presses **Connect** with a touch. Before both pressed, a site takes
+  a touch; then each compares the number and presses **Connect**, with a touch where the sign-in has a passkey
+  (section 5). Before both pressed, a site takes
   `hello` and sends nothing else (3.3, C1.6).
 - **What changes for C1.7:** today no route shows an invitation. After this an owner's browser shows it once.
   The owner decides this in point 1 of section 15. If the answer is no, the invitation stays at the terminal and
@@ -925,9 +933,9 @@ Five cards, one after another, each at most ten files:
    commit of section 8; the verbs of 4.4 on the carrier's side; `parlor-room exchange token`.
    Tests, against local bare repositories and a local `https` stand-in only where the installed `git` allows it:
    the token is in no argument list and no environment of any `git` call (the test reads both); a file of
-   another owner, another mode or with two links is refused; a new token that cannot read does not replace the
-   old one, and its file is gone; the helper answers only for `https` and the host of the repository, and nothing
-   for `store` and `erase`; no helper and no `GIT_SSL_` name of the person is used with the way "token"; the dry
+   another owner, another mode or with two links is refused; a new token that cannot read or cannot write does
+   not replace the old one, and its file is gone; the helper answers only for `https` and `github.com`, also when
+   the server names another host, and nothing for `store` and `erase`; no helper and no `GIT_SSL_` name of the person is used with the way "token"; the dry
    run writes nothing; each line of the table of 10.1 from a sample of what `git` says; an empty repository gets
    `main` once when two carriers start together, and a repository with a commit gets nothing; a refused `main`
    writes no own branch; a message with a token of either shape stays local.
@@ -959,7 +967,8 @@ Five cards, one after another, each at most ten files:
    the guest's warning stands before any button that goes to GitHub; the sentence about the token file stands
    before the token is given when the carrier has no account of its own; the address of the button holds the
    parameters of 3.3 and no secret; the token field is empty after the answer and its value is in no store of
-   the page; "Connect" is off without the box and without a number; a running exchange shows the repository and no
+   the page; "Removed from this computer" does not show before the carrier answered; "Connect" is off without the
+   box and without a number; a running exchange shows the repository and no
    word about access; no screen shows a short name; each case of 10.2 for an owner and for another role.
 
 5. **Two sides through the screens, and the docs.** After: 4.
