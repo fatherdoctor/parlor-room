@@ -834,7 +834,7 @@ turning `asks` on require a passkey touch; `cut` never requires a touch so an ow
 | `POST /api/exchange/purge-external` | owner | `room`, `revision` | `{"removed": count}`. Removes this site's local copies of external messages ("Removed from the room"), allowed before and **after a cut**, sends nothing. |
 | `POST /api/exchange/hold` | owner | `room`, `pair`, `origin`, `epoch`, `held_n` (null for `resume_habit`), `action` (`again`, `skip`, or `resume_habit`), `revision` | the stream or carrier state. A stale pair or held number is `409 exchange_state`. |
 | `POST /api/exchange/delete` | operator | `room`, `seq` | `{"removed": true, "partner": WORD}`, where WORD is `asked`, `here_only` or `not_sent` |
-| `GET /api/exchange/members` | viewer | `room` | `pair`, the `local` and `outside` rosters with plain handles, states, `rev` and `confirmed_rev`, and the partner's `takes` |
+| `GET /api/exchange/members` | viewer | `room` | `pair`, the `local` and `outside` rosters with plain handles, states, `rev` and `confirmed_rev`, the partner's `takes`, and `roster_refusal` (why the list of members stays here, or null) |
 | `POST /api/exchange/asks` | owner (touch when turning on) | `room`, `member_id` (a local member), `on`, `revision` | the member row |
 | `GET /api/exchange/settings` | owner | `room` | the border numbers with their ceilings and the revision |
 | `POST /api/exchange/settings` | owner | `room`, `change`, `revision`, `preview` | the preview, or the applied values |

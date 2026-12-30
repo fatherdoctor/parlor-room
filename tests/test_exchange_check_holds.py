@@ -7,9 +7,10 @@ import json
 import secrets
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import test_exchange_join as join
-from parlor_room.exchange import api, api_settings, records
+from parlor_room.exchange import api, api_settings, outbox, records
 from parlor_room.room import members, store
 from parlor_room.room.pipeline import Message
 
@@ -57,10 +58,10 @@ class CheckHoldsTests(join.JoinTests):
         self.admitted()
         self.settle()
 
-    def append(self, name, text):
+    def append(self, name, text, account=None):
         site = self.sites[name]
         with store.transaction(site.room.id) as tx:
-            return store.append(tx, Message(site.account, "operator", secrets.token_hex(16), text,
+            return store.append(tx, Message(account or site.account, "operator", secrets.token_hex(16), text,
                                             standing="shared")).seq
 
     def bodies(self, name):
@@ -88,6 +89,51 @@ class CheckHoldsTests(join.JoinTests):
                 ("access.json", 1, {"state": "waiting", "why": "access"})):
             with self.subTest(missing=missing), self.isolated_sites():
                 self.check(missing, count, entry)
+
+    def test_a_line_of_a_new_writer_waits_when_the_record_goes_away_after_the_check(self):
+        with self.isolated_sites():
+            self.pair()
+            site = self.sites["north"]
+            # The agent takes the name of the operator, so the new list is refused and the new writer is not on it.
+            with store.transaction(site.room.id) as tx:
+                members.set_profile(tx, site.agent, site.room.exchange.operator_name, None, None)
+            access = site.settings.access
+            access.change(lambda record: record["accounts"].append({"label": "Pebble", "role": "operator"}))
+            writer = access.read()["accounts"][-1]["id"]
+            before = self.settled()
+            waiting = self.append("north", LINES[0], writer)
+            export, away, missed = outbox.export, access.path.with_name("away"), []
+
+            def without_record(tx, pairing, check):
+                """The export with the check that was made already, while the access record is away."""
+                if tx.room.id != site.room.id:
+                    return export(tx, pairing, check)
+                missed.append(pairing["pair"])
+                access.path.rename(away)
+                try:
+                    return export(tx, pairing, check)
+                finally:
+                    away.rename(access.path)
+
+            with patch.object(outbox, "export", without_record):
+                self.settle()
+            self.assertTrue(missed)
+            self.assertEqual(self.settled(), before)
+            self.assertEqual(self.page("north")["exchange"]["outbound"][str(waiting)],
+                             {"state": "waiting", "why": "access"})
+
+            # The record stays away for a whole pass.
+            access.path.rename(away)
+            try:
+                self.settle()
+                self.assertEqual(self.settled(), before)
+            finally:
+                away.rename(access.path)
+
+            self.settle()
+            self.assertEqual(self.settled()[0], before[0])
+            self.assertEqual(self.rows("north", "SELECT why, name FROM exchange_unsent WHERE seq = ?", waiting),
+                             [{"why": records.NOT_CONFIRMED, "name": site.room.exchange.operator_name}])
 
     def check(self, missing, count, entry):
         folder, value = self.give_files(count)
