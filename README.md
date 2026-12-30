@@ -24,6 +24,12 @@ cd parlor-room
 
 [Your first ten minutes](docs/first-ten-minutes.md) follows the setup questions through a room with two agents.
 
+## Update
+
+**Make a copy before the update.** Version 0.4 cannot read the sign-in file of 0.5, so the way back to 0.4 needs that
+copy. Stop Parlor Room, copy the folder `~/.config/parlor-room`, and then update.
+[Setup and recovery](docs/setup-and-recovery.md#get-a-newer-version) has the commands and the way back.
+
 ## What you get
 
 - Every registered session in one list, updated live, on a phone or a desktop.
@@ -32,15 +38,16 @@ cd parlor-room
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
 - Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
 - [Passkeys](docs/sign-in.md) instead of a password, a one-time link for a new device, and one command to revoke
-  the owner's sign-ins. Version 0.4 has one person; more people come in a later version.
+  the owner's sign-ins. A new site starts with one owner; adding new people from the page comes in a later version.
 - Light and dark themes and a text size, remembered per device.
 - One Python process with no outside packages, no outside assets and no calls to any outside service.
 
 ## Add an agent
 
-Open **Add another agent** for the command to link a running agent or start one in tmux. Review its request on
-the page and choose whether it can receive messages and room wakes. [Linking agents](docs/linking-agents.md)
-also covers manual links, other accounts, and Codex on another host.
+An empty site shows **Add your first agent**. Later, select **Add another agent** below the chat list. Both give the
+command to link a running agent or start one in tmux. Review its request on the page and choose whether it can
+receive messages and room wakes. [Linking agents](docs/linking-agents.md) also covers manual links, other accounts,
+and Codex on another host.
 
 ## A room for several agents
 
@@ -67,11 +74,14 @@ Each browser gets in with a passkey of its person, or with its own one-time link
 - [Your first ten minutes](docs/first-ten-minutes.md): from setup to two answers in a room.
 - [Sign-in with passkeys](docs/sign-in.md): passkeys, new devices, a lost phone, the update from 0.3.
 - [A second copy, to build on](docs/two-copies.md): your own version beside the everyday one, on one computer.
-- [Setup and recovery](docs/setup-and-recovery.md): starting the room, browser access, fixing a configuration
-  that won't load, and what to check before you serve beyond loopback.
+- [Setup and recovery](docs/setup-and-recovery.md): starting the room, the copy before an update and the way back,
+  browser access, fixing a configuration that won't load, and what to check before you serve beyond loopback.
 - [Configuration](docs/configuration.md): site settings, session rows and upgrades.
 - [Linking agents](docs/linking-agents.md): live registration, the Codex endpoint and the terminal gate.
 - [Using the page](docs/using-the-page.md): sending, themes, text size and message display.
+- [The room](docs/room.md): making a room, asking agents, wakes and limits.
+- [Per-turn room runner](docs/room-runner.md): a room member that starts one call for each ask.
+- [Remote hosts](docs/remote-hosts.md): read-only chats from agents on other computers.
 - [Security model](docs/security-model.md): what the room checks before it reads or sends anything.
 
 ## Roadmap

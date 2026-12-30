@@ -59,7 +59,8 @@ name. The tests then read each recorded screen again after every change of Parlo
 `probes/screens/agy-VERSION-menus.json` lists the permission menus of one version: for each menu its header, its
 question, its numbered rows in order with the Allow row and the Deny row named, its footer and the least columns, and
 for all of them the three signs that something was cut. `parlor_room/gemini_menu.py` reads a screen against this list
-and gives nothing for a screen that does not fit row by row. It presses no key, and no page uses it yet.
+and gives nothing for a screen that does not fit row by row. When `parlor-room permissions on` is set for the agent, the
+page shows the menu that was read, and the gate presses the number of the chosen row once.
 
 - **Where the helper finds it.** In `probes/screens/` of the checkout that the helper runs from. A package installed
   without a checkout has no such folder. A list that is not found means no buttons: the question stays in the terminal.

@@ -8,6 +8,8 @@ loads. The [README](../README.md) has the short version.
 Run `./parlor-room setup` in a terminal as your normal Linux user. It asks for a site name and whether to start
 the server. A new site uses the first free loopback port from 8447 through 8457. Setup offers to link up to eight
 new agents it finds. Select **Allow** for requests on the page. Use `--yes` to take defaults without setup prompts.
+Add `--yes` too when you pass an option such as `--port` or `--name` and still want setup to start the server and
+print a sign-in link: with an option and no `--yes`, setup only writes the configuration file.
 
 Setup can print SSH forwarding instructions if your browser is on another computer. Open the one-use link and
 select **Make a passkey** if offered, or **Sign in** for a browser sign-in link. Keep the link out of logs and
@@ -22,31 +24,27 @@ one Codex conversation. See [Linking agents](linking-agents.md) for that setup.
 
 ## Get a newer version
 
-From the checkout, run `git pull` if you are on a branch. If you checked out a release tag, `git pull` stops with
-“You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
-substituting the release tag you want. Stop the old server and start the new version with your existing site configuration.
+**Make a copy before the update.** Version 0.4 cannot read the sign-in file of 0.5, so the way back to 0.4 needs that
+copy. No later step can make it.
 
-### Upgrading from v0.3
+1. Stop Parlor Room and copy its data: steps 1 to 3 of [Try a beta, and go back](#try-a-beta-and-go-back).
+2. From the checkout, run `git pull` if you are on a branch. If you checked out a release tag, `git pull` stops with
+   “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
+   substituting the release tag you want.
+3. Start the new version with your existing site configuration: `systemctl --user start parlor-room`, or
+   `./parlor-room serve` without a user service. Then run `./parlor-room join` for each agent whose helper you stopped.
 
-The update keeps each browser signed in: the new version converts the access file of 0.3 when it reads it, so each
-sign-in that has not expired goes on working. Restart the server; nothing else is needed to sign in.
-For passkeys, a site from 0.3 also needs a name in its configuration. [Sign-in with passkeys](sign-in.md#coming-from-03) has the
-steps and the lines to add. Going back to 0.3.1 still needs a new link, because 0.3.1 cannot read the file of the
-new version.
-
-### Upgrading from v0.1 or v0.2
-
-All old links and browser sign-ins stop working.
-After restarting, run `./parlor-room key CONFIG ORIGIN` once in your terminal.
-Open the link to sign in as the owner. Each other browser needs a link of its own from `enroll-device`. With passkeys, see
-[Sign-in with passkeys](sign-in.md#coming-from-03), "Coming from 0.3".
-Agent registrations, settings and room history stay. Earlier posts still show “Operator”.
+The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
+[Sign-in with passkeys](sign-in.md#coming-from-03) has the steps. If you cannot sign in after the update, run
+`./parlor-room key` in your terminal: it resets the access, as [Browser access](#browser-access) says.
 
 ## Start the room by hand
 
 For an explicit configuration path, first run `./parlor-room setup /path/to/local-config.json`, then
 `./parlor-room serve /path/to/local-config.json`. With the server running, open a second terminal for the
-sign-in command below. The explicit-path form writes the configuration and exits. Create the configuration's
+sign-in command below. The explicit-path form writes the configuration and exits. The site has no grant for agents
+and starts in link mode: run `./parlor-room key CONFIG` for the first sign-in link, and then
+`./parlor-room passkeys on CONFIG` if you want passkeys. Create the configuration's
 parent directory first and keep the configuration and access files outside the checkout. With no path,
 `serve` and `check` use `site.json` in `$XDG_CONFIG_HOME/parlor-room` for an absolute `XDG_CONFIG_HOME`, or
 `~/.config/parlor-room` by default. An isolated copy uses its [own directory](two-copies.md).
@@ -140,10 +138,13 @@ again.
 ## Try a beta, and go back
 
 1. Record the current checkout with `git log -1 --format=%H`. Stop Parlor Room before backing it up.
-   For a user service, run `systemctl --user stop parlor-room`. For the tmux install in
-   [Your first install](first-install.md), run `tmux kill-session -t =parlor-page`.
+   For a user service, run `systemctl --user stop parlor-room`. For a page that the older `scripts/parlor-agent`
+   started, run `tmux kill-session -t =parlor-page`.
    Use Ctrl-C for a foreground server. For a background server, stop the process serving your configuration.
-2. Copy the data while the server is stopped. For the default setup with no `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override, run:
+2. Stop the helpers of the agents too, because they write into the same folder: run
+   `systemctl --user stop 'parlor-room-attend-*'`. Your agents go on. Where no user service keeps a helper,
+   `./parlor-room leave` ends it and unlinks its agent; after a later `./parlor-room join` the page asks for **Allow** again.
+3. Copy the data while all of this is stopped. For the default setup with no `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override, run:
 
    ```
    cp -a ~/.config/parlor-room ~/parlor-room-before-beta-$(date +%Y%m%d-%H%M)
@@ -152,16 +153,22 @@ again.
    Keep the backup private. If the copy fails, start the trial only after making a complete backup.
    If your configuration uses other paths, also copy the configuration, the access folder, the room catalog
    directory (`room_data`), each room's database and image folder, and any wake ledger outside those folders.
-3. Run `git fetch --tags` and check out the tag you want to try. Start the server with your configuration and
-   run `./parlor-room --version` from the checkout to confirm the version.
+4. Run `git fetch --tags` and check out the tag you want to try. Start the server with your configuration, and run
+   `./parlor-room join` for each agent whose helper you stopped. `./parlor-room --version` gives the version of the
+   checkout. A user service that names another checkout runs that one.
 
-**To go back,** stop the trial server, check out the recorded commit, and restore the matching backup before
-starting the old server. For that default location, substitute the date of your backup below:
+**To go back,** also from 0.5 to 0.4, stop the server and the helpers as in steps 1 and 2, check out the recorded commit,
+and restore the matching backup before starting the old server. Version 0.4 needs the backup from before the update: it
+cannot read the sign-in file of 0.5. What came after the backup, such as new messages in rooms, is not in it. For that
+default location, substitute the date of your backup below:
 
 ```
 mv ~/.config/parlor-room ~/parlor-room-from-beta
 cp -a ~/parlor-room-before-beta-YYYYMMDD-HHMM ~/.config/parlor-room
 ```
+
+Then start the old server, and run `./parlor-room join` for each agent. If you go back to 0.3 and keep the present data,
+first set **Messages without @** to **Wait** in every room ([The room](room.md#messages-without-)).
 
 ## Install gate
 
