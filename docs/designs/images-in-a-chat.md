@@ -100,8 +100,10 @@ the record. Else `404`.
 
 1. The command asks the gate of its session over the owner's socket. The gate takes the process of the caller from the socket, not from its words, and it
    must descend from the agent process of **this** gate (the walk of the room's members [code: `members.Identity`]). Two sessions of one account are two processes.
-2. The transcript has the running tool call already while the command runs [trial]. The gate takes the one open call whose command has
-   `parlor-room show`. None or two: refused, "Run it alone".
+2. The transcript gets the running tool call while the command runs, but it can stand there a moment after the command has started (seen with
+   2.1.358). The gate takes the one open call whose command has `parlor-room show`. Two: refused at once, "Run it alone". None: the gate looks
+   again every 0.1 seconds for at most 2 seconds, with the same checks of owner and process, and holds up no send of a person. Still none:
+   refused, "The call is not in the chat yet. Try again". A record that is cut or too long is refused at once.
 3. The gate reads the picture's bytes from the command, cleans them (at most 5 MiB), writes the file, and keeps the receipt on the disk: a new random ID,
    the session, the ID of the tool call, the sha256. The command prints `Shown in the chat: <id> caption`.
 4. The server sees this line in the answer of a call, and asks **the gate of that session** for the ID **and** the ID of that call. The gate gives the bytes only when

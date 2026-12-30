@@ -30,6 +30,7 @@ from test_room_images import JPEG, chunk, png
 
 ROOT = Path(__file__).resolve().parents[1]
 SHOWN = re.compile(r"Shown in the chat: ([0-9a-f]{32})(?: (.*))?\n")
+NOT_YET = "The call is not in the chat yet. Try again"
 
 
 class Gate(socketserver.StreamRequestHandler):
@@ -195,7 +196,7 @@ class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
                 out.write(row if isinstance(row, str) else json.dumps(row) + "\n")
 
     def ask(self):
-        """One `show` request through the gate, with the bytes of the transcript that it read counted."""
+        """One `show` request through the gate: its answer, and the bytes that each look at the transcript read."""
         data = png()
         counted = []
         real = self.gate.open_transcript
@@ -209,14 +210,45 @@ class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
                 patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.root)}):
             reply = self.gate.show({"type": "show", "size": len(data), "caption": "Moss"},
                                    io.BytesIO(data), os.getpid(), os.geteuid())
-        self.assertEqual(len(counted), 1)
-        return reply, counted[0].read_bytes
+        self.assertTrue(counted)
+        return reply, [source.read_bytes for source in counted]
+
+    def test_the_gate_waits_a_moment_for_the_record_of_its_call(self):
+        for name, comes, accepted, reason in (
+            ("the record comes after 0.3 seconds", True, True, None),
+            ("the record never comes", False, False, NOT_YET),
+        ):
+            with self.subTest(case=name):
+                self.write({"type": "user", "message": {"role": "user", "content": "Show the shelf"}})
+                free = []
+
+                def later():
+                    # Another thread, as a send of a person has: it must get the turnstile during the wait.
+                    free.append(self.gate.turnstile.acquire(blocking=False))
+                    if free[0]:
+                        self.gate.turnstile.release()
+                    if comes:
+                        with self.transcript.open("a", encoding="utf-8") as out:
+                            out.write(json.dumps(self.show_call()) + "\n")
+
+                timer = threading.Timer(0.3, later)
+                timer.start()
+                self.addCleanup(timer.join)
+                reply, looks = self.ask()
+                timer.join()
+                self.assertEqual((reply.get("accepted"), reply.get("reason")), (accepted, reason))
+                self.assertEqual(free, [True], "a send does not wait for the looks")
+                self.assertGreater(len(looks), 1)
+                if accepted:
+                    data, caption = Owner(self.root).redeem(reply["picture"], self.gate.picture_session(), "Scout")
+                    self.assertEqual((data, caption), (png(), "Moss"))
 
     def test_the_gate_reads_only_the_end_of_a_long_transcript(self):
-        """One table of like cases: `(name, records, accepted, reason)`. Every case reads no more than the end."""
+        """One table of like cases: `(name, records, accepted, reason)`. Every look reads no more than the end, and
+        only a call that is not there yet gets a second look."""
         cases = (
             ("a long history before the call", (*self.old(), self.show_call()), True, None),
-            ("an old call does not count", (self.show_call(), *self.old()), False, "Run it alone"),
+            ("an old call does not count", (self.show_call(), *self.old()), False, NOT_YET),
             ("an old record over MAX_RECORD before the end", (self.big(MAX_RECORD + 4096), *self.old(),
                                                               self.show_call()), True, None),
             ("two open calls in the end", (*self.old(), self.show_call("Scout"), self.show_call("Juniper")),
@@ -230,9 +262,11 @@ class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
         for name, rows, accepted, reason in cases:
             with self.subTest(case=name):
                 self.write(*rows)
-                reply, read_bytes = self.ask()
+                reply, looks = self.ask()
                 self.assertEqual((reply.get("accepted"), reply.get("reason")), (accepted, reason))
-                self.assertLessEqual(read_bytes, SHOW_TAIL, "show reads no more than the end")
+                self.assertLessEqual(max(looks), SHOW_TAIL, "show reads no more than the end")
+                if reason != NOT_YET:
+                    self.assertEqual(len(looks), 1, "the answer comes at once")
                 if accepted:
                     data, caption = Owner(self.root).redeem(reply["picture"], self.gate.picture_session(), "Scout")
                     self.assertEqual((data, caption), (png(), "Moss"))
