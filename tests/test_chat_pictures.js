@@ -76,7 +76,8 @@ const serve = route => route.fulfill({ contentType: "image/png", body: png(80, 6
 const delivered = route => route.fulfill({ json: { ok: true, state: "delivered" } });
 const silent = () => new Promise(() => {});
 
-async function withChat(run, { upload = accept, picture = serve, send = delivered, ...options } = {}) {
+// `agents` is the list that the server gives, and a test can change it. Null: the server refuses this browser.
+async function withChat(run, { upload = accept, picture = serve, send = delivered, agents = sessions, ...options } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, ...options });
@@ -124,7 +125,9 @@ async function withChat(run, { upload = accept, picture = serve, send = delivere
         return route.fulfill({ path: path.join(web, "index.html"), contentType: "text/html",
           headers: { "Content-Security-Policy": policy } });
       }
-      if (url.pathname === "/api/sessions") return route.fulfill({ json: { sessions } });
+      if (url.pathname === "/api/sessions") {
+        return route.fulfill(agents ? { json: { sessions: agents } } : { status: 401, json: { error: "unauthorized" } });
+      }
       if (url.pathname === "/api/picture" && request.method() === "POST") {
         calls.push(["upload", Object.fromEntries(url.searchParams)]);
         return upload(route, count("upload"));
@@ -141,7 +144,7 @@ async function withChat(run, { upload = accept, picture = serve, send = delivere
       window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(value) }));
     }, data);
     await page.goto(`${origin}/#s=rivet`);
-    await ready("rivet");
+    if (agents?.length) await ready("rivet");
     await until(() => page.evaluate(() => Boolean(document.documentElement.dataset.look)), "the look");
     await run({ page, emit, ready, calls, count, sent: () => calls.filter(([name]) => name === "send").map(([, body]) => body) });
     assert.deepEqual(problems, []);
@@ -304,7 +307,7 @@ test("a message that was not sent says why, and the menu can send it again", asy
     ["the picture was not taken", { send: unsent() }, ["The picture did not reach the agent. Nothing was sent."], 1],
     ["a draft", { send: unsent({ reason: "draft" }) }, ["The terminal has a draft."], 1],
     ["a draft that is aside", { send: unsent({ reason: "draft", aside: true }) },
-      ["The terminal has a draft.", "Your draft is put aside there. Ctrl+S brings it back."], 1],
+      ["The terminal has a draft.", "Your terminal draft was saved. Restore it in the terminal."], 1],
     ["a picture that is still in the terminal", { send: unsent({ reason: "attached" }) },
       ["A picture is still in the box of the terminal. Remove it there."], 1],
     ["a step without pictures", { send: unsent({ reason: "picture_later" }) },
@@ -335,14 +338,18 @@ test("a message that was not sent says why, and the menu can send it again", asy
   }
 });
 
-test("a draft that was put aside for a message that arrived is named under the conversation", async () => {
-  await withChat(async ({ page, emit }) => {
-    await emit(snapshot());
-    await add(page, 1);
-    await press(page);
-    await page.locator("#notice").getByText("Your draft is put aside there. Ctrl+S brings it back.").waitFor();
-  }, { send: route => route.fulfill({ json: { ok: true, state: "delivered", aside: true } }) });
-});
+const VIEWS = [{ width: 390, height: 844 }, { width: 1280, height: 720 }];
+
+for (const viewport of VIEWS) {
+  test(`a draft that was put aside for a message that arrived is named under the conversation: ${viewport.width} px`, async () => {
+    await withChat(async ({ page, emit }) => {
+      await emit(snapshot());
+      await add(page, 1);
+      await press(page);
+      await page.locator("#notice").getByText("Your terminal draft was saved. Restore it in the terminal.").waitFor();
+    }, { viewport, send: route => route.fulfill({ json: { ok: true, state: "delivered", aside: true } }) });
+  });
+}
 
 test("a lost answer is uncertain, and Send again sends the message once more", async () => {
   await withChat(async ({ page, emit, count, sent }) => {
@@ -518,6 +525,40 @@ test("a tap opens the large view; the button, Escape and the back key close it a
 });
 
 // --- The chats and the sign-in ---
+
+for (const viewport of VIEWS) {
+  test(`the box and its arrow show with an agent and not without one: ${viewport.width} px`, async () => {
+    const agents = [];
+    await withChat(async ({ page, emit, ready }) => {
+      const box = page.locator("#composer");
+      const status = page.locator("#session-status-text");
+      // The page asks for the list again when it comes into view.
+      const relist = (check, words) => until(async () => {
+        await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+        return check();
+      }, words);
+      const empty = async words => {
+        assert.deepEqual([await box.isVisible(), await page.locator("#send").isVisible()], [false, false], words);
+        assert.equal(await page.locator("#events").isVisible(), true, `${words}: the empty view`);
+      };
+      await until(async () => await status.textContent() === "No agents yet", "the empty view");
+      await empty("no agent at the start");
+      agents.push(sessions[0]);
+      await relist(() => box.isVisible(), "the box of the first agent");
+      await ready("rivet");
+      await emit(snapshot());
+      await until(async () => await field(page).getAttribute("placeholder") === "Message Rivet", "the words of the box");
+      assert.deepEqual([await field(page).isEnabled(), await page.locator("#send").isVisible()], [true, true]);
+      agents.pop();
+      await relist(async () => await status.textContent() === "No agents yet", "the last agent is gone");
+      await empty("the last agent is gone");
+    }, { agents, viewport });
+    await withChat(async ({ page }) => {
+      await page.locator("#events").getByText("Ask the owner for a sign-in link.").waitFor();
+      assert.equal(await page.locator("#composer").isVisible(), false, "a browser that is not signed in");
+    }, { agents: null, viewport });
+  });
+}
 
 test("each chat keeps its own pictures, and a session that takes none has no +", async () => {
   await withChat(async ({ page, emit, ready, calls, sent }) => {

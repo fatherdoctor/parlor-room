@@ -18,7 +18,7 @@ const UNSURE = "Not sure it arrived. Look before you send it again";
 const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
 const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there.";
 export const PICTURE_LOST = "The picture is lost.";
-export const PICTURE_ASIDE = "Your draft is put aside there. Ctrl+S brings it back.";
+export const PICTURE_ASIDE = "Your terminal draft was saved. Restore it in the terminal.";
 const FILE_UNSENT = "The file did not reach the agent. Nothing was sent.";
 // The first send of this message is no longer uncertain at the server, so it can have arrived. The row with this line
 // has no button: a press could send the message a second time (outboxRows).
