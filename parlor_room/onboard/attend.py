@@ -50,9 +50,10 @@ of the one agent that `find.agents` gives for this thread and this app-server so
 be started, and the note `app_server.json` names the old process for the bridge of each agent at that path.
 
 **The permission requests.** When the server runs as another account than the agent, the helper can relay answers
-from the page. Claude Code's hook connects on a private socket. The Antigravity CLI gate reads its own screen and
-opens requests directly with the relay. Each look puts `"approvals": true` in a writable link while the relay exists
-and the `permissions.on` mark is present. The relay checks the mark again before an answer.
+from the page. Claude Code's hook connects on a private socket; a path too long for a Unix socket leaves that socket
+unbound, and the log says which path it is and how to choose a shorter folder. The Antigravity CLI gate reads its own
+screen and opens requests directly with the relay. Each look puts `"approvals": true` in a writable link while the
+relay exists and the `permissions.on` mark is present. The relay checks the mark again before an answer.
 
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
@@ -636,7 +637,16 @@ class Helper(HelperFiles):
             gate.menu_answers = MenuAnswers(gate, relay)
             self.permissions = gate.permissions = relay
             return
+        from .join import MAX_SOCKET  # It loads much, and only this branch needs its limit.
         endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")
+        if len(os.fsencode(endpoint)) > MAX_SOCKET:
+            # A Unix socket takes a path of at most that many bytes. Say which path is too long and how to choose a
+            # shorter folder in the log of the helper; the rest of the helper serves as usual.
+            audit("permission_producer", "path_too_long")
+            print(f"{endpoint} is too long for a Unix socket, which takes at most {MAX_SOCKET} bytes. "
+                  f"Choose a shorter folder for the sockets of the helper, and link the agent again",
+                  file=sys.stderr)
+            return
         try:
             self.bind(endpoint, ProducerHandler, relay=relay)
             # Only with its socket: the link must not offer answers that no hook can reach.

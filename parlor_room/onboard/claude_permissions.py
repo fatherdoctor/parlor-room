@@ -35,6 +35,8 @@ WORDS = {
     "program": "{name} needs Claude Code or Antigravity CLI to answer permission questions from the page.",
     "not_linked": "{name} is not linked to the page. Run: parlor-room join (in its terminal)",
     "same_account": "The page and the agent need two accounts, else a command of the agent could give the answer.",
+    "path_too_long": "{path} is too long for a Unix socket, which takes at most {limit} bytes. "
+                     "Choose a shorter folder for the sockets of the helper, and link the agent again",
     "on": "Permissions are on for {name}. To use them, end this one session and start it again in the same pane with:\n"
           "  claude --continue --settings {path}\n"
           "Other sessions and your settings stay as they are.\n"
@@ -446,6 +448,11 @@ def turn_on(record):
     if record.program == "agy":
         make_once(record.path(MARK), "on\n")
         return WORDS["on_agy"].format(name=record.name)
+    from parlor_room.onboard import join  # It loads much, and this command is no hook.
+    gate_socket = session.get("gate_socket")
+    # The hook reaches the helper at the producer socket beside the send socket, and that path must fit a Unix socket.
+    if isinstance(gate_socket, str) and len(os.fsencode(gate_socket + "-permission")) > join.MAX_SOCKET:
+        raise ValueError(WORDS["path_too_long"].format(path=gate_socket + "-permission", limit=join.MAX_SOCKET))
     path = record.path(SETTINGS)
     put(path, {"hooks": {"PermissionRequest": [{"matcher": "|".join(TOOLS), "hooks": [
         {"type": "command", "command": hook_command(record.folder), "timeout": TIMEOUT}]}]}})
