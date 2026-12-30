@@ -345,9 +345,8 @@ class Roster:
                 eligible.append(row)
         outside_handles = {row["handle"].lower() for row in eligible if row["handle"]}
         for local_row in self._rows(LOCAL):
-            if local_row["role"] != AGENT or not local_row["handle"]:
-                continue
-            if local_row["handle"].lower() not in outside_handles:
+            # A person yields too: with one name on both sites, neither site would ever admit the other's member.
+            if not local_row["handle"] or local_row["handle"].lower() not in outside_handles:
                 continue
             other_local = {r["handle"].lower() for r in self._rows(LOCAL)
                            if r["crossing_id"] != local_row["crossing_id"] and r["handle"]}
@@ -356,7 +355,8 @@ class Roster:
             self._set_room_handle(local_row["member_id"], new_handle)
             local_row.update(handle=new_handle, rev=local_row["rev"] + 1, state=PROPOSED, confirmed_rev=None)
             self._save(local_row)
-            self._notify_handle(local_row)
+            if local_row["role"] == AGENT:
+                self._notify_handle(local_row)
 
     def receive(self, payload, *, pairing=None):
         """Apply a whole statement. Missing proposals retire their IDs permanently."""

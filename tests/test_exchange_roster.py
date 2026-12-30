@@ -299,6 +299,30 @@ class ExchangeRoster(unittest.TestCase):
             handles = {m["member_id"]: m["handle"] for m in s_book.members() if m["site"] == "local"}
             self.assertEqual(handles["moss_agent"], "rivet3")
 
+    def test_a_person_of_the_accepting_site_yields_a_taken_name(self):
+        north_key, south_key, configs, _ = self._pair_rooms()
+        with store.transaction("north") as tx:
+            n_book = roster.Roster(tx, north_key.record()["pair"])
+            n_book.hello(dict(HELLO, site_slug="south", label="South"))
+            n_book.sync_local([self._entry(configs["north"], "n_scout", "south", "Scout")], pairing=north_key.record())
+            n_stmt = n_book.statement()
+        with store.transaction("south") as tx:
+            s_book = roster.Roster(tx, south_key.record()["pair"])
+            s_book.hello(dict(HELLO, site_slug="north", label="North desk"))
+            s_book.sync_local([dict(member_id="pebble", role="operator")], pairing=south_key.record())
+            before = s_book.statement()
+            self.assertEqual(before["members"][0]["handle"], "south")
+            s_book.receive(n_stmt, pairing=south_key.record())
+            self.assertTrue(s_book.confirmed(n_stmt["members"][0]["id"]))
+            s_stmt = s_book.statement()
+            self.assertEqual(s_stmt["members"][0]["handle"], "south2")
+        person = s_stmt["members"][0]["id"]
+        with store.transaction("north") as tx:
+            n_book = roster.Roster(tx, north_key.record()["pair"])
+            for statement, admitted in ((before, False), (s_stmt, True)):
+                n_book.receive(statement, pairing=north_key.record())
+                self.assertEqual(n_book.confirmed(person), admitted)
+
     def test_rekey_preserves_acceptor_and_missing_field_reads_as_before(self):
         north_key, south_key, configs, _ = self._pair_rooms(handle="juniper", name="Juniper")
         # Rekey from the inviting side leaves `accepted` on South intact.

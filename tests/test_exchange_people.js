@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { pathToFileURL } = require("node:url");
 const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
@@ -96,6 +97,21 @@ async function withPeople(site, run, answer = () => undefined) {
     await browser.close();
   }
 }
+
+test("the list after @ offers the members of both sites and knows the site of an outside one", async () => {
+  const part = name => import(pathToFileURL(path.join(web, `room-feed/${name}.js`)).href);
+  const { choicesFor, mentionAt } = await part("mention-picker");
+  const { externalOrigin } = await part("external");
+  const member = (id, handle, site, extra = {}) => ({ id, handle, label: handle, site, state: "active", ...extra });
+  const members = [member("rivet", "rivet", "local"), member("out.3b7a0e94d1c5", "juniper", "outside"),
+    member("out.81f3c6d07a2e", "kite", "outside", { role: "operator" })];
+  const offered = state => choicesFor(mentionAt("@", 1), { room: { form: "group" }, members, exchange: { ...snapshot, state } });
+  assert.deepEqual(offered("confirmed").map(row => row.handle), ["rivet", "juniper", "kite", "everyone"]);
+  assert.deepEqual(offered("cut").map(row => row.handle), ["rivet", "everyone"]);
+  // This label is what draws the globe at a row.
+  assert.deepEqual(members.map(one => externalOrigin({}, snapshot, one)?.label ?? null),
+    [null, snapshot.partner.label, snapshot.partner.label]);
+});
 
 test("a pairing and a key change show two groups with the partner, and Confirm waits for the box", async () => {
   for (const [kind, state] of [["pair", "accepted"], ["rekey", "confirmed"]]) {

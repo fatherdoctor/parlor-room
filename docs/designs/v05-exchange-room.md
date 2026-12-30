@@ -525,7 +525,8 @@ Check current pair, pinned origin and allowed epoch before any hold, counter, or
   roster (at first connection or at any later time), the site that accepted the first invitation changes its own
   agent to the number and the inviting site changes nothing. The pairing file records that role in optional
   `accepted`, which survives `rekey`. Older files can omit it. Each
-  site changes only its own agents. While two members still hold one `@` name, the own member keeps it here and
+  site changes only its own members; a person yields by the same rule, without a notice.
+  While two members still hold one `@` name, the own member keeps it here and
   the partner's row waits (`"Taken here"`, not admitted) until its new name arrives; `_clash` compares an outside
   member's handle with local members too.
 - **Asking by `@` name uses `seen`.** An external message asks a local agent by `@handle` only when its `seen`
