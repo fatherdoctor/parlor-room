@@ -56,18 +56,43 @@ function offerFor(name, present, taken) {
 
 const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";
 
-// `others` are the members that can hold the handle. One that was taken out is not among them, and neither is its day.
-function refusal(error, handle, others) {
+const nameKey = name => text(name)?.normalize("NFKC").toLowerCase().replace(/^[@ ]+/, "");
+
+function refusal(error, values = {}, others = [], removed = []) {
+  const roster = [...others, ...removed];
+  const handle = values.handle;
+  const bringBack = holder => removed.includes(holder)
+    ? ` ${memberName(holder)} is out of this room. Bring it back from Agents first.` : "";
   if (error.error === "handle_reserved") {
-    for (const other of others) {
-      const kept = oldNames(other).find(entry => entry.handle.toLowerCase() === handle);
-      if (!kept) continue;
-      const name = memberName(other);
-      return { field: "handle", note: `@${handle} is kept for ${name} until ${day(kept.until)}. You can free it in ${name}'s dialog.` };
+    const holder = error.agent ? roster.find(other => other.id === error.agent)
+      : roster.find(other => oldNames(other).some(entry => entry.handle.toLowerCase() === handle));
+    const name = text(error.holderName) ?? (holder && memberName(holder));
+    const until = error.until ?? oldNames(holder).find(entry => entry.handle.toLowerCase() === handle)?.until;
+    if (name && Number.isSafeInteger(until) && Math.abs(until) <= 8.64e12) {
+      return { field: "handle", note: `${handle ? `@${handle}` : "This @ name"} is kept for ${name} until ${day(until)}.${
+        bringBack(holder)} You can free it in ${name}'s Name and icon dialog.` };
     }
     return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
   }
   const [field, note] = REFUSED[error.error] ?? ["", failed(error)];
+  // These refusals carry no holder ID. A visible match can help, but the conflict can be in another room.
+  if (error.error === "handle_taken" || error.error === "name_taken") {
+    const key = nameKey(field === "handle" ? handle : values.name);
+    if (key) {
+      const current = field === "handle" ? roster.filter(other => other.handle === key) : [];
+      const matches = current.length ? current : roster.filter(other =>
+        [other.handle, other.label, other.profile?.name].some(name => nameKey(name) === key));
+      if (matches.length === 1) {
+        const [holder] = matches;
+        const name = memberName(holder);
+        const change = nameKey(holder.handle) === key
+          ? "Change its @ name and free the old one"
+          : "Change the conflicting name";
+        return { field, note: `${name} has this ${field === "handle" ? "@ name" : "name"}.${
+          bringBack(holder)} ${change} in ${name}'s Name and icon dialog, or choose another name.` };
+      }
+    }
+  }
   return { field, note };
 }
 
@@ -190,7 +215,8 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   const keepsOld = Array.isArray(subject.reserved);
   const others = members.filter(({ id }) => id !== subject.id);
   // A member that was taken out keeps its handle. An old handle of another member is free when it is not reserved.
-  const taken = [...others, ...others.flatMap(oldNames), ...(Array.isArray(removed) ? removed : [])]
+  const out = Array.isArray(removed) ? removed.filter(other => other?.id && other.id !== subject.id) : [];
+  const taken = [...others, ...others.flatMap(oldNames), ...out]
     .map(other => text(other?.handle)?.toLowerCase()).filter(Boolean);
   const offer = hasHandles && nameTyped ? offerFor(name, subject.handle, taken) : null;
 
@@ -242,7 +268,7 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
       await save(values);
     } catch (error) {
       sent.current = false;
-      setRefused(refusal(error, values.handle, others));
+      setRefused(refusal(error, values, others, out));
       return;
     }
     dialog.current?.close();

@@ -41,6 +41,11 @@ export function request(path, body, words, signal) {
     error.status = response.status;
     error.error = answer?.error;
     error.retry_after = answer?.retry_after;
+    if (error.error === "handle_reserved") {
+      error.agent = answer.agent;
+      error.holderName = answer.name;
+      error.until = answer.until;
+    }
     // Only a 422 names what is wrong with the text in words meant for the person.
     if (response.status === 422 && typeof answer?.error === "string") error.message = answer.error;
     throw error;

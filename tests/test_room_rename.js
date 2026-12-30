@@ -335,7 +335,7 @@ for (const width of [360, 1280]) {
   });
 }
 
-test("a reserved @ name is refused with its agent and its day, and a bad form is not sent", async () => {
+test("an invalid @ name is refused without sending the form", async () => {
   await withRoom(async ({ sends, dialog, open, face, at, button }) => {
     const refused = dialog.locator('[data-part="handle"] > [role=alert]').filter({ hasText: /\S/ });
     await open(face(1));
@@ -345,18 +345,44 @@ test("a reserved @ name is refused with its agent and its day, and a bad form is
       await refused.waitFor();
     }
     assert.deepEqual(sends, []);
-    await at.fill("kite");
-    await button("Save").press("Enter");
-    await refused.filter({ hasText: "January 21" }).waitFor();
-    const words = await refused.textContent();
-    for (const part of ["@kite", "Juniper"]) assert.ok(words.includes(part), words);
-    assert.equal(sends[0][1].handle, "kite");
-    // One that the page knows no holder of, such as an agent that was taken out.
-    await at.fill("pebble");
-    await button("Save").press("Enter");
-    await refused.filter({ hasNotText: "January 21" }).waitFor();
-    assert.equal(sends.length, 2);
-  }, { list: [juniper, withHandles[1]], answer: () => ({ status: 409, json: { error: "handle_reserved" } }) });
+  }, { list: [juniper, withHandles[1]] });
+});
+
+test("name conflicts identify the holder and how to recover the name", async () => {
+  const cases = [
+    { error: "handle_reserved", value: "kite", reserved: true, older: true },
+    { error: "handle_reserved", value: "kite", reserved: true, out: true },
+    { error: "handle_reserved", value: "pebble", older: true },
+    { error: "handle_taken", value: "juniper", out: true },
+    { error: "name_taken", value: "Rivet", out: true },
+  ];
+  const holder = { id: juniper.id, handle: juniper.handle, label: "Rivet", provider: juniper.provider };
+  for (const { error, value, reserved, older, out } of cases) {
+    const json = { error, ...(reserved && !older && { agent: holder.id, name: "Juniper", until: LAST_DAY }) };
+    await withRoom(async ({ sends, dialog, open, face, at, field, button }) => {
+      const input = error === "name_taken" ? field : at;
+      await open(face(out ? 0 : 1));
+      await input.fill(value);
+      await button("Save").press("Enter");
+      const expected = reserved ? "Juniper" : older ? /\S/ : "Rivet";
+      const note = dialog.locator('[role="alert"]').filter({ hasText: expected });
+      await note.waitFor();
+      const words = await note.textContent();
+      assert.equal(await input.getAttribute("aria-invalid"), "true");
+      assert.equal(await input.inputValue(), value);
+      if (reserved) {
+        assert.match(words, /@kite/);
+        assert.match(words, /January 21/);
+        assert.match(words, /free/i);
+      }
+      if (older && !reserved) assert.doesNotMatch(words, /January 21/);
+      if (out) assert.match(words, /Agents/);
+      if (!older || reserved) assert.match(words, /Name and icon/);
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0][1][error === "name_taken" ? "name" : "handle"], value);
+    }, { list: out ? [withHandles[1]] : [juniper, withHandles[1]], removed: out ? [holder] : [],
+      answer: () => ({ status: 409, json }) });
+  }
 });
 
 test("without the key reserved the dialog says nothing of old @ names", async () => {
