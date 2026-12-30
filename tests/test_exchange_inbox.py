@@ -459,3 +459,22 @@ class InboxTests(unittest.TestCase):
                 actual = [(r["member_id"], r["source"]) for r in self.rows("reply_triggers") if r["trigger_seq"] == seq]
                 self.assertEqual(actual, expected)
         self.assertEqual([m["body"] for m in self.posts()], ["@rivet, go on", "@rivet, go on"])
+
+    def test_a_waiting_clash_blocks_an_ask_even_after_the_writer_saw_the_roster(self):
+        self.ready()
+        seen = self.saw_local_roster()
+        with store.transaction(ROOM) as tx:
+            book = roster.Roster(tx, self.pair)
+            book.asks(LOCAL, True)
+            confirmed = book.statement()["members"]
+            confirmed = [{k: m[k] for k in records.ROSTER_CONFIRMED_FIELDS} for m in confirmed]
+        for n, handle, expected in ((3, "review", []), (5, "review2", [LOCAL])):
+            with self.subTest(handle=handle):
+                outside = dict(AGENT, rev=AGENT["rev"] + n, handle=handle)
+                self.assertEqual(self.take(self.offer("roster", n=n, confirmed=confirmed,
+                                                      members=[outside, OPERATOR])), "taken")
+                offer = self.offer(n=n + 1, msg_id=secrets.token_hex(16), sender=OPERATOR["id"],
+                                   body=TEXT, seen=seen)
+                self.assertEqual(self.take(offer), "taken")
+                self.assertEqual(self.posts()[-1]["body"], TEXT)
+                self.assertEqual([row["member_id"] for row in self.rows("reply_triggers")], expected)

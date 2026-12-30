@@ -311,6 +311,13 @@ class ExchangeRoster(unittest.TestCase):
             ], pairing=south_key.record())
             handles = {m["member_id"]: m["handle"] for m in s_book.members() if m["site"] == "local"}
             self.assertEqual(handles["moss_agent"], "rivet3")
+            s_book.sync_local([
+                self._entry(configs["south"], "south_agent", "rivet2", "Rivet"),
+                self._entry(configs["south"], "kite_agent", "kite", "Rivet3"),
+                self._entry(configs["south"], "juniper_agent", "rivet", "Juniper"),
+            ], pairing=south_key.record())
+            handles = {m["member_id"]: m["handle"] for m in s_book.members() if m["site"] == "local"}
+            self.assertEqual(handles["juniper_agent"], "rivet4")
 
     def test_a_person_of_the_accepting_site_yields_a_taken_name(self):
         north_key, south_key, configs, _ = self._pair_rooms()

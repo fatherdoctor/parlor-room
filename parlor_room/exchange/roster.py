@@ -72,7 +72,7 @@ def common(local, partner):
 
 def _names(member):
     """What a reader can take for this member: the room's own key of the chat name, and the handle."""
-    return {chat_name_key(member["name"]).strip(), member["handle"]} - {None}
+    return {chat_name_key(member["name"]).strip(), member.get("handle")} - {None}
 
 
 def _clash(member, others):
@@ -286,8 +286,8 @@ class Roster:
                 row = current.get(member["member_id"])
                 if (member["handle"] and member["handle"].lower() in (outside_handles | person_handles)
                         and (row is None or member["handle"] != row["handle"])):
-                    other_local = {m["handle"].lower() for j, m in enumerate(members)
-                                   if j != index and m.get("handle")}
+                    other_local = {name for j, m in enumerate(members)
+                                   if j != index and m.get("name") for name in _names(m)}
                     new_handle = self._number_local(member["handle"], outside_handles | other_local | person_handles,
                                                     member_id=member["member_id"])
                     member = {**member, "handle": new_handle}
@@ -352,8 +352,8 @@ class Roster:
             # A person yields too: with one name on both sites, neither site would ever admit the other's member.
             if not local_row["handle"] or local_row["handle"].lower() not in outside_handles:
                 continue
-            other_local = {r["handle"].lower() for r in self._rows(LOCAL)
-                           if r["crossing_id"] != local_row["crossing_id"] and r["handle"]}
+            other_local = {name for row in self._rows(LOCAL)
+                           if row["crossing_id"] != local_row["crossing_id"] for name in _names(row)}
             new_handle = self._number_local(local_row["handle"], outside_handles | other_local,
                                             member_id=local_row["member_id"])
             self._set_room_handle(local_row["member_id"], new_handle)
