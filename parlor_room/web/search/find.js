@@ -11,7 +11,7 @@ const PAGES = 4;       // the most pages `around` reads for one hit
 // The longest wait for one whole answer, a search or one page of history. The server ends a search after 5 seconds
 // (parlor_room/search/chats.py), so a longer wait is a connection that stalled. A wait after a 429 does not count.
 export const DEADLINE_MS = 15000;
-const FAILED ="Search failed. Try again.";
+const FAILED = "Search failed. Try again.";
 
 // The text as the server tidies it: a run of whitespace becomes one space and the ends go. The count is of code
 // points and not of UTF-16 units, so one emoji is one character, as `len` of a str says.

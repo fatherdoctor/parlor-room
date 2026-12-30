@@ -67,7 +67,10 @@ export function answered(promise, ms) {
 // is cut off can still have been done.
 export function readWithin(path, ms) {
   const cut = new AbortController();
-  return answered(request(path, undefined, undefined, cut.signal), ms).catch(error => {
+  // `then` gives a promise without the `limit` of core/touch.js. That one stands still while the proof of another act is
+  // on its way, and a read must end in time also when that proof stalls.
+  const whole = request(path, undefined, undefined, cut.signal).then(answer => answer);
+  return answered(whole, ms).catch(error => {
     // After an answer that is already here, this does nothing.
     cut.abort();
     throw error;
