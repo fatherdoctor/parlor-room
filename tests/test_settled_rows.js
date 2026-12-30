@@ -14,9 +14,11 @@ const old = Array.from({ length: 30 }, (_, index) => [
 const asked = said("ask", "user", "The last question");
 const reply = text => said("reply", "assistant", text);
 
-async function openChat(browser) {
+// `outbox` has the messages that the tab sent before and that the transcript does not have yet.
+async function openChat(browser, outbox = []) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await page.addInitScript(() => {
+  await page.addInitScript(saved => {
+    if (saved.length) sessionStorage.setItem("parlor-room:outbox:demo", JSON.stringify(saved));
     window.EventSource = class extends EventTarget {
       constructor() {
         super();
@@ -25,7 +27,7 @@ async function openChat(browser) {
 
       close() {}
     };
-  });
+  }, outbox);
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
     if (file === "/api/sessions") {
@@ -114,6 +116,25 @@ test("only settled rows are skipped, and a reader keeps the place", async () => 
     // The next message of the person settles the reply.
     await emit(page, [...old, asked, reply("Working on it, and more"), said("next", "user", "Thanks")]);
     await check(page, [...wrappers, [row("ask"), true], [row("reply"), true], [row("next"), false]]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a message on its way does not settle the reply that still grows", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const words = "One more thing";
+    const page = await openChat(browser, [{ text: words, mark: "m1", at: 1, generation: "demo", delivery: "delivered",
+      stage: "answered", line: "", before: [] }]);
+    for (const text of ["Working on it", "Working on it, and more"]) {
+      await emit(page, [...old, asked, reply(text)]);
+      await check(page, [[row("a0"), true], [row("a29"), true], [row("reply"), false], [row("sent-1"), false]]);
+    }
+    // The transcript has the message now, so the reply above it is settled.
+    await emit(page, [...old, asked, reply("Working on it, and more"), said("next", "user", words)]);
+    await check(page, [[row("reply"), true], [row("next"), false]]);
+    assert.equal(await page.locator(row("sent-1")).count(), 0);
   } finally {
     await browser.close();
   }

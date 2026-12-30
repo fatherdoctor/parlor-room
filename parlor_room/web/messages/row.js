@@ -150,6 +150,8 @@ export function MessageRow({ item }) {
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
   const after = marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`;
+  // Only a message of the outbox has a `line`, which can be empty: the transcript does not have it yet (messages.css).
+  const unconfirmed = typeof item.line === "string";
   const bubble = useRef(null);
   useLayoutEffect(() => {
     if (!globalThis.ResizeObserver) return;
@@ -161,7 +163,7 @@ export function MessageRow({ item }) {
     <${Bubble} ref=${bubble} id=${item.id != null ? String(item.id) : undefined} 
       role=${role === "user" ? "operator" : "agent"} name=${`${role}${sent ? " sent" : ""}`} after=${after}
       foot=${(time || duration) && html`<${Stamp} time=${time} duration=${duration} />`}
-      data-sent=${sent ? "true" : undefined} data-raw-text=${text}>
+      data-sent=${sent ? "true" : undefined} data-unconfirmed=${unconfirmed ? "true" : undefined} data-raw-text=${text}>
       ${item.pictures?.length ? html`<${Pictures} pictures=${item.pictures} session=${item.session}
         from=${role === "user" ? "you" : "the agent"} />` : null}
       ${item.kind === "picture" ? html`<div class="copy">${text}</div>`
