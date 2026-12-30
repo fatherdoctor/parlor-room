@@ -217,7 +217,8 @@ class SavedHistory(PairedHistory, unittest.TestCase):
             for row in (dict(id="find", type="webSearch", query="first"),
                         dict(id="item-82", type="commandExecution", command="run"),
                         dict(id="search", type="webSearch", query="second"),
-                        dict(id="item-83", type="agentMessage", text="answer 27"))]
+                        dict(id="item-83", type="agentMessage", text="answer 27"),
+                        dict(id="item-3", type="userMessage", content=[dict(type="image")]))]
         for limit in range(3000, 600, -50):  # Down to the size that keeps the search and the answer after it.
             with patch.object(bridge, "MAX_SNAPSHOT", limit):
                 page = first = adapter.snapshot()
@@ -229,7 +230,7 @@ class SavedHistory(PairedHistory, unittest.TestCase):
             page = adapter.earlier_page(first["generation"], page["earlier"])
             names = [row["id"] for row in page["events"]] + names
         saved = [row[0] for row in self.expected[1] + self.expected[0]]
-        self.assertEqual(names, [*saved[:-2], "find", "item-82", "search", "item-83"])
+        self.assertEqual(names, [*saved[:3], *saved[4:-2], "find", "item-82", "search", "item-83", "item-3"])
 
     def test_saved_row_outside_the_window_keeps_its_position(self):
         adapter = self.connect()

@@ -328,6 +328,7 @@ def _reset_history(self):
     self._stopped = None
     self._positions = OrderedDict()
     self._placed = set()  # The names whose position is a place beside a live-only row, not one of the file.
+    self._found_positions = {}  # Saved copies found by paging while a snapshot still uses their live positions.
     self._thread_path = None
     if self._saved:
         self.picture_evidence.clear()
@@ -522,7 +523,9 @@ def _shown_rows(self):
     """Saved rows in file order. A live-only row stands before the next live row that is also saved."""
     if not self._saved:
         return {**self._events, **self._live}
-    rows, waiting = {}, list(self._live)
+    rows = {}
+    waiting = [name for name in self._live
+               if name in self._events or name in self._placed or name not in self._positions]
     for name, row in self._events.items():
         if name in waiting:
             place = waiting.index(name)
@@ -552,18 +555,25 @@ def _with_live(self, rows, before):
     """The saved rows of a page with the live-only rows that stand before the live-only row `before`, in the merged
     order: the cursor of such a row skips the saved rows after it, so its place in the page must be the right one."""
     following, waiting = {}, {}
-    for name, event in self._shown_rows().items():
+    shown = self._shown_rows()
+    overlay = shown.keys() - self._events.keys()
+    if before not in self._placed and before not in self._events:
+        return {name: row for name, row in rows.items() if name not in overlay}
+    for name, event in shown.items():
         if name == before:
             break
         if name not in self._events:
-            waiting[name] = event
+            overlay.discard(name)
+            if name not in rows:
+                waiting[name] = event
         elif waiting:
             following[name], waiting = waiting, {}
     # The rows whose next saved row is older than this page stand first.
     page = {key: event for name, group in following.items() if name not in rows for key, event in group.items()}
     for name, row in rows.items():
         page.update(following.get(name, {}))
-        page[name] = row
+        if name not in overlay:
+            page[name] = row
     page.update(waiting)
     return page
 
@@ -611,13 +621,29 @@ def _saved_page(self, status, before=None):
             raise ValueError("Unsupported Codex history")
         return None, True, status
     rows, earlier, positions = result
+    page_rows = self._with_live(rows, before) if before is not None else None
+    if (earlier is not None and page_rows is not None and earlier in rows
+            and (earlier not in page_rows or earlier in self._placed)):
+        # The scan can advance even when a row already shown in the live view is its oldest result.
+        position = positions[earlier]
+        earlier = secrets.token_hex(16)
+        positions[earlier] = position
     if before is None or self._rollout is previous:  # A late page never replaces what a newer refresh read.
         self._rollout = reader
     self.generated.update(made)
     for name, position in positions.items():
+        if before is not None and name in self._placed:
+            self._found_positions[name] = position
+            continue
         self._positions[name] = position
         self._positions.move_to_end(name)
-    self._placed.difference_update(positions)
+        self._placed.discard(name)
+    if before is None:
+        for name, position in self._found_positions.items():
+            if name in self._placed:
+                self._positions[name] = position
+                self._placed.remove(name)
+        self._found_positions.clear()
     while len(self._positions) > 8192:
         self._placed.discard(self._positions.popitem(last=False)[0])
     for name, row in rows.items():
@@ -629,10 +655,8 @@ def _saved_page(self, status, before=None):
         if transcript_diff:
             row.update(transcript_diff)
     if before is not None:
-        if before in self._placed:
-            rows = self._with_live(rows, before)
         from .codex_adapter_parts import display_events
-        return {"events": display_events(rows, self._turn_times), "earlier": earlier}
+        return {"events": display_events(page_rows, self._turn_times), "earlier": earlier}
     self._events = rows
     return earlier, False, status
 
