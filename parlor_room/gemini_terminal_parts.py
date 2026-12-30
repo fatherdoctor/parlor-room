@@ -574,7 +574,7 @@ class GeminiGate(RegisteredGate):
         def submit(attempt):
             message = typed_text(request.get("text"))
             if not isinstance(message, str) or not message.strip():
-                attempt.reason = "Text is needed to send pictures."
+                attempt.reason = "text_needed"  # `agy` 1.5.30 does not send pictures alone. The page has the words.
                 return
             validate_message(message, multiline=TERMINAL_MULTILINE[self.provider])
             try:

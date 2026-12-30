@@ -348,7 +348,7 @@ class Session:
                 reply = self.adapter.send_pictures(message, generation, submission, records)
                 if reply.get("state") in ("unsent", "unsure", "delivered"):
                     answer = {"state": reply["state"]}
-                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off"):
+                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off", "text_needed"):
                         answer["reason"] = reply["reason"]
                     if reply.get("aside") is True:
                         answer["aside"] = True

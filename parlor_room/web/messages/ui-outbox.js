@@ -17,7 +17,8 @@ const UNSENT = "The message did not reach the agent.";
 const UNSURE = "Not sure it arrived. Look before you send it again";
 const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
 const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there.";
-export const PICTURE_LOST = "The picture is lost.";
+const PICTURE_ALONE = "This agent takes no picture without a text. Write a text with it. Nothing was sent.";
+export const PICTURE_LOST ="The picture is lost.";
 export const PICTURE_ASIDE = "Your terminal draft was saved. Restore it in the terminal.";
 const FILE_UNSENT = "The file did not reach the agent. Nothing was sent.";
 // The first send of this message is no longer uncertain at the server, so it can have arrived. The row with this line
@@ -157,7 +158,7 @@ export const lostLine = copy => copy.file ? FILE_LOST : PICTURE_LOST;
 export function pictureLine(answer) {
   const later = answer?.reason === "picture_later";
   const reason = later ? "Codex takes no picture in this step. Send it again in a moment."
-    : { draft: "The terminal has a draft.", attached: PICTURE_LEFT }[answer?.reason] ?? PICTURE_UNSENT;
+    : { draft: "The terminal has a draft.", attached: PICTURE_LEFT, text_needed: PICTURE_ALONE }[answer?.reason] ?? PICTURE_UNSENT;
   return [reason, answer?.aside === true && PICTURE_ASIDE].filter(Boolean).join(" ");
 }
 

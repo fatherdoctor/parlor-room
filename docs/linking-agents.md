@@ -501,7 +501,7 @@ Update the helper and the server together. A writable Claude Code session or Cod
 in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers
 cannot take pictures. For Gemini the way is built and switched off, see below. Text sends still work as before.
 
-A send can include one to four uploaded pictures, each at most 1 MiB, with or without text. The helper checks the
+A send can include one to four uploaded pictures, each at most 1 MiB, with or without text; Gemini needs a text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
 a draft aside with Ctrl+S. The Claude helper hides Stop while a picture send holds its input lock and reports busy
 if a Stop request is already on its way.

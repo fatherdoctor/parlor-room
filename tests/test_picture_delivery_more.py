@@ -191,8 +191,8 @@ class GeminiDelivery(DeliveryRig):
             with self.subTest(label):
                 gate, box = self.gemini()
                 answer = self.send(gate, batch(), text)
-                self.assertEqual((answer["state"], box.keys, box.count, box.entered), ("unsent", [], 0, []))
-                self.assertIn("text", answer.get("reason", "").casefold())
+                self.assertEqual((answer, box.keys, box.count, box.entered),
+                                 ({"state": "unsent", "reason": "text_needed"}, [], 0, []))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_box(self):
@@ -351,7 +351,7 @@ class GeminiDelivery(DeliveryRig):
         self.assertEqual(answer, {"state": "delivered"})
         check(picture_id, submission)
         keys = list(box.keys)
-        self.assertEqual(send("")[2], {"state": "unsent"})
+        self.assertEqual(send("")[2], {"state": "unsent", "reason": "text_needed"})
         self.assertEqual(box.keys, keys)
         box.mode, gate.picture_seconds = "silent", 1.5
         picture_id, submission, answer = send("Pebble")
