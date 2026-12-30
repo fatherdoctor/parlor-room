@@ -35,7 +35,7 @@ The three dots beside the name of the room have the rest:
 | Entry | What it does |
 | --- | --- |
 | **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
-| **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
+| **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. Each row shows the @ name that the agent has in this room. |
 | **Answers in order** | Asks the agents of one message one after another, in the order that you set. It is off at the start: see ["Answers in order"](#answers-in-order). |
 | **Room limits** | Pauses the room, sets its active days and hours with a time zone, and sets the requests between agents, from 0 (Off) to 5. The open asks end when the room pauses, and ending the pause brings none back. Outside the active hours the head of the room says "Outside active hours" and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an ask waits for the hours for 60 minutes at most, or `reply_wait` per agent when **Answers in order** is on and the message asks two or more agents. |
 | **Messages without @** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Messages without @"](#messages-without-). |
