@@ -547,7 +547,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     # keep a handle refuses the packet before any write, and a second request writes nothing.
                     if not is_reference(reference) or not callable(getattr(self.server.adapter, "edit_queued", None)):
                         return {"accepted": False}
-                    if not self.still_on():
+                    if not self.send_on():
                         return {"accepted": False}
                     word = self.server.adapter.send(request["text"], generation, edit_reference=reference)
                     reply = {"accepted": True}
@@ -603,11 +603,11 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         try:
             if action == "queued_handle":
                 return {"accepted": True, "handle": adapter.queued_handle(reference, generation) is True}
-            if not self.still_on():
+            if not self.send_on():
                 return {"accepted": False}
             word = (adapter.edit_queued(reference, generation, request["text"]) if action == "edit_queued"
                     else adapter.remove_queued(reference, generation))
-        except (ValueError, RuntimeError):
+        except ValueError:
             return {"accepted": False}
         return {"accepted": True, "result": word}
 

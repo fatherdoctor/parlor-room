@@ -246,9 +246,10 @@ class CodexBridgeAdapter:
             raise ValueError("This bridge cannot change a queued send")
         try:
             word = self.submit({"type": kind, "reference": reference, "generation": generation, **more}).get("result")
-        except RuntimeError:
-            self._record_handle(reference, generation, None)
-            raise
+        except (OSError, RuntimeError):
+            word = "uncertain"
+        if word not in ("edited" if kind == "edit_queued" else "removed", "gone", "refused"):
+            word = "uncertain"
         if word in ("removed", "gone"):
             self._record_handle(reference, generation, False)
         elif word == "uncertain":

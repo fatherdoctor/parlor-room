@@ -387,11 +387,7 @@ class CodexBridgeTests(unittest.TestCase):
         self.assertEqual([name for name, _, _ in self.server.adapter.mock_calls], [])
 
 
-@unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
-class QueueBridgeTests(unittest.TestCase):
-    """The change of one queued send over the real bridge socket. The helper runs the mutation tests' Codex adapter
-    over their fake app-server with the native queue, and the client is the read link's own."""
-
+class QueueBridgeSocket:
     # name, a helper from before, the switch off before the press, the state of the app-server, the action,
     # the word of the first press, the texts that wait after it, the changes Codex was asked for, and the word
     # of a second press. "refused" is the ValueError of a bridge that answers no.
@@ -467,14 +463,9 @@ class QueueBridgeTests(unittest.TestCase):
         return [row for row in self.provider.writes
                 if row.get("method") in ("thread/queue/update", "thread/queue/delete")]
 
-    def test_a_queued_send_change_before_the_first_snapshot_is_refused(self):
-        # The class defaults stand in: neither __init__ sets them, so a change or a question before the first
-        # snapshot stays refused instead of raising AttributeError.
-        with self.assertRaises(ValueError):
-            self.client.remove_queued("send-1", "a" * 32)
-        with self.assertRaises(ValueError):
-            self.client.edit_queued("send-1", "a" * 32, "New text")
-        self.assertFalse(self.client.queued_handle("send-1", "a" * 32))
+@unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
+class QueueBridgeTests(QueueBridgeSocket, unittest.TestCase):
+    """Exercise queued changes over the real bridge socket with the test Codex adapter."""
 
     def test_the_table_of_one_queued_send_over_the_bridge(self):
         for name, legacy, off, state, action, word, waiting, calls, again in self.TABLE:
