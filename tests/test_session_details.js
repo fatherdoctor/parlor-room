@@ -190,6 +190,7 @@ async function openWithOffers(browser, view, offers) {
   const { serveApp } = require("./web_source.js");
   const origin = "http://localhost";
   const page = await browser.newPage(view);
+  const requests = [];
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
       constructor() {
@@ -202,6 +203,11 @@ async function openWithOffers(browser, view, offers) {
   });
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
+    if (file === "/api/session-setting") {
+      assert.equal(route.request().method(), "POST");
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true, result: "sent" } });
+    }
     if (file !== "/api/sessions") return serveApp(route, file);
     return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "claude", send: true }] } });
   });
@@ -215,15 +221,11 @@ async function openWithOffers(browser, view, offers) {
   await emit();
   const expected = offers ? Object.keys(offers).length : 0;
   assert.equal(await page.locator("#composer-context button").count(), expected, "the page has its own sender");
-  await page.evaluate(async () => {
-    window.asked = [];
-    (await import("/menu/live-settings.js")).connectSettings(async change => {
-      window.asked.push(change);
-      return "sent";
-    });
-  });
-  await emit();
-  return { page, emit, context, asked: () => page.evaluate(() => window.asked) };
+  const send = button => Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/session-setting"),
+    button.click(),
+  ]);
+  return { page, emit, context, send, asked: () => requests };
 }
 
 const ABOUT = "Asks before each change of a file, each command and each address that it wants to open.";
@@ -239,7 +241,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
   { skip: chromium ? false : "Playwright is not installed" }, async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
     try {
-      const view = { viewport: { width: 390, height: 844 } };
+      const view = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
       // One table. Each row: context patch, what the session offers, the targets, their labels, and the quiet summary.
       for (const [extra, offers, targets, labels, summary] of [
         [{}, OFFERS, ["model", "permission_mode"], ["Model: example-1", "Permissions: Asks first"], null],
@@ -248,6 +250,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
         [{}, { model: OFFERS.model }, ["model"], ["Model: example-1"], null],
         [{}, { permission_mode: OFFERS.permission_mode },
           ["permission_mode", "summary"], ["Permissions: Asks first", "example-1"], "example-1"],
+        [{ context: {} }, { model: OFFERS.model }, ["model"], null, null],
         [{}, null, ["summary"], ["example-1"], "example-1"],
       ]) {
         const { page, emit } = await openWithOffers(browser, view, offers);
@@ -255,7 +258,8 @@ test("on a phone each offered field has its own target on the bar, and one tap o
         const bar = page.locator(".phone-context");
         assert.deepEqual(await bar.locator("button").evaluateAll(all => all.map(node => node.dataset.field)), targets,
           `the offers: ${JSON.stringify(offers)}`);
-        assert.deepEqual(await bar.locator("button").allTextContents(), labels, `labels: ${JSON.stringify(offers)}`);
+        if (labels) assert.deepEqual(await bar.locator("button").allTextContents(), labels);
+        else assert.equal(await bar.getByRole("button", { name: /^Model\b/ }).count(), 1);
         const quiet = bar.locator('[data-field="summary"]');
         assert.equal(await quiet.count(), summary ? 1 : 0);
         if (summary) assert.equal(await quiet.textContent(), summary);
@@ -265,7 +269,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
         await page.close();
       }
 
-      const { page, emit, context, asked } = await openWithOffers(browser, view, OFFERS);
+      const { page, emit, context, send, asked } = await openWithOffers(browser, view, OFFERS);
       const bar = page.locator(".phone-context");
       const dialog = page.locator("#details-dialog");
       const rows = page.locator("#connection-details");
@@ -273,10 +277,10 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       const permissions = rows.getByRole("button", { name: /^Permissions: / });
 
       // One tap on the Model target: the dialog opens with that list expanded, in view and focused.
-      await bar.locator('[data-field="model"]').click();
+      await bar.getByRole("button", { name: /^Model: / }).tap();
       assert.equal(await dialog.evaluate(node => node.open), true);
       assert.equal(await model.getAttribute("aria-expanded"), "true");
-      assert.equal(await page.evaluate(() => document.activeElement?.closest("[data-field]")?.dataset.field), "model",
+      assert.equal(await page.evaluate(() => document.activeElement?.closest(".live-setting-options")?.closest("[data-field]")?.dataset.field), "model",
         "the list a tap asked for has the focus");
       const [list, box] = await Promise.all(
         [rows.locator(".live-setting-options").boundingBox(), dialog.boundingBox()]);
@@ -286,7 +290,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "the dialog fits the phone");
 
       // The choice goes out; the value waits for the snapshot of the provider, then shows short as on the bar.
-      await rows.getByRole("button", { name: "<b>Example 2</b>" }).click();
+      await send(rows.getByRole("button", { name: "<b>Example 2</b>" }));
       await rows.getByText("Asked the session.").waitFor();
       assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
       assert.equal(await model.textContent(), "example-1", "the session has not said it");
@@ -298,7 +302,11 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       // One tap on the Permissions target opens its list; every permission still needs its own confirmation.
       await page.getByRole("button", { name: "Done" }).click();
       assert.equal(await dialog.evaluate(node => node.open), false);
-      await bar.locator('[data-field="permission_mode"]').click();
+      await bar.getByRole("button", { name: /^Permissions: / }).tap();
+      const permissionChoices = rows.getByRole("group", { name: "Permissions choices" });
+      assert.ok(await permissionChoices.evaluate(group => group.contains(document.activeElement)));
+      const [choicesBox, dialogBox] = await Promise.all([permissionChoices.boundingBox(), dialog.boundingBox()]);
+      assert.ok(choicesBox.y >= dialogBox.y && choicesBox.y + choicesBox.height <= dialogBox.y + dialogBox.height);
       assert.equal(await permissions.getAttribute("aria-expanded"), "true");
       assert.deepEqual(await rows.locator(".live-setting-options small").allTextContents(), ["May give broader access."]);
       await rows.getByRole("button", { name: "Everything" }).click();
@@ -316,7 +324,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       await permissions.click();
       await rows.getByRole("button", { name: "Everything" }).click();
       await rows.getByText("Full access:").waitFor();
-      await rows.getByRole("button", { name: "Change to Everything" }).click();
+      await send(rows.getByRole("button", { name: "Change to Everything" }));
       await rows.getByText("Asked the session.").waitFor();
       assert.deepEqual((await asked()).at(-1),
         { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });
@@ -338,11 +346,12 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       await page.locator("#message").fill("A text");
       const plus = page.locator(".add-picture");
       await plus.waitFor();
+      await page.setViewportSize({ width: 360, height: 844 });
       const targets = bar.locator("button");
-      const [add, send, boxes] = await Promise.all([plus.boundingBox(), page.locator("#send").boundingBox(),
+      const [add, sendBox, boxes] = await Promise.all([plus.boundingBox(), page.locator("#send").boundingBox(),
         targets.evaluateAll(all => all.map(node => node.getBoundingClientRect()))]);
       for (const own of boxes) {
-        assert.ok(own.x >= add.x + add.width && own.x + own.width <= send.x,
+        assert.ok(own.x >= add.x + add.width && own.x + own.width <= sendBox.x,
           "the bar stands between the two buttons");
       }
       assert.ok(await targets.evaluateAll(all => all.some(node => node.scrollWidth > node.clientWidth)),
@@ -357,6 +366,8 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       assert.equal(await three.count(), 3, "the two fields and the summary");
       const [add3, send3, boxes3] = await Promise.all([plus.boundingBox(), page.locator("#send").boundingBox(),
         three.evaluateAll(all => all.map(node => node.getBoundingClientRect()))]);
+      await plus.click({ trial: true });
+      await page.locator("#send").click({ trial: true });
       for (const own of boxes3) {
         assert.ok(own.x >= add3.x + add3.width && own.x + own.width <= send3.x,
           "three targets stand between the two buttons");
@@ -383,7 +394,7 @@ test("on a phone a value with an offer has its choices in Connection details, an
   { skip: chromium ? false : "Playwright is not installed" }, async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
     try {
-      const { page, emit, context, asked } = await openWithOffers(browser, { viewport: { width: 390, height: 844 } }, OFFERS);
+      const { page, emit, context, send, asked } = await openWithOffers(browser, { viewport: { width: 390, height: 844 } }, OFFERS);
       const details = page.locator("#connection-details");
       const value = details.getByRole("button", { name: /^Model: / });
       // The entry of the menu opens the dialog without a field, as the quiet line of the bar always did.
@@ -394,7 +405,7 @@ test("on a phone a value with an offer has its choices in Connection details, an
       const sizes = await details.locator("button").evaluateAll(list => list.map(node => node.offsetHeight));
       assert.ok(Math.min(...sizes) >= 44, `a finger can tap each one: ${sizes}`);
       assert.ok(await page.locator("#details-dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
-      await details.getByRole("button", { name: "<b>Example 2</b>" }).click();
+      await send(details.getByRole("button", { name: "<b>Example 2</b>" }));
       await details.getByText("Asked the session.").waitFor();
       assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
       assert.equal(await value.textContent(), "example-1", "the session has not said it");
@@ -421,7 +432,7 @@ for (const [name, view, row] of [
     { skip: chromium ? false : "Playwright is not installed" }, async () => {
       const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
       try {
-        const { page, emit, context, asked } = await openWithOffers(browser, view, OFFERS);
+        const { page, emit, context, send, asked } = await openWithOffers(browser, view, OFFERS);
         const list = page.locator(".setting-list");
         const question = page.locator(".setting-question");
         const rows = list.getByRole("menuitemradio");
@@ -453,7 +464,7 @@ for (const [name, view, row] of [
         assert.equal(await page.locator("#session-rail, .rail").first().isVisible(), true, "Escape closed only the list");
 
         await open("model", 240);
-        await rows.nth(1).click();
+        await send(rows.nth(1));
         await list.getByText("Asked the session.").waitFor();
         assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
         assert.equal(await label("model").locator(".chip-value").textContent(), "example-1", "the session has not said it");
@@ -498,7 +509,7 @@ for (const [name, view, row] of [
         await page.keyboard.press("Escape");
         await emit();
         await rows.nth(2).click();
-        await question.getByRole("button", { name: "Give full access" }).click();
+        await send(question.getByRole("button", { name: "Give full access" }));
         await list.getByText("Asked the session.").waitFor();
         assert.deepEqual((await asked()).at(-1),
           { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });

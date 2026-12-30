@@ -603,10 +603,9 @@ test("the bar of a phone stands after the list, gives each offered field a targe
       assert.match(css, /:has\(\.add-picture\) \.phone-context\[data-parts="3"\] button \{[^}]*\/ 3\)/);
       // A tap gives the menu the field it asked for; without a menu the tap falls back to the entry of the dialog.
       const tapped = [];
-      setPhoneOpener(field => tapped.push(field));
-      layer.kids[0].fire("click");
-      layer.kids[2].fire("click");
-      assert.deepEqual(tapped, ["model", null]);
+      setPhoneOpener((field, id) => tapped.push([field, id]));
+      for (const target of layer.kids) target.fire("click");
+      assert.deepEqual(tapped, [["model", "s"], ["permission_mode", "s"], [null, "s"]]);
       setPhoneOpener(null);
       layer.kids[1].fire("click");
       assert.equal(openDetails.clicks, 1, "the tap falls back to the menu entry");

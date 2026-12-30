@@ -44,24 +44,27 @@ function DetailRows({ rows, session, choices }) {
 // list opens here when it still stands. A choice or a question never goes along to another chat.
 let detailsOpener = null;
 
-function showDetails(field) {
-  const active = selectedEntry(getState());
-  const state = active && getState().chats?.[active.id];
-  const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1])
-    : [["Status", element("session-status-text").textContent]];
+function showDetails(field, sessionId) {
+  const store = getState();
+  const active = selectedEntry(store);
+  const state = active && store.chats?.[active.id];
   const narrow = matchMedia("(max-width: 44rem)").matches;
-  startSettingsDetails(active, state, narrow ? field : null);
+  const requested = narrow && sessionId === active?.id ? field : null;
+  const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1], narrow)
+    : [["Status", element("session-status-text").textContent]];
+  startSettingsDetails(active, state, requested);
   render(html`<${DetailRows} rows=${rows} session=${active?.id} choices=${narrow} />`, element("connection-details"));
-  const wrapper = narrow && field && element("connection-details").querySelector(`[data-field="${field}"]`);
-  const control = wrapper?.querySelector("button");
+  const options = requested
+    ? element("connection-details").querySelector(`[data-field="${requested}"] .live-setting-options`) : null;
   detailsOpener = field === null ? "summary" : field ?? null;
   // The dialog gives the focus back where it stood when it opened: the target of the bar, or the More button.
   closeTarget()?.focus();
   element("details-dialog").showModal();
-  if (control) {
-    // The list a tap asked for has the focus and stands in view, also when the rows above it are tall.
-    control.focus();
-    wrapper.scrollIntoView?.({ block: "nearest" });
+  if (options) {
+    // Keep keyboard navigation on the choices, even when the rows above them are tall.
+    options.scrollIntoView({ block: "nearest" });
+    const choice = options.querySelector('[aria-current="true"]') ?? options.querySelector("button");
+    choice?.focus();
   }
 }
 

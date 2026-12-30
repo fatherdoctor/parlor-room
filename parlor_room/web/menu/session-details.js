@@ -4,7 +4,7 @@
 // one layout and differ only in which facts appear.
 // A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
 import {
-  NOT_KNOWN, followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
+  NOT_KNOWN, followSettings, offerOf, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
 } from "./live-settings.js";
 
 const FIELDS = [
@@ -35,15 +35,25 @@ export function contextChips(session, state) {
   return FIELDS.map(([key, label]) => ({ key, label, value: settingText(context[key]) })).filter(chip => chip.value);
 }
 
-export function detailRows(session, state, status) {
+export function detailRows(session, state, status, phone = false) {
   return [
     ["Chat", session.label],
     ["Provider", session.provider ?? "Unknown"],
     ["Status", status],
     ["Messages", session.send ? "From this page" : "From the terminal only"],
     ["Approvals", session.approvals ? "On this page" : "In the terminal"],
-    ...contextChips(session, state).map(chip => [chip.label, chip.value]),
+    ...(phone ? phoneChips(session, state) : contextChips(session, state)).map(chip => [chip.label, chip.value]),
   ];
+}
+
+// A field with choices still needs a target when the provider gives no current value.
+function phoneChips(session, state, chips = contextChips(session, state)) {
+  if (!session) return [];
+  return FIELDS.flatMap(([key, label]) => {
+    const chip = chips.find(item => item.key === key);
+    const offered = Boolean(offerOf(state, key));
+    return chip || offered ? [{ key, label, value: chip?.value ?? NOT_KNOWN, offered }] : [];
+  });
 }
 
 // "claude-opus-5-6" is "Opus 5.6" where there is little room. A name of another form stays as it is.
@@ -115,8 +125,8 @@ export function setPhoneOpener(open) {
   opener = typeof open === "function" ? open : null;
 }
 
-function openPhone(list, field) {
-  if (opener) opener(field);
+function openPhone(list, field, sessionId) {
+  if (opener) opener(field, sessionId);
   else list.ownerDocument.getElementById("open-details").click();
 }
 
@@ -134,7 +144,7 @@ function phoneLayer(list) {
 }
 
 // One target of the bar. The field is null for the summary, which opens the dialog as the whole line always did.
-function phoneButton(list, field, words, label) {
+function phoneButton(list, sessionId, field, words, label) {
   const doc = list.ownerDocument;
   const button = doc.createElement("button");
   button.type = "button";
@@ -142,7 +152,7 @@ function phoneButton(list, field, words, label) {
   button.setAttribute("aria-haspopup", "dialog");
   // The text field keeps the focus until the dialog opens, so nothing moves under the finger.
   button.addEventListener("mousedown", event => event.preventDefault());
-  button.addEventListener("click", () => openPhone(list, field));
+  button.addEventListener("click", () => openPhone(list, field, sessionId));
   button.textContent = words;
   button.setAttribute("aria-label", label);
   return button;
@@ -150,7 +160,7 @@ function phoneButton(list, field, words, label) {
 
 // The bar of a phone: a target for each offered field, then the quiet summary of the rest. The targets are built again
 // when what they say changes, and the finger's place is kept.
-function renderPhoneLine(list, chips) {
+function renderPhoneLine(list, sessionId, chips) {
   const fields = chips.filter(chip => chip.offered).map(chip => ({
     key: chip.key,
     words: `${chip.label}: ${chip.key === "model" ? shortModel(chip.value) : chip.value}`,
@@ -163,14 +173,14 @@ function renderPhoneLine(list, chips) {
   const layer = phoneLayers.get(list);
   if (!layer) return;
   layer.hidden = !fields.length && !summary;
-  const key = JSON.stringify([fields.map(part => [part.key, part.words]), summary]);
+  const key = JSON.stringify([sessionId, fields.map(part => [part.key, part.words]), summary]);
   if (layer.phoneKey === key) return;
   layer.phoneKey = key;
   layer.dataset.parts = String(fields.length + (summary ? 1 : 0));
   const doc = list.ownerDocument;
   const held = layer.contains(doc.activeElement) ? doc.activeElement.dataset.field : null;
-  layer.replaceChildren(...fields.map(part => phoneButton(list, part.key, part.words, `${part.words}. Change`)),
-    ...(summary ? [phoneButton(list, null, summary, `Session details: ${summary}`)] : []));
+  layer.replaceChildren(...fields.map(part => phoneButton(list, sessionId, part.key, part.words, `${part.words}. Change`)),
+    ...(summary ? [phoneButton(list, sessionId, null, summary, `Session details: ${summary}`)] : []));
   if (held) (layer.querySelector(`[data-field="${held}"]`) ?? layer.querySelector("button"))?.focus();
 }
 
@@ -203,10 +213,10 @@ export function focusChip(list, field) {
 export function renderContextChips(list, session, state) {
   followSettings(session, state);
   const chips = contextChips(session, state).map(chip => ({ ...chip, offered: settingOpens(chip.key) }));
+  renderPhoneLine(list, session?.id, phoneChips(session, state, chips));
   const key = JSON.stringify(chips);
   if (list.dataset.chips === key) return;
   list.dataset.chips = key;
-  renderPhoneLine(list, chips);
   const doc = list.ownerDocument;
   const focused = doc.activeElement && list.contains(doc.activeElement)
     ? doc.activeElement.closest("[data-key]")?.dataset.key : null;
