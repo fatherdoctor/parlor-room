@@ -117,45 +117,48 @@ class GateScreen:
                              self.call("display-message", "-p", "-t", self.pane, terminal_gate.SIZE_FORMAT).decode().strip())
         return (int(found[1]), int(found[2])) if found else None
 
-    def menu_condition(self, state, size, places):
+    def menu_condition(self, state, size, places, *, look=None):
         """The condition that the pane, its size, the cursor of the last look, the program, the tag and the rows
         `places` of that look are as they were, or None."""
-        if self.look is None or not self.look[4]:
+        look = self.look if look is None else look
+        if look is None or not look[4]:
             return None
         from . import terminal_gate
 
-        _, rows, x, y, _ = self.look
+        _, rows, x, y, _ = look
         shown = terminal_gate.rows_condition(rows, places)
         if shown is None:
             return None
         pane = self.pane_condition(f"{terminal_gate.CURSOR_FORMAT}:{terminal_gate.SIZE_FORMAT}", f"{state[0]}:{x}:{y}:{size[0]}:{size[1]}", state[2])
-        return f"#{{&&:{pane},{shown}}}"
+        condition = f"#{{&&:{pane},{shown}}}"
+        return condition if len(condition.encode()) <= terminal_gate.MAX_CONDITION else None
 
-    def menu_stands(self, state, size, places):
+    def menu_stands(self, state, size, places, *, look=None):
         """True when tmux itself finds these rows at their places. It presses nothing. A tmux that does not know the
         search says no."""
-        condition = self.menu_condition(state, size, places)
+        condition = self.menu_condition(state, size, places, look=look)
         return condition is not None and self.call(
             "if-shell", "-F", "-t", self.pane, condition, "display-message -p stands",
             "display-message -p stale").strip() == b"stands"
 
-    def press_number(self, state, size, places, place, number, deadline):
+    def press_number(self, state, size, places, place, number, deadline, *, look=None):
         """Type the one digit `number` as text: `pressed`, `stale` (no key left) or `unclear` (it may have left).
 
         `place` is the row of the last look that starts with this number. The function reads that row itself: a row with
         another number, with "always" or with "Persist", and every text that is not one digit from 1 to 9, gets no key.
-        `places` are the other rows of the menu. One tmux command compares all of them and types the digit. No other
+        `places` are the rows to compare with the chosen row. One tmux command compares them and types the digit. No other
         place types a number, and nothing here does it twice."""
         from . import terminal_gate
 
-        if self.look is None or not isinstance(number, str) or not terminal_gate.re.fullmatch("[1-9]", number):
+        look = self.look if look is None else look
+        if look is None or not isinstance(number, str) or not terminal_gate.re.fullmatch("[1-9]", number):
             return "stale"
-        rows = self.look[1]
+        rows = look[1]
         row = rows[place] if 0 <= place < len(rows) else ""
         found = terminal_gate.NUMBER_ROW.fullmatch(row)
         if found is None or found[1] != number or any(word in row.casefold() for word in terminal_gate.NEVER_PRESSED):
             return "stale"
-        condition = self.menu_condition(state, size, (*places, place))
+        condition = self.menu_condition(state, size, dict.fromkeys((*places, place)), look=look)
         if condition is None:
             return "stale"
         try:
