@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -31,22 +32,42 @@ LINK = re.compile(r"http://parlor\.localhost:(\d+)/#passkey=(\S+)")
 DESKTOP = {"DISPLAY": ":0"}
 # A documentation address.
 THROUGH_SSH = {"SSH_CONNECTION": "192.0.2.9 50000 192.0.2.7 2222"}
-# It does what the unit file says, or fails when it is told to.
+# It does what the unit file says, or fails the first call of a word it is told to, in the `fails` file. `enable` and
+# `disable` keep the link at `default.target.wants`; `restart` starts the command of the unit and leaves it running;
+# `disable --now` ends that process, as systemd ends the service.
 SYSTEMCTL = r'''
-import os, shlex, subprocess, sys
+import os, shlex, signal, subprocess, sys
 from pathlib import Path
 
 home, words = Path.home(), sys.argv[2:]
 with open(home / "systemctl.log", "a") as log:
     log.write(" ".join(words) + "\n")
-if words[0] == "enable" and (home / "fails").exists():
-    sys.exit(1)
+wants = home / ".config/systemd/user/default.target.wants/parlor-room.service"
+pid = home / "started.pid"
+fails = (home / "fails").read_text().split() if (home / "fails").exists() else []
 if words[0] == "restart":
     unit = (home / ".config/systemd/user/parlor-room.service").read_text().splitlines()
     values = dict(line.split("=", 1) for line in unit if "=" in line)
     environ = {**os.environ, **dict([shlex.split(values["Environment"])[0].split("=", 1)])}
-    subprocess.Popen(shlex.split(values["ExecStart"]), cwd="/", env=environ, start_new_session=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    started = subprocess.Popen(shlex.split(values["ExecStart"]), cwd="/", env=environ, start_new_session=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    pid.write_text(str(started.pid))
+if words[0] in fails:
+    rest = fails[:]
+    rest.remove(words[0])  # Only the first call of this word fails.
+    (home / "fails").write_text(" ".join(rest))
+    sys.exit(1)
+if words[0] == "enable":
+    wants.parent.mkdir(parents=True, exist_ok=True)
+    wants.touch()
+elif words[0] == "disable":
+    wants.unlink(missing_ok=True)
+    if pid.exists():
+        try:
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        pid.unlink()
 '''
 
 
@@ -324,29 +345,102 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(str(stopped.exception), doctor.UNCHECKED_PORT.format(port=4321))
 
     def test_the_unit_after_a_failed_update(self):
-        """A unit that cannot start is away again, and an update that cannot start puts the old text back."""
-        text = wizard.service_text(["/bin/true"], {"PYTHONPATH": "/nowhere"})
-        cases = (  # the name, the unit before, whether systemctl fails, the unit after
-            ("a new unit that cannot start", None, True, None),
-            ("an update that cannot start", "old text\n", True, "old text\n"),
-            ("an update with the text it has, that cannot start", text, True, text),
-            ("an update that starts", "old text\n", False, text),
+        """A unit that cannot start is taken back: the text it had, and whether it started at the sign-in before, stay;
+        a start that failed is ended, so the process in the background can take the port; and a taking back that
+        itself fails is said."""
+        old = "old text\n"
+        # A start that runs long enough to show whether it was ended.
+        text = wizard.service_text(["/bin/sleep", "60"], {"PYTHONPATH": "/nowhere"})
+        cases = (  # the name, the unit before, whether it started at the sign-in before, the word that fails,
+                   # the unit after, whether it starts at the sign-in after, whether the start still runs after,
+                   # whether setup says the taking back failed
+            ("a new unit, when the reload fails", None, False, "daemon-reload", None, False, False, False),
+            ("a unit that starts at the sign-in, when the reload fails", old, True, "daemon-reload", old, True, False,
+             False),
+            ("a unit that stays off, when the reload fails", old, False, "daemon-reload", old, False, False, False),
+            ("a new unit, when the enable fails", None, False, "enable", None, False, False, False),
+            ("a unit that starts at the sign-in, when the enable fails", old, True, "enable", old, True, False, False),
+            ("a unit that stays off, when the enable fails", old, False, "enable", old, False, False, False),
+            ("a new unit, when the start fails", None, False, "restart", None, False, False, False),
+            ("a unit that starts at the sign-in, when the start fails", old, True, "restart", old, True, False, False),
+            ("a unit that stays off, when the start fails", old, False, "restart", old, False, False, False),
+            ("the same text, when the start fails", text, False, "restart", text, False, False, False),
+            ("an update that starts", old, False, None, text, True, True, False),
+            ("a taking back that cannot end the start", old, True, "restart disable", old, True, True, True),
+            ("a taking back that cannot start it again", old, True, "enable enable", old, False, False, True),
+            ("a taking back whose last reload fails", None, False, "daemon-reload daemon-reload", None, False, False,
+             True),
         )
-        for name, before, fails, after in cases:
+        for name, before, was_enabled, failing, after, enabled, still, says in cases:
             with self.subTest(name):
                 self.new_home()
                 base.put_program(self.bin / "systemctl", SYSTEMCTL)
-                if fails:
-                    (self.home / "fails").touch()
+                if failing:
+                    (self.home / "fails").write_text(failing)
                 if before is not None:
                     self.unit.parent.mkdir(parents=True)
                     self.unit.write_text(before)
-                self.assertIs(wizard.Setup.start_service(self.unit, text), not fails)
+                link = self.home / ".config" / "systemd" / "user" / "default.target.wants" / "parlor-room.service"
+                if was_enabled:
+                    link.parent.mkdir(parents=True)
+                    link.touch()
+                pid = self.home / "started.pid"
+
+                def running():
+                    """Whether the start of the unit still runs, which would hold the port from the background
+                    process. An ended process that init has not taken yet does not run."""
+                    try:
+                        state = Path(f"/proc/{int(pid.read_text())}/stat").read_text().rsplit(") ", 1)[1][0]
+                    except (FileNotFoundError, ValueError, IndexError):
+                        return False
+                    return state != "Z"
+
+                said = io.StringIO()
+                with contextlib.redirect_stderr(said):
+                    started = wizard.Setup.start_service(self.unit, text)
+                self.assertIs(started, failing is None)
                 self.assertEqual(self.unit.read_text() if self.unit.exists() else None, after)
-                if fails:
-                    self.assertEqual((self.home / "systemctl.log").read_text().splitlines(),
-                                     ["show-environment", "daemon-reload", "enable parlor-room",
-                                      "disable --now parlor-room", "daemon-reload"])
+                self.assertEqual(link.exists(), enabled)
+                self.assertEqual(running(), still)
+                # A taking back that cannot end the start, or cannot start the unit again, is said.
+                if says:
+                    self.assertIn(wizard.WORDS["rollback_failed"], said.getvalue())
+                else:
+                    self.assertEqual(said.getvalue(), "")
+                words = failing.split() if failing else []
+                # The log keeps every call, also the one that fails.
+                expected = ["show-environment", "daemon-reload"]
+                if "daemon-reload" not in words:
+                    expected += ["enable parlor-room"]
+                    if "enable" not in words:
+                        expected += ["restart parlor-room"]
+                if words:
+                    expected += ["disable --now parlor-room"] + (["enable parlor-room"] if was_enabled else [])
+                    expected += ["daemon-reload"]
+                self.assertEqual((self.home / "systemctl.log").read_text().splitlines(), expected)
+                if still:
+                    os.kill(int(pid.read_text()), signal.SIGKILL)  # Else it outlives this test.
+
+    def test_a_taking_back_that_cannot_write_the_text_back(self):
+        """When the old text cannot be written back, the new text stays and setup says the taking back failed."""
+        base.put_program(self.bin / "systemctl", SYSTEMCTL)
+        (self.home / "fails").write_text("restart")
+        self.unit.parent.mkdir(parents=True)
+        self.unit.write_text("old text\n")
+        text = wizard.service_text(["/bin/sleep", "60"], {"PYTHONPATH": "/nowhere"})
+        real, calls = wizard.write_atomic, []
+
+        def refuse_the_second(path, content, **kwargs):
+            calls.append(path)
+            if len(calls) == 2:
+                raise OSError("the folder is read-only")
+            return real(path, content, **kwargs)
+
+        said = io.StringIO()
+        with patch.object(wizard, "write_atomic", refuse_the_second), contextlib.redirect_stderr(said):
+            self.assertFalse(wizard.Setup.start_service(self.unit, text))
+        self.assertEqual(self.unit.read_text(), text)  # The old text could not come back.
+        self.assertIn(wizard.WORDS["rollback_failed"], said.getvalue())
 
     def test_a_foreign_file_with_the_name_stays(self):
         target = self.names / "parlor-room"
@@ -363,25 +457,28 @@ class SetupTests(unittest.TestCase):
                 self.assertIn(f"{self.folder / 'bin' / 'parlor-room'} serve", text)
 
     def test_the_user_service(self):
-        for name, there, fails, foreign, lingers in (
-                ("there", True, False, False, "no"), ("there, and the account lingers", True, False, False, "yes"),
-                ("missing", False, False, False, "no"), ("failing", True, True, False, "no"),
-                ("a file of the person", True, False, True, "no")):
+        # `failing` is the word of systemctl that fails, or None when every word succeeds.
+        for name, there, failing, foreign, lingers in (
+                ("there", True, None, False, "no"), ("there, and the account lingers", True, None, False, "yes"),
+                ("missing", False, None, False, "no"), ("failing", True, "enable", False, "no"),
+                ("failing at the start", True, "restart", False, "no"),
+                ("a file of the person", True, None, True, "no")):
             with self.subTest(name):
                 self.new_home()
                 base.put_program(self.bin / "loginctl", f"print('Linger={lingers}')\n")
                 if there:
                     base.put_program(self.bin / "systemctl", SYSTEMCTL)
-                if fails:
-                    (self.home / "fails").touch()
+                if failing:
+                    (self.home / "fails").write_text(failing)
                 if foreign:
                     self.unit.parent.mkdir(parents=True)
                     self.unit.write_text("mine")
                 code, text = self.person("", "", **DESKTOP)
                 self.assertEqual(code, 0, text)
-                # The page runs in each case.
+                # The page runs in each case: when the service fails, the process in the background takes the port,
+                # also when the failed start had begun and `disable --now` had to end it.
                 self.assert_link_works(text)
-                made = there and not fails and not foreign
+                made = there and failing is None and not foreign
                 self.assertEqual((self.unit.exists(), "systemctl --user disable" in text), (made or foreign, made))
                 self.assertEqual("parlor-room serve" in text, not made)
                 warns = made and lingers == "no"
