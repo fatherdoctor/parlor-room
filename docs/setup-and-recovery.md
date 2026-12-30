@@ -32,7 +32,8 @@ copy. No later step can make it.
    “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
    substituting the release tag you want.
 3. Start the new version with your existing site configuration: `systemctl --user start parlor-room`, or
-   `./parlor-room serve` without a user service. Then run `./parlor-room join` for each agent whose helper you stopped.
+   `./parlor-room serve` without a user service. Then bring back the helpers as in step 4 of
+   [Try a beta, and go back](#try-a-beta-and-go-back).
 
 The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
 [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps. If you cannot sign in after the update, run
@@ -155,8 +156,10 @@ again.
    Keep the backup private. If the copy fails, start the trial only after making a complete backup.
    If your configuration uses other paths, also copy the configuration, the access folder, the room catalog
    directory (`room_data`), each room's database and image folder, and any wake ledger outside those folders.
-4. Run `git fetch --tags` and check out the tag you want to try. Start the server with your configuration, and run
-   `./parlor-room join` for each agent whose helper you stopped. `./parlor-room --version` gives the version of the
+4. Run `git fetch --tags` and check out the tag you want to try. Start the server with your configuration. Then bring
+   back the helpers: run `systemctl --user start UNIT` for each unit that you stopped, as the account that runs it. For
+   an agent that you ended with `leave`, run `./parlor-room join`; an agent of another account needs `--site` and its
+   switches as before ([Linking agents](linking-agents.md)). `./parlor-room --version` gives the version of the
    checkout. A user service that names another checkout runs that one.
 
 **To go back,** also from 0.5 to 0.4, stop the server and the helpers as in steps 1 and 2, check out the recorded commit,
@@ -169,7 +172,7 @@ mv ~/.config/parlor-room ~/parlor-room-from-beta
 cp -a ~/parlor-room-before-beta-YYYYMMDD-HHMM ~/.config/parlor-room
 ```
 
-Then start the old server, and run `./parlor-room join` for each agent. If you go back to 0.3 and keep the present data,
+Then start the old server, and bring back the helpers as in step 4. If you go back to 0.3 and keep the present data,
 first set **Messages without @** to **Wait** in every room ([The room](room.md#messages-without-)).
 
 ## Install gate
