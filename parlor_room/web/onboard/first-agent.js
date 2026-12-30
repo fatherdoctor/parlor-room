@@ -90,6 +90,7 @@ export function FirstAgent({ site, titled = true, onAllowed }) {
         <h2>${name}</h2>
         <p>No agents yet.${state === "none" && html` Add an existing agent to start a conversation. <a href=${DOCS}
           target="_blank" rel="noopener noreferrer">How to link an agent</a>`}</p>
+        <${WaitingChats} />
       </section>
     `;
   }
