@@ -437,6 +437,14 @@ def hook_command(folder):
     return " ".join(map(shlex.quote, words))
 
 
+def too_long(path):
+    """The sentence for a producer socket whose path does not fit a Unix socket, or None when it fits."""
+    from parlor_room.onboard.join import MAX_SOCKET  # It loads much, and the hook does not need it.
+    if len(os.fsencode(path)) <= MAX_SOCKET:
+        return None
+    return WORDS["path_too_long"].format(path=path, limit=MAX_SOCKET)
+
+
 def turn_on(record):
     if record.program not in ("claude", "agy"):
         raise ValueError(WORDS["program"].format(name=record.name))
@@ -448,11 +456,10 @@ def turn_on(record):
     if record.program == "agy":
         make_once(record.path(MARK), "on\n")
         return WORDS["on_agy"].format(name=record.name)
-    from parlor_room.onboard import join  # It loads much, and this command is no hook.
     gate_socket = session.get("gate_socket")
     # The hook reaches the helper at the producer socket beside the send socket, and that path must fit a Unix socket.
-    if isinstance(gate_socket, str) and len(os.fsencode(gate_socket + "-permission")) > join.MAX_SOCKET:
-        raise ValueError(WORDS["path_too_long"].format(path=gate_socket + "-permission", limit=join.MAX_SOCKET))
+    if isinstance(gate_socket, str) and (words := too_long(gate_socket + "-permission")):
+        raise ValueError(words)
     path = record.path(SETTINGS)
     put(path, {"hooks": {"PermissionRequest": [{"matcher": "|".join(TOOLS), "hooks": [
         {"type": "command", "command": hook_command(record.folder), "timeout": TIMEOUT}]}]}})

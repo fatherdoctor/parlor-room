@@ -89,7 +89,7 @@ from ..audit import audit
 from ..version import version
 from . import ask_server, member_files, permission_rule
 from .attend_parts import HelperFiles
-from .claude_permissions import MARK as PERMISSIONS_MARK
+from .claude_permissions import MARK as PERMISSIONS_MARK, too_long
 from .paths import socket_folder
 
 try:
@@ -637,15 +637,11 @@ class Helper(HelperFiles):
             gate.menu_answers = MenuAnswers(gate, relay)
             self.permissions = gate.permissions = relay
             return
-        from .join import MAX_SOCKET  # It loads much, and only this branch needs its limit.
         endpoint = gate.endpoint.with_name(gate.endpoint.name + "-permission")
-        if len(os.fsencode(endpoint)) > MAX_SOCKET:
-            # A Unix socket takes a path of at most that many bytes. Say which path is too long and how to choose a
-            # shorter folder in the log of the helper; the rest of the helper serves as usual.
+        if words := too_long(endpoint):
+            # The log of the helper says which path is too long; the rest of the helper serves as usual.
             audit("permission_producer", "path_too_long")
-            print(f"{endpoint} is too long for a Unix socket, which takes at most {MAX_SOCKET} bytes. "
-                  f"Choose a shorter folder for the sockets of the helper, and link the agent again",
-                  file=sys.stderr)
+            print(words, file=sys.stderr)
             return
         try:
             self.bind(endpoint, ProducerHandler, relay=relay)
