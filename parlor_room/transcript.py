@@ -3,16 +3,11 @@
 import contextlib
 import json
 import os
-import re
 import secrets
 import socket
 import stat
 import time
-from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
-from typing import Callable, Literal, NamedTuple
-from urllib.parse import unquote
 from uuid import UUID
 
 from . import files
@@ -24,11 +19,11 @@ from .snapshot import (SHORTENED, DecisionRefused, Snapshot, file_changes, line_
                        transcript_detail)
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_more import (
-    GEMINI_PERMISSION_CHOICES, MARK, MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_EVENTS, MAX_HELD,
-    MAX_HISTORY_SCAN, MAX_PICTURE_SCAN, MAX_RECORD, MAX_SHORT, MAX_TAIL, PERMISSION_CHOICES,
-    PERMISSION_TOOLS, PERMISSION_WORDS, PICTURE_TEXT, TURN_DURATION, UNSURE_SECONDS, GateUnreachable,
-    HistoryScan, ReadBefore, Receipt, SentMessage, complete_lines_backwards, permission_card,
-    without_pictures,
+    CODEX_FORMAT, CODEX_VERSION, GEMINI_PERMISSION_CHOICES, MARK, MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_EVENTS,
+    MAX_HELD, MAX_HISTORY_SCAN, MAX_PICTURE_SCAN, MAX_RECORD, MAX_SHORT, MAX_TAIL, MIN_MESSAGES, PERMISSION_CHOICES,
+    PERMISSION_TOOLS, PERMISSION_WORDS, PICTURE_TEXT, TURN_DURATION, UNSUPPORTED, UNSURE_SECONDS, GateUnreachable,
+    HistoryScan, ReadBefore, Receipt, SentMessage, Unsupported, complete_lines_backwards, cursor_place,
+    permission_card, without_pictures,
 )
 from .transcript_parts import (
     CLAUDE_INTERRUPTS, CLAUDE_NON_OPERATOR_PREFIXES, CLAUDE_PASTE, GEMINI_ENDED, GEMINI_TIMES,
@@ -147,7 +142,11 @@ class TranscriptAdapter:
         self.input_socket = input_socket
         self.input_uid = input_uid
         self.provider = provider
-        self.multiline = TERMINAL_MULTILINE[provider]
+        # Of Codex only the rollout file is read here, for `history` and its pages: it takes no input, and
+        # `sessions_parts.ADAPTERS` gives the live view of Codex to `CodexAdapter` as before.
+        if provider == "codex" and input_socket:
+            raise ValueError("The transcript of Codex is read only")
+        self.multiline = TERMINAL_MULTILINE.get(provider, False)
         self.receipt = None
         self.delivery = None
         # After a receipt times out: the same receipt keeps looking (late), and the warning ends at warn_until.
@@ -159,7 +158,7 @@ class TranscriptAdapter:
         self.follow_file = None  # The file that `follow_from` is a place in.
         self.owner_generation = None
         self.registered_input = False
-        self.format = TRANSCRIPT_FORMATS[provider]
+        self.format = CODEX_FORMAT if provider == "codex" else TRANSCRIPT_FORMATS[provider]
         self.generation = None
         self.view = None
         self.context = {}  # The newest session fields of this generation, for `Snapshot.context`.
@@ -176,8 +175,59 @@ class TranscriptAdapter:
 
     from .transcript_more import (
         decide, earlier_page, end_queue, follow_sent, followed_words, history, keep_answer, parsed,
-        permission_requests,
+        permission_requests, scan_back,
     )
+
+    def codex_head(self, source, size, scan):
+        """The thread of a Codex rollout from its first record, which is read once for a file and counts for the
+        scan: the ID of `session_meta`, None while that record has no line end yet, or False when its ID, its
+        version of the CLI or its time is not of a known form."""
+        block = self.before.read(source, 0, min(size, MAX_TAIL))
+        first = block[0].split(b"\n", 1) if block is not None else [b""]
+        if len(first) < 2:
+            return None if size < MAX_TAIL else False
+        scan.remaining -= len(block[0])
+        try:
+            row = json.loads(first[0])
+            payload = row["payload"] if row["type"] == "session_meta" else {}
+            known = recorded_time(row["timestamp"]) is not None and CODEX_VERSION.fullmatch(payload["cli_version"])
+            return str(UUID(payload["id"])) if known else False
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return False
+
+    def with_messages(self, source, info, events, earlier):
+        """The view of a Codex rollout with the older messages that it has room for. A view with fewer than
+        MIN_MESSAGES messages is given as it is the first time; each later look reads one more bounded pass back,
+        until the view has that many or the history ends. The rows of the tail all stay. Of the older rows the
+        steps give way, so that the messages fit within MAX_EVENTS rows; the cursor is before all of them."""
+        known = self.before
+        wanted = MIN_MESSAGES - sum(event["kind"] == "message" for event in events)
+        back, known.back = known.back, None
+        if wanted <= 0 or earlier is None:
+            return events, earlier
+        if back is None:
+            known.back = [earlier]
+            return events, earlier
+        # The older rows of the last view: the middle of an ID is the place of the record (`parsed`).
+        edge, shown = cursor_place(earlier)[0], {event["id"] for event in events}
+        rows = [row for row in known.view[0] if int(row["id"].split(":")[1]) < edge and row["id"] not in shown]
+        cursor, missing = back[0], wanted - sum(row["kind"] == "message" for row in rows)
+        if cursor is not None and cursor_place(cursor)[0] > edge:
+            # The tail goes further back than the last look read.
+            cursor = earlier
+        if cursor is not None and missing > 0:
+            end, before, _ = cursor_place(cursor)
+            more = self.scan_back(source, info, end, True, before, missing)
+            rows, cursor = more[0] + rows, None if isinstance(more, Unsupported) else more[1]
+        room, kept = max(0, MAX_EVENTS - len(events) - wanted), []
+        for row in reversed(rows):
+            if row["kind"] == "message":
+                kept.append(row)
+            elif room:
+                kept.append(row)
+                room -= 1
+        known.back = [cursor]
+        return kept[::-1] + events, cursor
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner

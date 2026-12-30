@@ -2,16 +2,17 @@
 
 import json
 import re
-import sys
 import time
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from .masking import mask_text
 from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
-    PICTURE_NOTICE, PicturePrompt, claude_context, claude_hidden, claude_typed, gemini_message_id,
-    line_feeds, matches_receipt, picture_record, proofs, recorded_time, same_text,
+    COMPACTED, MAX_LOOSE, PICTURE_NOTICE, DisplayRow, PicturePrompt, TranscriptFormat, _at, claude_context,
+    claude_hidden, claude_typed, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
+    gemini_message_id, line_feeds, matches_receipt, picture_record, proofs, recorded_time, same_text, settle_copy,
 )
 
 
@@ -51,12 +52,18 @@ MAX_ANSWERED_TEXT = 64_000
 UNSURE_SECONDS = 60
 MAX_SHORT = 120
 MAX_EVENTS = 80
+# Codex: a view with fewer messages than this reads further back, one bounded pass at each look.
+MIN_MESSAGES = 5
+CODEX_VERSION = re.compile(r"\d+\.\d+\.\d+(?:[-+.][\w.+-]*)?")
+# In the place of a parsed record: it has not the form of a Codex rollout that this reader knows.
+UNSUPPORTED = object()
 
 
-def _at(name, default):
-    """Look up `name` on `parlor_room.transcript` so patches there take effect."""
-    module = sys.modules.get(f"{__package__}.transcript")
-    return getattr(module, name, default) if module is not None else default
+class Unsupported(NamedTuple):
+    """What `history` gives in the place of `(events, earlier)` for a file that is not a Codex rollout of a known
+    form. For the same file and thread it holds the last view that was verified; for a page it is empty."""
+    events: list
+    earlier: int | str | None
 
 
 @dataclass
@@ -173,12 +180,23 @@ class ReadBefore:
         self.blocks = {}  # Full blocks by their place: the bytes without picture text, and the places of the newlines.
         self.held = 0
         self.records = {}  # The records of the last snapshot by their place: what `TranscriptAdapter.parsed` gave.
+        # Of Codex: the thread of the verified first record, the last verified view, the cursor (in a list) from
+        # which a view with few messages reads on, and by the place of a cursor the rows without their other copy.
+        self.head = self.view = self.back = None
+        self.loose = {}
 
     def use(self, source, key, size):
         """Forget all when this is another file, or when it did not only grow."""
         if key != self.key or size < self.size or self.end_of(source, self.size) != self.mark:
-            self.blocks, self.held, self.records = {}, 0, {}
+            self.__init__()
         self.key, self.size, self.mark = key, size, self.end_of(source, size)
+
+    def keep_copies(self, cursor, copies):
+        """Remember the rows that a pass left without their other copy, for the page that starts at this cursor."""
+        if cursor is not None:
+            self.loose[cursor_place(cursor)[:2]] = [(entry, None) for entry, _ in copies]
+            while len(self.loose) > MAX_LOOSE:
+                del self.loose[next(iter(self.loose))]
 
     @staticmethod
     def end_of(source, size):
@@ -247,6 +265,56 @@ def complete_lines_backwards(source, end, scan, blocks=None):
         scan.earlier = stop + 1 if not skip_line else f"scan:{end}"
     elif not skip_line and suffix:
         yield 0, stop, suffix
+
+
+def cursor_place(cursor):
+    """`(end, before, raw)` of an earlier cursor: the place where its page ends, how many rows of the record there
+    are still to show (None: the page starts at a whole record), and whether the place is inside a record."""
+    before = None
+    if isinstance(cursor, str) and cursor.startswith("row:"):
+        _, cursor, before = cursor.split(":")
+        before = int(before)
+        if before <= 0:
+            raise ValueError("Invalid history block position")
+    raw = isinstance(cursor, str) and cursor.startswith("scan:")
+    return int(cursor[5:] if raw else cursor), before, raw
+
+
+def codex_record(row, thread):
+    """`(time, rows, session fields)` of one record of a Codex rollout. A turn mark stands in the place of the rows
+    for the start or the end of a turn: `(start, when, seconds)`. UNSUPPORTED for a record without the time, the
+    kind and the payload of a rollout. A kind that this reader does not know has no rows; reasoning, the context of
+    the model, what a tool printed and the items of another thread are among them."""
+    recorded, kind, payload = recorded_time(row.get("timestamp")), row.get("type"), row.get("payload")
+    if recorded is None or not isinstance(kind, str) or not isinstance(payload, dict):
+        return UNSUPPORTED
+    word, rows, context = payload.get("type"), [], {}
+    if kind == "turn_context":
+        context = codex_context(payload)
+    elif kind == "compacted":
+        # Its `replacement_history` is context of the model and is not read.
+        rows = [DisplayRow("notice", "system", COMPACTED, copy=(False, None, None, None, None))]
+    elif kind == "event_msg" and word in ("task_started", "task_complete", "turn_aborted"):
+        started, ended = codex_seconds(payload.get("started_at")), codex_seconds(payload.get("completed_at"))
+        seconds = codex_seconds(payload.get("duration_ms"), 1000)
+        if seconds is None and started and ended and ended >= started:
+            seconds = ended - started
+        start = word == "task_started"
+        return recorded, (start, (started if start else ended) or recorded, seconds), {}
+    elif kind == "event_msg" and word == "item_completed" and payload.get("thread_id") in (None, thread):
+        rows = codex_item(payload)
+        # The time of the item itself, where the event has one.
+        recorded = (codex_seconds(payload.get("completed_at_ms"), 1000)
+                    or codex_seconds(payload.get("started_at_ms"), 1000) or recorded)
+    elif kind == "response_item" and word == "message" and payload.get("role") in ("user", "assistant"):
+        rows = codex_message(payload["role"], payload.get("content"), (False, *codex_ids(payload, {})),
+                             payload.get("phase"))
+    elif kind == "response_item" and word in ("function_call", "custom_tool_call"):
+        rows = codex_call(payload)
+    return recorded, rows, context
+
+
+CODEX_FORMAT = TranscriptFormat(lambda row: [], lambda row: None, "timestamp", record=codex_record)
 
 
 def permission_card(entry, provider="claude"):
@@ -406,13 +474,21 @@ def keep_answer(self, card, short, word, choice=None, at=None, *, by=None):
 
 def parsed(self, line, offset, info=None):
     """The time, step, display rows, session fields and picture receipt fields of one record; for the record of a turn's
-    length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record."""
+    length the mark TURN_DURATION and the seconds in place of step and rows; None for a line that is no record. Of
+    Codex the place of the record is its step, a turn mark stands for the seconds, and a record of an unknown form
+    is UNSUPPORTED."""
     try:
         row = json.loads(line)
     except (ValueError, RecursionError):
         return None
     if not isinstance(row, dict):
         return None
+    if self.format.record:
+        found = self.format.record(row, self.before.head)
+        if found is UNSUPPORTED:
+            return found
+        recorded, rows, context = found
+        return recorded, TURN_DURATION if isinstance(rows, tuple) else offset, rows, context, None
     recorded = _at("recorded_time", recorded_time)(row.get(self.format.timestamp_key))
     context = _at("claude_context", claude_context)(row) if self.provider == "claude" else {}
     if (self.provider == "claude" and row.get("type") == "system"
@@ -432,6 +508,18 @@ def parsed(self, line, offset, info=None):
 
 
 def history(self, source, info, end, *, paging=False, before=None):
+    """The rows before `end`, oldest first, and the cursor of the page before them. `Unsupported` stands in their
+    place for a file that is not a Codex rollout of a known form. The view of a Codex rollout also holds the older
+    messages that `with_messages` reads for it."""
+    found = self.scan_back(source, info, end, paging, before)
+    if self.format.record and not paging and not isinstance(found, Unsupported):
+        found = self.before.view = self.with_messages(source, info, *found)
+    return found
+
+
+def scan_back(self, source, info, end, paging, before, wanted=0):
+    """One bounded pass over the records before `end`, newest first. With `wanted`, the pass ends at that many
+    messages."""
     cutoff = time.time() - 2 * 60 * 60
     week = time.time() - _at("HISTORY_SECONDS", HISTORY_SECONDS)
     max_events = _at("MAX_EVENTS", MAX_EVENTS)
@@ -449,12 +537,25 @@ def history(self, source, info, end, *, paging=False, before=None):
     )
     known = self.before
     known.use(source, (info.st_dev, info.st_ino), info.st_size)
+    if self.format.record and not known.head:
+        known.head = self.codex_head(source, info.st_size, scan)
+        if not known.head:
+            # None: the first record has no line end yet. False: it is no `session_meta` of a known form.
+            return ([], None) if known.head is None else Unsupported([], None)
+    # Codex: the rows of this turn that wait for their other copy, and the end of a turn whose length is not known
+    # yet, with the event that gets it at the start of the turn.
+    copies = list(known.loose.get((end, before), ())) if paging else []
+    ended = timed = None
     parsed_before = known.records
     if not paging:
         known.records = {}
     for offset, stop, line in _at("complete_lines_backwards", complete_lines_backwards)(source, end, scan, known):
         place = offset, stop
         record = parsed_before[place] if place in parsed_before else self.parsed(line, offset, info)
+        if record is UNSUPPORTED:
+            if not paging:
+                known.records = parsed_before
+            return Unsupported(*(known.view if not paging and known.view else ([], None)))
         if not paging:
             known.records[place] = record
         if record is None:
@@ -472,7 +573,18 @@ def history(self, source, info, end, *, paging=False, before=None):
                 else:
                     self.context[key] = value
         if step is TURN_DURATION:
-            duration = entries
+            if not isinstance(entries, tuple):
+                duration = entries
+            elif entries[0]:
+                # The start of a Codex turn: its end gave no length, so the two times do.
+                if timed is not None and timed[1] >= entries[1]:
+                    timed[0]["duration_seconds"] = timed[1] - entries[1]
+                ended = timed = None
+            else:
+                # The end of a Codex turn. A copy of an older turn is never the other copy of a row after it.
+                del copies[:]
+                duration, timed = entries[2], None
+                ended = entries[1] if duration is None else None
             continue
         if paging:
             if recorded is None:
@@ -499,6 +611,7 @@ def history(self, source, info, end, *, paging=False, before=None):
                 cursor = f"row:{stop + 1}:{index + 1}"
                 self.picture_evidence = make_proofs(records[::-1])
                 newest_first.reverse()
+                known.keep_copies(cursor, copies)
                 return newest_first, cursor if recorded is not None and recorded >= week else None
             seen.add((step, index))
             event = {"id": make_id(info, step, index), "kind": entry.kind,
@@ -515,30 +628,33 @@ def history(self, source, info, end, *, paging=False, before=None):
                 event["failed"] = True
             if entry.tool_result:
                 event["tool_result"] = True
-            for key in ("changes", "diff_unavailable", "turn_boundary", "mid_turn"):
+            for key in ("changes", "diff_unavailable", "turn_boundary", "mid_turn", "phase"):
                 if value := getattr(entry, key):
                     event[key] = value
-            if entry.kind == "message":
-                if entry.role == "assistant" and duration is not None:
-                    event["duration_seconds"] = duration
-                duration = None
             if recorded is not None and recorded >= 1:
                 event["timestamp"] = int(recorded)
+            if entry.copy is not None and not settle_copy(copies, entry, event):
+                continue
+            # The length of a turn belongs to its last message. A commentary of Codex is not that one.
+            if entry.kind == "message" and entry.phase != "commentary":
+                if entry.role == "assistant" and duration is not None:
+                    event["duration_seconds"] = duration
+                elif entry.role == "assistant" and ended is not None:
+                    timed = event, ended
+                duration = ended = None
             newest_first.append(event)
+            if entry.kind == "message" and (wanted := wanted - 1) == 0:
+                # The page is full here: the next row gives the cursor.
+                max_events = len(newest_first)
     self.picture_evidence = make_proofs(records[::-1])
     newest_first.reverse()
-    return newest_first, earlier if earlier is not None else scan.earlier
+    earlier = earlier if earlier is not None else scan.earlier
+    known.keep_copies(earlier, copies)
+    return newest_first, earlier
 
 
 def earlier_page(self, generation, end):
-    before = None
-    if isinstance(end, str) and end.startswith("row:"):
-        _, end, before = end.split(":")
-        before = int(before)
-        if before <= 0:
-            raise ValueError("Invalid history block position")
-    raw_position = isinstance(end, str) and end.startswith("scan:")
-    end = int(end[5:] if raw_position else end)
+    end, before, raw_position = cursor_place(end)
     self.adopt()
     if not self.owner_current() or not self.view or generation != self.view:
         raise ValueError("The conversation changed")
@@ -549,10 +665,12 @@ def earlier_page(self, generation, end):
         source.seek(end - 1)
         if source.read(1) != b"\n" and not raw_position:
             raise ValueError("Invalid history position")
-        events, earlier = self.history(source, info, end, paging=True, before=before)
+        found = self.history(source, info, end, paging=True, before=before)
     if not self.owner_current():
         raise ValueError("The conversation changed")
-    return {"events": events, "earlier": earlier}
+    # Only of Codex: the page is of a file that is no rollout of a known form, and has no rows.
+    unsupported = {"unsupported": True} if isinstance(found, Unsupported) else {}
+    return {"events": found[0], "earlier": found[1], **unsupported}
 
 
 def decide(self, approval_id, decision, *, by=None):
