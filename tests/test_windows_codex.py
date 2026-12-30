@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -56,6 +57,28 @@ def conversation():
                      + encode(told("Sample answer", id="two")))
     server.settings = dict(path=str(path), activeTurnId="turn-1")
     return server
+
+
+# What Python on Windows does not have, taken away in a new process, so each host can run this check.
+BARE_IMPORT = """
+import os, socket, socketserver, sys
+for name in ("fcntl", "pwd", "grp", "termios", "resource"):
+    sys.modules[name] = None
+bare = {socketserver: [name for name in dir(socketserver) if "Unix" in name], socket: ["AF_UNIX", "SO_PEERCRED"],
+        os: ["geteuid", "getuid", "O_NOFOLLOW", "O_DIRECTORY", "O_CLOEXEC", "O_NONBLOCK"]}
+for owner, names in bare.items():
+    for name in names:
+        if hasattr(owner, name):
+            delattr(owner, name)
+import parlor_room.windows_codex
+"""
+
+
+class StartTests(unittest.TestCase):
+    def test_the_bridge_is_imported_without_the_parts_that_windows_lacks(self):
+        done = subprocess.run([sys.executable, "-B", "-c", BARE_IMPORT], cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class ReadOnlyTests(unittest.TestCase):
