@@ -10,7 +10,7 @@ import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
 import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
+import { AgentList, FAILED, RoomsDialog, UNREAD, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
 
 // The menu stands outside the view of the room, so the open part is in the store.
 const actSlice = createSlice("ui.room-act", { roomId: null, act: null });
@@ -243,31 +243,41 @@ export function RoomEntries() {
 
 // --- Agents ---
 
-// `alone` is true when one agent was in the room before: only then the rule of the @ is new.
+// `alone` is true when one agent was in the room before: only then the rule of the @ is new. The answer has a `handle` when
+// the agent has another @ name in this room than its usual one.
 function joined(name, answer, alone) {
+  const handle = text(answer?.handle);
+  const here = handle ? ` Its @ name in this room is @${handle}.` : "";
   const open = answer?.open_asks;
   const asks = open > 0 ? ` and will not answer the ${open} ${open === 1 ? "ask that is" : "asks that are"} open. Ask again to include it.` : ".";
   const both = alone && answer?.needs_mention === true ? " Two agents are here now. Write @name or @everyone to ask." : "";
-  return `${name} joined. It starts at the newest message${asks}${both}`;
+  return `${name} joined.${here} It starts at the newest message${asks}${both}`;
 }
 
 function Agents({ roomId, members, snapshot, onClose }) {
-  const { sessions, read } = useStore(roomsState);
+  const { sessions, read, state, line } = useStore(roomsState);
   const dialog = useRef(null);
+  const [failed, setFailed] = useState(false);
   // What the person ticked and the stream does not show yet, and the words under a row. Both have one value for each ID.
   const [wanted, setWanted] = useState({});
   const [notes, setNotes] = useState({});
   const sent = useRef(new Set());
-  useLayoutEffect(() => { void loadRooms(); }, []);
+  useLayoutEffect(() => { void loadRooms().then(answer => setFailed(answer === null)); }, []);
+  // An older server has no list ("none"): the short list is all there is, and nothing failed. A list that was read before stays.
+  const unread = !read && state !== "none" && (failed || state === "off");
 
   const inRoom = new Map(members.map(member => [member.id, member]));
   const listed = new Set(sessions.map(({ id }) => id));
+  const removed = Array.isArray(snapshot.removed) ? snapshot.removed.filter(agent => typeof agent?.id === "string") : [];
+  const out = new Map(removed.map(agent => [agent.id, agent]));
   // A runner is no session, and an older server has no list: then the room itself says who was taken out.
-  const removed = !read && Array.isArray(snapshot.removed) ? snapshot.removed.filter(agent => typeof agent?.id === "string") : [];
   const all = [...sessions, ...members.filter(({ id }) => !listed.has(id)).map(member => ({ ...member, state: "ready" })),
-    ...removed.filter(({ id }) => !inRoom.has(id))];
+    ...(read ? [] : removed.filter(({ id }) => !inRoom.has(id)))];
+  // The @ name is the one of this room, which an agent that was taken out keeps. The answer of an add has it before the
+  // stream does. Only an agent that was never here shows its usual one.
+  const handleOf = ({ id, handle }) => text(inRoom.get(id)?.handle) ?? text(out.get(id)?.handle) ?? notes[id]?.handle ?? handle;
   // A member looks here as it does in the room.
-  const rows = useMembers({ members: all.map(row => ({ ...row, profile: inRoom.get(row.id)?.profile ?? row.profile })) })
+  const rows = useMembers({ members: all.map(row => ({ ...row, handle: handleOf(row), profile: inRoom.get(row.id)?.profile ?? row.profile })) })
     .map(row => inRoom.has(row.id) ? { ...row, face: inRoom.get(row.id).face, color: inRoom.get(row.id).color } : row);
   const isIn = id => wanted[id] ?? inRoom.has(id);
 
@@ -283,14 +293,15 @@ function Agents({ roomId, members, snapshot, onClose }) {
     if (sent.current.has(id)) return setNotes(current => ({ ...current }));
     const name = memberName(row);
     const alone = rows.filter(other => other.id !== id && isIn(other.id)).length === 1;
-    const note = (words, refused = false) => setNotes(current => ({ ...current, [id]: { words, refused } }));
+    const note = (words, refused = false, handle = null) => setNotes(current => ({ ...current, [id]: { words, refused, handle } }));
     sent.current.add(id);
     setWanted(current => ({ ...current, [id]: on }));
     note("");
     try {
       const answer = await ask(`/api/room/${on ? "add" : "remove"}`, { room: roomId, member: id });
       sent.current.delete(id);
-      note(on ? joined(name, answer, alone) : `${name} left the room.`);
+      if (on) note(joined(name, answer, alone), false, text(answer?.handle));
+      else note(`${name} left the room.`);
     } catch (error) {
       sent.current.delete(id);
       settle(id);
@@ -300,8 +311,9 @@ function Agents({ roomId, members, snapshot, onClose }) {
 
   return html`
     <${RoomsDialog} dialog=${dialog} title="Agents" onClose=${onClose}>
-      <${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))} notes=${notes} onTick=${tick}
-        locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />
+      ${unread && html`<p class="refusal" role="alert">${UNREAD}${state === "off" && ` ${line}`}</p>`}
+      ${(rows.length > 0 || !unread) && html`<${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))}
+        notes=${notes} onTick=${tick} locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />`}
       <div class="actions"><button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button></div>
     </${RoomsDialog}>
   `;

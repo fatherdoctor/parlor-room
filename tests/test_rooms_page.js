@@ -283,7 +283,10 @@ test("the agent list shows the formal name, and the chat name beside the @ name 
 });
 
 test("a refusal is one sentence, and the dialog keeps the name and the ticks", async () => {
-  const answers = [[{ error: "limit" }, /limit/], [{ error: "not_linked", agent: "rivet" }, /^Rivet is not linked/]];
+  // The numbers are not the usual 8, so a sentence that does not read the answer fails. The first answer names no limit.
+  const answers = [[{ error: "limit" }, /limit/], [{ error: "not_linked", agent: "rivet" }, /^Rivet is not linked/],
+    [{ error: "limit", limit: "rooms", most: 5 }, /site.* 5 rooms/], [{ error: "limit", limit: "agents", most: 6 }, /room.* 6 agents/],
+    [{ error: "limit", limit: "rooms_of_agent", most: 7, agent: "rivet" }, /^Rivet .* 7 rooms/]];
   for (const [json, words] of answers) {
     await withPage(async ({ dialog, button, server }) => {
       await button.click();
@@ -390,14 +393,67 @@ test("a third agent joins without the words about two, and one with a taken @ na
       ? { status: 409, json: { error: "handle_taken", agent: "pebble" } } : null });
 });
 
-test("a tick that is refused goes back, with the reason", async () => {
-  await withPage(async ({ dialog, choose }) => {
+test("a tick that is refused goes back, with the limit that was hit", async () => {
+  const answers = [[{}, /limit/], [{ limit: "agents", most: 6 }, /room.* 6 agents/],
+    [{ limit: "rooms_of_agent", most: 7, agent: "moss" }, /^Moss .* 7 rooms/]];
+  for (const [more, words] of answers) {
+    await withPage(async ({ dialog, choose }) => {
+      await choose("Agents");
+      const box = dialog.getByRole("checkbox", { name: /Moss/ });
+      await box.click();
+      await dialog.locator('[data-agent="moss"] [role=status]').filter({ hasText: words }).waitFor();
+      assert.equal(await box.isChecked(), false);
+    }, { rooms: [garden], refuse: what => what === "/api/room/add" ? { status: 409, json: { error: "limit", ...more } } : null });
+  }
+});
+
+test("an agent with a numbered @ name shows it in the sentence and in its row, also after it was taken out", async () => {
+  await withPage(async ({ page, dialog, emit, choose }) => {
+    const row = dialog.locator('[data-agent="moss"]'), handle = row.locator("small").first();
+    const shows = word => until(async () => (await handle.textContent()).split(" · ").includes(word), `the row shows ${word}`);
     await choose("Agents");
-    const box = dialog.getByRole("checkbox", { name: /Moss/ });
-    await box.click();
-    await dialog.locator('[data-agent="moss"] [role=status]', { hasText: /limit/ }).waitFor();
-    assert.equal(await box.isChecked(), false);
-  }, { rooms: [garden], refuse: what => what === "/api/room/add" ? { status: 409, json: { error: "limit" } } : null });
+    await shows("@moss");
+    await dialog.getByRole("checkbox", { name: /Moss/ }).click();
+    await row.getByRole("status").filter({ hasText: /^Moss joined\..*@moss2\b/ }).waitFor();
+    await shows("@moss2");
+
+    // From the room alone: a window that opens again knows nothing of the answer.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    const both = snapshotOf({ ...garden, agents: ["rivet", "moss"] });
+    both.members[1].handle = "moss2";
+    await emit(both);
+    await choose("Agents");
+    await shows("@moss2");
+    await emit(snapshotOf(garden, { removed: [{ id: "moss", handle: "moss2", label: "Moss", provider: "claude" }] }));
+    await until(async () => !await dialog.getByRole("checkbox", { name: /Moss/ }).isChecked(), "Moss is out");
+    await shows("@moss2");
+  }, { rooms: [garden], added: () => ({ handle: "moss2" }) });
+});
+
+test("the Agents window says that the list could not be read, and not on an older server", async () => {
+  const line = "Set agent_socket in the configuration once.";
+  for (const [answer, words] of [[{ status: 503, json: { error: "rooms_off", line } }, line],
+    [{ status: 500, json: { error: "internal" } }, "could not be read"], [{ status: 404, json: { error: "not_found" } }, null]]) {
+    await withPage(async ({ page, server, dialog, emit, choose }) => {
+      const alert = dialog.getByRole("alert");
+      const before = server.asked;
+      await choose("Agents");
+      await dialog.locator('[data-agent="rivet"]').waitFor();
+      await until(() => server.asked > before, "the window reads the list");
+      if (!words) {
+        await page.waitForTimeout(200);
+        assert.equal(await alert.count(), 0);
+        return;
+      }
+      await alert.filter({ hasText: "could not be read" }).filter({ hasText: words }).waitFor();
+      // With nobody in the room either, the window must not say that no agent can join.
+      await emit(snapshotOf({ ...garden, agents: [] }));
+      await dialog.locator("[data-agent]").waitFor({ state: "detached" });
+      assert.equal(await alert.count(), 1);
+      assert.equal(await dialog.getByText("No agents can join rooms yet").count(), 0);
+    }, { rooms: [garden], refuse: what => what === "GET" ? answer : null });
+  }
 });
 
 test("a runner stands with its tick and cannot be changed", async () => {

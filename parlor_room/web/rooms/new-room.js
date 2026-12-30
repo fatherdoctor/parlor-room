@@ -14,6 +14,7 @@ const MAX_LABEL = 60;
 // The limit of the server for one room.
 const MAX_AGENTS = 8;
 export const FAILED = "This did not work. Try again.";
+export const UNREAD = "The agents could not be read. Close this and try again.";
 
 // --- What the server says about its rooms ---
 
@@ -38,12 +39,25 @@ export function ask(path, body, words) {
   });
 }
 
-// A refusal in one sentence. `nameOf` gives the name of an agent by its ID.
+// The limit that was hit, and what makes room again. `limit` and `most` are the words of the server (room/catalog.py). An
+// answer without them, or with a limit that this page does not know, gets the sentence that names all three.
+function limitWords({ limit, most, agent }, nameOf) {
+  if (Number.isInteger(most)) {
+    if (limit === "rooms") return `This site has ${most} rooms, and that is the limit. Delete a room first.`;
+    if (limit === "agents") return `A room has a limit of ${most} agents. Clear the tick of another agent first.`;
+    if (limit === "rooms_of_agent") {
+      return `${nameOf?.(agent) ?? "An agent"} is in ${most} rooms, and that is the limit for one agent. Take it out of another room first.`;
+    }
+  }
+  return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+}
+
+// A refusal in one sentence, or two when the person can do something about it. `nameOf` gives the name of an agent by its ID.
 export function refusal(error, nameOf) {
   const { status, answer = {} } = error;
   const word = text(answer.error) ?? "";
   if (text(answer.line)) return answer.line;
-  if (word === "limit") return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+  if (word === "limit") return limitWords(answer, nameOf);
   if (status === 410 || word === "unknown_room") return "This room was deleted.";
   if (word === "not_linked") return `${nameOf?.(answer.agent) ?? "An agent"} is not linked now.`;
   if (word === "handle_taken") return `${nameOf?.(answer.agent) ?? "An agent"} has the same @ name as another agent here.`;
@@ -313,7 +327,7 @@ function NewRoomDialog() {
         <div role="group" aria-labelledby="new-room-agents">
           <h3 id="new-room-agents">Agents</h3>
           ${read ? html`<${AgentList} rows=${shown} ticked=${new Set(chosen)} onTick=${tick} extra=${wakeSwitch} />`
-            : state === "ready" && html`<p>The agents could not be read. Close this and try again.</p>`}
+            : state === "ready" && html`<p>${UNREAD}</p>`}
         </div>
         <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
         <div class="actions desktop-actions">
