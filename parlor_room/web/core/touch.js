@@ -74,6 +74,7 @@ function makeClock() {
 const TOUCH_PATHS = new Set([
   "/api/accounts", "/api/accounts/update", "/api/accounts/link", "/api/devices/link",
   "/api/devices/revoke", "/api/agents/allow", "/api/passkeys/remove", "/api/passkeys/lost", "/api/passkeys/lost/clean",
+  "/api/connect/approve",
 ]);
 
 export function canNeedTouch(path, body, words) {

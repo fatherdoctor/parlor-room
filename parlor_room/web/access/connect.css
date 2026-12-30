@@ -1,0 +1,79 @@
+/* The card of a new device that wants to connect (connect.js), above the chat list. The colors are the tokens of
+   shell/app.css or of the look. */
+.connect-cards { container-type: inline-size; display: grid; gap: .5rem; min-inline-size: 0; }
+.connect-cards:not(:empty) { margin-block-end: .5rem; }
+/* It takes the focus only when the card that had it goes. */
+.connect-cards:focus { outline: none; }
+/* A search in the drawer takes the place of the list (search/search.css). The rail hides the cards with .rail-chats. */
+#drawer-search[data-searching] ~ .connect-place { display: none; }
+
+.connect-said { margin: 0; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); color: var(--text); font-size: .875rem; overflow-wrap: anywhere; }
+.connect-card {
+  display: grid;
+  gap: .65rem;
+  min-inline-size: 0;
+  padding: .875rem;
+  border: 1.5px solid var(--accent);
+  border-radius: .875rem;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.connect-head { display: flex; align-items: center; gap: .75rem; }
+.connect-head > .tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  border-radius: .7rem;
+  background: var(--who, var(--accent));
+  color: var(--panel);
+}
+.connect-head > .tile svg {
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.connect-words { min-inline-size: 0; }
+.connect-card h2 { margin: 0; font-size: .9375rem; }
+.connect-card p { margin: 0; }
+.connect-card .connect-device { margin-block-start: .1rem; color: var(--muted); font-size: .8125rem; }
+.connect-rule { font-size: .84375rem; }
+
+.connect-account { display: grid; gap: .25rem; color: var(--muted); font-size: .8125rem; }
+.connect-account > select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--tap);
+  padding: .35rem .5rem;
+  border: 1px solid var(--muted);
+  border-radius: .5rem;
+  background: var(--raised);
+  color: var(--text);
+  font-size: max(1rem, 16px);
+}
+
+/* Four in one line where each keeps its 44 px, else two and two: a narrow rail, or large text. */
+.connect-numbers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+@container (width >= 15rem) and (width >= 232px) {
+  .connect-numbers { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.connect-numbers > button {
+  min-block-size: max(3rem, 48px);
+  min-inline-size: 44px;
+  padding: .2rem;
+  border: 1.5px solid var(--edge, var(--muted));
+  border-radius: .7rem;
+  background-color: var(--raised);
+  background-clip: border-box;
+  color: var(--text);
+  font-size: 1.125rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.connect-actions { display: flex; justify-content: end; }
+.connect-card button[aria-disabled="true"] { opacity: .55; cursor: default; }
