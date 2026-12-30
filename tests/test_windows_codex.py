@@ -308,6 +308,8 @@ class SavedPipeTests(unittest.TestCase):
         def opened(name, access):
             path = PureWindowsPath(name.removeprefix(windows_codex.LITERAL))
             self.assertTrue(all(parent in self.held for parent in path.parents))
+            # Without a right to the data, Windows would let anyone rename what this handle should hold.
+            self.assertEqual(access, windows_pipe.GENERIC_READ if path == self.path else windows_codex.READ_FOLDER)
             self.held.append(path)
             try:
                 yield path
@@ -428,6 +430,17 @@ class SavedPipeTests(unittest.TestCase):
         self.split_copy()
         path.write_bytes(self.data)
         owner = self.owner(home, path)
+        real, tried = windows_codex.KERNEL.CreateFileW, []
+
+        def opening(target, *arguments):
+            if target == windows_codex.LITERAL + str(path):
+                self.assertRaises(PermissionError, root.rename, home / "moved")
+                tried.append(target)
+            return real(target, *arguments)
+        with (patch.object(windows_codex.KERNEL, "CreateFileW", opening),
+              windows_codex.open_rollout(root, path, owner._file_owner) as (source, _)):
+            self.assertEqual(source.read(), self.data)
+        self.assertEqual(len(tried), 1)
         name = rf"\\.\pipe\parlor-room-saved-{os.getpid()}"
         server = self.enterContext(windows_pipe.PipeServer(name))
         pool = self.enterContext(ThreadPoolExecutor(1))

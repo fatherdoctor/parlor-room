@@ -212,7 +212,8 @@ def open_rollout(root, path, owner):
     with contextlib.ExitStack() as stack:
         for step in (*reversed(target.parents), target):
             leaf = step == target
-            access = windows_pipe.GENERIC_READ if leaf else FILE_READ_ATTRIBUTES
+            # Windows ignores the share mode of a handle that only reads attributes: it would not hold the folder.
+            access = windows_pipe.GENERIC_READ if leaf else READ_FOLDER
             handle = stack.enter_context(open_unfollowed(LITERAL + str(step), access))
             if link_tag(handle) or KERNEL.GetFileType(handle) != 1:  # FILE_TYPE_DISK
                 raise ValueError("Invalid Codex history path")
