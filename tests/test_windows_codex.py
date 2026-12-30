@@ -376,9 +376,12 @@ class SavedPipeTests(unittest.TestCase):
     def test_saved_pages_and_split_copy(self):
         self.split_copy()
         room = self.fake_disk()
-        first = self.replay(room)
-        page = room.earlier_page(first["generation"], "item-5")
-        self.assertEqual(shown(page), self.expected[1] + self.expected[0][:1])
+        for root in (self.home, PureWindowsPath(str(self.home).upper())):
+            path = root / self.path.relative_to(self.home)
+            with self.subTest(path=path), patch.dict(self.wire.settings, path=str(path)):
+                first = self.replay(room)
+                page = room.earlier_page(first["generation"], "item-5")
+                self.assertEqual(shown(page), self.expected[1] + self.expected[0][:1])
 
     def test_unverified_paths_give_no_rows(self):
         room = self.fake_disk()

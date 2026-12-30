@@ -205,9 +205,11 @@ def binary_reader(handle):
 def open_rollout(root, path, owner):
     """Hold the whole walk without sharing deletion, including during the reader's final check."""
     root, target = (PureWindowsPath(str(name).removeprefix(LITERAL)) for name in (root, path))
-    if (not root.is_absolute() or target.parts[:len(root.parts)] != root.parts or target == root
+    if (not root.is_absolute() or not target.is_relative_to(root) or target == root
             or any(":" in part or "\x00" in part for part in target.parts[1:])):
         raise ValueError("Outside the Codex session directory")
+    # Use the configured spelling even where a directory allows distinct names that differ only by case.
+    target = root / target.relative_to(root)
     check_local(target)
     with contextlib.ExitStack() as stack:
         for step in (*reversed(target.parents), target):
