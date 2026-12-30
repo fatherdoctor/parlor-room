@@ -90,11 +90,11 @@ export function connectList(refresh, show) {
 export const deletedHere = new Set();
 
 // Asks for the list until `done(sessions)`. The page skips a refresh while another one runs, and that one can have an older
-// answer on its way.
+// answer on its way. It ends after 20 tries, and after 5 seconds also when a try gets no answer.
 export async function refreshUntil(done) {
   const check = () => done(getState().sessions ?? []);
   const deadline = performance.now() + 5000;
-  while (!check() && performance.now() < deadline) {
+  for (let tries = 0; tries < 20 && !check() && performance.now() < deadline; tries++) {
     try {
       await answered(refreshList(), Math.max(0, deadline - performance.now()));
     } catch {
