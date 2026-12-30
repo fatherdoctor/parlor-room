@@ -428,7 +428,8 @@ def _status(self, deadline=None):
     if state != "active":
         self._targets.pop("stop", None)
         self._turn_id = self._stopped = None
-        self._pending.clear()
+        if state != "idle":  # Only a live event ends a request that waits: until then a setting stays as it is.
+            self._pending.clear()
         self._changes.clear()
     else:
         if isinstance(current, str) and current and current != self._turn_id:

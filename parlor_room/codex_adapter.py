@@ -422,7 +422,9 @@ class CodexAdapter:
             turn = self._active_turn() if status == "active" else None
             result: Snapshot = {
                 "events": display_events(events, times),
-                "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()],
+                # Only what `decide` can answer: a request of the turn that runs.
+                "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()
+                            if row[2] == self._turn_id],
                 "status": {"active": "Working", "idle": "Connected"}.get(status, "Codex unavailable"),
                 "send": self.allow_send and status in {"active", "idle"},
                 "generation": self._generation,

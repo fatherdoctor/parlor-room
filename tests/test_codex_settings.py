@@ -193,6 +193,19 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(adapter.change_setting("model", token, "b"), "busy")
         self.assertEqual(len(adapter.snapshot()["pending"]), 1)
 
+    def test_a_waiting_approval_blocks_a_change_until_a_live_event_ends_it(self):
+        adapter = self.adapter()
+        adapter.allow_approvals = True
+        token = self.offer(adapter)["id"]
+        self.ws.began = "thread/read"
+        self.assertEqual(len(adapter.snapshot()["pending"]), 1)
+        self.ws.status = "idle"
+        self.assertEqual(adapter.snapshot()["pending"], [], "no turn runs that could take the answer")
+        self.assertEqual(adapter.change_setting("model", token, "b"), "busy")
+        self.assertFalse(self.ws.writes(UPDATE))
+        self.ws.notices = [{"method": "serverRequest/resolved", "params": {"threadId": "t", "requestId": 9}}]
+        self.assertEqual(adapter.change_setting("model", token, "b"), "sent")
+
     def test_a_thread_that_is_gone_after_the_list(self):
         adapter = self.adapter()
         self.ws.lost = "model/list"
