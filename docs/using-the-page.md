@@ -119,6 +119,9 @@ of the chat list and the quick links. Under the field, choose **All chats** or,
 with a chat open, **This chat**. A line says how many messages were found, and
 which chats were not searched to the end.
 
+If no answer comes within 15 seconds, the page says that the search failed or that
+the message could not be loaded. Press Enter to search again, or press the result again.
+
 Each result shows the chat, who wrote the message, the time and the words
 around the match. Select it to open its chat at that message. The page scrolls
 there, puts a line around the message and gives it the focus. On a wide page
