@@ -37,6 +37,19 @@ PRIVATE_ERROR = "The access folder must belong to this account and not be writab
 RECOVERY = "Run parlor-room key to replace the old or damaged access file"
 
 
+def _passkey_room(record, account):
+    return sum(row["account"] == account for row in record["passkeys"]) < MAX_PASSKEYS
+
+
+def _check_mode_change_room(record, account, reset_passkeys):
+    if _passkey_room(record, account):
+        if reset_passkeys:
+            raise ValueError("This owner has a free passkey slot. Run passkeys on without --reset-passkeys")
+    elif not reset_passkeys:
+        raise ValueError("This owner needs a free passkey slot. Choose another enabled owner with room using "
+                         "--account ID, or confirm passkeys on --reset-passkeys to remove this owner's passkeys")
+
+
 def _named(row):
     """The readable name and the kind of the device that a row was made on, or two times None."""
     return SEEN.get(row.get("seen"), (None, None))
@@ -232,7 +245,7 @@ class Access:
         Path(path).unlink(missing_ok=True)
         return True
 
-    def try_way_back(self, account=None):
+    def try_way_back(self, account=None, *, reset_passkeys=False):
         """Two proofs of `parlor-room passkeys on`, in link mode: an enabled owner exists (that of `account` where
         there are more), and the terminal's way back works in this file. A `session` link of the terminal for the
         owner is written, read anew as a living link, and ended: the file is then as it was, byte for byte.
@@ -244,6 +257,7 @@ class Access:
             if not record:
                 raise ValueError(RECOVERY if record is None else "This site has no owner yet: run parlor-room key first")
             person = _chosen(record, account, True)
+            _check_mode_change_room(record, person["id"], reset_passkeys)
             now = time.time()
             link = new_link(digest(secrets.token_urlsafe(32)), person["id"], person["revision"], "session", TERMINAL, now)
             others = [row for row in record["invitations"] if row["account"] != person["id"]]
@@ -258,7 +272,7 @@ class Access:
                 raise ValueError("A link of the terminal does not live in the access file: run parlor-room key")
             return person["id"]
 
-    def set_link_mode(self):
+    def set_link_mode(self, *, emergency=False):
         """`parlor-room passkeys off`: the mode `link` again, by the terminal. False when it was `link` already.
         The passkeys and the sessions stay; a `passkey` link ends, since its purpose needs the other mode."""
         if self._refused():
@@ -269,6 +283,13 @@ class Access:
                 raise ValueError(RECOVERY)
             if record["sign_in"]["mode"] == "link":
                 return False
+            if not emergency and not any(
+                row["enabled"] and row["role"] == "owner" and _passkey_room(record, row["id"])
+                for row in record["accounts"]
+            ):
+                raise ValueError("Turning passkeys back on needs an enabled owner with a free passkey slot. "
+                                 "Remove an unused passkey in Settings, or confirm passkeys off --emergency "
+                                 "if you need link sign-in now")
             now = time.time()
             record["sign_in"] = {"mode": "link", "changed": now, "by": TERMINAL}
             record["invitations"] = _active(record, "invitations", now)
@@ -312,12 +333,11 @@ class Access:
             raise ValueError("Only passkeys on, at the terminal, makes a link that changes the mode")
         return self._issue(reset, account, purpose, by)
 
-    def mode_change_link(self, account=None):
-        """The link of `parlor-room passkeys on`, for an enabled owner in link mode: the owner's first passkey that
-        is proved with it changes the mode. The caller has proved before that passkeys can work on this site."""
-        return self._issue(False, account, "mode-change", TERMINAL)
+    def mode_change_link(self, account=None, *, reset_passkeys=False):
+        """Issue a mode-change link in link mode, with an optional confirmed reset of a full owner's passkeys."""
+        return self._issue(False, account, "mode-change", TERMINAL, reset_passkeys=reset_passkeys)
 
-    def _issue(self, reset, account, purpose, by):
+    def _issue(self, reset, account, purpose, by, *, reset_passkeys=False):
         if self._refused():
             raise ValueError(PRIVATE_ERROR)
         with self.locked():
@@ -331,6 +351,10 @@ class Access:
                 record = {"schema": 3, "sign_in": {"mode": "link", "changed": now, "by": TERMINAL},
                           "accounts": [owner], "invitations": [], "devices": [], "passkeys": [], "acts": [], "reports": []}
             person = _chosen(record, account, reset or purpose == "mode-change")
+            if purpose == "mode-change":
+                _check_mode_change_room(record, person["id"], reset_passkeys)
+                if reset_passkeys:
+                    record["passkeys"] = [row for row in record["passkeys"] if row["account"] != person["id"]]
             record["devices"] = [] if reset else _active(record, "devices", now)
             record["invitations"] = [] if reset else [
                 row for row in _active(record, "invitations", now) if row["account"] != person["id"]]
