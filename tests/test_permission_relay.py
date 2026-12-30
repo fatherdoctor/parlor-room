@@ -29,6 +29,7 @@ from parlor_room.local_socket import unix_server
 from parlor_room.permission_relay import (
     MAX_ENTRIES, MAX_ENTRY, InnerProducer, PermissionRelay, ProducerHandler, separated,
 )
+from parlor_room.questions import MAX_TEXT, MAX_VALUES
 from parlor_room.transcript import MAX_GATE_REPLY, MAX_PERMISSION_LIST, TranscriptAdapter, process_start
 
 
@@ -40,6 +41,19 @@ CHOICES = [{"id": "yes", "label": "Yes"},
            {"id": "always", "label": "Yes, and do not ask again", "scope": "This folder"},
            {"id": "no", "label": "No"}]
 INNER = {"context": CONTEXT, "choices": CHOICES}
+QUESTION_CASES = json.loads((Path(__file__).parent / "fixtures" / "questions.json").read_text(encoding="utf-8"))
+
+
+def relayed_card(entry):
+    """Represent the fixture's card on the producer socket."""
+    question = entry["kind"] == "question"
+    tool = "AskUserQuestion" if question else "ExitPlanMode"
+    context = {"Tool": tool}
+    if question:
+        context["Question"] = entry["summary"]
+    else:
+        context.update((part["name"], part["text"]) for part in entry["parts"])
+    return {"context": context, **{key: entry[key] for key in ("kind", "choices", "fields", "cut") if key in entry}}
 
 
 class Provider:
@@ -180,9 +194,9 @@ class RelayTests(unittest.TestCase):
     def closed(self, world):
         return self.reply(world)["closed"]
 
-    def answer(self, world, identifier, choice="yes", generation=None):
+    def answer(self, world, identifier, choice="yes", generation=None, **extra):
         return self.ask_gate(world.gate, world.handler, "permission_answer", permission=identifier, choice=choice,
-                             owner_generation=generation or world.gate.generation).get("result")
+                             owner_generation=generation or world.gate.generation, **extra).get("result")
 
     def until(self, look, what):
         deadline = time.monotonic() + WAIT
@@ -553,6 +567,74 @@ class RelayTests(unittest.TestCase):
             switch[0] = False
             self.assertFalse(world.relay.attach(world.producer))
             self.assertEqual(self.reply(world).get("reason"), "unavailable")
+
+    def test_question_and_plan_producer_requests(self):
+        question = relayed_card(QUESTION_CASES["question-one-choice"]["entry"])
+        good = QUESTION_CASES["question-one-choice"]["values"]
+        fields = [{"name": name, "label": name, "type": "text", "required": True} for name in ("first", "second")]
+        longest = {"first": "é" * 2000, "second": "x" * MAX_TEXT}
+        longest["first"] += "x" * (MAX_VALUES - len(json.dumps(longest)))
+        cases = [
+            (name, relayed_card(case["entry"]), case["values"], "unsupported" if name == "link" else "applied")
+            for name, case in QUESTION_CASES.items()
+        ] + [
+            ("wrong then good", question, good, "retry"),
+            ("simultaneous answers", question, good, "race"),
+            ("closed", question, good, "gone"),
+            ("switch off", question, good, "off"),
+            ("oversize", {**question, "context": {**question["context"], "Question": "x" * MAX_ENTRY}},
+             good, "unsupported"),
+            ("longest answer", {**question, "fields": fields}, longest, "applied"),
+        ]
+        for name, content, values, outcome in cases:
+            with self.subTest(name), self.world("claude") as world:
+                world.provider.say(type="open", request="r1", lifetime=60, **content)
+                rejected = world.provider.hear("opened", "rejected").get("reason")
+                if outcome == "unsupported":
+                    self.assertIsNotNone(rejected)
+                    self.assertEqual(self.listed(world), [])
+                    continue
+                self.assertIsNone(rejected)
+                listed, = self.listed(world)
+                self.assertEqual({key: value for key, value in listed.items() if key != "id"}, content)
+                if outcome == "retry":
+                    changed = {**content, "fields": [{**content["fields"][0], "description": "Choose a note"}]}
+                    world.provider.say(type="update", request="r1", lifetime=60, **changed)
+                    world.provider.hear("opened")
+                    updated, = self.listed(world)
+                    self.assertNotEqual(updated["id"], listed["id"])
+                    listed = updated
+                choice = content["choices"][0]["id"]
+                extra = {} if values is None else {"values": values}
+                args = world, listed["id"], choice
+                if outcome == "retry":
+                    self.assertEqual(self.answer(*args, values={"note": "pond"}), "invalid")
+                    self.assertEqual(world.provider.resolves, [])
+                    self.assertEqual(self.listed(world), [listed])
+                if outcome == "gone":
+                    self.terminal_first(world)
+                if outcome == "off":
+                    (world.root / "enable").unlink()
+                if outcome in ("gone", "off"):
+                    self.assertEqual(self.answer(*args, **extra), outcome)
+                    self.assertEqual(world.provider.resolves, [])
+                    continue
+                if outcome == "race":
+                    with ThreadPoolExecutor(2) as pool:
+                        first = pool.submit(self.answer, *args, **extra)
+                        resolve = world.provider.hear("resolve")
+                        try:
+                            self.assertEqual(pool.submit(self.answer, *args, **extra).result(WAIT), "uncertain")
+                        finally:
+                            world.provider.result(resolve, "applied")
+                        self.assertEqual(first.result(WAIT), "applied")
+                else:
+                    world.provider.reply = "applied"
+                    self.assertEqual(self.answer(*args, **extra), "applied")
+                resolve, = world.provider.resolves
+                self.assertEqual((resolve["choice"], resolve.get("values")), (choice, values))
+                if values is None:
+                    self.assertNotIn("values", resolve)
 
     def full(self, more=0):
         """The changes that make an entry exactly as large as the limit, and `more` bytes."""

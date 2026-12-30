@@ -10,10 +10,10 @@ could show a request of its own, and could answer none.
 
     to the relay:    {"type": "register"}
                      {"type": "open" or "update", "request", "context": {name: text}, "lifetime": seconds,
-                      "choices": [{"id", "label", "scope" (optional)}], "cut": true (optional)}
+                      "choices": [{"id", "label", "scope" (optional)}], "cut": true, "kind", "fields" (optional)}
                      {"type": "close", "request"}
                      {"type": "result", "request", "answer", "outcome": "applied" or "gone"}
-    to the producer: registered, opened, rejected, closed, and {"type": "resolve", "request", "answer", "choice"}
+    to the producer: registered, opened, rejected, closed, and {"type": "resolve", "request", "answer", "choice", "values" (optional)}
 
 **A producer without a socket.** The gate of Antigravity CLI reads the question from the screen itself. Its producer
 (`InnerProducer`) lives in the helper: `attach` takes it, `offer` opens a request and `withdraw` closes one. No process
@@ -51,6 +51,7 @@ from dataclasses import dataclass
 
 from .audit import audit
 from .local_socket import peer_identity
+from .questions import _check_answer, entry_problem
 from .transcript import MAX_PERMISSION_LIST
 
 
@@ -77,6 +78,7 @@ GONE = "gone"  # the provider closed the request
 UNAVAILABLE = "unavailable"  # nothing was sent, and no live request has this ID
 UNCERTAIN = "uncertain"  # the choice was sent and no word came; it is never sent again
 REFUSED = "refused"  # a wrong caller, form or choice
+INVALID = "invalid"  # the values do not fit the offered fields
 STALE = "stale"  # another generation of the owner
 OFF = "off"  # the switch of the messages is off
 
@@ -111,7 +113,7 @@ def read_content(message):
     """The context and the choices of a request, exactly as the producer gave them, or None: an entry that is not
     complete, that has a field nobody knows, or that is too large is refused as a whole."""
     context, choices, lifetime = (message.get(key) for key in ("context", "choices", "lifetime"))
-    if (set(message) - {"cut"} != {"type", "request", "context", "choices", "lifetime"}
+    if (set(message) - {"cut", "kind", "fields"} != {"type", "request", "context", "choices", "lifetime"}
             or message.get("cut", True) is not True
             or type(lifetime) not in (int, float) or not 0 < lifetime <= MAX_LIFETIME
             or not isinstance(context, dict) or not all(is_name(key) for key in context)
@@ -129,6 +131,16 @@ def read_content(message):
     content = {"context": context, "choices": choices}
     if "cut" in message:
         content["cut"] = True
+    if "kind" in message or "fields" in message:
+        if (next(iter(context), None) != "Tool" or not is_line(context["Tool"])
+                or not any(value.strip() for name, value in context.items() if name != "Tool")
+                or (message.get("kind"), "fields" in message) not in (("question", True), ("plan", False))):
+            return None
+        form = {key: message[key] for key in ("kind", "fields") if key in message}
+        if entry_problem({"id": message["request"], "summary": context["Tool"], "choices": choices,
+                          **({"cut": True} if "cut" in content else {}), **form}) is not None:
+            return None
+        content.update(form)
     return content if len(json.dumps({"id": "0" * 32, **content})) <= MAX_ENTRY else None
 
 
@@ -429,6 +441,8 @@ class PermissionRelay:
     def put(self, connection, message, request):
         """Open a request, or give an open one its new content."""
         content = read_content(message)
+        if content is not None and "kind" in content and isinstance(connection, InnerProducer):
+            content = None
         on = self.gate.status_switch()
         with self.lock:
             if self.producer is not connection or connection.generation != self.gate.generation:
@@ -527,10 +541,21 @@ class PermissionRelay:
                 return UNCERTAIN
             if choice not in [offered["id"] for offered in entry.content["choices"]]:
                 return REFUSED
+            values = request.get("values")
+            if entry.content.get("kind") == "question" and choice == "answer":
+                form = {key: value for key, value in entry.content.items() if key != "context"}
+                try:
+                    _check_answer({"id": identifier, "summary": entry.content["context"]["Tool"], **form}, values)
+                except (ValueError, RecursionError):
+                    return INVALID
+            elif values is not None:
+                return INVALID
             attempt = entry.attempt = Attempt()
             self.answered.add(entry.request)
             # Under the lock, so that no closure or change comes between the check and the line.
             resolve = {"type": "resolve", "request": entry.request, "answer": attempt.value, "choice": choice}
+            if values is not None:
+                resolve["values"] = values
             if not connection.send(resolve):
                 self.drop(connection, "send_failed")
         connection.carry(self, resolve)

@@ -118,6 +118,7 @@ def _process_start_owned(pid, uid):
 class TranscriptAdapter:
     queued_input = False
     supports_approvals = False
+    names_answer = True
 
     def __init__(self, path, input_socket=None, provider="claude", input_uid=None, owner_process=None, owner_uid=None):
         if input_socket and (type(input_uid) is not int or input_uid <= 0):
@@ -171,7 +172,7 @@ class TranscriptAdapter:
         # `offered` are in the last snapshot, and only those take a decision.
         self.asked = {}
         self.offered = {}
-        self.answered = {}  # ID -> (the line of `Snapshot.answered`, the choice that went out), oldest first
+        self.answered = {}  # ID -> (the line of `Snapshot.answered`, the word on confirmation), oldest first
 
     from .transcript_more import (
         decide, earlier_page, end_queue, follow_sent, followed_words, history, keep_answer, parsed,
