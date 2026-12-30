@@ -1,4 +1,3 @@
 # The files that were over 600 counted lines when the rule came, each with its count (tests/test_line_ceilings.py).
 # A number only goes down. A file at 600 or less, or gone, leaves the list. Do not add a file: split it.
 guard/selftest.py 634
-parlor_room/onboard/join.py 691
