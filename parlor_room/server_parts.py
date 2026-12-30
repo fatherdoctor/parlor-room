@@ -94,6 +94,7 @@ def stream_closed(connection, timeout):
         return False
     if fd < 0:
         return True
+    last = time.monotonic() + timeout
     try:
         if not select.select([connection], [], [], timeout)[0]:
             return False
@@ -102,13 +103,18 @@ def stream_closed(connection, timeout):
             waiting = connection.gettimeout()
             try:
                 connection.settimeout(0)
-                return connection.recv(1) == b""
+                gone = connection.recv(1) == b""
             finally:
                 try:
                     connection.settimeout(waiting)
                 except OSError:
                     pass
-        return connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+        else:
+            gone = connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+        if not gone:
+            # A byte that nobody reads keeps the socket readable: without this sleep the caller's loop would spin.
+            time.sleep(max(0, last - time.monotonic()))
+        return gone
     except (TimeoutError, BlockingIOError, ssl.SSLWantReadError):
         # Nothing came within the look: the client is still there.
         return False

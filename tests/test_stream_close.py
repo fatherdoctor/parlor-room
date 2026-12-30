@@ -148,12 +148,15 @@ class StreamSocketTests(unittest.TestCase):
                     self.assertLess(time.monotonic() - started, 0.5, "the close was not seen within the wait")
 
     def test_a_look_takes_no_byte_out_of_the_stream(self):
-        """The peek leaves what the client sent for the reader that follows: a stream that has data is not closed."""
+        """The peek leaves what the client sent for the reader that follows: a stream that has data is not closed.
+        The look still takes its whole time, or the loop of the stream would spin on the unread byte."""
         raw, peer = socket.socketpair()
         self.addCleanup(raw.close)
         self.addCleanup(peer.close)
         peer.sendall(b"x")
-        self.assertFalse(stream_closed(raw, 0.5))
+        started = time.monotonic()
+        self.assertFalse(stream_closed(raw, 0.05))
+        self.assertGreaterEqual(time.monotonic() - started, 0.04, "an unread byte ended the wait")
         self.assertEqual(raw.recv(1), b"x")
 
     def test_a_socket_with_no_number_sleeps(self):
