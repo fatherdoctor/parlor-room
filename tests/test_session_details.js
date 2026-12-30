@@ -383,8 +383,8 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       assert.equal(await page.locator("#composer-context").isVisible(), true);
       await page.getByRole("button", { name: "Done" }).click();
       assert.equal(await dialog.evaluate(node => node.open), false);
-      assert.equal(await page.evaluate(() => document.activeElement?.id), "open-menu",
-        "the hidden target of the bar cannot take the focus");
+      // The hidden target of the bar cannot take the focus.
+      await page.waitForFunction(() => document.activeElement?.id === "open-menu");
     } finally {
       await browser.close();
     }
