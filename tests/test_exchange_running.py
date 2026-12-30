@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import exchange
-from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, records, running
+from parlor_room.exchange import api, api_members, carrier_socket, envelope, inbox, keys, records, running
 from parlor_room.room import catalog, members, service, store
 from parlor_room.room.pipeline import Message
 from parlor_room.routes import Request
@@ -437,6 +437,12 @@ class RunningTests(unittest.TestCase):
         with store.transaction(self.room) as tx:
             members.set_profile(tx, "scout", name, None, None)
 
+    def roster_refusal(self):
+        answer = api_members.members(Request(settings=self.settings, query={"room": [self.room]}, body={},
+                                             device=SimpleNamespace(role="viewer")))
+        self.assertEqual(answer.code, 200)
+        return answer.data["roster_refusal"]
+
     def test_a_list_with_a_secret_stays_and_the_last_one_holds_until_the_name_changed(self):
         _, value = self.secret_file()
         self.pending()
@@ -451,11 +457,13 @@ class RunningTests(unittest.TestCase):
             site.need()
             site.need()
             self.assertEqual(self.stated(), before)
+            self.assertEqual(self.roster_refusal(), "secret")
             # The partner's yes to the last list holds, so the member goes on writing.
             self.assertEqual(self.bodies(), ["An ordinary line."])
             self.call_name("Rivet")
             site.need()
             self.assertEqual([member["name"] for member in self.stated() if member["role"] == "agent"], ["Rivet"])
+            self.assertIsNone(self.roster_refusal())
         self.assertEqual([row["result"] for row in map(json.loads, log.getvalue().splitlines())
                           if row["action"] == records.AUDIT_CARRIER], ["secret"])
         self.assertNotIn(value, log.getvalue() + json.dumps(self.lines()))
@@ -497,17 +505,20 @@ class RunningTests(unittest.TestCase):
         self.hello()
         with self.run_site():
             site = api.running(self.room)
-            for name, path in (("Rivet", secret_file), ("Juniper", self.settings.access.path)):
+            for name, path, why in (("Rivet", secret_file, records.WAITS_FOR_FILE),
+                                    ("Juniper", self.settings.access.path, records.WAITS_FOR_ACCESS)):
                 with self.subTest(path.name, line="roster"):
                     before = self.lines()
                     path.rename(away)
                     self.call_name(name)
                     site.need()
                     self.assertEqual(self.lines(), before)
+                    self.assertEqual(self.roster_refusal(), why)
                     away.rename(path)
                     site.need()
                     self.assertEqual([line["type"] for line in self.lines()[len(before):]], ["roster"])
                     self.assertIn(name, [member["name"] for member in self.stated()])
+                    self.assertIsNone(self.roster_refusal())
 
     def test_a_line_of_a_member_that_the_list_has_no_place_for_says_so(self):
         self.pending()

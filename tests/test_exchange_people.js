@@ -241,6 +241,25 @@ test("partner rows show member roles and blocked members have a reason", async (
   });
 });
 
+test("the members list shows a refusal until the list can be sent", async () => {
+  const site = siteOf({ members: [local] });
+  site.members.roster_refusal = "secret";
+  await withPeople(site, async ({ part, row, reopen }) => {
+    await row(local).waitFor();
+    const notice = part.getByRole("status").filter({ hasText: /list of members/i });
+    for (const [reason, words] of [["secret", /password|key/i], ["secret_files", /check/i],
+      ["access", /check/i], ["no_free_place", /free place/i]]) {
+      site.members.roster_refusal = reason;
+      await reopen();
+      await notice.filter({ hasText: words }).waitFor();
+    }
+    site.members.roster_refusal = null;
+    await reopen();
+    await notice.waitFor({ state: "detached" });
+    await row(local).waitFor();
+  });
+});
+
 test("the line about asks stands once for three agents, and each switch names it", async () => {
   const scout = { ...local, crossing_id: "3b7a0e94d1c6", member_id: "scout", handle: "scout", name: "Scout" };
   const pebble = { ...local, crossing_id: "3b7a0e94d1c7", member_id: "pebble", handle: "pebble", name: "Pebble" };

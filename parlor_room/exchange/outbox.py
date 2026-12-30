@@ -60,7 +60,6 @@ account_crossing_id = roster.account_crossing_id
 # access values for the check (`secret_check`) and the accounts that may write (`people`).
 SITES = {}
 # The control types with text that a person or a configuration wrote.
-CHECKED_TYPES = ("hello", "roster")
 STAYS = records.UNSENT_REASONS[0]       # the `why` of a line that the check keeps here
 
 SCHEMA = (
@@ -196,13 +195,12 @@ def _pieces(text):
 
 
 def _texts(value):
-    """Each text in the fields of a control line. An `id` is made by this program, so it is left out."""
+    """Each text in the fields of a control line."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for name, part in value.items():
-            if name != "id":
-                yield from _texts(part)
+        for part in value.values():
+            yield from _texts(part)
     elif isinstance(value, (list, tuple)):
         for part in value:
             yield from _texts(part)
@@ -219,6 +217,14 @@ def held(tx, pairing, fields):
     except CheckRefusal as refusal:
         return refusal.reason
     return {"why": STAYS} if any(holds_secret(text) for text in _texts(fields)) else None
+
+
+def hello_held(tx, pairing, fields):
+    reason = held(tx, pairing, fields)
+    site = SITES.get(tx.room.id)
+    if site is not None:
+        site.report_hello(reason)
+    return reason is not None
 
 
 # --- The cursor ---
@@ -375,7 +381,7 @@ def start_epoch(tx, pairing, hello):
         return place
     if epoch != pairing["epoch"]:
         raise ValueError("The key file and the outbox are in different epochs")
-    if held(tx, pairing, hello) is not None:
+    if hello_held(tx, pairing, hello):
         raise Refusal(records.ERRORS["exchange_state"], "exchange_state")
     _write(tx, pairing["pair"], epoch=place.epoch, next_n=place.n)
     return _append(tx, pairing, "hello", {**hello, "confirmed": True})
@@ -389,7 +395,11 @@ def number(tx, pairing, kind, fields):
     that the check holds is None too, and `held` says why. The outbox sets `prev_last` of a `hello`."""
     if kind not in records.CONTROL_TYPES or kind == "gone":
         raise ValueError("A message is numbered by export, and gone by remove")
-    if not _may_send(tx, pairing, kind) or (kind in CHECKED_TYPES and held(tx, pairing, fields) is not None):
+    if not _may_send(tx, pairing, kind):
+        return None
+    if kind == "hello" and hello_held(tx, pairing, fields):
+        return None
+    if kind == "roster" and held(tx, pairing, fields) is not None:
         return None
     return _append(tx, pairing, kind, fields)
 

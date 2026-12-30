@@ -13,6 +13,7 @@ from . import api, api_members, api_settings, envelope, inbox, keys, outbox, rec
 
 # `sync_local` refuses the whole list with one of these before it writes a row: the last stated list stays.
 ROSTER_REFUSALS = ("handle_taken", "no_free_place", "exchange_state")
+CHECK_WAITS = (records.WAITS_FOR_ACCESS, records.WAITS_FOR_FILE)
 # The name under which the inbox keeps the note that another site used an invitation (`inbox._Session.remember`).
 SECOND_ORIGIN = "exchange_second_origin:"
 
@@ -204,7 +205,7 @@ class Running:
         try:
             api_members.room_part(tx, self)(row, intent)
         except Refusal:
-            if self._hello_held(tx, row, self._hello(row, True)):
+            if outbox.hello_held(tx, row, self._hello(row, True)):
                 raise HelloHeld from None
             raise
 
@@ -215,8 +216,7 @@ class Running:
     def _renew_hello(self, tx, row):
         """After an update of this site the partner reads once what the new release can do."""
         last, hello = _last(tx, row["pair"], "hello"), self._hello(row, row["state"] == "confirmed")
-        if (last and any(last[field] != hello[field] for field in ("release", "formats", "features"))
-                and outbox._may_send(tx, row, "hello") and not self._hello_held(tx, row, hello)):
+        if last and any(last[field] != hello[field] for field in ("release", "formats", "features")):
             outbox.number(tx, row, "hello", hello)
 
     def _access(self):
@@ -249,44 +249,46 @@ class Running:
             audit(records.AUDIT_CARRIER, unchecked["why"], room_id=self.room, **place)
         self.told = unchecked
 
-    def _word(self, reason):
-        """The word for a line that the check holds, from the answer of `outbox.held`. A check that cannot run has no
-        word for the line: it is told for all lines together."""
-        stays = reason is not None and reason["why"] == outbox.STAYS
-        self._tell(None if stays else reason)
-        return outbox.STAYS if stays else None
-
     def _log_change(self, before, word):
         """Say in the log why the roster or the hello stays here, once for each change and without its text."""
         if word and word != before:
             audit(records.AUDIT_CARRIER, word, room_id=self.room)
         return word
 
-    def _hello_held(self, tx, row, hello):
-        reason = outbox.held(tx, row, hello)
-        self.hello_refused = self._log_change(self.hello_refused, self._word(reason))
-        return reason is not None
+    def report_hello(self, reason):
+        stays = reason is not None and reason["why"] == outbox.STAYS
+        self._tell(None if stays else reason)
+        self.hello_refused = self._log_change(self.hello_refused, outbox.STAYS if stays else None)
 
-    def _sync(self, tx, row, people, access):
+    def _number_roster(self, tx, row, statement):
+        held = outbox.held(tx, row, statement)
+        if held:
+            return held["why"]
+        previous = _last(tx, row["pair"], "roster")
+        if any(field not in previous or previous[field] != value for field, value in statement.items()):
+            if outbox.number(tx, row, "roster", statement) is None:
+                return "exchange_unavailable"
+        return None
+
+    def _sync(self, tx, row, people, access, takes):
         """State the people of this site, or keep the last stated list and return the word that says why. While the
         check cannot run, the list stays as well."""
         if access is None:
             # Nobody is withdrawn: an account ID that left the list could never come back.
-            return "exchange_unavailable"
+            return records.WAITS_FOR_ACCESS
         # A list that may not leave is not stored either: its members would lose the partner's yes to the last one.
         tx.execute("SAVEPOINT stated")
         try:
             people.sync_local(_profiles(tx, access, people), pairing=row)
-            reason = outbox.held(tx, row, people.statement())
-            refused = self._word(reason)
+            reason = self._number_roster(tx, row, people.statement(takes))
         except Refusal as refusal:
             if refusal.error not in ROSTER_REFUSALS:
                 raise
-            reason = refused = refusal.error
+            reason = refusal.error
         if reason is not None:
             tx.execute("ROLLBACK TO stated")
         tx.execute("RELEASE stated")
-        return refused
+        return reason
 
     def _export(self, tx, row):
         """Number the waiting lines, or keep them without a number while the secret check cannot run. The reason goes
@@ -305,17 +307,16 @@ class Running:
             return
         pair = row["pair"]
         people = roster.Roster(tx, pair)
-        refused = self._sync(tx, row, people, self._access())
         numbers = api_settings.read(tx)[0]
-        statement = people.statement(numbers if numbers["show_limits"] else None)
-        previous = _last(tx, pair, "roster")
-        if any(field not in previous or previous[field] != value for field, value in statement.items()):
-            reason = outbox.held(tx, row, statement)
-            if reason is None:
-                outbox.number(tx, row, "roster", statement)
-            else:
-                refused = self._word(reason) or refused
-        self.refused = self._log_change(self.refused, refused)
+        takes = numbers if numbers["show_limits"] else None
+        refused = self._sync(tx, row, people, self._access(), takes)
+        statement = people.statement(takes)
+        if refused in ROSTER_REFUSALS:
+            refused = self._number_roster(tx, row, statement) or refused
+        # The export check reports a check that cannot run for the whole room.
+        if refused not in CHECK_WAITS:
+            self._log_change(self.refused, refused)
+        self.refused = refused
 
         self._export(tx, row)
         _receipts(tx, row)
@@ -327,7 +328,8 @@ class Running:
             hello = self._hello(row, True)
             # The clean-up drops lines that a new hello and a new roster replace. While one of the two has to stay
             # here, nothing is dropped, and the next day tries again.
-            may_leave = not self._hello_held(tx, row, hello) and outbox.held(tx, row, statement) is None
+            may_leave = (refused is None or refused in ROSTER_REFUSALS) and not outbox.hello_held(tx, row, hello)
+            may_leave = may_leave and outbox.held(tx, row, statement) is None
             if may_leave and retention.clean_up(tx, pair, site=row["site"], epoch=row["epoch"], seal=seal(row)):
                 if (not outbox.number(tx, row, "hello", hello)
                         or not outbox.number(tx, row, "roster", statement)):
@@ -343,8 +345,8 @@ class Running:
                                    (pair, row["epoch"])).fetchone()
                 if first is None:
                     hello = self._hello(row, False)
-                    if (not self._hello_held(tx, row, hello)
-                            and outbox.number(tx, row, "hello", hello) != (row["epoch"], 1)):
+                    place = outbox.number(tx, row, "hello", hello)
+                    if place is not None and place != (row["epoch"], 1):
                         raise ValueError("exchange_unavailable")
                 elif first[0] != "hello":
                     raise ValueError("exchange_unavailable")
