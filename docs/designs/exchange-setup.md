@@ -15,10 +15,12 @@ when the access breaks. It is a paper: it changes no code. Section 13 lists the 
 **The decision of the owner (2026-12-29).** Parlor depends either on the GitHub access that a person already has
 on their computer, or on a key that the person gives, and on nothing else. The required access is said in an
 initial setup screen and not again while the exchange runs. A running exchange shows which repository it uses.
-Later the same day: the word on the page is "GitHub token"; the two owners compare one number of six digits (its
-own card); each side adds its own agents when it wants, and no press confirms a member of the other side (its
-own card), so the last setup step is "Your agents"; no short name of a side stands on any screen; and the screens
-of section 2 are approved.
+The owner approved the setup, Exchange and repair screens on 2026-12-29. The approved words in sections 2, 7
+and 10 take precedence over earlier descriptions. Both owners compare six digits. Each side chooses its own
+agents and can add more later. Neither owner has to confirm the other side's members.
+
+**Before any build**, a model other than Gemini must review both the shared account risk (section 4.2) and
+the order of the pairing steps (section 6.2). The shared account option needs a favorable decision on that risk.
 
 **What this replaces in the exchange room design.**
 
@@ -27,7 +29,7 @@ of section 2 are approved.
 | The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6, tasks 27 and 32 | Gone. There are two ways and no third. |
 | "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
 | The sign-in notice at every opening of the Exchange window | 3.10, task 27 | Gone. The window of this snapshot has no such notice, and none comes back. |
-| The number is made from the pairing alone | 3.3, "Check digits" | Proposal: it also takes a value that is sent late. Both teams must agree first (section 6.2). |
+| The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello` (section 6.2). |
 | The invitation lives 24 hours | 3.3, C1.7 | 2 hours, if the owner agrees (section 15, point 4). |
 
 **Two more points change only if the owner says yes** (section 15, points 1 and 2):
@@ -60,7 +62,7 @@ All three are invented.
 | 5 | Invitation and number | Both are on the second screen. The terminal commands stay. | 6 |
 | 6 | After setup | The Exchange window shows the repository and nothing about access. Access is changed under Settings. | 7 |
 | 7 | Build cards | Five. | 13 |
-| 8 | A brand-new repository | The person makes it. Parlor makes its own branch, and in an empty repository first one commit on `main`. | 8 |
+| 8 | A brand-new repository | The person makes it. Parlor makes its own branch. One initial README commit on `main` in an empty repository awaits approval. | 8 |
 | 9 | Each side | Sets up its own access on its own computer. Nothing about it crosses. | 9 |
 | 10 | Broken access | The line above the chat tells a refusal from a network that is away. "Repair" opens the choice of access alone. | 10 |
 | 11 | The token, complete | One permission, a list of four things to set, a button with a prefilled address, an end date, a trial. | 3, 12 |
@@ -77,7 +79,8 @@ configuration, as today (3.1). The screens do not make a room, an account or a s
 
 The setup opens for an owner in a shared room that has no pairing, or a cut one: from the entry **Exchange** in
 the room's menu (`parlor_room/web/exchange/index.js:79-87`), and from a button **Set up the exchange** in the
-note above the room. Another role sees no button.
+note above the room. For an `invited` or `accepted` pairing, the owner returns directly to step 2. A return
+never reveals a previous invitation (section 6.1). Another role sees no button.
 
 Each screen has one heading, one thing to do and one main button. A field has at most one sentence under it.
 Going back keeps what was typed, except a token and an invitation, which the page forgets when the screen closes.
@@ -102,7 +105,7 @@ One thing to do: say which repository, and how Parlor reaches it.
 | Choice A | **This computer's GitHub access** | approved |
 | Under A | It must be able to read and write there. | approved |
 | Choice B | **A GitHub token** | approved |
-| Under B, only when the carrier runs in the server's account | Every program of the account that runs Parlor can read the token, an agent too. | added |
+| Under B, only when the carrier runs in the server's account | Programs running under this account, including agents, can read the token file. | added |
 | With B | a hidden field for the token | approved |
 | Under that field | At GitHub, choose only this repository and give it Contents: Read and write. | approved |
 | Link | Not your repository? Which token you need | approved |
@@ -113,7 +116,7 @@ it is refused and is not repeated in any answer, as `site_config.parse_exchange`
 (`parlor_room/site_config.py:316-332`).
 
 The token field is a password field with no completion. The page keeps the token only in that field, sends it
-once (section 4.4), and empties the field when the answer comes.
+for one passkey check (section 4.4), and empties the field when the answer comes.
 
 **What "Check access" does.** One press, one touch: it saves the name, the repository and the way, hands a token
 to the carrier, and asks for the check. The carrier then asks GitHub for the branches (reading), and asks
@@ -126,10 +129,10 @@ only read is from memory; the trial proves it (section 12), and the full check o
 | It worked | the second screen, with "Access works" | approved |
 | The token was refused | GitHub refused the token. | added |
 | The sign-in was refused | GitHub refused this computer's sign-in. | approved in "Repair" |
-| GitHub answers and does not show the repository | GitHub does not show this repository to you. Check its name and your access. | added |
-| It can be read and not written | This access can read the repository and not write it. | added |
+| GitHub answers and does not show the repository | Check the repository name and your access. | added |
+| It can be read and not written | You can read this repository but cannot write to it. | added |
 | GitHub was not reached | GitHub cannot be reached from this computer. | added |
-| The carrier did not come within 30 seconds | The carrier of this side is not running. Start it, then check again. | added |
+| The carrier did not come within 30 seconds | Start the carrier on this computer and check again. | added |
 | A wrong repository | Write it as owner/name, or paste its GitHub address. | added |
 
 Every result but the first stays on this screen, under the button.
@@ -150,19 +153,18 @@ One thing to do: connect with the other side.
 | The box | Yes, we both see this number | approved |
 | Main button | **Connect** (off until the box is set) | approved |
 
-**The invitation is the key of the connection, and the page says so in plain words.** The approved line under the
-heading says to send it privately. One more line stands above the button, always visible, so it is read before the
-invitation is copied. The rest stands behind a link:
+**Before copying**, both owners need to know what the number checks. Keep this guidance visible on both sides
+of step 2, separate from the field.
 
 | Part | Exact words | |
 |---|---|---|
-| Line above the button | The invitation is the key: if somebody else saw it, cut off and invite again. | added |
-| Link | Why? | added |
-| Behind it | Send it on a private channel, never in the repository or a room. The number guards against a mix-up, not against a person who read the invitation. | added |
-| Link after the invitation was made | Cut off and invite again | added |
+| Above the invitation controls | The invitation is the key. Send it on a private channel. | added |
+| Beside the number | Six digits help catch a mix-up. They cannot protect you if someone else read the invitation. | added |
+| While pairing | If someone else saw the invitation, cut off and invite again. | added |
+| Link | Cut off and invite again | added |
 
-"Cut off and invite again" cuts the pairing (3.11) and then makes a new invitation, with its touch. The old one is of
-no use from then on.
+The link cuts the pairing (3.11) and invalidates the invitation. The inviting owner makes a fresh invitation
+with a touch. The other owner waits for that invitation.
 
 **The side that got the invitation** needs a place to put it. The approved list names the inviting side only, so
 these words are added:
@@ -172,7 +174,7 @@ these words are added:
 | Link under the button | I have an invitation | added |
 | Field | **Invitation from the other side** (a hidden field) | added |
 | Button | **Accept** | added |
-| An invitation that cannot be used | This invitation cannot be used. Ask for a new one. | added |
+| An invitation that cannot be used | Ask the other owner for a new invitation. | added |
 | After it | Waiting for the number from North desk. | added |
 | The number came | You accepted North desk. Do you both see this? | added |
 
@@ -204,13 +206,15 @@ One thing to do: choose who of this side joins.
 | Heading | **Your agents** | approved |
 | Question | Who joins the room with North desk? | approved |
 | Each agent | a box with its name and its @ name | approved |
-| When it is ticked | a second box: North desk may ask this agent | approved |
+| When it is ticked | a second box labeled **North desk may ask this agent** | approved |
 | Note | Agents they ask use your account, within your limits. | approved |
 | Button | **Done** | approved |
 
-The screen has no row and no button for a member of the other side. It is built by its own card, with the rule
-that each side controls only its own agents. In the room the other side then reads one line, such as "North desk
-added Moss and Juniper." (approved).
+Only this side's agents appear here. In the room, the other side sees one line when agents join.
+
+| Part | Exact words | |
+|---|---|---|
+| Room notice | North desk added Moss and Juniper. | approved |
 
 ### 2.5 Phone and wide
 
@@ -275,8 +279,8 @@ classic token anyway**, which opens the list of section 3.4.
 In each case the part ends with one sentence about the place of the token (section 4.2):
 
 - The carrier has an account of its own: "Parlor keeps the token in a file that only its carrier account can read."
-- The carrier runs in the server's account: "Every program of the account that runs Parlor can read the token, an
-  agent too."
+- The carrier runs in the server's account: "Programs running under this account, including agents, can read
+  the token file."
 
 The second sentence also stands under the choice **A GitHub token** itself, whether the part is open or not, because
 the person must see it before the token is given. The field below keeps its one sentence.
@@ -343,9 +347,9 @@ optional field, **Ends on**, with "Parlor reminds you 7 days before." under it. 
 GitHub** fills it with today plus 90 days, and the person can change it. The day is a note and no secret; the
 truth is GitHub's refusal. A token that was pasted without the day gets no reminder.
 
-- **Before the end date** a running room shows nothing about the token. From 7 days before it, an owner, and no
-  other role, sees one line above the chat: "The GitHub token ends on 29 March." with the button **Replace**. It
-  goes away with the new token.
+- **Seven days before the recorded date**, only owners see one line above the chat, "The GitHub token ends on
+  29 March." with **Replace**. Replacing or removing the token clears the reminder. A refusal replaces it with
+  the repair line of section 10.
 - **After it:** GitHub's page
   `https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/token-expiration-and-revocation`
   says: "Upon reaching your token's expiration date, the token is automatically revoked." and "When a token has
@@ -388,18 +392,17 @@ that needs it runs, and leaves one account to protect. Its cost is one paste aft
   differs, as `Keys._private_json` does for the key file (`parlor_room/exchange/keys.py:198-212`).
 - **Beside it:** `access.json` with the way and a serial number, and no secret.
 
-**The wall around the file is the account.** There are two installations, and a token works in both:
+**Who can read the file depends on the account.** The proposal allows tokens in both installations.
 
 | The carrier runs in | Who can read the file | What the page says |
 |---|---|---|
 | an account of its own | programs of that account; the docs will say that no agent may run there (card 5) | the first sentence of section 3.2 |
 | the server's own account, the normal installation | every program of that account, an agent of the person too, as such a program can use that account's GitHub sign-in today | the second sentence of section 3.2, before the token is given |
 
-An earlier version of this page refused a token in the second case. That would close the token way for a normal
-installation, so the refusal goes. The risk is stated, not removed: file rights do not separate two programs of
-one account. A token narrows what such a program could reach only when it is a fine-grained one for the one
-repository. **Before a build, an independent security reading by a model that is not Gemini decides whether this
-risk is acceptable** (section 15, point 3). Until that reading says yes, card 2 does not start.
+The normal installation uses one account. Programs under that account can already use its GitHub sign-in.
+They can also read a stored token file, even with mode `0600`. The page states this before the owner enters a
+token. A fine-grained token for one repository limits its scope. Allowing a token here depends on the independent
+security review of section 15, point 3.
 
 ### 4.3 How `git` gets it
 
@@ -552,8 +555,8 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   `parlor_room/exchange/records.py:110`). Both owners are needed at the same time anyway to compare the number,
   so this page proposes **2 hours**, in the page and at the terminal. A new one costs one press (section 15,
   point 4).
-- **A second site stays refused.** When a second site answers the same invitation before **Connect**, the pairing
-  is refused, as today (`refuse_second_origin`, `parlor_room/exchange/api_members.py:194-199`). The page says:
+- **A second site stays refused.** If a second site answers the same invitation before **Connect**, the pairing
+  enters `refused` and stays there until cut (`refuse_second_origin`, `parlor_room/exchange/api_members.py:194-199`). The page says:
   "Two sites used this invitation. Cut off and invite again." No button passes over it.
 - **Two owners are still needed, twice.** One owner makes the invitation with a touch, the other accepts it with
   a touch; then each compares the number and presses **Connect**, with a touch where the sign-in has a passkey
@@ -563,61 +566,42 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   The owner decides this in point 1 of section 15. If the answer is no, the invitation stays at the terminal and
   the second screen says: "Run `parlor-room exchange invite` at the terminal, then come back here."
 
-### 6.2 The number takes a value that is sent late (a proposal)
+### 6.2 How both owners get the six digits
 
-**This section is a PROPOSAL.** It is the one change of the format between the sites in this page: one more field in
-the invitation, and one value in the `hello`.
-
-- No two sites are joined yet, so no running exchange is touched.
-- Both sites take the same version first, and only then connect.
-- A site of an older version refuses the new invitation with a plain sentence. At the terminal of today it is
-  "Cannot use this invitation. Ask the other site for a new one." (`cli.py:48`), because `accept` takes only an
-  invitation with exactly the fields that it knows (`keys.py:129`).
-- **The build starts only after both teams have agreed to this change of the format, and after an independent
-  security reading of this section by a model that is not Gemini.**
-
-The number stays at six digits: the owner's word. Today it is made from the pairing secret, the pair, both site
-IDs and the epoch (`check_digits`, `keys.py:95-100`; the route has the same sum in `digits`,
-`parlor_room/exchange/api.py:63-74`). One more part goes into the number, and it becomes known only after both ends
-are fixed.
-
-**What the design requires**
+The inviting site must pin the other end before it draws or sends the random value used in the number.
+Both teams must agree on the format and a model other than Gemini must review this sequence before any build.
 
 | Step | Who | What happens |
 |---|---|---|
-| 1 | The inviting site | Draws 32 random bytes, *the late value*, for this one invitation. It stores them in its key file and gives them to nobody. Into the invitation it puts only their SHA-256, *the announcement*. |
-| 2 | The accepting site | Makes its site ID, stores the announcement with the pairing, and sends its `hello`, as today. |
-| 3 | The inviting site | Pins the first valid `hello` (`Keys.pin`, `keys.py:306-322`). The key file with the pinned site is on the disk before step 4. From now on no other site can take that place. |
-| 4 | The inviting site | Only now sends the late value, in a second `hello`. |
-| 5 | The accepting site | Takes the late value only when its SHA-256 is the announcement of the invitation. Any other value is not used, and no number appears. |
-| 6 | Both | Make the number: `HMAC-SHA256(secret, b"parlor-exchange/1 check\n" + pair + both site IDs in sorted order + epoch + the late value)`, shown as six digits in two groups, as today. |
+| 1 | Inviting site | Makes a single-use invitation that identifies the new comparison format. No random value for the number exists yet. |
+| 2 | Accepting site | Saves the pairing and sends its first `hello` with its site ID. |
+| 3 | Inviting site | Pins the first valid `hello` with `Keys.pin` (`keys.py:306-322`) and saves the pinned site ID to disk. That ID is fixed for this invitation. |
+| 4 | Inviting site | Only after the pin is durable, draws 32 fresh random bytes for this pairing. It saves the value in the key file before sending it in a second `hello`. |
+| 5 | Accepting site | Checks that the `hello` belongs to the inviting site, pair and epoch, then saves the value for that pairing. |
+| 6 | Both sites | Include the saved value in the calculation below and show the six digits in two groups of three, including any initial zeros. |
 
-**What it gives.** The site on the other end is fixed before anybody outside the inviting site can know the
-number, and the announcement fixes the late value for the accepting site from the start. So a wrong end has one
-try for each invitation, and it shows the same number by chance once in a million. The steps 3 and 4 may never be
-exchanged or joined, and the announcement may not be left out: both parts are needed for this sentence.
+Both `check_digits` (`keys.py:95-100`) and `digits` (`parlor_room/exchange/api.py:63-74`) use the existing
+HMAC-SHA256 calculation with the pairing secret, pair, sorted site IDs and epoch, appending the 32 bytes to
+the input. Each invitation allows one comparison. The chance of a coincidental match is one in a million.
 
-**The rules around it**
-
-- The late value is a private field of the key file, like `secret` (`PAIR_FILE_PRIVATE`, `records.py:106`): in no
-  answer of a route, log, audit record or backup of the settings. After it was sent it is no secret any more.
-- One late value belongs to one invitation. A new invitation draws a new one.
-- The page of the inviting side shows the number after step 3, the page of the accepting side after step 5.
-  Without a number `pending_confirm` is null and `POST /api/exchange/confirm` answers `409 exchange_state`.
-- After a stop between the steps 3 and 4 the inviting site sends the same late value at its next pass.
-- **The shape between the sites.** The late value travels in the object `x` of the `hello`, the place that the
-  envelope has for additions (3.2). The table of the envelope's own fields and the version number `v` stay. A reader
-  of an older version passes over `x`, but it never gets that far, since it refuses the invitation. The invitation
-  gets one more field, the announcement. A site of the new version refuses an invitation for a new pairing without
-  it; there is no way back to the older number.
-- **A key change** (`rekey`) keeps both pinned site IDs, so nothing about the ends is open there. The fields of its
-  invitation and its number stay as they are today.
+- **Confirmation.** Each site needs the pinned identities and the saved value before it shows a number. Until
+  then `pending_confirm` is null, **Connect** is disabled and `POST /api/exchange/confirm` returns
+  `409 exchange_state`. A conflicting value or a second site leaves the pairing `refused`.
+- **Restart.** With a saved pin alone, resume at step 4. With a saved value, reuse it on every retry.
+  A repeated `hello` with the same value changes nothing. A fresh invitation starts again at step 1.
+- **Storage.** Keep the value in a private key file field (`PAIR_FILE_PRIVATE`, `records.py:106`). Keep it
+  out of route answers, logs, audit records and settings backups.
+- **Compatibility.** Both sides update before pairing. The invitation gains a required format marker. Older
+  versions reject the extra field (`keys.py:129`). Updated sites refuse new pairings without the marker.
+  The value travels in the `x` object of the inviting site's second `hello` (3.2). The envelope version stays
+  the same. Neither site falls back to the old calculation for a new pairing.
+- **Key changes.** `rekey` keeps both pinned site IDs and its existing invitation and number format.
 
 ### 6.3 The terminal
 
-`invite`, `accept`, `rekey`, `cut` and `setup-check` stay as the second way (3.3), with the late value and the
-new life of the invitation. `rekey` stays at the terminal only: this page adds no route for it. A side that was
-set up at the terminal is shown in the page as connected, and never sees the setup.
+`invite`, `accept`, `rekey`, `cut` and `setup-check` stay as the second way (3.3), with the comparison of
+section 6.2 and the same invitation lifetime as the page. `rekey` stays at the terminal only: this page adds no route for it. A pairing completed
+at the terminal appears as connected in the page.
 
 ---
 
@@ -638,7 +622,7 @@ set up at the terminal is shown in the page as connected, and never sees the set
 - It shows nothing about access: no way, no token, no day, no notice.
 - `GET /api/exchange/status` answers the repository to an owner today (`api.py:136-159`), and the window draws it
   (`parlor_room/web/exchange/people.js:237`). This stays. The repository is never sent to the other side (3.1).
-- The window draws a short name today (`people.js:45`, `:57`). That goes (section 11).
+- Use display names throughout the window, including the member list (section 11).
 - **Where the owner changes the access later:** **Settings → Exchange**, the section that today holds one
   sentence (`index.js:90-96`). It shows one line, "GitHub access: this computer" or "GitHub access: a token, ends
   on 29 March", with **Change** and, with a token, **Remove the token** (all added words). Only an owner sees it.
@@ -737,7 +721,7 @@ After a refusal the carrier tries at most once in 300 seconds, the quiet fetch t
 repair. So a token that has ended does not knock at GitHub every few seconds.
 
 The snapshot of the room gains two words for `link_reason` (3.12): `access` and `network`. `access` is set with
-the first pass that was refused. `network` is set when the link is `away`, after 15 minutes without a fetch that
+the first `refused/sign_in` or `no_remote/not_found` result. `network` is set when the link is `away`, after 15 minutes without a fetch that
 worked, as today (`parlor_room/exchange/receipts.py:226-257`).
 
 ### 10.2 The words of the line above the chat
@@ -767,7 +751,7 @@ An owner sees the button. Another role sees the same line without it.
 | With this computer's access | Sign in to GitHub again on the computer that runs Parlor. | approved |
 | Button | **Check access** | approved |
 
-The link "Which token you need" (section 3.2) and, in an installation with one account, the sentence about the
+The link "Not your repository? Which token you need" (section 3.2) and, in an installation with one account, the sentence about the
 token file stand here as on the first screen. After a repair that worked, the window closes and the line above
 the chat goes away; that is the answer. A check that failed leaves the window open with its result of section
 2.2. This window and the change of the access under Settings are the only places outside the setup where the
@@ -791,7 +775,7 @@ Three settings of the configuration file do nearly the same.
 | Setting | Where it is used today |
 |---|---|
 | `site.name`, the name of the whole site (first value "Parlor Room", `parlor_room/site_config_parts.py:18`) | The label inside an invitation (`parlor_room/exchange/cli.py:38`) |
-| `exchange.site_slug` | The short name inside the program: the `sender_site` of every message of this side (3.1), and one half of `@site/handle` |
+| `exchange.site_slug` | Internal identifier used as `sender_site` on messages from this side (3.1) |
 | `exchange.operator_name` | The label of every `hello` (`parlor_room/exchange/running.py:125`, `:189`), and the name of every operator of this site at the other side (`running.py:59`) |
 
 So the two sides do not even see the same kind of name. The side that accepts stores the label of the
@@ -804,20 +788,19 @@ first `hello`, which is `operator_name` of the other (`keys.py:320`).
 (`site_config.py:337-345`). It is the label of the invitation and of every `hello`. `site.name` stays the name
 of the whole site in the page and is no longer read by the exchange.
 
-**No screen shows a short name.** No screen has `@site/handle`, a field for a short name or a sentence about one.
-An agent stands there with its name and its own @ name. How two equal @ names are told apart in the room is the
-rule of the naming card, a card of its own; this page adds no second rule.
+**Show only the side's display name.** No screen asks for or shows a short name. Each agent keeps its own
+@ name without a site prefix. The room's existing naming rule resolves equal @ names.
 
-**The short name `site_slug` is made silently from the name,** because the program and the envelope need it: small
-letters without accents; every run of other characters becomes one `-`; `-` at the ends is cut off; at most 20
-characters. "South desk" gives `south-desk`. A result shorter than 2 characters or a reserved word becomes
-`side`. The person never sees it, never chooses it and gets no error about it.
+**Parlor derives `site_slug` silently.** Lowercase the name, remove accents, keep ASCII letters and digits,
+and turn each run of other characters into one hyphen. Trim outer hyphens, limit the result to 20 characters
+and remove any trailing hyphen. Use `side` for a reserved word or a result shorter than two characters.
+For example, "South desk" gives `south-desk`.
 
-**Two equal short names get a number silently.** The invitation holds the short name of the inviting side, so the
-accepting side sees an equal one before it connects and puts the first free number, from 2, behind its own:
-`team` becomes `team2`, cut so that 20 characters hold. This happens inside the accepting of the invitation, in
-the page and at the terminal, before the first `hello`. So a `hello` with an equal short name does not come from
-a site that follows this page, and its refusal as `shape` (3.3; `keys.py:170`) stays as a guard.
+**Resolve a collision before the first `hello`.** When accepting an invitation in the page or at the terminal,
+compare the derived identifier with the inviting side's identifier. If they match, silently append the first
+available number starting at 2, shortening the base to fit 20 characters. For example, `team` becomes `team2`.
+This leaves the displayed names alone. The check for identical identifiers in a received `hello` still
+refuses it as `shape` (3.3, `keys.py:170`).
 
 **The short name is fixed when the invitation is made or accepted.** A key file belongs to its short name: a
 changed one ends the use of the pairing (`keys.py:219-221`), and stored messages are stamped with it. A later
@@ -853,11 +836,11 @@ sees one set of values.
 
 | Case | What happens |
 |---|---|
-| The names of both sides give the same short name | The accepting side gets a number silently (section 11.2). No screen says anything. |
-| Both sides chose the same name | The accepting side is told before it connects: "Both sides are called Team. Rename yours first." The comparison is the one of chat names (`chat_name_key`, `site_config.py:165`). |
+| Different display names give the same `site_slug` | Silently number the accepting side's internal identifier (section 11.2). Both display names stay as entered. |
+| Both sides chose the same name | Before connecting, the accepting owner sees "Choose a different name for your side." The comparison is the one of chat names (`chat_name_key`, `site_config.py:165`). |
 | This side changes its name to the other's | Refused: `409 name_taken`, "The other side has this name." |
-| The other side changes its name to this side's | Parlor cannot refuse what another site calls itself. This page then shows the other side with a number, silently: "Team 2". This side has "(your side)" behind its name in the Exchange window, and the chip **External** stays on every line of the other side, from stored fields (3.8). |
-| An old message after a change of a name | It shows the name of today. At the change the room gets one notice, at its place in time: "North desk is now called North Lab." or "Your side is now called South Lab." A reader of an old line finds the old name there. |
+| The other side adopts this side's display name | Show the other side as "Team 2" locally. This display suffix leaves both internal identifiers unchanged. This side has "(your side)" behind its name in the Exchange window, and the chip **External** stays on every line of the other side, from stored fields (3.8). |
+| An old message after a change of a name | Show the current display name on old messages. At the time of the change, add one room notice such as "North desk is now called North Lab." |
 | An old message after a person changed their chat name | It shows the name of today, as a local room does. |
 
 ---
@@ -891,7 +874,7 @@ for an empty repository.
 **Before them, on cards of their own and not among the five:**
 
 - "Your agents", and the rule for equal @ names.
-- **The late value of the number** (section 6.2, a proposal), as the second part of the card of the six-digit
+- **The value drawn after pinning** (section 6.2), as the second part of the card of the six-digit
   number. It starts only after both teams have agreed to the change of the format and the security reading is done.
   No card below that shows the invitation or the number is released without it. It is built in two steps that are
   released together, each at most ten files:
@@ -902,11 +885,10 @@ for an empty repository.
   then the number, in `parlor_room/exchange/keys.py`, `parlor_room/exchange/api.py`,
   `parlor_room/exchange/api_members.py`, `tests/test_exchange_keys.py`, `tests/test_exchange_api.py`,
   `tests/test_exchange_api_members.py`, `tests/test_exchange_join.py`.
-  Tests: two sites show the same number, and another late value gives another; nothing that leaves the inviting
-  site before the pin holds the late value; after a stop between pin and sending the same value goes out; a value
-  that does not fit the announcement gives no number and no Confirm; an invitation for a new pairing without the
-  announcement is refused; no answer and no audit record holds the unsent value; the `hello` with the value passes
-  the carrier's own check before a push; a key change works as before; an invitation ends after its new life.
+  Tests cover both sites showing the same six digits, a durable pin before the first draw or send, restarts
+  before and after saving the value, and refusal of a second site or conflicting value. A missing value
+  prevents confirmation. A new pairing requires the format marker. Route answers and audit records omit
+  the value. The carrier accepts the second `hello` before a push. Key changes and invitation expiry still work.
 
 Five cards, one after another, each at most ten files:
 
@@ -969,7 +951,8 @@ Five cards, one after another, each at most ten files:
    parameters of 3.3 and no secret; the token field is empty after the answer and its value is in no store of
    the page; "Removed from this computer" does not show before the carrier answered; "Connect" is off without the
    box and without a number; a running exchange shows the repository and no
-   word about access; no screen shows a short name; each case of 10.2 for an owner and for another role.
+   word about access in its Exchange window; no screen shows a short name; only owners see the single reminder
+   starting seven days before expiry; each case of 10.2 for an owner and for another role.
 
 5. **Two sides through the screens, and the docs.** After: 4.
    Files: `tests/test_exchange_join.py`, `docs/designs/v05-exchange-room.md`, `docs/configuration.md`,
@@ -1031,8 +1014,8 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
    the invitation, and the sentence about the token file. **Recommendation:** look at them once with the first
    pictures of the page.
 
-Not for one owner alone: the late value of the number (section 6.2) is a proposal that both teams must agree to, and
-the security reading comes before its build.
+Both teams must agree to the format in section 6.2. The order is required for the six-digit number.
+The independent security review covers this sequence and point 3 before any build.
 
 Settled since the first version: one line 7 days before the token ends, for owners only (section 3.5); no short
 name on any screen (section 11); three screens with the words of section 2.
