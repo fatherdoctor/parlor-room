@@ -38,6 +38,9 @@ package htm 3.1.1 (https://registry.npmjs.org/htm/-/htm-3.1.1.tgz). It bundles h
 License 2.0 below, and Preact, used under the MIT License below.
 Upstream: https://github.com/developit/htm and https://github.com/preactjs/preact
 
+Parlor Room also ships marked, KaTeX and the font Noto Sans Math in parlor_room/web/vendor/. Their versions, copyright
+lines and license texts are in notices/markdown.txt.
+
 htm: Copyright 2018 Google Inc.
 
 

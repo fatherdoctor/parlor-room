@@ -22,6 +22,7 @@ namespaces = false
 "share/parlor-room/notices" = ["notices/*.txt"]
 
 [tool.setuptools.package-data]
-# The same five kinds and two levels that parlor_room/assets.py serves, so a file in web/core/ or web/vendor/ ships.
-parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png",
-               "web/*/*.html", "web/*/*.css", "web/*/*.js", "web/*/*.webmanifest", "web/*/*.png"]
+# The same six kinds and two levels that parlor_room/assets.py serves, so a file in web/core/ or web/vendor/ ships.
+parlor_room = ["web/*.html", "web/*.css", "web/*.js", "web/*.webmanifest", "web/*.png", "web/*.woff2",
+               "web/*/*.html", "web/*/*.css", "web/*/*.js", "web/*/*.webmanifest", "web/*/*.png",
+               "web/*/*.woff2"]

@@ -1,3 +1,4 @@
 # Every text file has LF line ends, in the repository and in each checkout, also on Windows.
 * text=auto eol=lf
 *.png binary
+*.woff2 binary
