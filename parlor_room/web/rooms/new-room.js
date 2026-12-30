@@ -151,7 +151,7 @@ const isLinked = row => row.state !== "not_linked";
 // of the room access. `extra(row)` draws more below a row, outside its label.
 export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
   if (!rows.some(row => isLinked(row) || ticked.has(row.id))) {
-    return html`<p>No agents can join rooms yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to link an agent</a></p>`;
+    return html`<p>No agents can join rooms yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to add one</a></p>`;
   }
   return html`<div role="list">${rows.map(row => {
     const on = ticked.has(row.id);

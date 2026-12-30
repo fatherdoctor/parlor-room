@@ -9,6 +9,8 @@ const { test } = require("node:test");
 // CI reads this word in a test file to know that it needs a browser (checks.yml); the rig starts the browser.
 require("playwright");
 const { agent, chat, fixture, garden, moss, rivet, snapshotOf, until, withPage, WIDTHS } = require("./rooms_page_rig.js");
+const vm = require("node:vm");
+const { declarations, moduleScript } = require("./web_source.js");
 
 // --- The button ---
 
@@ -178,8 +180,14 @@ test("with no agent that can join the list is one line with a link to the docs",
   for (const agents of [[], [agent("juniper", "Juniper", "not_linked", "Room access is off for this agent.")]]) {
     await withPage(async ({ dialog, button }) => {
       await button.click();
-      await dialog.getByText("No agents can join rooms yet").waitFor();
-      assert.match(await dialog.getByRole("link").getAttribute("href"), /^https:\/\/.+\/docs\/linking-agents\.md$/);
+      // The whole line, word for word: the line stands once, and its words are the new ones.
+      const line = dialog.locator("p").filter({ hasText: "No agents can join rooms yet" });
+      await line.waitFor();
+      assert.equal(await line.count(), 1, "the line stands once");
+      assert.equal(await line.textContent(), "No agents can join rooms yet. How to add one");
+      const link = dialog.getByRole("link");
+      assert.equal(await link.textContent(), "How to add one", "the words of the link");
+      assert.match(await link.getAttribute("href"), /^https:\/\/.+\/docs\/linking-agents\.md$/, "the guide stays");
       assert.equal(await dialog.getByRole("checkbox").count(), 0);
     }, { agents });
   }
@@ -187,8 +195,23 @@ test("with no agent that can join the list is one line with a link to the docs",
   await withPage(async ({ dialog, button }) => {
     await button.click();
     await dialog.locator('[data-agent="rivet"]').waitFor();
-    assert.equal(await dialog.getByText("No agents can join rooms yet").count(), 0);
+    assert.equal(await dialog.locator("p").filter({ hasText: "No agents can join rooms yet" }).count(), 0);
   });
+});
+
+// The same line without a browser: the module's own AgentList, run on its own, makes the line with the new words and
+// the guide, so the words stand even where no browser runs the page.
+test("the line about no agents, from the source of the module, names the new words", () => {
+  const made = [];
+  const html = (strings, ...values) => { const piece = { strings, values }; made.push(piece); return piece; };
+  const code = declarations(["DOCS", "isLinked", "AgentList"], moduleScript("rooms/new-room.js"));
+  vm.runInNewContext(`${code}\nAgentList({ rows: [], ticked: new Set() });`, { html });
+  assert.equal(made.length, 1, "one piece, the line");
+  const [line] = made;
+  assert.match(line.strings.join(""), /No agents can join rooms yet\./);
+  assert.match(line.strings.join(""), /How to add one/);
+  assert.equal(line.values.length, 1, "the link takes the guide");
+  assert.match(line.values[0], /\/docs\/linking-agents\.md$/);
 });
 
 test("the agent list shows the formal name, and the chat name beside the @ name when they differ", async () => {
