@@ -1,0 +1,65 @@
+Adapted code for the questions module: parlor_room/questions.py
+
+upstream name: ha_codex, the add-on's codex-cli-worker
+upstream: https://github.com/fatherdoctor/ha_codex
+commit: c2d381147c03
+file: codex-cli-worker/approvals_parts.py
+permalink: https://github.com/fatherdoctor/ha_codex/blob/c2d381147c03/codex-cli-worker/approvals_parts.py
+ranges: none. The source file is not in this repository and the line numbers of it were not read, so the seven
+  functions taken from it are named in the comment above them in parlor_room/questions.py.
+license: MIT
+status: adapted, changed as listed below
+
+Taken from it: the shape of a question or of a plan that an agent asks, and of one field of such a form, with its
+options, its typed text and its low and high; the checks of one value against one field; the limits of a form of at
+most 12 fields, of at most 50 options in one field and of at most 2000 characters in one address; and a number that a
+JSON body can hold, which is never a boolean, a string or None.
+
+The commit above is the revision of that add-on that `parlor_room/codex_adapter_third.py:89` records for
+`codex-cli-worker/server.py`, the other file of the same add-on that this repository adapts. The MIT text and the two
+copyright lines below are the ones that `NOTICE` prints for this source.
+
+Changes made for Parlor Room:
+- The field type `choices` is new here: a list of option values in place of one value, with each value once.
+- A field that takes one option and has `other` takes `{"other": TEXT}` in place of an option; `choices` takes a list
+  whatever its `other` says. Upstream a typed text and an option are not two ways of one answer.
+- A check that an entry has this shape: `entry_problem`, with the kinds `question` and `plan`, the buttons of each
+  kind, and the rule that an entry has fields or a link, never both.
+- `link` is an address and a host of the entry, and `_question_link` refuses anything but `https` on that host, with no
+  user part, no space and no control character.
+- The size of an answer is measured as `json.dumps` writes the whole `values` object, at most 16 KiB, because the last
+  line on the way (`MAX_LINE` of `parlor_room/permission_relay.py`) is 20 KiB and a letter outside ASCII takes six
+  bytes there. Upstream the ceiling is on one entry, not on one answer.
+- One text is at most 4000 characters, and a sentence names a field by at most 120 characters of its label. Upstream a
+  sentence repeats the value that did not fit; here it repeats nothing of the value and nothing of the question.
+- The functions raise `MessageError` of `parlor_room/messages.py`, which `failure` in `parlor_room/routes.py` answers
+  with 422 and its own sentence. Upstream they return a reason for the caller to print.
+- A default of a field is checked with the same check as an answer, and `low` may not stand over `high`.
+- The entry and the adapter are Parlor Room's: `Approval` and `Answered` in `parlor_room/snapshot.py`, the route in
+  `parlor_room/approvals_api.py`, and `Session.decide` in `parlor_room/sessions.py`. Nothing upstream is about a
+  terminal transcript, a relay or a page.
+- The helpers `_is_text`, `_text_problem`, `_range_problem`, `_choice_problem`, `_named`, `_offered_choices` and
+  `entry_problem` are written for this repository; they hold the limits above and are not from this source.
+
+MIT License
+
+Copyright (c) 2026 Yoav Mor
+Copyright (c) 2026 The Backshop
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
