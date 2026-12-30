@@ -216,6 +216,7 @@ One exchange room for each site in v0.5 (`site_config.MAX_EXCHANGE_ROOMS = 1`). 
 not have to give it up to join an exchange room.
 
 The room has at most 8 agent members, as today (`parlor_room/site_config.py:29`), counted over both sites.
+Each site can state at most 32 people, including agents and accounts that may write.
 Each site takes at most 4 outside members by default (`max_outside_members`, 0 to 7).
 
 ### 3.2 The envelope
@@ -254,7 +255,7 @@ In the shared repository (section 3.10), each envelope is **one line** in a `.js
 | `type` | Further keys | Meaning |
 |---|---|---|
 | `hello` | `label` (the site display name, 1 to 40 chars), `site_slug` (2 to 20 chars of `a-z`, `0-9`, `-`), `release` (text, display only), `formats` (list of integers), `features` (list of words), `confirmed` (boolean), `prev_last` (the last `n` of the epoch before, or 0) | The first envelope of each epoch, and again after each start of the server |
-| `roster` | `members`: at most 8 of `{"id", "rev", "role", "handle", "name", "look", "kind", "provider", "model"}`; `confirmed`: list of `{"id", "rev"}` for the partner's members this site admitted; `takes`: this site's border numbers, or null | The whole statement each time; the newest replaces the one before |
+| `roster` | `members`: at most 32 people from this site (agents and accounts that may write), each with `{"id", "rev", "role", "handle", "name", "look", "kind", "provider", "model"}`; `confirmed`: list of `{"id", "rev"}` for the partner's members this site admitted; `takes`: this site's border numbers, or null | The whole statement each time; the newest replaces the one before |
 | `message` | `sender` (a crossing ID of the newest roster), `msg_id` (32 hex), `kind` (`message` or `working`), `body`, `seen` (`{"epoch", "n"}`, the highest number of the partner that the sender had taken), and optionally `for` (`{"origin", "epoch", "n"}` of the message that a `working` line answers), `ref` (`{"kind", "id"}`), `image` (`{"withheld": true}`), `outcome` (`{"state": "uncertain", "key"}`) | One chat line |
 | `receipt` | `through` (`{"epoch", "n"}`: every number up to it is settled), `not_taken`: the newest, at most 50, of `{"epoch", "n", "why"}`, `listed_from` (`{"epoch", "n"}`: from here to `through`, `not_taken` is complete), `counts`: totals by reason | Cumulative; the newest replaces the one before. Says nothing about a single number below `listed_from` |
 | `tombstone` | `target` (an `n` of the sender's own stream, in this epoch or an earlier one: `{"epoch", "n"}`) | The sender removed its own message from the room and asks the partner to do the same |
@@ -612,7 +613,8 @@ controls → Exchange**; a number can be lowered freely and raised to its ceilin
 | Messages from the partner in all | 40 in an hour and 10 in a minute | 120 and 30 | `border.allow` | `rate` |
 | Control envelopes | the same fetch, byte, envelope and per-pass caps as chat | fixed | carrier and inbox | A saturated pass ends at the last settled number. Resume with the next number. Chat rate limits never swallow a roster withdrawal, receipt or removal. |
 | Outside members | 4 | 7 | `roster` | the member stays `proposed` with "No free place" |
-| A roster statement | 16 KiB, 8 members | fixed | `inbox` step 6 | `shape` |
+| Agent members over both sites | 8 | fixed | `roster` | no free place for another agent |
+| A roster statement | 16 KiB, 32 people per site | fixed | `inbox` step 6 | `shape` |
 | Hours, pause and mute of one outside member, or of all outside `message`s | the room's | | `policy.inbound_allowed`, `mutes`, `paused_outside` | `window`, `paused`, `muted`; settled; counted (`message` only) |
 | A message that arrives late | older than 7 days: not taken | 30 days | `border.allow` | `late`; a notice gives the number |
 | A long absence | a message more than 500 numbers below `newest_verified` (from MAC-verified `tip`/`in`, section 3.5) is not taken | 2,000 | `border.allow` | `late` for the older ones |
@@ -807,7 +809,7 @@ turning `asks` on require a passkey touch; `cut` never requires a touch so an ow
 | `POST /api/exchange/cut` | owner | `room`, `revision` | `{"state": "cut"}` |
 | `POST /api/exchange/purge-external` | owner | `room`, `revision` | `{"removed": count}`. Removes this site's local copies of external messages ("Removed from the room"), allowed before and **after a cut**, sends nothing. |
 | `POST /api/exchange/hold` | owner | `room`, `pair`, `origin`, `epoch`, `held_n` (null for `resume_habit`), `action` (`again`, `skip`, or `resume_habit`), `revision` | the stream or carrier state. A stale pair or held number is `409 exchange_state`. |
-| `POST /api/exchange/delete` | operator | `room`, `seq` | `{"removed": true, "partner": "asked"}` |
+| `POST /api/exchange/delete` | operator | `room`, `seq` | `{"removed": true, "partner": WORD}`, where WORD is `asked`, `here_only` or `not_sent` |
 | `GET /api/exchange/members` | viewer | `room` | both rosters with states, `rev`, `confirmed_rev`, and the `takes` numbers of the partner |
 | `POST /api/exchange/asks` | owner (touch when turning on) | `room`, `member_id` (a local member), `on`, `revision` | the member row |
 | `GET /api/exchange/settings` | owner | `room` | the border numbers with their ceilings and the revision |
@@ -1108,9 +1110,13 @@ as an outbox row.
   envelopes stay longer on the branch and the page says so. Whether the git host still holds unreachable
   objects, and for how long, is the host's matter; the setup page says so plainly.
 - **Wording: "removed from the room" and never "erased".** At the site that removes an own message
-  (`POST /api/exchange/delete`): the body is replaced by "Removed from the room", the row of `exchange_deleted`
-  is written, the outbox row and its chunk entry become a `gone` envelope at the same number (raising `rewrite`
-  when rewrites are allowed; no gap appears), and a `tombstone` is sent. At the partner: a `tombstone` for a
+  (`POST /api/exchange/delete`), the body becomes "Removed from the room" and the answer is `asked` when
+  the site queues a tombstone for the partner, `here_only` when it removes the message here alone (including
+  when it cannot tell whether the line went out), or `not_sent` when the message was never numbered for exchange.
+  With `asked`, the site records the removal and requests a branch rewrite along with the tombstone, while
+  `here_only` can also request a rewrite if it replaced the message envelope with `gone`.
+  For `here_only` and `not_sent`, the page's `outbound` entry has state `removed` with the answer in `why`.
+  At the partner: a `tombstone` for a
   message of its sender replaces the body by "Removed from the room by South" and removes it from every
   member's feed that has not read it. A member that already read it has it in its own transcript; no site can
   take that back, at either side.
