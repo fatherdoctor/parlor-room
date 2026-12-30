@@ -2,7 +2,7 @@
 // (docs/designs/rooms-from-the-page.md, section 11). On a phone the button stands in the heading of the chat list, on a
 // wide page in a row above the list. This file looks for no page element when it is imported, so the room's view can import
 // it in a test without a page; index.js connects it.
-import { exchange } from "../core/api.js";
+import { answered, exchange } from "../core/api.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
@@ -93,9 +93,16 @@ export const deletedHere = new Set();
 // answer on its way.
 export async function refreshUntil(done) {
   const check = () => done(getState().sessions ?? []);
-  for (let turn = 0; turn < 20 && !check(); turn++) {
-    if (turn) await new Promise(resolve => { setTimeout(resolve, 250); });
-    await refreshList();
+  const deadline = performance.now() + 5000;
+  while (!check() && performance.now() < deadline) {
+    try {
+      await answered(refreshList(), Math.max(0, deadline - performance.now()));
+    } catch {
+      break;
+    }
+    if (!check()) {
+      await new Promise(resolve => { setTimeout(resolve, Math.min(250, Math.max(0, deadline - performance.now()))); });
+    }
   }
   return check();
 }
@@ -134,10 +141,10 @@ export function RoomsHeading() {
 // --- The parts that both dialogs use ---
 
 // `dialog` is a ref of the caller, who closes it. The browser gives the focus back to the button that opened it.
-export function RoomsDialog({ dialog, title, onClose, children, compact = false, question = false }) {
+export function RoomsDialog({ dialog, title, onClose, onCancel, children, compact = false, question = false }) {
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   return html`
-    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
+    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose} onCancel=${onCancel}>
       <h2 id="rooms-dialog-title">${title}</h2>
       ${children}
     </dialog>
@@ -195,12 +202,17 @@ function NewRoomDialog() {
   const { sessions, read, state, line } = useStore(roomsState);
   const rows = useMembers({ members: sessions });
   const dialog = useRef(null);
-  const sent = useRef(false);
+  const busy = useRef(false);
+  const saved = useRef(null);
+  const recoveryButton = useRef(null);
+  const [pending, setPending] = useState(false);
+  const [created, setCreated] = useState(false);
   const [name, setName] = useState("");
   // What the person ticked or cleared, by ID. The others have the tick that the page gives them.
   const [choices, setChoices] = useState({});
   const [note, setNote] = useState("");
   useLayoutEffect(() => { void loadRooms(); }, []);
+  useLayoutEffect(() => { if (created && !pending) recoveryButton.current?.focus(); }, [created, pending]);
 
   const { state: tapState, agents } = useStore(agentsState);
   const entries = useStore(({ sessions: list }) => list) ?? [];
@@ -238,16 +250,40 @@ function NewRoomDialog() {
     </div>`;
   };
 
+  function finish() {
+    busy.current = false;
+    setPending(false);
+  }
+
+  async function openSavedRoom() {
+    const id = saved.current;
+    if (id && await refreshUntil(list => list.some(entry => entry.id === id)) && dialog.current?.open) {
+      dialog.current.close();
+      location.hash = `s=${encodeURIComponent(id)}`;
+    } else {
+      setCreated(true);
+    }
+    finish();
+  }
+
+  function retry() {
+    if (busy.current || !saved.current) return;
+    busy.current = true;
+    setPending(true);
+    void openSavedRoom();
+  }
+
   async function create(event) {
     event.preventDefault();
-    if (sent.current || !label || !chosen.length) return;
-    sent.current = true;
+    if (busy.current || saved.current || created || !label || !chosen.length) return;
+    busy.current = true;
+    setPending(true);
     setNote("");
     let room;
     try {
       room = await ask("/api/rooms", { label, agents: chosen });
     } catch (error) {
-      sent.current = false;
+      finish();
       setNote(refusal(error, id => {
         const row = rows.find(item => item.id === id);
         return row && memberName(row);
@@ -255,15 +291,22 @@ function NewRoomDialog() {
       if (error.status === 409) void loadRooms();
       return;
     }
-    if (tapState === "ready" && room?.id) beginRoom(room.id, chosen.length);
-    const listed = await refreshUntil(list => list.some(({ id }) => id === room?.id));
-    dialog.current?.close();
-    if (listed) location.hash = `s=${encodeURIComponent(room.id)}`;
+    saved.current = room?.id;
+    if (tapState === "ready" && saved.current) beginRoom(saved.current, chosen.length);
+    await openSavedRoom();
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}>
-      <form class="name-form" noValidate onSubmit=${create}>
+    <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}
+      onCancel=${event => { if (busy.current) event.preventDefault(); }}>
+      ${created ? html`<div class="name-form">
+        <p role="status">Room created. ${pending ? "Refreshing the chat list…" : "The room could not open."}</p>
+        <div class="actions desktop-actions">
+          <button type="button" class="secondary" disabled=${pending} onClick=${() => dialog.current.close()}>Close</button>
+          ${saved.current && html`<button type="button" class="primary" disabled=${pending}
+            ref=${recoveryButton} onClick=${retry}>Refresh and open room</button>`}
+        </div>
+      </div>` : html`<form class="name-form" noValidate onSubmit=${create}>
         <label for="new-room-name">Name</label>
         <input id="new-room-name" type="text" autocomplete="off" maxlength=${MAX_LABEL} value=${name}
           onInput=${event => setName(event.currentTarget.value)} />
@@ -274,13 +317,13 @@ function NewRoomDialog() {
         </div>
         <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
         <div class="actions desktop-actions">
-          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
-          <button type="submit" class="primary" disabled=${!label || !chosen.length} onClick=${event => {
+          <button type="button" class="secondary" disabled=${pending} onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary" disabled=${pending || !label || !chosen.length} onClick=${event => {
             // The second press of a double click sends nothing, also when the first one was refused at once.
             if (event.detail > 1) event.preventDefault();
           }}>Create</button>
         </div>
-      </form>
+      </form>`}
     </${RoomsDialog}>
   `;
 }

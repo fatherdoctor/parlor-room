@@ -176,6 +176,61 @@ for (const width of WIDTHS) {
   });
 }
 
+for (const [name, delayedList] of [
+  ["on-time list", null],
+  ["room missing until retry", route => route.fulfill({ json: { sessions: [chat] } })],
+  ["stalled refresh until retry", () => {}],
+]) {
+  test(`opening a saved room with the ${name}`, async () => {
+    await withPage(async ({ page, server, dialog, button }) => {
+      let releaseCreate;
+      const createResponse = new Promise(resolve => { releaseCreate = resolve; });
+      await page.route("**/api/rooms", async route => {
+        if (route.request().method() === "POST") await createResponse;
+        return route.fallback();
+      });
+      let releaseList;
+      const firstList = new Promise(resolve => { releaseList = resolve; });
+      let listRequested = false;
+      let recovering = false;
+      await page.route("**/api/sessions?*", async route => {
+        if (server.rooms.length && !recovering) {
+          listRequested = true;
+          await firstList;
+          if (delayedList) return delayedList(route);
+        }
+        return route.fallback();
+      });
+
+      await button.click();
+      await dialog.getByLabel("Name", { exact: true }).fill("Garden");
+      await dialog.getByRole("checkbox", { name: /Rivet/ }).check();
+      const create = dialog.getByRole("button", { name: "Create" });
+      await create.click();
+      assert.equal(await create.isDisabled(), true);
+      releaseCreate();
+      await until(() => listRequested, "a list request while opening the saved room");
+      assert.equal(await create.isDisabled(), true);
+      const [room] = server.rooms;
+      releaseList();
+
+      if (delayedList) {
+        const retry = dialog.getByRole("button", { name: /refresh.*open/i });
+        await retry.waitFor({ timeout: 6500 });
+        await dialog.getByRole("status").filter({ hasText: /created/i }).waitFor();
+        assert.notEqual(new URL(page.url()).hash, `#s=${room.id}`);
+        recovering = true;
+        await retry.click();
+      }
+
+      await page.waitForFunction(id => window.testStream.url === `/api/room/events?room=${id}`, room.id,
+        { timeout: 6500 });
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(server.posts, [["/api/rooms", { label: "Garden", agents: ["rivet"] }]]);
+    });
+  });
+}
+
 test("with no agent that can join the list is one line with a link to the docs", async () => {
   for (const agents of [[], [agent("juniper", "Juniper", "not_linked", "Room access is off for this agent.")]]) {
     await withPage(async ({ dialog, button }) => {

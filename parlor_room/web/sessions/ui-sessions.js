@@ -4,7 +4,7 @@
 // table in core/legacy-dom.js.
 import { clearRoomDrafts, forgetDraft, restoreDraft } from "../composer/box.js";
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
-import { request } from "../core/api.js";
+import { answered, request } from "../core/api.js";
 import {
   activityStatus, answerUpcalls, upcalls, approvals, conversationHistory, drawer, element, events, lists, message, rail, sessionsButton,
   setNotice, textElement,
@@ -470,7 +470,7 @@ export async function refreshSessionSummaries() {
   try {
     const askedAt = performance.now();
     const { query, asked } = askSeen(current);
-    const response = await request(`/api/sessions?${query}`);
+    const response = await answered(request(`/api/sessions?${query}`), 4000);
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
