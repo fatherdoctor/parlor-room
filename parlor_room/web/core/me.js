@@ -21,7 +21,15 @@ const slice = createSlice("me", {
   account: null, label: "", role: "owner", capabilities: ["read", "write", "administer"], mail: [], devices: [],
 });
 
+// Questions to the server and edits of this page take their numbers from one row. `shown` is the number of what the page
+// shows: an answer to a question from before it is old, however late it comes, and would undo the edit.
+let turns = 0;
+let shown = 0;
+
+// An edit of this page. It is newer than each question that is still on its way.
 export function setMe(value) {
+  turns += 1;
+  shown = turns;
   slice.update(() => value);
 }
 
@@ -69,11 +77,16 @@ export async function loadMe() {
   if (!answer) return;
   known = identityOf(answer);
   keepOwnPosts();
-  show(answer);
+  setMe(filled(answer));
 }
 
-function show(answer) {
-  setMe({ ...answer, label: answer.label ?? "", mail: answer.mail ?? [], devices: answer.devices ?? [] });
+const filled = answer => ({ ...answer, label: answer.label ?? "", mail: answer.mail ?? [], devices: answer.devices ?? [] });
+
+// Shows the answer to the question with the number `turn`, unless the page shows something newer already.
+function show(answer, turn) {
+  if (turn < shown) return;
+  shown = turn;
+  slice.update(() => filled(answer));
 }
 
 // Runs before any room is drawn. Posts and saved drafts of another person go, and so do any that nobody is named for:
@@ -208,10 +221,13 @@ async function check(fresh = false) {
   const keepsDrafts = getState().sessions?.length === 0
     && (document.getElementById("draft-recovery")?.hidden === false || document.querySelector(".sign-in.passkey") !== null);
   let gone = false;
+  turns += 1;
+  const turn = turns;
   try {
     const answer = await askMe();
+    // An old answer still says who is there: only its lists are left out.
     gone = answer !== null && identityOf(answer) !== known;
-    if (fresh && answer && !gone && !ended) show(answer);
+    if (fresh && answer && !gone && !ended) show(answer, turn);
   } catch (error) {
     // Any other failure says nothing about the person.
     gone = error.status === 401 && !keepsDrafts;

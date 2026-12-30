@@ -433,7 +433,8 @@ export function DevicesSetting() {
     return at < 0 ? null : (remaining[at + 1] ?? remaining[at - 1] ?? null);
   };
 
-  // Shown at once; `refreshMe` then brings what the server has.
+  // Called after the server made the change. Shown at once; `refreshMe` then brings what the server has. `setMe` keeps out
+  // the answer to a question from before the change, as the one of the opening: it still lists a removed passkey.
   const changePasskeys = edit => {
     const current = getState().me;
     setMe({ ...current, passkeys: edit(listOf(current.passkeys)) });

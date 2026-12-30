@@ -216,6 +216,29 @@ test("on focus another identity empties the page, and anything else changes noth
   }
 });
 
+test("an answer from before an edit of the page still ends another identity", async () => {
+  for (const [name, answer] of [["another account", person({ account: "moss" })], ["signed out", refused(401)]]) {
+    await withBrowser(async ({ server, open }) => {
+      const tab = await open();
+      await tab.connected();
+      await tab.leaveTraces();
+      const before = tab.count("/api/me");
+      let release;
+      server.wait["/api/me"] = new Promise(resolve => { release = resolve; });
+      server.me = answer;
+      await tab.page.evaluate(async () => {
+        const { refreshMe, setMe } = await import("/core/me.js");
+        const { getState } = await import("/core/store.js");
+        void refreshMe();
+        setMe({ ...getState().me, passkeys: [] });
+      });
+      await until(() => tab.count("/api/me") > before, `${name}: the question`);
+      release();
+      await tab.emptied(name);
+    });
+  }
+});
+
 test("a signed-in page with no chat still ends on a 401", async () => {
   await withBrowser(async ({ server, open }) => {
     server.sessions = [];
