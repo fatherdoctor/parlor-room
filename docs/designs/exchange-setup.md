@@ -29,7 +29,7 @@ the order of the pairing steps (section 6.2). The shared account option needs a 
 | The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6, tasks 27 and 32 | Gone. There are two ways and no third. |
 | "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
 | The sign-in notice at every opening of the Exchange window | 3.10, task 27 | Gone. The window of this snapshot has no such notice, and none comes back. |
-| The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello` (section 6.2). |
+| The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello`, which announces a value of that site (section 6.2). |
 | The invitation lives 24 hours | 3.3, C1.7 | 2 hours, if the owner agrees (section 15, point 4). |
 
 **Two more points change only if the owner says yes** (section 15, points 1 and 2):
@@ -568,32 +568,37 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 
 ### 6.2 How both owners get the six digits
 
-The inviting site must pin the other end before it draws or sends the random value used in the number.
+The inviting site must pin the other end before it draws or sends its random value for the number. The accepting
+site announces its own random value before that and sends it afterwards.
 Both teams must agree on the format and a model other than Gemini must review this sequence before any build.
 
 | Step | Who | What happens |
 |---|---|---|
 | 1 | Inviting site | Makes a single-use invitation that identifies the new comparison format. No random value for the number exists yet. |
-| 2 | Accepting site | Saves the pairing and sends its first `hello` with its site ID. |
-| 3 | Inviting site | Pins the first valid `hello` with `Keys.pin` (`keys.py:306-322`) and saves the pinned site ID to disk. That ID is fixed for this invitation. |
+| 2 | Accepting site | Draws 32 random bytes of its own and saves them with the pairing. Its first `hello` holds its site ID and only the SHA-256 of these bytes, *the announcement*. |
+| 3 | Inviting site | Pins the first valid `hello` with `Keys.pin` (`keys.py:306-322`) and saves the pinned site ID and the announcement to disk together. Both are fixed for this invitation. |
 | 4 | Inviting site | Only after the pin is durable, draws 32 fresh random bytes for this pairing. It saves the value in the key file before sending it in a second `hello`. |
-| 5 | Accepting site | Checks that the `hello` belongs to the inviting site, pair and epoch, then saves the value for that pairing. |
-| 6 | Both sites | Include the saved value in the calculation below and show the six digits in two groups of three, including any initial zeros. |
+| 5 | Accepting site | Checks that the `hello` belongs to the inviting site, pair and epoch, then saves the first value for that pairing. Only after this save is durable, sends its own value in a second `hello`. |
+| 6 | Inviting site | Takes the value of the accepting site only from the pinned site and only when its SHA-256 is the saved announcement, then saves it. |
+| 7 | Both sites | Include both saved values in the calculation below and show the six digits in two groups of three, including any initial zeros. |
 
 Both `check_digits` (`keys.py:95-100`) and `digits` (`parlor_room/exchange/api.py:63-74`) use the existing
-HMAC-SHA256 calculation with the pairing secret, pair, sorted site IDs and epoch, appending the 32 bytes to
-the input. Each invitation allows one comparison. The chance of a coincidental match is one in a million.
+HMAC-SHA256 calculation with the pairing secret, pair, sorted site IDs and epoch, appending the 32 bytes of the
+inviting site and then the 32 bytes of the accepting site to the input. Neither end can choose its value after it
+has seen the other one. Each invitation allows one comparison, with a chance of one in a million that two
+different pairings show the same number. The order and the announcement are both required for this.
 
-- **Confirmation.** Each site needs the pinned identities and the saved value before it shows a number. Until
+- **Confirmation.** Each site needs the pinned identities and both saved values before it shows a number. Until
   then `pending_confirm` is null, **Connect** is disabled and `POST /api/exchange/confirm` returns
-  `409 exchange_state`. A conflicting value or a second site leaves the pairing `refused`.
+  `409 exchange_state`. A first `hello` without the announcement is not pinned. A conflicting value, a value that
+  does not fit the announcement or a second site leaves the pairing `refused`.
 - **Restart.** With a saved pin alone, resume at step 4. With a saved value, reuse it on every retry.
   A repeated `hello` with the same value changes nothing. A fresh invitation starts again at step 1.
-- **Storage.** Keep the value in a private key file field (`PAIR_FILE_PRIVATE`, `records.py:106`). Keep it
+- **Storage.** Keep both values in private key file fields (`PAIR_FILE_PRIVATE`, `records.py:106`). Keep them
   out of route answers, logs, audit records and settings backups.
 - **Compatibility.** Both sides update before pairing. The invitation gains a required format marker. Older
   versions reject the extra field (`keys.py:129`). Updated sites refuse new pairings without the marker.
-  The value travels in the `x` object of the inviting site's second `hello` (3.2). The envelope version stays
+  The announcement and the values travel in the `x` object of each `hello` (3.2). The envelope version stays
   the same. Neither site falls back to the old calculation for a new pairing.
 - **Key changes.** `rekey` keeps both pinned site IDs and its existing invitation and number format.
 
@@ -886,9 +891,11 @@ for an empty repository.
   `parlor_room/exchange/api_members.py`, `tests/test_exchange_keys.py`, `tests/test_exchange_api.py`,
   `tests/test_exchange_api_members.py`, `tests/test_exchange_join.py`.
   Tests cover both sites showing the same six digits, a durable pin before the first draw or send, restarts
-  before and after saving the value, and refusal of a second site or conflicting value. A missing value
-  prevents confirmation. A new pairing requires the format marker. Route answers and audit records omit
-  the value. The carrier accepts the second `hello` before a push. Key changes and invitation expiry still work.
+  before and after saving each value, and refusal of a second site, a conflicting value or a value that does not
+  fit the announcement. The accepting site sends its value only after it saved the other one. A missing
+  announcement or value prevents confirmation. A new pairing requires the format marker. Route answers and audit
+  records omit both values. The carrier accepts each second `hello` before a push. Key changes and invitation
+  expiry still work.
 
 Five cards, one after another, each at most ten files:
 
