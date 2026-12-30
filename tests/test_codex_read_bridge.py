@@ -24,6 +24,7 @@ from parlor_room.masking import MASKED
 from parlor_room.onboard import member_files
 from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_codex_queue_mutation import QueueServer
 from test_codex_too_long import MESSAGE, ROWS, SHORT, SlowHistory, make_sparse, rollout_clock
 
 
@@ -384,6 +385,201 @@ class CodexBridgeTests(unittest.TestCase):
             reply = self.client.exchange(wake_line(), 1024)
         self.assertEqual(reply, {"id": WAKE_ID, "accepted": False, "reason": "off"})
         self.assertEqual([name for name, _, _ in self.server.adapter.mock_calls], [])
+
+
+@unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
+class QueueBridgeTests(unittest.TestCase):
+    """The change of one queued send over the real bridge socket. The helper runs the mutation tests' Codex adapter
+    over their fake app-server with the native queue, and the client is the read link's own."""
+
+    # name, a helper from before, the switch off before the press, the state of the app-server, the action,
+    # the word of the first press, the texts that wait after it, the changes Codex was asked for, and the word
+    # of a second press. "refused" is the ValueError of a bridge that answers no.
+    TABLE = (
+        ("a queued edit", False, False, None, "edit", "edited", ["New text"], 1, "edited"),
+        ("a removal", False, False, None, "remove", "removed", [], 1, "gone"),
+        ("a consumed submission, edit", False, False, "consumed", "edit", "gone", [], 1, "gone"),
+        ("a consumed submission, removal", False, False, "consumed", "remove", "gone", [], 1, "gone"),
+        ("a lost reply, edit", False, False, "lost", "edit", "uncertain", ["New text"], 1, "gone"),
+        ("a lost reply, removal", False, False, "lost", "remove", "uncertain", [], 1, "gone"),
+        ("an unknown error, edit", False, False, "error", "edit", "uncertain", ["Sample"], 1, "uncertain"),
+        ("an unknown error, removal", False, False, "error", "remove", "uncertain", ["Sample"], 1, "uncertain"),
+        ("the switch off before the press", False, True, None, "edit", "refused", ["Sample"], 0, "refused"),
+        ("the switch off before the press, removal", False, True, None, "remove", "refused", ["Sample"], 0, "refused"),
+        ("a helper from before", True, False, None, "edit", "refused", ["Sample"], 0, "refused"),
+    )
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = str(Path(folder.name) / "snapshot.sock")
+        self.server = socketserver.UnixStreamServer(self.path, SnapshotRequest)
+        self.addCleanup(self.server.server_close)
+        self.server.caller_uid = os.geteuid()
+        self.server.enable_file = Path(folder.name) / "send-enable"
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+        self.client = CodexBridgeAdapter(self.path, os.geteuid())
+
+    def start(self, legacy=False):
+        """One helper with a fresh adapter and a fresh app-server; `legacy` hides the change of a queued send,
+        as a helper from before does."""
+        self.switch_on()
+        self.provider = QueueServer("/unused")
+        opened = patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.provider)
+        opened.start()
+        self.addCleanup(opened.stop)
+        adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True)
+        if legacy:
+            adapter.edit_queued = None
+        self.addCleanup(adapter.close)
+        previous = getattr(self.server, "adapter", None)
+        if previous is not None:
+            previous.close()
+        self.server.adapter = adapter
+
+    def switch_on(self):
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+
+    def negotiate(self, legacy=False):
+        """One snapshot of the helper: the offer of the change stands for the generation it answers with."""
+        state = self.client.snapshot()
+        self.assertTrue(state["send"])
+        self.assertEqual(self.client.edits, not legacy)
+        return state["generation"]
+
+    def send(self, generation, reference="send-1"):
+        return self.client.send("Sample", generation, edit_reference=reference)
+
+    def press(self, action, generation, reference="send-1"):
+        """One press of edit or remove; "refused" when the bridge answers no, which is a ValueError."""
+        try:
+            if action == "edit":
+                return self.client.edit_queued(reference, generation, "New text")
+            return self.client.remove_queued(reference, generation)
+        except ValueError:
+            return "refused"
+
+    def changes(self):
+        return [row for row in self.provider.writes
+                if row.get("method") in ("thread/queue/update", "thread/queue/delete")]
+
+    def test_a_queued_send_change_before_the_first_snapshot_is_refused(self):
+        # The class defaults stand in: neither __init__ sets them, so a change or a question before the first
+        # snapshot stays refused instead of raising AttributeError.
+        with self.assertRaises(ValueError):
+            self.client.remove_queued("send-1", "a" * 32)
+        with self.assertRaises(ValueError):
+            self.client.edit_queued("send-1", "a" * 32, "New text")
+        self.assertFalse(self.client.queued_handle("send-1", "a" * 32))
+
+    def test_the_table_of_one_queued_send_over_the_bridge(self):
+        for name, legacy, off, state, action, word, waiting, calls, again in self.TABLE:
+            with self.subTest(name):
+                self.start(legacy=legacy)
+                generation = self.negotiate(legacy)
+                self.assertEqual(self.send(generation), "queue")
+                self.assertEqual(self.client.queued_handle("send-1", generation), not legacy)
+                if state == "consumed":
+                    self.provider.queue.clear()
+                if off:
+                    self.server.enable_file.unlink()
+                self.provider.fault = state if state in ("lost", "error") else None
+                self.assertEqual(self.press(action, generation), word)
+                self.assertEqual(self.provider.waiting(), waiting)
+                self.assertEqual(len(self.changes()), calls)
+                if word != "refused":
+                    # The question answers while the send does: a second press changes it once more, or finds it gone.
+                    self.assertEqual(self.client.queued_handle("send-1", generation), again != "gone")
+                # A refusal is never sent again: the second press writes nothing more.
+                self.assertEqual(self.press(action, generation), again)
+                self.assertEqual(self.provider.waiting(), waiting)
+                self.assertEqual(len(self.changes()), calls + (0 if word == "refused" else int(again != "gone")))
+
+    def test_the_negotiated_send_answer_says_whether_a_handle_was_kept(self):
+        self.start()
+        generation = self.negotiate()
+        request = {"type": "send", "text": "Sample", "generation": generation, "edit": "send-1"}
+        self.assertEqual(self.client.exchange(wire_json(request) + b"\n", 1024),
+                         {"accepted": True, "queued": True, "handle": True})
+        self.assertEqual(self.provider.waiting(), ["Sample"])
+        # An idle thread takes the text at once: nothing waits there, so no handle.
+        self.provider.status, self.provider.queue = "idle", []
+        self.assertEqual(self.client.exchange(wire_json(dict(request, edit="send-2")) + b"\n", 1024),
+                         {"accepted": True, "handle": False})
+        self.provider.status, self.provider.queue = "active", []
+        # A packet of another shape, generation or name is refused before any write, and no refusal is sent again.
+        for bad in (dict(request, thread="other"), dict(request, generation="0" * 31), dict(request, edit=5),
+                    dict(request, edit=""), dict(request, edit="x" * 65),
+                    {"type": "edit_queued", "generation": generation, "reference": "send-1"},
+                    {"type": "edit_queued", "generation": generation, "reference": "send-1", "text": "New", "turn": "x"},
+                    {"type": "remove_queued", "generation": "nope", "reference": "send-1"},
+                    {"type": "queued_handle", "generation": generation, "reference": None}):
+            with self.subTest(request=bad):
+                self.assertEqual(self.client.exchange(wire_json(bad) + b"\n", 1024), {"accepted": False})
+        self.assertEqual((self.changes(), self.provider.waiting()), ([], []))
+
+    def test_a_refused_packet_never_writes_and_an_old_helper_falls_back_to_the_existing_packet(self):
+        # The switch off at the send: the negotiated packet is refused before any write, and the client sends no more.
+        self.start()
+        generation = self.negotiate()
+        self.server.enable_file.unlink()
+        with self.assertRaises(ValueError):
+            self.send(generation)
+        self.assertEqual([row.get("method") for row in self.provider.writes
+                          if row.get("method") in ("thread/queue/add", "thread/queue/update",
+                                                   "thread/queue/delete")], [])
+        # A negotiated packet to a helper from before is refused, and its one write stays the legacy send alone.
+        # The negotiated send packet itself meets the same refusal at the helper: it writes nothing either.
+        self.start(legacy=True)
+        generation = self.negotiate(legacy=True)
+        self.assertEqual(self.send(generation), "queue")
+        for request in ({"type": "edit_queued", "generation": generation, "reference": "send-1", "text": "New text"},
+                        {"type": "remove_queued", "generation": generation, "reference": "send-1"},
+                        {"type": "queued_handle", "generation": generation, "reference": "send-1"},
+                        {"type": "send", "text": "Second", "generation": generation, "edit": "send-2"}):
+            self.assertEqual(self.client.exchange(wire_json(request) + b"\n", 1024), {"accepted": False})
+        self.assertEqual((self.changes(), self.provider.waiting()), ([], ["Sample"]))
+        # The switch asked again right before the write: a function that says no there stops the change, also of a
+        # negotiated send. Yes at the start of the request, no right before the write.
+        self.start()
+        generation = self.negotiate()
+        self.assertEqual(self.send(generation), "queue")
+        asked = []
+
+        def switch():
+            asked.append(1)
+            return len(asked) == 1
+
+        self.server.send_switch = switch
+        try:
+            for change in (lambda: self.client.edit_queued("send-1", generation, "New text"),
+                           lambda: self.send(generation)):
+                asked.clear()
+                with self.assertRaises(ValueError):
+                    change()
+                self.assertEqual(len(asked), 2)
+        finally:
+            self.server.send_switch = None
+        self.assertEqual((self.changes(), self.provider.waiting()), ([], ["Sample"]))
+
+    def test_a_peer_of_another_account_cannot_change_a_queued_send(self):
+        self.start()
+        generation = self.negotiate()
+        self.assertEqual(self.send(generation), "queue")
+        with patch("parlor_room.codex_read_bridge.peer_uid", return_value=0):
+            # A raw test socket, as another account's client could use it.
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(1)
+                peer.connect(self.path)
+                peer.sendall(wire_json({"type": "remove_queued", "generation": generation,
+                                        "reference": "send-1"}) + b"\n")
+                with peer.makefile("rb") as stream:
+                    self.assertEqual(stream.readline(513), b"")
+        self.assertEqual((self.changes(), self.provider.waiting()), ([], ["Sample"]))
 
 
 @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid(), "requires an unprivileged socket peer")

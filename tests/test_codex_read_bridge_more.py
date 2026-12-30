@@ -16,11 +16,13 @@ from unittest.mock import Mock, call, patch
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import windows_codex
 from parlor_room.codex_adapter import UnixWebSocket
-from parlor_room.codex_read_bridge import WAKE_LINE, CodexBridgeAdapter, CodexWake, SnapshotRequest
+from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
+                                           SnapshotRequest)
 from parlor_room.messages import validate_message
 from parlor_room.onboard import ask_server, attend, member_files
 from parlor_room.room import endpoint, wake_paste
 from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_codex_queue_mutation import QueueServer
 from test_codex_read_bridge import NOW, READS, WAKE_ID, wake_line
 from test_onboard_attend import NO, YES, Tap, allowed
 
@@ -652,3 +654,56 @@ class HelperBridgeTests(unittest.TestCase):
                 self.assertEqual(member_files.read_private(path), {**before, "owner_process": expected})
         # The helper stays, also while its agent is away.
         self.assertFalse(self.helper.ended.is_set())
+
+
+@unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
+class QueueBridgeOfferTests(unittest.TestCase):
+    """The offer of the change of one queued send over the real bridge socket: the generation the offer stands for,
+    and the snapshot that cannot send. The helper is the mutation tests' Codex adapter over their fake app-server."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = str(Path(folder.name) / "snapshot.sock")
+        self.server = socketserver.UnixStreamServer(self.path, SnapshotRequest)
+        self.addCleanup(self.server.server_close)
+        self.server.caller_uid = os.geteuid()
+        self.server.enable_file = Path(folder.name) / "send-enable"
+        self.server.enable_file.write_text("enabled\n")
+        self.server.enable_file.chmod(0o600)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.server.shutdown)
+        self.client = CodexBridgeAdapter(self.path, os.geteuid())
+        self.provider = QueueServer("/unused")
+        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.provider))
+        adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True)
+        self.addCleanup(adapter.close)
+        self.server.adapter = adapter
+
+    def negotiate(self):
+        state = self.client.snapshot()
+        self.assertTrue(state["send"] and self.client.edits)
+        return state["generation"]
+
+    def test_a_generation_without_the_offer_refuses_the_change_without_a_packet(self):
+        generation = self.negotiate()
+        self.client.send("Sample", generation, edit_reference="send-1")
+        # A generation that holds no offered change: the client refuses before any packet, and nothing is written.
+        with self.assertRaises(ValueError):
+            self.client.edit_queued("send-1", "b" * 32, "New text")
+        with self.assertRaises(ValueError):
+            self.client.remove_queued("send-1", "b" * 32)
+        self.assertEqual(self.client.queued_handle("send-1", "b" * 32), False)
+        self.assertEqual(self.provider.waiting(), ["Sample"])
+
+    def test_a_snapshot_without_send_offers_no_change(self):
+        # The helper offers the change only with `send`: with the switch off the snapshot holds no offer, also not
+        # from a helper that would answer with one anyway; the client keeps the offer behind `send` as well.
+        self.server.enable_file.unlink()
+        self.assertNotIn("edits", self.client.exchange(bridge.REQUEST, bridge.MAX_SNAPSHOT))
+        with patch.object(self.client, "exchange",
+                         return_value={"events": [], "status": "Connected", "send": False, "edits": True}):
+            state = self.client.snapshot()
+        self.assertFalse(self.client.edits)

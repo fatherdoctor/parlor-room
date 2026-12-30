@@ -19,6 +19,14 @@ runs. So the bridge offers the turn once. A plain wake of the operator that come
 offer that nobody took goes to the queue as before: such a room loses one look (5 seconds) and nothing else. A
 bridge from before never gets the key, because it never offers.
 
+**One queued send can change** (the optional operation of this bridge). A snapshot with `send` also offers
+`"edits": true` while the adapter can change a queued send. A send packet may then carry the name of its one send
+under `"edit"`; the answer keeps its existing words and adds whether the adapter registered a handle for that name.
+The `edit_queued`, `remove_queued` and `queued_handle` packets then change or ask that one send by the name, and
+the answer carries the adapter's own word: "edited", "removed", "gone", "refused" or "uncertain". A bridge from
+before offers no change, answers such a packet with `{"accepted": false}`, and a refusal writes nothing, also not
+for a second request. Read-only clients, sends without a name and Stop stay on their existing paths.
+
 **The reason of `health`** (docs/designs/relink-after-a-restart.md, section 8). `old_server`: the process of the note
 `app_server.json` answers at the app-server socket. The note lies beside the member file, and `onboard/attend.py`
 writes it. `not_open`: Codex answers, and the thread is not loaded in it. The bridge never loads one. Else None.
@@ -89,6 +97,22 @@ FLOOR_SECONDS = 10
 # A line that is added to the queue of a loaded, idle thread starts one turn by itself; during a turn it runs in the
 # next one. Seen on a scratch thread with app-server 0.179.0. In a thread that is not loaded it would only wait, so such
 # a thread is `unavailable`. The wake never calls `thread/queue/start`: the server has taken the line by then.
+
+# The optional change of one queued send: the packets below and their answers are Parlor's envelope, and the one
+# question of the row and the one change of it are adapted from `edit_queued_message` and `delete_queued_message`.
+# Source: https://github.com/fatherdoctor/ha_codex, codex-cli-worker/server.py
+# Revision: c2d381147c03
+# License: MIT, its full text is in NOTICE.
+# Copyright (c) 2026 Yoav Mor
+# Copyright (c) 2026 The Backshop
+# Changed: the row is in the native queue of Codex and is found by the ID Codex gave the send, under the name the
+# send packet carried. The peer, the packet shape, the generation and the send switch are the bridge's own.
+MUTATIONS = ("edit_queued", "remove_queued", "queued_handle")
+# The adapter methods the three packets above use; all three must be there for any of them to run.
+MUTATION_METHODS = ("queued_handle", "edit_queued", "remove_queued")
+# The key of a negotiated send packet that carries the name of its one send, and the longest such name.
+EDIT_KEY = "edit"
+MAX_REFERENCE = 64
 
 
 class HealthCodexAdapter(CodexAdapter):
@@ -324,6 +348,11 @@ def wake_request(request):
             and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
+def is_reference(value):
+    """True for a name of one send that a packet can carry: a text of 1 to `MAX_REFERENCE` characters."""
+    return isinstance(value, str) and 0 < len(value) <= MAX_REFERENCE
+
+
 # The longest answer to `put_file`, which holds a path.
 MAX_FILE_REPLY = 16 * 1024
 
@@ -364,6 +393,9 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     data["files"] = True
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]
+                # The optional change of a queued send is this helper's alone while its adapter can change one.
+                if data["send"] and callable(getattr(self.server.adapter, "edit_queued", None)):
+                    data["edits"] = True
             elif len(request) <= MAX_JSON and request.endswith(b"\n"):
                 payload = json.loads(request)
                 if isinstance(payload, dict) and payload.get("type") == "history" and set(payload) == {"type", "generation", "before"}:
@@ -389,6 +421,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 elif isinstance(payload, dict) and payload.get("type") == "wake":
                     # Never `submit`: that path takes a text, and it follows the send switch.
                     data = self.wake(payload)
+                elif isinstance(payload, dict) and payload.get("type") in MUTATIONS:
+                    data = self.mutate(payload)
                 else:
                     data = self.submit(payload)
             else:
@@ -503,9 +537,25 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         action, generation = request.get("type"), request.get("generation")
         if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{32}", generation):
             return {"accepted": False}
+        send_keys = {"type", "text", "generation"}
         try:
-            if action == "send" and set(request) == {"type", "text", "generation"}:
+            if action == "send" and set(request) in (send_keys, {*send_keys, EDIT_KEY}):
                 validate_message(request["text"], multiline=True)
+                reference = request.get(EDIT_KEY)
+                if EDIT_KEY in request:
+                    # The negotiated path: the packet carries the name of this one send. A helper that cannot
+                    # keep a handle refuses the packet before any write, and a second request writes nothing.
+                    if not is_reference(reference) or not callable(getattr(self.server.adapter, "edit_queued", None)):
+                        return {"accepted": False}
+                    if not self.still_on():
+                        return {"accepted": False}
+                    word = self.server.adapter.send(request["text"], generation, edit_reference=reference)
+                    reply = {"accepted": True}
+                    if word == "queue":
+                        reply["queued"] = True
+                    handle = getattr(self.server.adapter, "queued_handle", None)
+                    reply["handle"] = callable(handle) and handle(reference, generation) is True
+                    return reply
                 if not self.still_on():
                     return {"accepted": False}
                 if self.server.adapter.send(request["text"], generation) == "queue":
@@ -524,6 +574,42 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         except RuntimeError:
             return {"accepted": False, "unconfirmed": True}
         return {"accepted": True}
+
+    def mutate(self, request):
+        """One question or change of a queued send, by the name its send gave it. The peer is checked above; the
+        packet shape, the generation and the send switch are checked here, and the switch again right before the
+        adapter is told to write. The answer holds the adapter's own word in "result", or "handle" for the question;
+        a refusal of the bridge is `{"accepted": False}`, and nothing is written for it, also not for a second
+        request."""
+        action = request.get("type")
+        keys = {"type", "generation", "reference"} | ({"text"} if action == "edit_queued" else set())
+        generation, reference = request.get("generation"), request.get("reference")
+        if set(request) != keys:
+            return {"accepted": False}
+        if not isinstance(generation, str) or not re.fullmatch(r"[a-f0-9]{32}", generation):
+            return {"accepted": False}
+        if not is_reference(reference):
+            return {"accepted": False}
+        if action == "edit_queued":
+            try:
+                validate_message(request["text"], multiline=True)
+            except ValueError:
+                return {"accepted": False}
+        if not self.send_on():
+            return {"accepted": False}
+        adapter = self.server.adapter
+        if not all(callable(getattr(adapter, name, None)) for name in MUTATION_METHODS):
+            return {"accepted": False}  # A helper from before cannot change a queued send: nothing is written.
+        try:
+            if action == "queued_handle":
+                return {"accepted": True, "handle": adapter.queued_handle(reference, generation) is True}
+            if not self.still_on():
+                return {"accepted": False}
+            word = (adapter.edit_queued(reference, generation, request["text"]) if action == "edit_queued"
+                    else adapter.remove_queued(reference, generation))
+        except (ValueError, RuntimeError):
+            return {"accepted": False}
+        return {"accepted": True, "result": word}
 
 
 def bridge_adapter(config, enable_file, wake, send_switch=None):
