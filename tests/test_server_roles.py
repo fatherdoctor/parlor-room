@@ -21,6 +21,7 @@ from parlor_room import enroll_limit, routes
 from parlor_room.access import COOKIE, Access, digest
 from parlor_room.routes import Response, Stream
 from parlor_room.server import Server
+from parlor_room.server_parts import STREAMS_PER_ACCOUNT, AccountStreams
 from parlor_room.sessions import Settings
 from v03_fakes import FakeAccess
 
@@ -157,6 +158,14 @@ class RoleTests(unittest.TestCase):
             pass
         return response
 
+    def gives_its_place_back(self):
+        """The count of the account is empty again within one look of the stream that closed, and not at its next
+        heartbeat, a whole second away."""
+        deadline = time.monotonic() + 0.5
+        while self.server.account_streams.counts:
+            self.assertLess(time.monotonic(), deadline, "a closing stream held its place")
+            time.sleep(0.01)
+
     def test_a_route_without_a_role_stops_the_start(self):
         with patch.dict(routes.PERMISSIONS):
             del routes.PERMISSIONS["GET", "/api/usage"]
@@ -247,6 +256,19 @@ class RoleTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "the place of a closed stream did not come back")
             time.sleep(0.05)
 
+    def test_twelve_rapid_closes_leave_the_account_free(self):
+        """A browser that drops its EventSource and opens a new one, twelve times over. Every one of them finds a
+        place and no one meets a 503: the stream that closed gives its place back before the next one asks, and not
+        at its next heartbeat. `stream` refuses any answer that is not a 200."""
+        self.handler.side_effect = lambda request: Stream(itertools.repeat(b"{}"))
+        value = self.access.sign_in("moss")
+        for number in range(12):
+            with self.subTest(cycle=number):
+                self.stream(value).hang_up()
+                self.gives_its_place_back()
+                self.stream(value).hang_up()
+        self.gives_its_place_back()
+
     def sign_in(self, value, number=0):
         """Post a sign-in value. Each call names another address in a forwarded header."""
         return self.open("POST", routes.ENROLL, data={FIELD: value},
@@ -319,6 +341,29 @@ class RoleTests(unittest.TestCase):
                     fresh = response.getheader("Set-Cookie").partition(";")[0].partition("=")[2]
                     self.assertEqual(access.principal(fresh).account_id, account)
                     old = fresh
+
+
+class AccountStreamPlaces(unittest.TestCase):
+    """The places of one account, counted without a server: `acquire` waits for a stream that is closing instead of
+    refusing at once, and `release` wakes the ones that wait."""
+
+    def test_a_stream_that_closes_wakes_the_one_that_waits(self):
+        places = AccountStreams()
+        for _ in range(STREAMS_PER_ACCOUNT):
+            self.assertTrue(places.acquire("moss"))
+        started = time.monotonic()
+        threading.Timer(0.05, places.release, ("moss",)).start()
+        self.assertTrue(places.acquire("moss", timeout=1), "the place of a closing stream was not given back")
+        self.assertLess(time.monotonic() - started, 0.5, "the waiter was not woken")
+        places.release("moss")
+
+    def test_a_full_account_waits_a_moment_before_it_refuses(self):
+        places = AccountStreams()
+        for _ in range(STREAMS_PER_ACCOUNT):
+            self.assertTrue(places.acquire("moss"))
+        started = time.monotonic()
+        self.assertFalse(places.acquire("moss"))
+        self.assertGreater(time.monotonic() - started, 0.2, "the refusal came without the brief wait")
 
 
 if __name__ == "__main__":

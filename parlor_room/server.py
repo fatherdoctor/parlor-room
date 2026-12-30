@@ -28,7 +28,7 @@ from .room.pipeline import Refusal
 from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
 from .server_parts import (HISTORY_SCANS, HISTORY_WINDOW_SECONDS, STREAMS_PER_ACCOUNT, AccountStreams,
-                           HistoryLimits, _limits, _limits_guard, limits_of)
+                           HistoryLimits, _limits, _limits_guard, limits_of, stream_closed)
 from .server_more import ANONYMOUS, SignIn
 from .sessions_api import named_session
 
@@ -37,7 +37,8 @@ from .sessions_api import named_session
 WEB = assets.WEB
 STREAM_SECONDS = 25
 STREAM_POLL_SECONDS = 1
-# How often a waiting stream looks whether the access file was written: a lost right ends it within a tenth of a second.
+# How often a waiting stream looks whether the access file was written or its client is gone: a lost right or a
+# closed connection ends it within a tenth of a second.
 STREAM_LOOK_SECONDS = 0.05
 # The whole request must arrive in this time: the socket timeout alone restarts with every byte.
 REQUEST_READ_SECONDS = 10
@@ -509,7 +510,8 @@ class Handler(SignIn, BaseHTTPRequestHandler):
         return not wait
 
     def events(self, snapshots, principal):
-        # The account first: a person at their own limit takes no stream of the site, not even for a moment.
+        # The account first: a person at their own limit waits briefly for a stream that is closing, and takes no
+        # stream of the site when none of them frees.
         if not self.server.account_streams.acquire(principal.account_id):
             self.json_response(503, {"error": "Too many streams"})
             return
@@ -529,8 +531,9 @@ class Handler(SignIn, BaseHTTPRequestHandler):
     def stream(self, snapshots, same):
         """Send the snapshots while `same()` says that the cookie stands for the principal of the start. It is asked
         before and after each snapshot, also one that is only a heartbeat: the snapshots are made for one role, so a
-        changed role ends the stream, and nothing made after the change is sent. During the wait it is asked again only
-        when the access file was written. No lock is held across the wait."""
+        changed role ends the stream, and nothing made after the change is sent. Each look of the wait asks whether
+        the client is still there, and asks `same()` only when the access file was written. No lock is held across
+        the wait."""
         self.headers_for(200, "text/event-stream; charset=utf-8")
         self.end_headers()
         self.wfile.write(b"retry: 500\n\n")
@@ -550,7 +553,10 @@ class Handler(SignIn, BaseHTTPRequestHandler):
             previous = snapshot
             following = min(time.monotonic() + STREAM_POLL_SECONDS, deadline)
             while (left := following - time.monotonic()) > 0:
-                time.sleep(min(STREAM_LOOK_SECONDS, left))
+                # A browser that drops an old EventSource closes its connection: the place of the stream goes back
+                # at once, and not at the next heartbeat, a whole second away.
+                if stream_closed(self.connection, min(STREAM_LOOK_SECONDS, left)):
+                    return
                 if (moved := stamp()) != seen:
                     seen = moved
                     if not same():
