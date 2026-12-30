@@ -141,8 +141,10 @@ const PAGE_INLINE = {
 // runs into code ("$$ is the PID: `echo $$`"), and an empty one stays text ("$$$$").
 function mathToken(src) {
   const raw = /^(?:\\\([^`\n]*?\\\)|\\\[[^`]*?\\\]|\$\$[^`]*?\$\$)/.exec(src)?.[0];
-  const formula = raw?.slice(2, -2);
-  if (formula?.trim()) return { type: 'math', raw, formula, display: !raw.startsWith('\\(') };
+  // A tilde fence can contain the closing delimiter as literal code.
+  if (!raw || /\n {0,3}~~~/.test(raw)) return;
+  const formula = raw.slice(2, -2);
+  if (formula.trim()) return { type: 'math', raw, formula, display: !raw.startsWith('\\(') };
 }
 
 const DISPLAY_MATH = {
@@ -153,11 +155,26 @@ const DISPLAY_MATH = {
     const end = src.search(/\n {0,3}(?:\\\[|\$\$)/);
     return end < 0 ? end : end + 1;
   },
-  tokenizer(src) {
+  tokenizer(src, tokens) {
     markdownTick();
     const indent = /^ {0,3}/.exec(src)[0].length;
     const token = mathToken(src.slice(indent));
     if (!token?.display) return;
+    // Let the inline rules decide when a code span could continue across this line.
+    const previous = tokens.at(-1);
+    if ((previous?.type === 'paragraph' || previous?.type === 'text')
+        && previous.text.includes('`') && src.includes('`')) {
+      const joined = previous.text + '\n' + src;
+      for (let i = 0; i < previous.text.length;) {
+        if (joined[i] === '`') {
+          markdownTick();
+          i += codeToken(joined.slice(i)).raw.length;
+          if (i > previous.text.length) return;
+        } else {
+          i += joined[i] === '\\' ? 2 : 1;
+        }
+      }
+    }
     const end = /^[ \t]*(?:\n|$)/.exec(src.slice(indent + token.raw.length));
     if (end) return { ...token, source: token.raw, raw: src.slice(0, indent) + token.raw + end[0] };
   },

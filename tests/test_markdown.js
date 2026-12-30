@@ -259,8 +259,11 @@ async function checkMath() {
   const replacedRow = new Node('body');
   let old;
   let newer;
-  for (const [what, source, tag, expected, count, before] of [
+  for (const [what, source, tag, expected, count, before, codes = [bracket, '$$x$$']] of [
     ['plain answer', 'A plain answer with $5', 'p', 0, 0],
+    ['a tilde fence after a delimiter', '$$ open\n~~~sh\n$$\n~~~', 'pre', 0, 0],
+    ['multiline code span', '`one\n$$x$$\ntwo`', 'code', 0, 0, null, ['one\n$$x$$\ntwo']],
+    ['multiline code in a list', '- `one\n  $$x$$\n  two`', 'code', 0, 0, null, ['one\n$$x$$\ntwo']],
     ['code spans and fences', 'Code `' + bracket + '`\n\n```\n$$x$$\n```', 'code', 0, 0],
     ['a delimiter before code spans', '$$ is the PID: `' + bracket + '` and `$$x$$`', 'code', 0, 0],
     ['empty delimiters are text', 'It costs $$$$', 'p', 0, 0],
@@ -304,7 +307,8 @@ async function checkMath() {
     assert.equal(descendants(row, 'math').length, expected, what);
     if (expected && tag !== 'body') assert.equal(descendants(row, tag).flatMap(texts('math')).length, expected, what);
     if (expected) assert.equal(descendants(row, 'a').length, 0, what);
-    else if (tag === 'code') assert.deepEqual(texts('code')(row), [bracket, '$$x$$'], what);
+    else if (tag === 'pre') assert.deepEqual(texts('pre')(row), ['$$'], what);
+    else if (tag === 'code') assert.deepEqual(texts('code')(row), codes, what);
     else assert.equal(row.textContent, source, what);
     if (before === 'failure') {
       // The next rows are those of a page that did not try yet.
