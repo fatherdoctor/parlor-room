@@ -34,7 +34,6 @@ export function loadAccounts({ opening = false, reusePending = opening } = {}) {
   if (!can("administer", state)) return Promise.resolve("absent");
   const owner = me(state).account;
   if (reusePending && latest?.owner === owner && latest.pending) return latest.answer;
-  if (opening) accountsSlice.update(() => null);
   const turn = { owner, pending: true };
   latest = turn;
   turn.answer = read();
@@ -43,13 +42,15 @@ export function loadAccounts({ opening = false, reusePending = opening } = {}) {
   async function read() {
     let list = null;
     let result = "loaded";
+    // The list of an earlier opening stays drawn while this one asks, and goes if the opening gets no answer.
+    const kept = () => (opening ? null : ownerAccounts(getState()).list);
     try {
       list = await answered(request("/api/accounts"), WAIT_MS);
       if (!Array.isArray(list?.accounts)) throw new Error("The answer holds no accounts");
     } catch (error) {
       const unavailable = error.status === 404 || error.error === "not_built";
       const refused = error.status === 401 || error.status === 403;
-      result = refused || (unavailable && !ownerAccounts(getState()).list) ? "absent" : "failed";
+      result = refused || (unavailable && !kept()) ? "absent" : "failed";
     }
     turn.pending = false;
     if (turn !== latest) return latest.owner === owner ? latest.answer : "absent";
@@ -57,7 +58,7 @@ export function loadAccounts({ opening = false, reusePending = opening } = {}) {
     if (me(state).account !== owner || !can("administer", state)) return "absent";
     accountsSlice.update(() => ({
       owner,
-      list: result === "failed" ? ownerAccounts(state).list : result === "loaded" ? list : null,
+      list: result === "failed" ? kept() : result === "loaded" ? list : null,
       failed: result === "failed",
     }));
     return result;

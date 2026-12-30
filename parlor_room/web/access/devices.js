@@ -358,7 +358,7 @@ export function DevicesSetting() {
   // Counts what ends a link that is on the screen.
   const [ends, setEnds] = useState(0);
   const owner = useStore(state => can("administer", state));
-  const [opened, setOpened] = useState(0);
+  const opened = useRef(false);
   const { list: others, failed } = useStore(ownerAccounts);
   // An id is never used again, so an answer from before a sign-out cannot bring a session back.
   const [gone, setGone] = useState(() => new Set());
@@ -391,9 +391,11 @@ export function DevicesSetting() {
   // The dialog is drawn once, when the page starts, and an old list is of no use. So each opening asks again.
   useLayoutEffect(() => {
     const look = () => {
-      setOpened(count => count + 1);
+      opened.current = true;
       setEnded(false);
       setSaid("");
+      // Asked in the event itself, so that People, which looks right after it, shares this one request.
+      if (listOf(me(getState()).devices).length) void loadAccounts({ opening: true });
       // Another device can have made or removed a passkey since the page was loaded.
       if (me(getState()).mode === "passkey") void refreshMe();
     };
@@ -412,9 +414,9 @@ export function DevicesSetting() {
     if (!hasChats) setEnds(count => count + 1);
   }, [hasChats]);
   useEffect(() => {
-    if (!opened || !owner || !known) return undefined;
-    void loadAccounts({ opening: true });
-  }, [opened, owner, known, person.account]);
+    // The person can become known, or another one, after the opening.
+    if (opened.current && owner && known) void loadAccounts({ reusePending: true });
+  }, [owner, known, person.account]);
 
   // With no box left to go to, the heading takes the focus.
   useLayoutEffect(() => {

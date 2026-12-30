@@ -41,7 +41,7 @@ async function withPeople(run, { site = people(), answer = () => undefined, list
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [] } });
       if (pathname === "/api/me") return route.fulfill({ json: owner });
-      if (pathname === "/api/accounts" && route.request().method() === "GET") return route.fulfill(list(site) ?? { json: site });
+      if (pathname === "/api/accounts" && route.request().method() === "GET") return route.fulfill(await list(site) ?? { json: site });
       if (pathname.startsWith("/api/accounts")) {
         const body = route.request().postDataJSON();
         sends.push([pathname, body]);
@@ -176,6 +176,23 @@ test("an access change refreshes the count and sign-ins together in the same Set
       },
     });
   }
+});
+
+test("an older reply that arrives after a newer one is discarded", async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  await withPeople(async ({ page, site, row }) => {
+    await row(MOSS).waitFor();
+    const asked = page.waitForRequest(`${origin}/api/accounts`);
+    await page.evaluate(async () => { window.older = (await import("/access/people.js")).loadAccounts(); });
+    await asked;
+    site.accounts[1].enabled = false;
+    await page.evaluate(async () => (await import("/access/people.js")).loadAccounts());
+    release();
+    await page.evaluate(() => window.older);
+    assert.match(await row(MOSS).locator("summary").textContent(), / Off /);
+  }, { list: () => ++calls === 2 ? held.then(() => ({ json: people() })) : undefined });
 });
 
 test("a second change of a row goes with the new revision", async () => {
