@@ -35,6 +35,8 @@ class AcceptsGzipTests(unittest.TestCase):
             ("deflate, *", True),
             ("gzip;q=0, *", False),
             ("*, gzip;q=0", False),
+            ("gzip, gzip;q=0", False),
+            ("gzip;q=0, gzip", False),
         ):
             with self.subTest(value=value):
                 self.assertEqual(assets.accepts_gzip(value), expected)

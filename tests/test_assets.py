@@ -184,6 +184,9 @@ class ServedTypeTests(unittest.TestCase):
                 self.assertEqual((status, body), (200, raw))
 
     def test_repeated_negotiation_and_validator_fields(self):
+        status, headers, _ = self.request("/app.js", ("Accept-Encoding", "gzip"), ("Accept-Encoding", "gzip;q=0"))
+        self.assertEqual(status, 200)
+        self.assertNotIn("Content-Encoding", headers)
         status, headers, raw = self.request("/app.js", ("Accept-Encoding", "*"), ("Accept-Encoding", "gzip;q=0"))
         self.assertEqual(status, 200)
         self.assertEqual(raw, (assets.WEB / assets.TABLE["/app.js"][0]).read_bytes())

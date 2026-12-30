@@ -75,6 +75,7 @@ def accepts_gzip(accept_encoding):
     """Whether `Accept-Encoding` allows gzip: a `gzip` part whose `q` is above 0, or a `*` part whose `q` is above
     0. An explicit `gzip` part answers for gzip itself, so `gzip;q=0` refuses even beside a `*`."""
     star = False
+    gzip_allowed = None
     for part in accept_encoding.split(","):
         tokens = [token.strip() for token in part.split(";")]
         coding = tokens[0].lower()
@@ -87,10 +88,12 @@ def accepts_gzip(accept_encoding):
                 except ValueError:
                     quality = 0.0
         if coding == "gzip":
-            return quality > 0
+            if not quality > 0:
+                return False
+            gzip_allowed = True
         if coding == "*" and quality > 0:
             star = True
-    return star
+    return gzip_allowed if gzip_allowed is not None else star
 
 
 def matches_etag(if_none_match, etag):
