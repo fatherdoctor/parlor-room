@@ -1,37 +1,28 @@
 """The gates of the two terminals, the class each of them stands before, and the files that the helper keeps.
 
 A part of `attend.py`: the send gate, the wake gate, the class each of them stands before and the wake settings of
-`helper.json` are here. `attend.py` imports back each of those six, so all of them can still be imported from
-`attend.py`; `Attended` and `AttendedWake` stand only beneath them, in this file. `HelperFiles` holds the methods of
-`Helper` that read and write the three files of an agent. The helper of one agent, the command and the notice of the
-whole helper, with the design it follows (docs/designs/first-install.md, section 4), stay in `attend.py`.
+`helper.json` are here. `attend.py` imports back each of them, so all of them can still be imported from `attend.py`.
+`HelperFiles` holds the methods of `Helper` that read and write the three files of an agent. The helper of one agent,
+the command and the notice of the whole helper, with the design it follows (docs/designs/first-install.md, section 4),
+stay in `attend.py`.
+
+The code here reads each name that it calls from `attend.py` at the time of the call (`attend.audit`), so a name that a
+caller sets there counts here too.
 """
 
 import contextlib
-import json
-import os
-import stat
-from pathlib import Path
-
-from ..audit import audit
-from . import member_files
 
 try:
     import fcntl
 
     from ..claude_terminal import ClaudeGate, ClaudeHandler
     from ..gemini_terminal import GeminiGate, GeminiHandler
-    from ..room.wake_first import FirstNote
     from ..room.wake_owner import ClaudeWakeGate, GeminiWakeGate, WakeConfig
-    from ..terminal_owner import USED
-    from ..terminal_readiness import is_rule_line
 
     HOST = True
 except ImportError:
     # A host without `fcntl`: no gate runs there, and `run` in `attend.py` says so.
     HOST = False
-
-MAX_LINK = 16 * 1024
 
 
 class HelperFiles:
@@ -42,7 +33,7 @@ class HelperFiles:
     def files(self):
         """The lock of `join` and `leave`, with no wait: they hold it while they end or start this helper. A lock
         that is held is an OSError, and the next look writes."""
-        with self.writing, member_files.locked(wait=False):
+        with self.writing, attend.member_files.locked(wait=False):
             yield
 
     def sync(self):
@@ -71,7 +62,7 @@ class HelperFiles:
         if not self.pinned():
             return False
         path = self.folder / "session.json"
-        held = member_files.read_private(path)
+        held = attend.member_files.read_private(path)
         if held is None or not isinstance(held.get("automatic"), dict):
             return False
         word = self.trial.word
@@ -86,7 +77,7 @@ class HelperFiles:
                           automatic={**held["automatic"], "pane_pid": pane_pid, "pane_start_ticks": pane_ticks})
         if wanted != held:
             self.put_session(path, wanted)
-            audit("helper_relink", "session")
+            attend.audit("helper_relink", "session")
         else:
             self.prove_first(held.get("transcript"))
         self.trial_noted = word
@@ -114,7 +105,7 @@ class HelperFiles:
         note = None if first is None else first.read()
         same = wanted.get("transcript") == str(wake.transcript)
         if first is None or (note is None and not same):
-            member_files.put(path, wanted)
+            attend.member_files.put(path, wanted)
             return
         if note is not None:
             note.pop("before", None)
@@ -130,9 +121,9 @@ class HelperFiles:
             first.write(**fields)
 
         try:
-            member_files.put(path, wanted, ready)
+            attend.member_files.put(path, wanted, ready)
         except BaseException:
-            if self.identity(os.stat(path)) == about["registration"]:
+            if self.identity(attend.os.stat(path)) == about["registration"]:
                 first.about = about
                 self.mend_note(first.path)
             raise
@@ -144,26 +135,26 @@ class HelperFiles:
 
     def mend_note(self, path):
         """Take back a note that was written for a `session.json` that did not come."""
-        before = (member_files.read_private(path) or {}).get("before")
+        before = (attend.member_files.read_private(path) or {}).get("before")
         if (isinstance(before, dict)
-                and before.get("registration") == self.identity(os.stat(self.folder / "session.json"))):
-            member_files.put(Path(path), before)
+                and before.get("registration") == self.identity(attend.os.stat(self.folder / "session.json"))):
+            attend.member_files.put(attend.Path(path), before)
 
     def files_name(self, process):
         """True when `session.json` and `member.json` both name the process: only then the link may change."""
-        return all((member_files.read_private(self.folder / name) or {}).get("owner_process") == process
+        return all((attend.member_files.read_private(self.folder / name) or {}).get("owner_process") == process
                    for name in ("session.json", "member.json"))
 
     def write_member(self, process):
         """Name the process in `member.json`. The caller holds `files`."""
-        held = member_files.read_private(self.member_file)
+        held = attend.member_files.read_private(self.member_file)
         if held is None:
             return False
         if held.get("owner_process") != process:
             # Also the last write of a relink that a helper from before began, or that was on trial until now.
             self.idle_owed = True
-            member_files.put(Path(self.member_file), {**held, "owner_process": process})
-            audit("helper_relink", "member")
+            attend.member_files.put(attend.Path(self.member_file), {**held, "owner_process": process})
+            attend.audit("helper_relink", "member")
         return True
 
     def note_trial(self, word=None):
@@ -177,17 +168,18 @@ class HelperFiles:
 
     def trial_written(self, gate):
         """Right before the one paste of a trial: `used` is on the disk, or nothing is pasted."""
-        if gate.tried and self.trial_noted != USED:
+        if gate.tried and self.trial_noted != attend.USED:
             gate.nothing_pasted()
-            audit("helper_relink", "trial_not_written")
+            attend.audit("helper_relink", "trial_not_written")
             raise OSError("The word of the trial could not be written")
 
     def read_link(self, target):
+        os = attend.os
         try:
             with os.fdopen(os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                if not attend.stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                     return None
-                row = json.loads(source.read(MAX_LINK))
+                row = attend.json.loads(source.read(attend.MAX_LINK))
         except (OSError, ValueError, RecursionError):
             return None
         return row if isinstance(row, dict) and row.get("id") == self.id else None
@@ -195,6 +187,7 @@ class HelperFiles:
     def renew_link(self, path=None, process=None):
         """Name the conversation, the process or both in the link, and whether the page answers permission requests,
         in one rename. True when the link says so after the call. The caller holds `files`."""
+        os = attend.os
         target = self.told.get("link")
         if not isinstance(target, str) or os.path.basename(target) != f"{self.id}.json":
             return False
@@ -219,22 +212,22 @@ class HelperFiles:
         temporary = os.path.join(os.path.dirname(target), f".{self.id}.{os.getpid()}.tmp")
         try:
             # The name holds the ID of this agent and this process: what lies there is of an earlier try.
-            with contextlib.suppress(FileNotFoundError):
+            with attend.contextlib.suppress(FileNotFoundError):
                 os.unlink(temporary)
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
             try:
                 with os.fdopen(descriptor, "wb") as output:
                     os.fchmod(output.fileno(), 0o640)
-                    output.write(json.dumps(row, indent=2).encode() + b"\n")
+                    output.write(attend.json.dumps(row, indent=2).encode() + b"\n")
                     output.flush()
                     os.fsync(output.fileno())
                 os.replace(temporary, target)
             finally:
-                with contextlib.suppress(FileNotFoundError):
+                with attend.contextlib.suppress(FileNotFoundError):
                     os.unlink(temporary)
         except OSError:
             return False
-        audit("helper_follow" if process is None else "helper_relink", "linked")
+        attend.audit("helper_follow" if process is None else "helper_relink", "linked")
         return True
 
 
@@ -277,7 +270,8 @@ if HOST:
             if self.helper.program == "agy":
                 # The last rule separates a menu from the text above it. A menu that cannot be answered on the
                 # page can still require an answer in the terminal.
-                rule = next((index for index in range(len(lines) - 1, 0, -1) if is_rule_line(lines[index])), None)
+                rule = next((index for index in range(len(lines) - 1, 0, -1) if attend.is_rule_line(lines[index])),
+                            None)
                 if rule is not None and lines[rule - 1] in ("Command", "Create file", "Pending edit", "File access"):
                     return "dialog"
             return reason
@@ -308,7 +302,7 @@ if HOST:
         def __init__(self, config, wake):
             super().__init__(config, wake)
             # A Gemini transcript has no first-wake proof, but a relink still keeps its pin with the registration.
-            self.first = FirstNote(wake.registration, self.stamp_file, self.transcript)
+            self.first = attend.FirstNote(wake.registration, self.stamp_file, self.transcript)
             note = self.first.read()
             if note is not None and note["state"] == "proven":
                 identity = note.get("file")
@@ -324,4 +318,9 @@ if HOST:
         helper = None
 
     SEND_GATES = {"claude": (ClaudeSend, ClaudeHandler), "gemini": (GeminiSend, GeminiHandler)}
+
+
+# At the end: `attend.py` imports the names above from this file, so they must be there first. It is imported with this
+# file and not at the first call, because another version can lie on the disk by then.
+from . import attend  # noqa: E402
 

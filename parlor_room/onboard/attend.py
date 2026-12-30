@@ -68,7 +68,11 @@ cleared at the next start, so a killed helper stops no next one. At its start th
 0600 that never grows over 1 MiB; anything else, such as the journal of the user service, takes the lines as they are.
 """
 
+# Some names below (`json`, `MAX_LINK`, `USED`, `FirstNote`, `is_rule_line` and the classes beneath the gates) are used
+# only in `attend_parts.py` now. They stay here: they can still be imported from this module, and `attend_parts.py`
+# reads what it calls from this module, so a name that is set here counts there too.
 import contextlib
+import json
 import os
 import re
 import signal
@@ -91,17 +95,21 @@ try:
     import fcntl
 
     from .. import codex_read_bridge as bridge
-    from ..gemini_terminal import MenuAnswers
+    from ..claude_terminal import ClaudeGate, ClaudeHandler
+    from ..gemini_terminal import GeminiGate, GeminiHandler, MenuAnswers
     from ..local_socket import clear_socket, unix_server
     from ..permission_relay import PermissionRelay, ProducerHandler, separated
     from ..pictures import owner_sweeps
     from ..room import cli
-    from ..room.wake_owner import NO_FILE, WakeHandler
+    from ..room.wake_first import FirstNote
+    from ..room.wake_owner import NO_FILE, ClaudeWakeGate, GeminiWakeGate, WakeConfig, WakeHandler
     from ..terminal_owner import (AWAY_LOOK_SECONDS, END_WAIT_SECONDS, LOOK_SECONDS, NONE, OPEN, USED, Trial,
                                   read_registration)
+    from ..terminal_readiness import is_rule_line
     from . import find
     # The gates of the two terminals stand in `attend_parts.py`; these names stay importable from this module.
-    from .attend_parts import (ClaudeSend, ClaudeWake, GeminiSend, GeminiWake, SEND_GATES, WakeFile)
+    from .attend_parts import (SEND_GATES, Attended, AttendedWake, ClaudeSend, ClaudeWake, GeminiSend, GeminiWake,
+                               WakeFile)
     HOST = True
 except ImportError:
     # A host without `fcntl`: no gate runs there, and `run` says so.
@@ -114,6 +122,7 @@ AWAY_SECONDS = 60
 # The longest wait of an ending helper for the lock of its files. `join` waits longer than this for the end.
 SETTLE_SECONDS = 1
 MAX_LOG = 1024 * 1024
+MAX_LINK = 16 * 1024
 LOCK_NAME = "helper.lock"
 POWERS = member_files.POWERS
 # The buffer of a paste (`Gate.paste`), with the number of the process that made it.
