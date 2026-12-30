@@ -38,7 +38,7 @@ function When({ timestamp }) {
 // folds its line breaks into spaces, so the walk below reads them as one text and a mark that the match splits is
 // still one mark. What is no mark stays: a pipe that is no table border, the words of a cell, and every character
 // of the match itself, so a delimiter that was searched is still shown when taking it away would erase the hit.
-const FENCE = 3;          // a run of this many marks or more opens a fence; a shorter one is an inline code span
+const FENCE = 3;          // a run of this many marks or more opens a fence; a shorter backtick run is an inline code span
 const ROW = /[|:\-\s]/;   // the characters of a table row: a pipe, the dashes and colons of a divider, and a space
 const GLUED = /^\S*/;     // the word glued to a fence mark: the name of the language of the block, and no code
 
@@ -65,22 +65,15 @@ function preview({ before, match, after }) {
   const whole = `${head}${match ?? ""}${after ?? ""}`;
   const start = head.length;
   const end = start + (match?.length ?? 0);
-  // A preview that holds a divider row is a table, so its pipes are the borders of rows and not punctuation.
-  let table = false;
-  for (let index = 0; index < whole.length && !table;) {
-    const { stop, pipe, dash } = rowAt(whole, index);
-    table = pipe && dash;
-    index = stop > index ? stop : index + 1;
-  }
   const pieces = [];
-  const keep = (text, hit) => {
+  const keep = (text, hit, border = false) => {
     const last = pieces.at(-1);
-    if (last && last.hit === hit) last.text += text;
-    else pieces.push({ text, hit });
+    if (last && last.hit === hit && last.border === border) last.text += text;
+    else pieces.push({ text, hit, border });
   };
   // The words of the match are never taken away, also when they stand inside a mark: they are what was searched.
   const keepAt = (from, to) => {
-    if (to <= start || from >= end) return keep(whole.slice(from, to), false);
+    if (start === end || to <= start || from >= end) return keep(whole.slice(from, to), false);
     if (from < start) keep(whole.slice(from, start), false);
     keep(whole.slice(Math.max(from, start), Math.min(to, end)), true);
     if (to > end) keep(whole.slice(end, to), false);
@@ -92,7 +85,8 @@ function preview({ before, match, after }) {
     keepAt(Math.max(from, start), Math.min(to, end));
     if (to > end) keep(" ", false);
   };
-  let code = 0;      // the length of the run of marks that opened an inline code span, and 0 when none is open
+  let table = false; // a preview with a divider row outside code is a table, so its outer pipes are row borders
+  let code = 0;      // the length of the run of backticks that opened an inline code span, and 0 when none is open
   let fence = null;  // the mark of a fence that is open, and null when none is open
   for (let index = 0; index < whole.length;) {
     const mark = whole[index];
@@ -101,8 +95,8 @@ function preview({ before, match, after }) {
       while (stop < whole.length && whole[stop] === mark) stop += 1;
       const run = stop - index;
       if (code > 0) {
-        // Inside a code span a run at least as long as the one that opened it closes it, and a shorter one is the text itself.
-        if (run >= code) { code = 0; drop(index, stop); } else keepAt(index, stop);
+        // Inside a code span a backtick run at least as long as the one that opened it closes it; shorter runs and tildes stay.
+        if (mark === "`" && run >= code) { code = 0; drop(index, stop); } else keepAt(index, stop);
       } else if (fence !== null) {
         if (mark === fence && run >= FENCE) { fence = null; drop(index, stop); } else keepAt(index, stop);
       } else if (run >= FENCE) {
@@ -112,9 +106,12 @@ function preview({ before, match, after }) {
         if (word) drop(stop, stop + word.length);
         index = stop + word.length;
         continue;
-      } else {
+      } else if (mark === "`") {
         code = run;
         drop(index, stop);
+      } else {
+        // A run of one or two tildes outside code is literal text, never an inline code delimiter.
+        keepAt(index, stop);
       }
       index = stop;
       continue;
@@ -123,16 +120,23 @@ function preview({ before, match, after }) {
     if (code > 0 || fence !== null) { keepAt(index, index + 1); index += 1; continue; }
     if (ROW.test(mark)) {
       const { stop, pipe, dash } = rowAt(whole, index);
-      if (pipe && dash) { drop(index, stop); index = stop; continue; }
-      if (mark === "|" && table) { drop(index, index + 1); index += 1; continue; }
+      if (pipe && dash) { table = true; drop(index, stop); index = stop; continue; }
+      if (mark === "|") {
+        // Defer non-match pipes until the full preview decides whether a divider row makes this a table.
+        if (index >= start && index < end) keepAt(index, index + 1);
+        else keep("|", false, true);
+        index += 1;
+        continue;
+      }
     }
     keepAt(index, index + 1);
     index += 1;
   }
   // One space where a run of spaces stands and none at the ends: the marks left the spaces of the text between them.
   const out = [];
-  for (const { text, hit } of pieces) {
-    for (const char of text) {
+  for (const { text, hit, border } of pieces) {
+    const shown = table && border ? " ".repeat(text.length) : text;
+    for (const char of shown) {
       if (char === " " && (!out.length || out.at(-1).char === " ")) continue;
       out.push({ char, hit });
     }

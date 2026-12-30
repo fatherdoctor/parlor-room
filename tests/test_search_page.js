@@ -317,6 +317,11 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
     ["a pipe in prose", "the count 5 | 3 ", "tide", " is here", "the count 5 | 3 tide is here", "tide"],
     // A run that holds a pipe and only one or two dashes is no divider row, so the pipe beside it stays as well.
     ["a short dash is no divider", "the note 2 | - 3 ", "tide", " stands", "the note 2 | - 3 tide stands", "tide"],
+    // A tilde inside a backtick span or in prose is literal text, not an inline code delimiter.
+    ["a tilde in inline code", "run `cd ~/work` for ", "tide", "", "run cd ~/work for tide", "tide"],
+    ["a tilde in prose", "takes ~5 minutes until ", "tide", "", "takes ~5 minutes until tide", "tide"],
+    // A table divider inside inline code does not turn a prose pipe outside it into a table border.
+    ["a divider in code keeps a prose pipe", "check `| --- |` or 5 | 3 ", "tide", "", "check | --- | or 5 | 3 tide", "tide"],
   ];
   const answer = () => found(CASES.map(([name, before, match, after], index) =>
     hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
