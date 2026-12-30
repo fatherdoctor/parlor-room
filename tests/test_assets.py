@@ -38,7 +38,7 @@ class ScanTests(unittest.TestCase):
         for folder in (self.web / "core", self.web / "vendor" / "deeper", self.web / ".hidden", self.outside):
             folder.mkdir(parents=True)
         for name in ("index.html", "main.js", "core/store.js", "vendor/kit.js", "vendor/look.css",
-                     "app.webmanifest", "icon.png", ".secret.js", ".hidden/inside.js", "assets.py", "notes.txt",
+                     "app.webmanifest", "icon.png", "vendor/math.woff2", ".secret.js", ".hidden/inside.js", "assets.py", "notes.txt",
                      "with space.js", "vendor/deeper/three.js", "core/.cache.css"):
             (self.web / name).write_text("fixture\n")
         (self.outside / "private.js").write_text("fixture\n")
@@ -60,6 +60,7 @@ class ScanTests(unittest.TestCase):
             "/vendor/look.css": ("vendor/look.css", CSS),
             "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
             "/icon.png": ("icon.png", "image/png"),
+            "/vendor/math.woff2": ("vendor/math.woff2", "font/woff2"),
         })
 
     def test_a_link_never_enters_the_table(self):

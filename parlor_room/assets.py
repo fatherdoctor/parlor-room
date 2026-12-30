@@ -17,6 +17,7 @@ TYPES = {
     ".css": "text/css; charset=utf-8",
     ".webmanifest": "application/manifest+json",
     ".png": "image/png",
+    ".woff2": "font/woff2",
 }
 # One path part: a plain name that cannot be a dot file, a parent reference or need quoting in a URL.
 NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")

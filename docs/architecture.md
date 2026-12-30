@@ -480,6 +480,8 @@ table names no line range or fit for them (section 9).
   htm in one file of about 13 KB). htm is Apache-2.0 and Preact is MIT. A3 records the version, the source URL and
   the SHA-256 of the file in `notices/core.txt` (section 5.7, rule 4). A test checks the hash. The page never loads
   code from another host.
+- **For the text of answers:** `web/vendor/` also holds marked, KaTeX and the font Noto Sans Math, unchanged. Their
+  versions, hashes and licenses are in `notices/markdown.txt`.
 - **The page security header stays as it is** (`default-src 'self'`). htm reads its templates at run time without
   `eval`, and the page has no inline script. A3 proves this with a browser test under the real header.
 - **No JSX and no bundler.** A component is a function that returns `` html`...` ``. Files stay plain ES modules that
@@ -496,7 +498,7 @@ web/
   index.html          the shell page: head, stylesheet links, one mount point
   app.js              entry: loads modules.js, mounts the shell
   modules.js          the fixed list of module entry files
-  vendor/             preact-htm.js
+  vendor/             preact-htm.js  marked.umd.js  katex.min.js  noto-sans-math.woff2
   core/               store.js  api.js  stream.js  slots.js  legacy-dom.js
   lib/                markdown.js  device-prefs.js  theme.js
   shell/  sessions/  messages/  composer/  approvals/  menu/  settings/
