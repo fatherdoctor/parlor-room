@@ -48,7 +48,10 @@
   background: currentColor;
 }
 
-/* The text of the box takes the size of a message (`.message .copy`), so the typed text and the reply agree. */
+/* The text of the box takes the size of a message (`.message .copy`), so the typed text and the reply agree. This size
+   stands on every screen, in a chat and in a room, at each of the four text sizes. A touch screen gets no larger size:
+   `stopZoomOnFocus` in settings/ui-settings.js keeps Safari on an iPhone or an iPad from zooming into the field, so the
+   16 px floor of a field is not needed here. */
 textarea {
   width: 100%;
   min-height: 2.75rem;
@@ -60,11 +63,6 @@ textarea {
   background: transparent;
   font-size: .875rem;
   color: inherit;
-}
-
-/* Keep at least 16 px on any touch-capable screen (including a tablet with a trackpad) so it does not zoom on focus. */
-@media (any-pointer: coarse) {
-  textarea { font-size: max(1.06rem, 16px); }
 }
 
 textarea::placeholder { color: var(--muted); }

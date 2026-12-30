@@ -1,5 +1,5 @@
 // The display settings of this device (text size, theme): their slice and how they reach the page. Also the phone
-// viewport fit. The dialogs that show and change the settings are in dialogs.js.
+// viewport fit and the zoom of an iPhone or an iPad. The dialogs that show and change the settings are in dialogs.js.
 import { conversationHistory, message } from "../core/legacy-dom.js";
 import { createSlice, getState } from "../core/store.js";
 import { DEVICE_PREFS, browserStorage, readDevicePref, saveDevicePref } from "../lib/device-prefs.js";
@@ -34,6 +34,21 @@ export function fitVisibleViewport() {
   document.addEventListener?.("focusin", event => showField(event.target));
   viewport.addEventListener("resize", update);
   viewport.addEventListener("scroll", update);
+}
+
+// Safari on an iPhone or an iPad zooms into a field whose text is under 16 px, so the message box keeps the size of a
+// message (`.875rem`) and this leaves the page as it is on the focus; two fingers still zoom. An iPad can name itself a
+// Mac, so a Mac with more than one touch point counts as one. Elsewhere the tag stays exactly as it is, because
+// `maximum-scale` would stop the two-finger zoom of Android.
+export function stopZoomOnFocus() {
+  const { userAgent = "", maxTouchPoints = 0 } = globalThis.navigator ?? {};
+  const apple = /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
+  const tag = document.querySelector('meta[name="viewport"]');
+  if (!apple || !tag) return;
+  const parts = (tag.getAttribute("content") ?? "").split(",").map(part => part.trim()).filter(Boolean);
+  // A second call adds nothing twice, and keeps the order of the rest.
+  if (parts.some(part => part.startsWith("maximum-scale"))) return;
+  tag.setAttribute("content", [...parts, "maximum-scale=1"].join(", "));
 }
 
 // The place that the browser keeps for a scrollbar (scrollbar-gutter), and 0 where a scrollbar lies over the page. The
