@@ -6,7 +6,7 @@
 // gets a message. Every name is invented. tests/test_first_setup.js takes the fake from here.
 // The states that come after the first agent, the asking, the passkey mode and a sign-in link moved to
 // tests/test_onboard_page_more.js, which takes the fake and the helpers from here. Each file runs only its own
-// checks: the 11 declarations here are 13 tests, because the story and the arrival each run at two widths, the last
+// checks: the 12 declarations here are 14 tests, because the story and the arrival each run at two widths, the last
 // check runs without a browser, and the 12 declarations there are 12 tests.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -474,6 +474,22 @@ function waitingTests() {
       assert.deepEqual(server.posts.filter(([word]) => word === "allow"),
         [["allow", { agent: "claude-rivet", handle: "rivet", write: true, wake: true }]]);
     }, { agents: [] });
+  });
+  test("after Allow all, the status names the agent whose chat is late, and no other", { skip: SKIP }, async () => {
+    await withPage(async ({ page, server, list, cardIn }) => {
+      await cardIn(list, "Moss").waitFor();
+      server.held.add("claude-moss");
+      await page.evaluate(async () => (await import("/core/me.js")).setMe({ account: "account-rivet", role: "owner",
+        capabilities: ["read", "write", "administer"], mail: [], devices: [], mode: "passkey" }));
+      await list.getByRole("button", { name: "Allow all 2" }).click();
+      const status = list.getByText("Moss was allowed");
+      await status.waitFor({ timeout: 20000 });
+      assert.equal(await list.getByText("Rivet was allowed").count(), 0);
+      server.held.delete("claude-moss");
+      await list.getByRole("button", { name: "Refresh chat list" }).click();
+      await status.waitFor({ state: "detached", timeout: 20000 });
+      assert.deepEqual(server.posts.map(([word]) => word), ["allow"]);
+    }, { agents: [agentOf("Rivet"), agentOf("Moss")] });
   });
   test("the status of an allowance from the dialog stands above the chat list after the dialog goes", { skip: SKIP }, async () => {
     await withPage(async ({ page, server }) => {

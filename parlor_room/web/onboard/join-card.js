@@ -414,7 +414,9 @@ function AllowAll({ agents, onDone }) {
     for (const { agent } of cards) setDraft(agent, null);
     onDone?.();
     // The list of chats shows them now, as after one "Allow". No chat opens.
-    await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)));
+    if (await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)))) return;
+    // A chat that is late gets the status. The row of a chat that is in the list goes at once (`waitingPlace`).
+    for (const { agent, label } of cards) markWaiting({ id: agent, label });
   }
 
   return html`
