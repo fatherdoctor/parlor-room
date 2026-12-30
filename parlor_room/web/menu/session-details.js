@@ -165,7 +165,7 @@ function renderPhoneLine(list, sessionId, chips) {
   const layer = phoneLayers.get(list);
   if (!layer) return;
   layer.hidden = !fields.length && !summary;
-  const key = JSON.stringify([sessionId, fields.map(part => [part.key, part.words]), summary]);
+  const key = JSON.stringify([sessionId, fields.map(part => [part.key, part.words, part.label]), summary]);
   if (layer.phoneKey === key) return;
   layer.phoneKey = key;
   const doc = list.ownerDocument;

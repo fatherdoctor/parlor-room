@@ -619,6 +619,16 @@ test("the bar of a phone stands after the list, gives each offered field a targe
       renderContextChips(list, session, state);
       assert.equal(layer.kids[1].textContent, "Permissions");
       assert.equal(layer.kids[1].attrs["aria-label"], "Permissions: Not known. Change");
+      // The visible word can stay the same while the reported value changes.
+      delete state.context.model;
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Not known. Change");
+      state.context.model = "Model";
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Model. Change");
+      delete state.context.model;
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Not known. Change");
     } finally {
       global.CSSStyleSheet = hadSheets;
       setPhoneOpener(null);
