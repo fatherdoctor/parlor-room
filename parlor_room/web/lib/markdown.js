@@ -1,4 +1,30 @@
 // Build only named DOM elements. Model text never enters an HTML parser.
+//
+// The limits, the token cache, the set-up of the parser and the drawing of blocks, inline text and tables are adapted from
+// ha_codex, codex-cli-worker/web/assets/markdown.js.
+// Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
+// License: MIT. The text of the license is in NOTICE.
+// Copyright (c) 2026 Yoav Mor
+// Copyright (c) 2026 The Backshop
+// Changes: the links, addresses, code spans, escapes and headings of this page, a quote without lazy lines, and one time
+// budget for the parser and the drawing.
+//
+// Marked splits the text into tokens. Its version, copyright lines and license are in notices/markdown.txt.
+import "../vendor/marked.umd.js";
+
+const MARKDOWN_MAX_LENGTH = 50000;
+const MARKDOWN_BUDGET_MS = 300;
+const MARKDOWN_CACHE_SIZE = 200;
+const MARKDOWN_MAX_DEPTH = 12;
+
+let markdownDeadline = 0;
+
+// Throws when the time of this text is over. Else `false`, which tells Marked to go on with its own rule.
+function markdownTick() {
+  if (performance.now() > markdownDeadline) throw new Error('Markdown took too long');
+  return false;
+}
+
 function markdownNode(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -46,35 +72,24 @@ function codeToken(text) {
   }
   for (let size = open; size > 0; size--) {
     const end = closes.get(size);
-    if (end !== undefined) return { size: end + size, node: markdownNode('code', text.slice(size, end)) };
+    if (end !== undefined) return { type: 'codespan', raw: text.slice(0, end + size), text: text.slice(size, end) };
   }
-  return { size: open, text: text.slice(0, open) };
+  return { type: 'text', raw: text.slice(0, open), text: text.slice(0, open) };
 }
 
-function inlineToken(text) {
-  if (text[0] === '\\' && text.length > 1) return { size: 2, text: text[1] };
-  if (text[0] === '`') return codeToken(text);
+function linkToken(text, lexer) {
   // The limits keep a text with many "[" quick: each one looks only so far.
   const link = text.match(/^\[([^\]\n]{1,500})\]\(([^()\s]{1,4000})\)/);
   const host = link && safeMarkdownLink(link[2]) ? linkHost(link[2]) : null;
-  if (host) {
-    const node = markdownNode('a');
-    node.href = link[2];
-    // In the same tab a phone would lose the chat.
-    node.target = '_blank';
-    node.rel = 'noreferrer noopener';
-    // The words can name another place than the address.
-    if (link[1] !== link[2]) node.title = host;
-    return { size: link[0].length, node, inner: link[1], address: link[2] };
-  }
-  for (const marker of ['**', '__', '*', '_']) {
-    if (!text.startsWith(marker)) continue;
-    const end = text.indexOf(marker, marker.length);
-    if (end <= marker.length || /\s/.test(text[marker.length]) || /\s/.test(text[end - 1])) continue;
-    return { size: end + marker.length, node: markdownNode(marker.length === 2 ? 'strong' : 'em'),
-      inner: text.slice(marker.length, end) };
-  }
-  return null;
+  if (!host) return undefined;
+  const [raw, words, address] = link;
+  // Inside a link an address is only text.
+  const outer = lexer.state.inLink;
+  lexer.state.inLink = true;
+  const tokens = lexer.inlineTokens(words);
+  lexer.state.inLink = outer;
+  // The words can name another place than the address.
+  return { type: 'link', raw, address, title: words === address ? null : host, tokens };
 }
 
 // The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
@@ -94,141 +109,30 @@ function bareAddress(text) {
 
 function addressToken(text) {
   const address = bareAddress(text);
-  if (!address) return null;
-  const node = markdownNode('a', address);
-  node.className = 'address';
-  node.href = address;
-  node.target = '_blank';
-  node.rel = 'noreferrer noopener';
+  if (!address) return undefined;
   // With a user name before it, the host is not what the eye reads first.
-  if (/^[^/]*\/\/[^/?#]*@/.test(address)) node.title = linkHost(address);
-  const authority = address.match(/^https?:\/\/[^/?#]+/i)[0];
-  return { size: address.length, node, address, authority };
+  const title = /^[^/]*\/\/[^/?#]*@/.test(address) ? linkHost(address) : null;
+  return { type: 'address', raw: address, address, title, authority: address.match(/^https?:\/\/[^/?#]+/i)[0] };
 }
 
-// `linked` is true inside a link, where an address is only text.
-function markdownInline(parent, text, depth = 0, linked = false) {
-  if (depth >= 12) { parent.append(text); return; }
-  let plain = '';
-  for (let index = 0; index < text.length;) {
-    let token = null;
-    if (/[\\`\[*_]/.test(text[index])) token = inlineToken(text.slice(index));
+// The inline rules of this page. Marked tries them before its own ones, at each place where `start` finds one.
+const PAGE_INLINE = {
+  name: 'page',
+  level: 'inline',
+  start: src => src.search(/[\\`[]|https?:\/\//i),
+  tokenizer(src, tokens) {
+    markdownTick();
+    if (src[0] === '\\') {
+      const escape = src.match(/^\\([^\n])/u);
+      return escape ? { type: 'escape', raw: escape[0], text: escape[1] } : undefined;
+    }
+    if (src[0] === '`') return codeToken(src);
+    if (src[0] === '[') return linkToken(src, this.lexer);
+    if (this.lexer.state.inLink || !/^https?:/i.test(src)) return undefined;
     // An address starts where a word can start.
-    else if (!linked && /h/i.test(text[index]) && !/[\p{L}\p{N}_]/u.test(text[index - 1] ?? ' ')) token = addressToken(text.slice(index));
-    if (!token) { plain += text[index++]; continue; }
-    if (plain) { parent.append(plain); plain = ''; }
-    if (token.inner !== undefined) markdownInline(token.node, token.inner, depth + 1, linked || token.node.href !== undefined);
-    parent.append(token.node ?? token.text);
-    // A touch screen shows no title. The host stands after the link, because a long address is cut at its end.
-    if (token.address && namesOtherHost(token.authority ?? token.node.textContent, token.address)) plain = ` (${linkHost(token.address)})`;
-    index += token.size;
-  }
-  if (plain) parent.append(plain);
-}
-
-function inlineBlock(tag, text) {
-  const node = markdownNode(tag);
-  markdownInline(node, text);
-  return node;
-}
-
-function tableCells(line) {
-  const parts = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|');
-  const cells = [];
-  for (const part of parts) {
-    // Re-join escaped pipes without a regex lookbehind (unsupported before iOS Safari 16.4).
-    if (cells.length && cells[cells.length - 1].endsWith('\\')) {
-      cells[cells.length - 1] += '|' + part;
-    } else {
-      cells.push(part);
-    }
-  }
-  return cells.map(cell => cell.trim());
-}
-
-function tableStart(lines, index) {
-  if (!lines[index]?.includes('|') || !lines[index + 1]?.includes('|')) return false;
-  const cells = tableCells(lines[index + 1]);
-  return cells.length === tableCells(lines[index]).length && cells.every(cell => /^:?-{3,}:?$/.test(cell));
-}
-
-// A time or a number stays with its unit ("11:58 AM", "1.8 m"), so a narrow table scrolls and does not break there.
-const keepUnits = cell => cell.includes('`') ? cell : cell.replace(/(\d) (?=[a-z°µ%€$£][a-z.²³/]{0,3}(?![\w]))/gi, '$1\u00a0');
-
-function markdownTable(lines, index) {
-  const table = markdownNode('table');
-  const header = markdownNode('thead');
-  const body = markdownNode('tbody');
-  const labels = tableCells(lines[index]);
-  const appendRow = (parent, cells, tag) => {
-    const row = markdownNode('tr');
-    for (let column = 0; column < labels.length; column++) row.append(inlineBlock(tag, keepUnits(cells[column] ?? '')));
-    parent.append(row);
-  };
-  appendRow(header, labels, 'th');
-  index += 2;
-  while (index < lines.length && lines[index].trim() && lines[index].includes('|')) {
-    appendRow(body, tableCells(lines[index++]), 'td');
-  }
-  table.append(header, body);
-  const scroll = markdownNode('div');
-  scroll.className = 'markdown-table';
-  scroll.setAttribute('tabindex', '0');
-  scroll.setAttribute('role', 'region');
-  scroll.setAttribute('aria-label', 'Table');
-  scroll.append(table);
-  return { node: scroll, next: index };
-}
-
-function listMatch(line) {
-  return line?.match(/^( *)([-+*]|\d+[.)])\s+(.+)$/);
-}
-
-function markdownList(lines, index, depth = 0) {
-  const first = listMatch(lines[index]);
-  const ordered = /^\d/.test(first[2]);
-  const list = markdownNode(ordered ? 'ol' : 'ul');
-  if (ordered) list.setAttribute('start', String(parseInt(first[2], 10)));
-  let item;
-  while (index < lines.length) {
-    const match = listMatch(lines[index]);
-    if (!match || match[1].length < first[1].length) break;
-    if (match[1].length > first[1].length && item && depth < 12) {
-      const nested = markdownList(lines, index, depth + 1);
-      item.append(nested.node);
-      index = nested.next;
-      continue;
-    }
-    if (match[1].length !== first[1].length || /^\d/.test(match[2]) !== ordered) break;
-    item = inlineBlock('li', match[3]);
-    list.append(item);
-    index++;
-  }
-  return { node: list, next: index };
-}
-
-function fenceMatch(line) { return line?.match(/^ {0,3}(`{3,}|~{3,})(.*)$/); }
-
-function markdownFence(lines, index) {
-  const fence = fenceMatch(lines[index++]);
-  const content = [];
-  while (index < lines.length) {
-    const end = fenceMatch(lines[index]);
-    if (end && end[1][0] === fence[1][0] && end[1].length >= fence[1].length && !end[2].trim()) {
-      index++;
-      break;
-    }
-    content.push(lines[index++]);
-  }
-  const pre = markdownNode('pre');
-  pre.append(markdownNode('code', content.join('\n')));
-  return { node: pre, next: index };
-}
-
-function startsBlock(lines, index) {
-  return !lines[index].trim() || /^ {0,3}#{1,6}\s/.test(lines[index])
-    || fenceMatch(lines[index]) || listMatch(lines[index]) || tableStart(lines, index);
-}
+    return /[\p{L}\p{N}_]/u.test(tokens.at(-1)?.raw.slice(-1) ?? ' ') ? undefined : addressToken(src);
+  },
+};
 
 // The words of a heading, without the spaces at the end and without a closing run of "#" that stands after a space. The run
 // is counted by hand: a pattern for it would look at each space again and again.
@@ -239,15 +143,208 @@ function headingWords(text) {
   return (/\s/.test(words[end - 1] ?? '') ? words.slice(0, end).trimEnd() : words) || text;
 }
 
-function markdownBlock(lines, index) {
-  if (fenceMatch(lines[index])) return markdownFence(lines, index);
-  if (tableStart(lines, index)) return markdownTable(lines, index);
-  if (listMatch(lines[index])) return markdownList(lines, index);
-  const heading = lines[index].match(/^ {0,3}(#{1,6})\s+([^]+)$/);
-  if (heading) return { node: inlineBlock(`h${heading[1].length}`, headingWords(heading[2])), next: index + 1 };
-  const paragraph = [lines[index++]];
-  while (index < lines.length && !startsBlock(lines, index)) paragraph.push(lines[index++]);
-  return { node: inlineBlock('p', paragraph.join('\n')), next: index };
+// A rule that gives nothing leaves its text to the rules after it, and in the end to plain text.
+const PAGE_RULES = {
+  // The first rule that Marked tries for each block.
+  space: markdownTick,
+  // Only a fence makes a code block. The server reads the names in an indented line too (room/mentions.py).
+  code() {},
+  // Block HTML still goes through inline tokenization so surrounding Markdown works.
+  html() {},
+  // Keep attributes together as text without letting raw tags change the lexer state.
+  tag(src) {
+    const raw = this.rules.inline.tag.exec(src)?.[0];
+    if (raw) return { type: /^<br\s*\/?>$/i.test(raw) ? 'cellBreak' : 'html', raw };
+  },
+  // PAGE_INLINE has the links of this page.
+  def() {},
+  link() {},
+  reflink() {},
+  autolink() {},
+  url() {},
+  heading(src) {
+    const found = src.match(/^ {0,3}(#{1,6})[ \t]+([^\n]+)(?:\n+|$)/);
+    if (!found) return undefined;
+    const text = headingWords(found[2]);
+    return { type: 'heading', raw: found[0], depth: found[1].length, text, tokens: this.lexer.inline(text) };
+  },
+  // A quote ends with its last ">" line, as the server reads it: a name in the line below it is asked.
+  blockquote(src) {
+    const raw = src.match(/^(?: {0,3}>[^\n]*(?:\n|$))+/)?.[0];
+    if (!raw) return undefined;
+    const text = raw.replace(/^ {0,3}> ?/gm, '');
+    const { state } = this.lexer;
+    const outer = state.top;
+    state.top = true;
+    const tokens = this.lexer.blockTokens(text);
+    state.top = outer;
+    return { type: 'blockquote', raw, text, tokens };
+  },
+};
+
+let markdownParser = null;
+// A chat is drawn again at each change, so each text is parsed once. The value is null for a text that took too long.
+const markdownCache = new Map();
+
+// The tokens of a text, or null when it must be shown as it is.
+function markdownTokens(text) {
+  if (text.length > MARKDOWN_MAX_LENGTH) return null;
+  if (markdownCache.has(text)) return markdownCache.get(text);
+  let tokens = null;
+  try {
+    markdownParser ??= new globalThis.marked.Marked({ gfm: true, tokenizer: PAGE_RULES, extensions: [PAGE_INLINE] });
+    const found = markdownParser.lexer(text);
+    markdownTick();
+    tokens = found;
+  } catch {
+    // Too slow, or nested too deeply for the parser.
+  }
+  if (markdownCache.size >= MARKDOWN_CACHE_SIZE) markdownCache.clear();
+  markdownCache.set(text, tokens);
+  return tokens;
+}
+
+// A time or a number stays with its unit ("11:58 AM", "1.8 m"), so a narrow table scrolls and does not break there.
+const keepUnits = words => words.replace(/(\d) (?=[a-z°µ%€$£][a-z.²³/]{0,3}(?![\w]))/gi, '$1\u00a0');
+
+function markdownCheckbox({ checked }) {
+  const box = markdownNode('input');
+  box.type = 'checkbox';
+  box.checked = checked;
+  box.disabled = true;
+  box.setAttribute('aria-label', checked ? 'Done' : 'Not done');
+  return box;
+}
+
+function markdownLink(parent, token, inCell, depth) {
+  const node = markdownNode('a');
+  node.href = token.address;
+  // In the same tab a phone would lose the chat.
+  node.target = '_blank';
+  node.rel = 'noreferrer noopener';
+  if (token.title) node.title = token.title;
+  if (token.type === 'address') {
+    node.className = 'address';
+    node.textContent = token.address;
+  } else {
+    markdownInline(node, token.tokens, inCell, depth + 1);
+  }
+  parent.append(node);
+  // A touch screen shows no title. The host stands after the link, because a long address is cut at its end.
+  if (namesOtherHost(token.authority ?? node.textContent, token.address)) parent.append(` (${linkHost(token.address)})`);
+}
+
+function markdownInline(parent, tokens, inCell = false, depth = 0) {
+  if (depth >= MARKDOWN_MAX_DEPTH) { parent.append(tokens.map(token => token.raw).join('')); return; }
+  for (const token of tokens) {
+    markdownTick();
+    const { type } = token;
+    if (type === 'strong' || type === 'em' || type === 'del') {
+      const node = markdownNode(type);
+      markdownInline(node, token.tokens, inCell, depth + 1);
+      parent.append(node);
+    } else if (type === 'link' || type === 'address') {
+      markdownLink(parent, token, inCell, depth);
+    } else if (type === 'codespan') {
+      parent.append(markdownNode('code', token.text));
+    } else if (type === 'checkbox') {
+      parent.append(markdownCheckbox(token));
+    } else if (type === 'br' || (type === 'cellBreak' && inCell)) {
+      parent.append(markdownNode('br'));
+    } else {
+      // `raw` is the text as typed. An escaped sign is a text node of its own, so an escaped "@name" is no name.
+      const words = type === 'escape' ? token.text : token.raw;
+      parent.append(inCell && type !== 'html' ? keepUnits(words) : words);
+    }
+  }
+}
+
+function inlineBlock(tag, tokens) {
+  const node = markdownNode(tag);
+  markdownInline(node, tokens);
+  return node;
+}
+
+function markdownTable({ header, rows }) {
+  const table = markdownNode('table');
+  const head = markdownNode('thead');
+  const body = markdownNode('tbody');
+  const appendRow = (parent, cells, tag) => {
+    const row = markdownNode('tr');
+    for (const cell of cells) {
+      markdownTick();
+      const node = markdownNode(tag);
+      if (cell.align) node.dataset.align = cell.align;
+      markdownInline(node, cell.tokens, true);
+      row.append(node);
+    }
+    parent.append(row);
+  };
+  appendRow(head, header, 'th');
+  for (const cells of rows) appendRow(body, cells, 'td');
+  table.append(head, body);
+  const scroll = markdownNode('div');
+  scroll.className = 'markdown-table';
+  scroll.setAttribute('tabindex', '0');
+  scroll.setAttribute('role', 'region');
+  scroll.setAttribute('aria-label', 'Table');
+  scroll.append(table);
+  return scroll;
+}
+
+function markdownList({ ordered, start, items }, depth) {
+  const list = markdownNode(ordered ? 'ol' : 'ul');
+  if (ordered) list.setAttribute('start', String(start));
+  for (const item of items) {
+    const node = markdownNode('li');
+    if (item.task) node.className = 'markdown-task';
+    markdownBlocks(node, item.tokens, depth + 1);
+    list.append(node);
+  }
+  return list;
+}
+
+// Text as it was typed, with its lines.
+function plainBlock(text) {
+  const node = markdownNode('p', text);
+  node.className = 'markdown-plain';
+  return node;
+}
+
+function markdownBlocks(parent, tokens, depth = 0) {
+  for (const token of tokens) {
+    markdownTick();
+    const { type } = token;
+    if (type === 'space') continue;
+    if (type === 'heading') {
+      parent.append(inlineBlock(`h${token.depth}`, token.tokens));
+    } else if (type === 'paragraph') {
+      parent.append(inlineBlock('p', token.tokens));
+    } else if (type === 'code') {
+      const pre = markdownNode('pre');
+      pre.append(markdownNode('code', token.text));
+      parent.append(pre);
+    } else if (type === 'table') {
+      parent.append(markdownTable(token));
+    } else if (type === 'hr') {
+      parent.append(markdownNode('hr'));
+    } else if (type === 'checkbox') {
+      parent.append(markdownCheckbox(token));
+    } else if (type === 'list' || type === 'blockquote') {
+      if (depth >= MARKDOWN_MAX_DEPTH) {
+        parent.append(plainBlock(token.raw));
+      } else if (type === 'list') {
+        parent.append(markdownList(token, depth));
+      } else {
+        const quote = markdownNode('blockquote');
+        markdownBlocks(quote, token.tokens, depth + 1);
+        parent.append(quote);
+      }
+    } else {
+      // The words of a list item without empty lines have no paragraph.
+      markdownInline(parent, token.tokens ?? [token]);
+    }
+  }
 }
 
 export function renderMarkdown(text, { literal = false } = {}) {
@@ -259,12 +356,18 @@ export function renderMarkdown(text, { literal = false } = {}) {
     container.append(pre);
     return container;
   }
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  for (let index = 0; index < lines.length;) {
-    if (!lines[index].trim()) { index++; continue; }
-    const block = markdownBlock(lines, index);
-    container.append(block.node);
-    index = block.next;
+  markdownDeadline = performance.now() + MARKDOWN_BUDGET_MS;
+  const tokens = markdownTokens(text);
+  if (tokens) {
+    try {
+      markdownBlocks(container, tokens);
+      markdownTick();
+      return container;
+    } catch {
+      // The time was over in the middle: the whole text takes the place of the part that is drawn.
+      container.replaceChildren();
+    }
   }
+  container.append(plainBlock(text));
   return container;
 }

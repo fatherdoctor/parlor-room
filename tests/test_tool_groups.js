@@ -72,13 +72,14 @@ const part = source.replace(/^import .*;$/gm, "").replaceAll("export ", "");
 assert.match(fs.readFileSync(path.join(web, "settings/settings.js"), "utf8"), /export const showToolSteps = false;/);
 const sandbox = {
   document: { createElement: tag => node(tag), createTextNode: text => node("#text", String(text)) },
-  textElement: node, active: { label: "Assistant" },
+  textElement: node, active: { label: "Assistant" }, performance,
 };
 vm.createContext(sandbox);
 // The vendored module as a script: its exports become globals of the context, as the imports are in the page.
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, "vendor/preact-htm.js"), "utf8").replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, sandbox);
-vm.runInContext(fs.readFileSync(path.join(web, "lib/markdown.js"), "utf8").replaceAll("export ", ""), sandbox);
+vm.runInContext(fs.readFileSync(path.join(web, "vendor/marked.umd.js"), "utf8"), sandbox);
+vm.runInContext(fs.readFileSync(path.join(web, "lib/markdown.js"), "utf8").replace(/^import .*;$/gm, "").replaceAll("export ", ""), sandbox);
 vm.runInContext("let showToolSteps = false;", sandbox);
 vm.runInContext(part, sandbox);
 const longOutput = "Example output\\n\n".repeat(180) + "The final line.";

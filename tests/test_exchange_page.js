@@ -9,6 +9,9 @@ const { pathToFileURL } = require("node:url");
 const { FakeNode, fakeDocument, memoryStorage, settle } = require("./test_device_prefs.js");
 const { web } = require("./web_source.js");
 
+// The browser's UMD branch exposes Marked globally. Node loads the CommonJS branch.
+globalThis.marked = require(path.join(web, "vendor/marked.umd.js"));
+
 // Preact looks for these once, when it is imported, so they stand here before any page module (the note of
 // test_exchange_page_skeleton.js).
 globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
@@ -31,6 +34,8 @@ class Row extends FakeNode {
     this.classList = new Classes();
   }
   get children() { return this.childNodes.filter(node => node.nodeType === 1); }
+  get textContent() { return super.textContent; }
+  set textContent(text) { this.replaceChildren(String(text)); }
   get firstElementChild() { return this.children[0] ?? null; }
   append(...nodes) {
     return super.append(...nodes.map(node => typeof node === "string" ? new FakeNode(null, node) : node));

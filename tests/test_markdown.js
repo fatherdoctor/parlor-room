@@ -26,9 +26,12 @@ class Node {
   addEventListener() {}
 }
 const createTextNode = text => { const node = new Node('#text'); node.textContent = text; return node; };
-const context = vm.createContext({ URL, document: { createElement: tag => new Node(tag), createTextNode } });
+// The clock of the renderer. With a `step` each look at it finds that so many more milliseconds are over.
+const clock = { step: 0, extra: 0, now: () => performance.now() + (clock.extra += clock.step) };
+const context = vm.createContext({ URL, performance: clock, document: { createElement: tag => new Node(tag), createTextNode } });
 const web = path.join(__dirname, '../parlor_room/web');
 const script = name => fs.readFileSync(path.join(web, name), 'utf8').replace(/^import .*;$/gm, '').replaceAll('export ', '');
+vm.runInContext(fs.readFileSync(path.join(web, 'vendor/marked.umd.js'), 'utf8'), context);
 vm.runInContext(script('lib/markdown.js'), context);
 vm.runInContext('const showToolSteps = false;', context);
 if (process.env.BASELINE_APP) {
@@ -140,20 +143,63 @@ for (const [source, tag, words] of [
 ]) {
   assert.deepEqual(descendants(context.renderMarkdown(source), tag).map(node => node.textContent), [words], source);
 }
-// A long run of one mark, or of the start of something that never ends, does not keep the page busy.
-const long = part => part.repeat(Math.ceil(100000 / part.length));
-for (const [what, source] of [
-  ...['[', '`', '*', '_', '[a', '[a](', '`` ', '*a ', '**a', '_a*', '\\', '(', 'https://a.example/)', 'https://a:99999/-',
-    `[${'a.'.repeat(240)}](https://a.example/)`].map(part => [part, `x ${long(part)}`]),
-  ['spaces in a heading', `# a${long(' ')}b`], ['spaces and "#" in a heading', `# a${long(' #')}b`],
-]) {
-  const start = performance.now();
-  context.renderMarkdown(source);
-  assert.ok(performance.now() - start < 1500, `${what}: ${Math.round(performance.now() - start)} ms`);
+// A long run of one mark, or of the start of something that never ends, does not keep the page busy. The first size is one that
+// the parser takes, and the second one is over its limit.
+for (const size of [40000, 100000]) {
+  const long = part => part.repeat(Math.ceil(size / part.length));
+  for (const [what, source] of [
+    ...['[', '`', '*', '_', '~', '>', '<', '[a', '[a](', '`` ', '*a ', '**a', '_a*', '~~a ', '\\', '(', 'https://a.example/)', 'https://a:99999/-',
+      `[${'a.'.repeat(240)}](https://a.example/)`].map(part => [part, `x ${long(part)}`]),
+    ['quotes in quotes', long('>')],
+    ['spaces in a heading', `# a${long(' ')}b`], ['spaces and "#" in a heading', `# a${long(' #')}b`],
+  ]) {
+    const start = performance.now();
+    context.renderMarkdown(source);
+    assert.ok(performance.now() - start < 1500, `${size}, ${what}: ${Math.round(performance.now() - start)} ms`);
+  }
 }
-const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
-assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);
-assert.deepEqual(descendants(escapedTable, 'td').map(node => node.textContent), ['left | mid | end', 'Ready']);
+// The forms of GitHub's Markdown: what is read from the drawn text, and what it must be. `literal` shows the source as code.
+// `slow` says where the time runs out, while the text is read or while it is drawn: then the whole source stands there.
+const texts = tag => drawn => descendants(drawn, tag).map(node => node.textContent);
+const boxes = drawn => descendants(drawn, 'input').map(box => [box.type, box.disabled, box.checked]);
+const wholeText = drawn => [drawn.textContent, descendants(drawn, 'blockquote').length];
+const cell = words => `| a |\n| --- |\n| ${words} |`;
+const tasks = '- [x] done\n- [ ] open';
+const overLimit = `> ${'word '.repeat(10001)}`;
+for (const [what, source, read, expected, { literal = false, slow = null } = {}] of [
+  ['a quote', '> one\n> **two**\n\nthree', texts('blockquote'), ['one\ntwo']],
+  ['a list in a quote', '> one\n> - two', drawn => descendants(drawn, 'blockquote').flatMap(texts('li')), ['two']],
+  ['a line below a quote is not in it', '> one\ntwo', texts('blockquote'), ['one']],
+  ['strikeout', 'a ~~b~~ c', texts('del'), ['b']],
+  ['a rule', 'a\n\n---\n\nb', drawn => descendants(drawn, 'hr').length, 1],
+  ['task boxes', tasks, boxes, [['checkbox', true, true], ['checkbox', true, false]]],
+  ['task boxes with empty lines between', tasks.replace('\n', '\n\n'), boxes, [['checkbox', true, true], ['checkbox', true, false]]],
+  ['the words of the tasks', tasks, texts('li'), ['done', 'open']],
+  ['the place of the text in a column', '| a | b | c | d |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |',
+    drawn => descendants(drawn, 'td').map(node => node.dataset.align ?? null), ['left', 'center', 'right', null]],
+  ['a break in a cell', cell('1<br>2<BR />3'), drawn => [descendants(drawn, 'br').length, ...texts('td')(drawn)], [2, '123']],
+  ['a break in the code of a cell', cell('`<br>`'), texts('code'), ['<br>']],
+  ['a break outside of a cell', 'a<br>b', texts('p'), ['a<br>b']],
+  ['other tags in a cell', cell('<b>1</b><img alt="**text** 1 m <br>">'), texts('td'), ['<b>1</b><img alt="**text** 1 m <br>">']],
+  ['a number with its unit', cell('1.8 m'), texts('td'), ['1.8\u00a0m']],
+  ['a table takes the keyboard', cell('1'), drawn => descendants(drawn, 'div').map(node => node.tabindex), ['0']],
+  ['a link in a cell', cell('[a](https://example.org/x)'), drawn => descendants(drawn, 'a').map(node => node.href), ['https://example.org/x']],
+  ['escaped pipes in headers and cells', '| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |',
+    drawn => [texts('th')(drawn), texts('td')(drawn)], [['Name | Alias', 'State'], ['left | mid | end', 'Ready']]],
+  ['words with "_" inside', 'the_long_name', texts('em'), []],
+  ['the literal path', '> **a**', texts('code'), ['> **a**'], { literal: true }],
+  ['a text over the limit', overLimit, wholeText, [overLimit, 0]],
+  ['no time left after reading', '> slow **one**', wholeText, ['> slow **one**', 0], { slow: 'reading' }],
+  ['no time left while drawing', '> slow **two**', wholeText, ['> slow **two**', 0], { slow: 'drawing' }],
+  ['the same text with time enough', '> slow **two**', texts('blockquote'), ['slow two']],
+]) {
+  // A text that was read before is only drawn.
+  if (slow === 'drawing') context.renderMarkdown(source);
+  clock.step = slow ? 1000 : 0;
+  const drawn = context.renderMarkdown(source, { literal });
+  clock.step = 0;
+  assert.deepEqual(read(drawn), expected, what);
+}
 for (const file of require('./web_source.js').scripts) {
   assert.equal(/\(\?<[=!]/.test(fs.readFileSync(path.join(web, file), 'utf8')), false, `${file} must avoid lookbehind regex`);
 }

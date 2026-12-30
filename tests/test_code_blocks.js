@@ -60,8 +60,9 @@ const env = vm.createContext({
     createTextNode: text => { const node = new Node('#text'); node.textContent = text; return node; },
     createRange: () => ({ selectNodeContents(node) { this.node = node; } }) },
   window: {}, navigator: {}, events, conversationHistory: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
-  getSelection: () => selection, setTimeout: callback => timers.push(callback),
+  getSelection: () => selection, setTimeout: callback => timers.push(callback), performance,
 });
+vm.runInContext(fs.readFileSync(path.join(web, 'vendor/marked.umd.js'), 'utf8'), env);
 // The vendored module as a script: its exports become globals of the context, as the imports are in the page.
 vm.runInContext(`(() => {${fs.readFileSync(path.join(web, 'vendor/preact-htm.js'), 'utf8').replace(/export\s*\{([^}]*)\};?\s*$/,
   (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, '$2: $1')}});`)}})();`, env);
