@@ -18,6 +18,11 @@ try {
   // The browser check needs it; the other checks of this file need no browser.
 }
 
+// The status of the whole section, below all boxes: the line of each box has the same role and stands before it.
+const pageStatus = page => page.host.all(node => node.getAttribute("role") === "status").at(-1).textContent;
+const WHOLE = /device is signed out/i;
+const STAYS = /other sign-in.*this browser stays signed in/i;
+
 test("two sign-ins of the same kind with one passkey sign out both, except the one in use", async () => {
   // Neither in use: Sign out revokes both, box turns signed out and focus moves to Remove.
   const both = await start("viewer", {
@@ -45,6 +50,8 @@ test("two sign-ins of the same kind with one passkey sign out both, except the o
   );
   assert.match(pc().textContent, /Signed out\. Its passkey still works\./);
   assert.equal(both.doc.activeElement.textContent, "Remove");
+  assert.match(pageStatus(both), WHOLE);
+  assert.doesNotMatch(pageStatus(both), STAYS);
   await both.end();
 
   const cross = await start("viewer", {
@@ -75,33 +82,50 @@ test("two sign-ins of the same kind with one passkey sign out both, except the o
   assert.match(rest().textContent, /Could not sign out the device/);
   assert.deepEqual(partly.buttons(rest()).map(node => node.textContent), ["Cancel", "Sign out"]);
   assert.doesNotMatch(partly.host.textContent, /The device is signed out\./);
+  assert.equal(pageStatus(partly), "", "the box itself says what is left");
   await partly.press(rest(), "Sign out");
   assert.equal(rest(), undefined);
   assert.deepEqual(partly.asked.filter(([url]) => url === "/api/devices/revoke").map(([, body]) => body.device), ["one", "two", "two"]);
   assert.match(partly.host.textContent, /The device is signed out\./);
   await partly.end();
 
-  // One in use, one other: Sign out revokes only the other one and keeps this browser signed in.
-  const withHere = await start("viewer", {
-    devices: [
-      device("d-here", { name: "Windows PC", kind: "computer", passkey: "p-pc", this_device: true }),
-      device("d-other", { name: "Windows PC", kind: "computer", passkey: "p-pc" }),
-    ],
-    answers: [200],
-    more: { mode: "passkey", passkeys: [passkey("p-pc", "Office PC", { kind: "computer", this: true })] },
-  });
-  const hereBox = () => withHere.rows()[0];
-  assert.match(hereBox().textContent, /You are here.*Signed in 2 times/);
-  await withHere.press(hereBox(), "Sign out");
-  await withHere.press(hereBox(), "Sign out");
-  assert.deepEqual(
-    withHere.asked.filter(([url]) => url === "/api/devices/revoke"),
-    [["/api/devices/revoke", { device: "d-other" }]],
-  );
-  assert.doesNotMatch(hereBox().textContent, /2 times/);
-  assert.match(hereBox().textContent, /Signed in now/);
-  assert.equal(withHere.doc.activeElement.textContent, "Sign out");
-  await withHere.end();
+  // One in use: Sign out revokes only the others and keeps this browser signed in. In the last case the second of the
+  // others fails first, and a second try ends it.
+  for (const { others, answers, revoked } of [
+    { others: ["d-other"], answers: [200], revoked: ["d-other"] },
+    { others: ["d-other", "d-third"], answers: [200, 200], revoked: ["d-other", "d-third"] },
+    { others: ["d-other", "d-third"], answers: [200, 503, 200], revoked: ["d-other", "d-third", "d-third"] },
+  ]) {
+    const name = JSON.stringify(answers);
+    const withHere = await start("viewer", {
+      devices: [
+        device("d-here", { name: "Windows PC", kind: "computer", passkey: "p-pc", this_device: true }),
+        ...others.map(id => device(id, { name: "Windows PC", kind: "computer", passkey: "p-pc" })),
+      ],
+      answers: [...answers],
+      more: { mode: "passkey", passkeys: [passkey("p-pc", "Office PC", { kind: "computer", this: true })] },
+    });
+    const hereBox = () => withHere.rows()[0];
+    assert.match(hereBox().textContent, new RegExp(`You are here.*Signed in ${others.length + 1} times`), name);
+    await withHere.press(hereBox(), "Sign out");
+    await withHere.press(hereBox(), "Sign out");
+    if (answers.includes(503)) {
+      assert.match(hereBox().textContent, /You are here.*Signed in 2 times.*Could not sign out/, name);
+      assert.equal(pageStatus(withHere), "", name);
+      await withHere.press(hereBox(), "Sign out");
+    }
+    assert.deepEqual(
+      withHere.asked.filter(([url]) => url === "/api/devices/revoke"),
+      revoked.map(id => ["/api/devices/revoke", { device: id }]),
+      name,
+    );
+    assert.doesNotMatch(hereBox().textContent, /\d times/, name);
+    assert.match(hereBox().textContent, /You are here.*Signed in now/, name);
+    assert.match(pageStatus(withHere), STAYS, name);
+    assert.doesNotMatch(pageStatus(withHere), WHOLE, name);
+    assert.equal(withHere.doc.activeElement.textContent, "Sign out", name);
+    await withHere.end();
+  }
 });
 
 test("a sign-out asks once, and the row goes only after the answer", async () => {

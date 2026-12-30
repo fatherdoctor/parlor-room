@@ -203,7 +203,7 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
         } else {
           sent.current = false;
           setBusy(false);
-          if (revoked.length) onGone(revoked, box.key, false, false);
+          if (revoked.length) onGone(revoked, box.key, false, "");
           setNote(failure(error));
           return;
         }
@@ -218,7 +218,11 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
       setAsking(null);
       setNote("");
     }
-    onGone(revoked, box.key, !stays && focused);
+    // In the box in use only the other sign-ins ended, so the device as a whole is not signed out.
+    const others = revoked.length === 1 ? "The other sign-in" : `The ${revoked.length} other sign-ins`;
+    onGone(revoked, box.key, !stays && focused, box.here
+      ? `${others} of ${box.name} ended. This browser stays signed in.`
+      : "The device is signed out.");
   }
 
   async function sendPasskey(event, path, body, touch, done) {
@@ -364,7 +368,6 @@ export function DevicesSetting() {
   const [gone, setGone] = useState(() => new Set());
   // The lists of lost passkeys that are open, by ID: the passkey is gone from the person, and its box stays for the list.
   const [open, setOpen] = useState({});
-  const [ended, setEnded] = useState(false);
   const [said, setSaid] = useState("");
   const [next, setNext] = useState({ key: null, turn: 0 });
   const title = useRef(null);
@@ -392,7 +395,6 @@ export function DevicesSetting() {
   useLayoutEffect(() => {
     const look = () => {
       opened.current = true;
-      setEnded(false);
       setSaid("");
       // Asked in the event itself, so that People, which looks right after it, shares this one request.
       if (listOf(me(getState()).devices).length) void loadAccounts({ opening: true });
@@ -446,12 +448,11 @@ export function DevicesSetting() {
     });
   };
 
-  // `all` is false when a sign-in of the box is still there after a failure: the box then says so itself.
-  function signedOutSessions(ids, boxKey, focus, all = true) {
+  // `words` say what ended. They are empty after a failure in the middle: the box then says so itself.
+  function signedOutSessions(ids, boxKey, focus, words) {
     const neighbor = focus ? neighborOf(boxKey) : null;
     dropSessions(ids);
-    setSaid("");
-    setEnded(all);
+    setSaid(words);
     if (passkeys) void refreshMe();
     if (focus) setNext(({ turn }) => ({ key: neighbor, turn: turn + 1 }));
   }
@@ -462,7 +463,6 @@ export function DevicesSetting() {
     const alsoGone = new Set(ownBoxes.filter(box => box.viaPasskey?.id === passkeyId).map(box => box.key));
     const neighbor = focus ? neighborOf(boxKey, alsoGone) : null;
     dropSessions(own.filter(item => item.passkey === passkeyId).map(item => item.id));
-    setEnded(false);
     setSaid(words);
     changePasskeys(list => list.filter(item => item.id !== passkeyId));
     if (focus) setNext(({ turn }) => ({ key: neighbor, turn: turn + 1 }));
@@ -472,7 +472,6 @@ export function DevicesSetting() {
     const place = ownBoxes.findIndex(box => box.key === boxKey);
     dropSessions(own.filter(item => item.passkey === passkey.id).map(item => item.id));
     setOpen(all => ({ ...all, [passkey.id]: { passkey, place: Math.max(0, place), found } }));
-    setEnded(false);
     setSaid("");
     changePasskeys(list => list.filter(item => item.id !== passkey.id));
   }
@@ -533,6 +532,6 @@ export function DevicesSetting() {
       <p class="dialog-note" role="status">${others ? "The other devices list is out of date." : "Could not load the devices of the other people."}</p>
       <button type="button" class="secondary" onClick=${() => loadAccounts({ reusePending: true })}>Try again</button>
     ` : null}
-    <p class="dialog-note" role="status">${said || (ended ? "The device is signed out." : "")}</p>
+    <p class="dialog-note" role="status">${said}</p>
   `;
 }
