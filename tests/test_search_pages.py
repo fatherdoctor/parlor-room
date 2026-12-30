@@ -2,11 +2,12 @@
 where the walk stops.
 
 Every session is a small fake of the three things the search reads, `lock`, `snapshot()` and `adapter`, with
-invented texts. The last test walks a real `CodexAdapter` whose `_call` answers from a table of app-server rows;
+invented texts. The last test walks a real `CodexAdapter` over a synthetic saved conversation;
 tests/test_codex_adapter.py reaches the same adapter through a scripted socket instead.
 """
 
 import json
+import tempfile
 import threading
 import time
 import unittest
@@ -16,10 +17,10 @@ from unittest.mock import patch
 from parlor_room.search import pages as search
 from parlor_room.search.match import Hit, MAX_HITS, Query
 from parlor_room.sessions import Session
+from test_transcript_codex import THREAD, encode, meta, told
 
 
 WORD = "needle"
-THREAD = "known-thread"
 SOCKET = Path("fixture.sock").resolve()
 GENERATION = "a" * 32
 NOW = 1797724800
@@ -294,23 +295,18 @@ class CodexAdapterTests(unittest.TestCase):
         on a page and stops at the two hours of its own cutoff, so the newest page holds the 80 newest messages and
         names the page below it. The hit stands on that first older page, which names no page above it, so its `at` is
         None and the `earlier` of the snapshot is the place that reaches the message within two pages."""
-        now = int(time.time())
-        # The app-server answers `sortDirection: desc`, so the newest message of the thread comes first.
-        items = [{"turnId": str(n), "item": {"id": f"message-{n}", "type": "agentMessage",
-                                             "text": f"the {WORD} in an old answer" if n == 5 else f"an answer {n}"}}
-                 for n in range(99, -1, -1)]
-        turns = [{"id": str(n), "startedAt": now - n * 600, "status": "completed",
-                 "completedAt": now - n * 600 + 30} for n in range(99, -1, -1)]
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict("os.environ", CODEX_HOME=str(home)))
+        root = home / "sessions"
+        root.mkdir()
+        path = root / "rollout.jsonl"
+        rows = [told(f"the {WORD} in an old answer" if n == 5 else f"an answer {n}",
+                     id=f"message-{n}", hours=(100 - n) / 6) for n in range(100)]
+        path.write_bytes(encode(meta()) + b"".join(map(encode, rows)))
 
-        def call(method, params, *, check_connection=True, deadline=None):
-            if method == "thread/read":
-                return {"thread": {"id": THREAD, "status": {"type": "idle"}}}
-            if method in ("thread/items/list", "thread/turns/list"):
-                source = items if method == "thread/items/list" else turns
-                start = int(params.get("cursor", 0))
-                end = start + params["limit"]
-                return {"data": source[start:end], "nextCursor": str(end) if end < len(source) else None}
-            raise AssertionError(f"Unexpected app-server call: {method}")
+        def call(method, params, *, deadline=None):
+            self.assertEqual((method, params), ("thread/read", {"threadId": THREAD, "includeTurns": False}))
+            return {"thread": {"id": THREAD, "path": str(path), "status": {"type": "idle"}}}
 
         session = Session({"id": "a", "label": "A", "provider": "codex", "socket": str(SOCKET), "thread": THREAD})
         self.addCleanup(session.adapter.close)

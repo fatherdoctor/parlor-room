@@ -150,7 +150,7 @@ class TooLongTests(unittest.TestCase):
         fake = SlowHistory(str(MOCK_SOCKET))
         vars(fake).update(hang=hang, delay=delay, read_fails_from=read_fails_from, history=history or [],
                           settings={"path": self.rollout(rollout)} if rollout is not None else {})
-        adapter = CodexAdapter(MOCK_SOCKET, THREAD, allow_send=True)
+        adapter = CodexAdapter(MOCK_SOCKET, THREAD, allow_send=True, legacy_history=True)
         self.addCleanup(adapter.close)
         self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=fake))
         if warm:
@@ -348,6 +348,7 @@ class TooLongTests(unittest.TestCase):
     def test_the_session_keeps_the_sentence_the_events_and_the_generation(self):
         session = Session({"id": "demo", "label": "Demo", "provider": "codex", "socket": str(MOCK_SOCKET),
                            "thread": THREAD, "send": True})
+        session.adapter._legacy = True  # Exercise the temporary RPC reader with a path.
         fake = SlowHistory(str(MOCK_SOCKET))
         vars(fake).update(history=[MESSAGE])
         self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=fake))

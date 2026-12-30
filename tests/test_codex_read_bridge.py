@@ -25,6 +25,7 @@ from parlor_room.onboard import member_files
 from parlor_room.sessions import Session
 from test_codex_adapter import ScriptedWebSocket, THREAD
 from test_codex_queue_mutation import QueueServer
+from test_codex_rollout import PairedHistory
 from test_codex_too_long import MESSAGE, ROWS, SHORT, SlowHistory, make_sparse, rollout_clock
 
 
@@ -67,13 +68,7 @@ class SnapshotSizeTests(unittest.TestCase):
 @unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
 class CodexBridgeTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = str(Path(folder.name) / "snapshot.sock")
-        self.server = socketserver.UnixStreamServer(self.path, SnapshotRequest)
-        self.addCleanup(self.server.server_close)
-        self.server.caller_uid = os.geteuid()
-        self.server.enable_file = Path(folder.name) / "send-enable"
+        QueueBridgeSocket.setUp(self)
         self.server.adapter = Mock()
         self.server.adapter.health_available.return_value = True
         self.server.adapter.health_reason = None
@@ -81,11 +76,6 @@ class CodexBridgeTests(unittest.TestCase):
             "events": [{"id": "one", "kind": "message", "role": "assistant", "text": "Fixture"}],
             "status": "Connected", "generation": "a" * 32, "pending": [{"id": "hidden"}], "send": True,
         }
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, 2)
-        self.addCleanup(self.server.shutdown)
-        self.client = CodexBridgeAdapter(self.path, os.geteuid())
 
     def test_room_gets_snapshot_without_approval_or_send_access(self):
         session = Session({"id": "demo", "provider": "codex", "label": "Demo",
@@ -590,26 +580,14 @@ class TooLongBridgeTests(unittest.TestCase):
     and the client passes the status on. The rollout file is sparse: its size holds zero disk blocks."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
-        self.path = str(self.folder / "snapshot.sock")
-        self.server = socketserver.UnixStreamServer(self.path, SnapshotRequest)
-        self.addCleanup(self.server.server_close)
-        self.server.caller_uid = os.geteuid()
-        self.server.enable_file = self.folder / "send-enable"
-        self.server.enable_file.write_text("enabled\n")
-        self.server.enable_file.chmod(0o600)
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, 2)
-        self.addCleanup(self.server.shutdown)
-        self.client = CodexBridgeAdapter(self.path, os.geteuid())
+        QueueBridgeSocket.setUp(self)
+        self.folder = Path(self.path).parent
+        QueueBridgeSocket.switch_on(self)
 
     def serve(self, **options):
         fake = SlowHistory("/unused")
         vars(fake).update(options)
-        adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True, allow_controls=True)
+        adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True, allow_controls=True, legacy_history=True)
         self.addCleanup(adapter.close)
         self.server.adapter = adapter
         self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=fake))
@@ -650,6 +628,17 @@ class TooLongBridgeTests(unittest.TestCase):
                     self.assertIs(view["send"], True)
                     self.assertEqual([row["id"] for row in view["events"]], ["one"])
                     self.assertGreater(self.asks(fake, "thread/items/list"), items)
+
+
+class LegacyComparison(PairedHistory, unittest.TestCase):
+    """Remove this RPC comparison after both platforms pass the saved fixtures independently."""
+
+    def test_saved_and_rpc_pages_agree(self):
+        for bridge in (False, True):
+            with self.subTest(bridge=bridge):
+                expected = self.pages(bridge, legacy=True)
+                self.assertEqual(self.pages(bridge), expected)
+                self.assertEqual(expected, self.expected)
 
 
 class BridgeFileTests(unittest.TestCase):

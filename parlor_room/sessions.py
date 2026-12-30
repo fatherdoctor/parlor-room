@@ -1,6 +1,7 @@
 """The one-to-one session model and the room settings."""
 
 import contextlib
+import functools
 import ipaddress
 import json
 import os
@@ -18,7 +19,7 @@ from .access import Access
 # `sessions_parts.py`, and the names below moved whole to that file. They stay here so that every name of this
 # module still imports from it, as it did before the split.
 from .codex_adapter import CodexAdapter, TOO_LONG_STATUS
-from .codex_adapter_third import MAX_HANDLES
+from .codex_adapter_third import MAX_HANDLES, Superseded, unlocked
 from .codex_read_bridge import CodexBridgeAdapter
 from .onboard import powers
 from .registry import Registry, parse_grants
@@ -37,16 +38,25 @@ class AdapterLock:
     def __init__(self):
         self._lock = threading.RLock()
         # Without a time limit, for the refresh thread.
-        self.acquire = self._lock.acquire
-        self.release = self._lock.release
+        self.holds = threading.local()
+
+    def acquire(self, *args, **kwargs):
+        if not self._lock.acquire(*args, **kwargs):
+            return False
+        self.holds.depth = getattr(self.holds, "depth", 0) + 1
+        return True
+
+    def release(self):
+        self._lock.release()
+        self.holds.depth -= 1
 
     def __enter__(self):
-        if not self._lock.acquire(timeout=SNAPSHOT_WAIT_SECONDS):
+        if not self.acquire(timeout=SNAPSHOT_WAIT_SECONDS):
             raise RuntimeError("The provider is slow")
         return self
 
     def __exit__(self, *_):
-        self._lock.release()
+        self.release()
 
 
 class Refresh:
@@ -132,8 +142,9 @@ class Session:
         if isinstance(self.adapter, CodexAdapter) and picture_store is not None:
             self.adapter.save_generated = self.keep_generated
         self.approvals_enabled = self.adapter.supports_approvals and config.get("approvals") is True
-        # Held for every adapter call, so they run one at a time.
         self.lock = AdapterLock()
+        if isinstance(self.adapter, (CodexAdapter, CodexBridgeAdapter)):
+            self.adapter.read_unlocked = functools.partial(unlocked, self.lock)
         # Guards `refresh`, the read that runs now or None. Never held during an adapter call.
         self.refresh_guard = threading.Lock()
         self.refresh = None
@@ -234,6 +245,8 @@ class Session:
         broken = False
         try:
             result = self.adapter.snapshot()
+        except Superseded:
+            raise
         except (OSError, RuntimeError, ValueError):
             # A slow answer, a cut-off frame or a closed socket: the read says nothing of the conversation.
             result = self.unavailable()
@@ -288,13 +301,15 @@ class Session:
             return self.slow_snapshot()
         if refresh.error is not None:
             raise refresh.error
-        return self.cached
+        return getattr(refresh, "discarded", self.cached)
 
     def run_refresh(self, refresh):
         # No time limit here: this thread may wait for a slow send, and its callers do not wait with it.
         self.lock.acquire()
         try:
             self.store(self.read())
+        except Superseded:
+            refresh.discarded = self.slow_snapshot()
         except BaseException as error:
             # For the callers that still wait. A traceback of this thread could print a private path.
             refresh.error = error
