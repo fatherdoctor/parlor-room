@@ -1,7 +1,7 @@
 // Build only named DOM elements. Model text never enters an HTML parser.
 //
-// The limits, the time budget, the bounded token cache, the set-up of the parser and the drawing of blocks, inline text and
-// tables are adapted from fatherdoctor/ha_codex, codex-cli-worker/web/assets/markdown.js.
+// The parser, drawing, limits, and caches, including math tokenization, MathML rendering and source fallback,
+// are adapted from fatherdoctor/ha_codex, codex-cli-worker/web/assets/markdown.js.
 // Source: https://github.com/fatherdoctor/ha_codex/tree/c2d381147c03
 // Revision (joined): c2d381147c036c231de1 + afc02aca62730a7acc83, branch carry-0.7.1-into-0.8.
 // License: MIT. The text of the license is in NOTICE.
@@ -120,9 +120,11 @@ function addressToken(text) {
 const PAGE_INLINE = {
   name: 'page',
   level: 'inline',
-  start: src => src.search(/[\\`[]|https?:\/\//i),
+  start: src => src.search(/[\\`[]|\$\$|https?:\/\//i),
   tokenizer(src, tokens) {
     markdownTick();
+    const math = mathToken(src);
+    if (math) return math;
     if (src[0] === '\\') {
       const escape = src.match(/^\\([^\n])/u);
       return escape ? { type: 'escape', raw: escape[0], text: escape[1] } : undefined;
@@ -134,6 +136,77 @@ const PAGE_INLINE = {
     return /[\p{L}\p{N}_]/u.test(tokens.at(-1)?.raw.slice(-1) ?? ' ') ? undefined : addressToken(src);
   },
 };
+
+// Read the three delimiter pairs before interpreting a backslash as an escape.
+function mathToken(src) {
+  const raw = /^(?:\\\([^\n]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$)/.exec(src)?.[0];
+  if (raw) return { type: 'math', raw, formula: raw.slice(2, -2), display: !raw.startsWith('\\(') };
+}
+
+const DISPLAY_MATH = {
+  name: 'math',
+  level: 'block',
+  start: src => src.search(/^ {0,3}(?:\\\[|\$\$)/m),
+  tokenizer(src) {
+    markdownTick();
+    const indent = /^ {0,3}/.exec(src)[0].length;
+    const token = mathToken(src.slice(indent));
+    if (!token?.display) return;
+    const end = /^[ \t]*(?:\n|$)/.exec(src.slice(indent + token.raw.length));
+    if (end) return { ...token, source: token.raw, raw: src.slice(0, indent) + token.raw + end[0] };
+  },
+};
+
+const MATH_MAX_LENGTH = 2000;
+const MATH_CACHE_SIZE = 500;
+const mathCache = new Map();
+let mathLibrary;
+let mathLoad;
+
+function loadMath() {
+  return mathLoad ??= new Promise(resolve => {
+    const script = markdownNode('script');
+    script.src = '/vendor/katex.min.js';
+    script.onload = () => {
+      mathLibrary = globalThis.katex;
+      resolve(performance.now() + MARKDOWN_BUDGET_MS);
+    };
+    script.onerror = () => resolve(0);
+    document.head.append(script);
+  });
+}
+
+function fillMath(node, token, deadline) {
+  if (!mathLibrary || performance.now() > deadline || token.formula.length > MATH_MAX_LENGTH) return;
+  const formula = (token.display ? 'd' : 'i') + token.formula;
+  if (!mathCache.has(formula)) {
+    let rendered = markdownNode('span');
+    try {
+      mathLibrary.render(token.formula, rendered, {
+        output: 'mathml', throwOnError: true, trust: false,
+        displayMode: token.display, maxExpand: 1000, maxSize: 5,
+      });
+    } catch {
+      rendered = null;
+    }
+    if (mathCache.size >= MATH_CACHE_SIZE) mathCache.clear();
+    mathCache.set(formula, rendered);
+  }
+  const rendered = mathCache.get(formula);
+  if (rendered) node.replaceChildren(rendered.cloneNode(true));
+}
+
+function mathPlaceholder(token) {
+  const node = markdownNode('span');
+  node.className = token.display ? 'markdown-math markdown-math-display' : 'markdown-math';
+  node.append(markdownNode('code', token.source ?? token.raw));
+  if (mathLibrary) fillMath(node, token, markdownDeadline);
+  else loadMath().then(deadline => {
+    // Callers can move the placeholder out of the returned container or discard it on a redraw.
+    if (node.isConnected) fillMath(node, token, deadline);
+  });
+  return node;
+}
 
 // The words of a heading, without the spaces at the end and without a closing run of "#" that stands after a space. The run
 // is counted by hand: a pattern for it would look at each space again and again.
@@ -194,7 +267,7 @@ function markdownTokens(text) {
   if (markdownCache.has(text)) return markdownCache.get(text);
   let tokens = null;
   try {
-    markdownParser ??= new globalThis.marked.Marked({ gfm: true, tokenizer: PAGE_RULES, extensions: [PAGE_INLINE] });
+    markdownParser ??= new globalThis.marked.Marked({ gfm: true, tokenizer: PAGE_RULES, extensions: [PAGE_INLINE, DISPLAY_MATH] });
     const found = markdownParser.lexer(text);
     markdownTick();
     tokens = found;
@@ -249,6 +322,8 @@ function markdownInline(parent, tokens, inCell = false, depth = 0) {
       markdownLink(parent, token, inCell, depth);
     } else if (type === 'codespan') {
       parent.append(markdownNode('code', token.text));
+    } else if (type === 'math') {
+      parent.append(mathPlaceholder(token));
     } else if (type === 'checkbox') {
       parent.append(markdownCheckbox(token));
     } else if (type === 'br' || (type === 'cellBreak' && inCell)) {
@@ -328,6 +403,8 @@ function markdownBlocks(parent, tokens, depth = 0) {
       parent.append(pre);
     } else if (type === 'table') {
       parent.append(markdownTable(token));
+    } else if (type === 'math') {
+      parent.append(mathPlaceholder(token));
     } else if (type === 'hr') {
       parent.append(markdownNode('hr'));
     } else if (type === 'checkbox') {
