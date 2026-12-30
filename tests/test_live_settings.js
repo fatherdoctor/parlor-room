@@ -427,4 +427,211 @@ test("live settings from snapshots", async t => {
       assert.equal(buttons()[0].textContent, "Old");
     }
   });
+
+  await t.test("a tap on the phone bar opens its list, and only while the chat still offers it", async () => {
+    calls.length = 0;
+    respond = async () => "sent";
+    // A sign-out empties the model, so the table starts without an answer left over from an earlier test.
+    live.followSettings(null, state);
+    const modes = { id: "modes", choices: [edits, bypass] };
+    const both = { model: offer, permission_mode: modes };
+    const at = () => live.settingsState(getState());
+    // One table. Each row: what the session offers, the field a tap asked for, and the field the list opens at.
+    const table = [
+      [both, "model", "model"],
+      [both, "permission_mode", "permission_mode"],
+      [both, null, null],
+      [{ model: offer }, "model", "model"],
+      [{ model: offer }, "permission_mode", null],
+      [{ permission_mode: modes }, "model", null],
+      [{ permission_mode: modes }, "permission_mode", "permission_mode"],
+      [{}, "model", null],
+      [{}, "permission_mode", null],
+      [null, "model", null],
+      [null, null, null],
+    ];
+    for (const [offers, asked, opens] of table) {
+      await snapshot({ context: { model: "Old", permission_mode: "default" }, settingOffers: offers });
+      // A list that stands from before does not survive a tap that has nothing to open.
+      live.openSettingList("model");
+      live.startSettingsDetails(session, state, asked);
+      assert.equal(at().open, opens, `${JSON.stringify(offers)} asked ${asked}`);
+      assert.equal(at().above, false, "the dialog holds the list, not the page");
+      assert.equal(at().question, null, "no question comes along");
+    }
+
+    // A question of one chat never goes along to another, also not to a field the other chat offers.
+    await snapshot({ context: { model: "Old", permission_mode: "default" }, settingOffers: both });
+    live.openSettingList("permission_mode");
+    live.choose("chat", "permission_mode", "modes", live.offerOf(state, "permission_mode").choices[1], false, { detail: 1 });
+    assert.ok(at().question, "the question of the first chat is open");
+    const other = { id: "other", context: { model: "Old", permission_mode: "default" } };
+    live.startSettingsDetails(other, state, "permission_mode");
+    assert.equal(at().session, "other", "the dialog belongs to the chat that is open now");
+    assert.equal(at().question, null, "the confirmation of the first chat is gone");
+    assert.equal(at().open, "permission_mode", "the second chat offers it");
+    live.startSettingsDetails({ id: "plain" }, { ...state, settingOffers: null }, "model");
+    assert.equal(at().open, null, "a chat without the offer opens nothing");
+
+    // An offer withdrawn while a change waits: the list does not stay, and the answer still lands in the dialog.
+    let answer;
+    respond = () => new Promise(resolve => { answer = resolve; });
+    await snapshot({ context: { model: "Old" }, settingOffers: both });
+    live.startSettingsDetails(session, state, "model");
+    live.choose("chat", "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
+    assert.equal(at().waiting?.field, "model", "the change is on its way");
+    await snapshot({ settingOffers: null });
+    assert.equal(at().open, null, "the list closes with the offer");
+    answer("refused");
+    await settle();
+    assert.equal(live.settingNote(at(), "model").note, "The change was not made.", "the answer shows in the dialog");
+
+    // A change from the list a tap opened goes out, and the report of the session lands as the new value.
+    calls.length = 0;
+    respond = async () => "sent";
+    await snapshot({ context: { model: "Old" }, settingOffers: both });
+    live.startSettingsDetails(session, state, "model");
+    live.choose("chat", "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
+    assert.deepEqual(calls, [{ session: "chat", field: "model", offer: "models", choice: "new", confirmed: false }]);
+    await snapshot({ context: { model: "new" } });
+    assert.equal(live.settingNote(at(), "model").note, "Now: new", "the reported result");
+
+    // Every permission still needs its own confirmation, also from a list a tap opened.
+    calls.length = 0;
+    respond = async () => "refused";
+    const wide = live.offerOf(state, "permission_mode").choices.find(item => item.id === "bypassPermissions");
+    await snapshot({ context: { model: "new", permission_mode: "default" }, settingOffers: both });
+    live.startSettingsDetails(session, state, "permission_mode");
+    live.choose("chat", "permission_mode", "modes", wide, false, { detail: 1 });
+    assert.equal(calls.length, 0, "the first press only asks");
+    assert.equal(at().question?.choice.id, "bypassPermissions");
+    live.cancelQuestion(at().question);
+    assert.equal(at().question, null, "cancel leaves the list open");
+    assert.equal(at().open, "permission_mode");
+    live.choose("chat", "permission_mode", "modes", wide, false, { detail: 1 });
+    live.choose("chat", "permission_mode", "modes", wide, true, { detail: 1 });
+    assert.deepEqual(calls.pop(),
+      { session: "chat", field: "permission_mode", offer: "modes", choice: "bypassPermissions", confirmed: true });
+    await settle();
+    assert.equal(live.settingNote(at(), "permission_mode").note, "The change was not made.", "the reported result");
+  });
 });
+// The bar of a phone needs a page: a list, the document around it, and the styles its layer adopts. This small stand-in
+// has the nodes, the events and the adopted sheets the bar uses, and no layout, so it runs anywhere node runs.
+function fakePage() {
+  const doc = {
+    adoptedStyleSheets: [], activeElement: null, byId: {},
+    createElement(tag) { return make(tag); },
+    createElementNS(_space, tag) { return make(tag); },
+    getElementById(id) { return doc.byId[id] ?? null; },
+  };
+  const deep = (node, pred) => (pred(node) ? node : node.kids.map(kid => deep(kid, pred)).find(kid => kid)) ?? null;
+  const make = tag => {
+    const node = {
+      tag, ownerDocument: doc, dataset: {}, attrs: {}, kids: [], listeners: {}, textContent: "", className: "", type: "",
+      title: "", hidden: false, parent: null,
+      append(...items) { for (const item of items) { item.parent = node; node.kids.push(item); } },
+      setAttribute(name, value) { node.attrs[name] = value; },
+      addEventListener(kind, fn) { (node.listeners[kind] ??= []).push(fn); },
+      fire(kind) { for (const fn of node.listeners[kind] ?? []) fn({ type: kind, target: node }); },
+      contains(target) { return node === target || node.kids.some(kid => kid.contains(target)); },
+      focus() { doc.activeElement = node; },
+      replaceChildren(...items) {
+        for (const kid of node.kids) kid.parent = null;
+        node.kids = items;
+        for (const item of items) item.parent = node;
+      },
+      after(sibling) {
+        const parent = node.parent;
+        if (parent) { parent.kids.splice(parent.kids.indexOf(node) + 1, 0, sibling); sibling.parent = parent; }
+      },
+      querySelector(sel) {
+        const parts = sel.trim().split(/\s+/);
+        const attr = parts[0].match(/^\[data-(\w+)="([^"]*)"\]$/);
+        if (attr && parts.length === 2) {
+          const anchor = deep(node, kid => kid.dataset[attr[1]] === attr[2]);
+          return anchor && deep(anchor, kid => kid.tag === parts[1]);
+        }
+        return attr ? deep(node, kid => kid.dataset[attr[1]] === attr[2]) : deep(node, kid => kid.tag === parts[0]);
+      },
+    };
+    return node;
+  };
+  return doc;
+}
+
+test("the bar of a phone stands after the list, gives each offered field a target, and a tap passes the field on",
+  async () => {
+    const { renderContextChips, focusChip, setPhoneOpener, shortModel } =
+      await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/menu/session-details.js")).href);
+    // The bar and the dialog shorten a known model with this one exported function; a name of another form stays.
+    assert.equal(shortModel("claude-opus-5-6"), "Opus 5.6");
+    // An offer needs a sender, as on the page (live-settings.js); without one no field is offered.
+    const { connectSettings } =
+      await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/menu/live-settings.js")).href);
+    connectSettings(async () => "sent");
+    const hadSheets = global.CSSStyleSheet;
+    global.CSSStyleSheet = class { replaceSync() {} };
+    try {
+      const doc = fakePage();
+      const footer = doc.createElement("div");
+      const list = doc.createElement("ul");
+      footer.append(list);
+      const openDetails = { clicks: 0, click() { openDetails.clicks += 1; } };
+      doc.byId["open-details"] = openDetails;
+      const session = { id: "s", label: "S", send: true };
+      const state = {
+        connection: "connected",
+        context: { model: "claude-opus-5-6", effort: "high", permission_mode: "default" },
+        settingOffers: {
+          model: { id: "models", choices: [{ id: "a", label: "A" }] },
+          permission_mode: { id: "modes", choices: [{ id: "open", label: "Everything", full_access: true }] },
+        },
+      };
+      renderContextChips(list, session, state);
+      assert.equal(footer.kids.length, 2, "the bar stands after the list");
+      const layer = footer.kids[1];
+      assert.equal(layer.className, "phone-context");
+      assert.deepEqual(layer.kids.map(node => node.dataset.field), ["model", "permission_mode", "summary"]);
+      assert.deepEqual(layer.kids.map(node => node.textContent), ["Opus 5.6", "Asks first", "high"]);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Opus 5.6. Change");
+      assert.equal(layer.kids[2].attrs["aria-label"], "Session details: high");
+      // A tap gives the menu the field it asked for; without a menu the tap falls back to the entry of the dialog.
+      const tapped = [];
+      setPhoneOpener((field, id) => tapped.push([field, id]));
+      for (const target of layer.kids) target.fire("click");
+      assert.deepEqual(tapped, [["model", "s"], ["permission_mode", "s"], [null, "s"]]);
+      setPhoneOpener(null);
+      layer.kids[1].fire("click");
+      assert.equal(openDetails.clicks, 1, "the tap falls back to the menu entry");
+      // The fact of a field takes the focus again after the list was built.
+      doc.activeElement = null;
+      focusChip(list, "model");
+      assert.equal(doc.activeElement, list.kids[0].kids[0], "the wide row has the focus when it is there");
+      // When what the bar says changes, it is built again and keeps the finger's place.
+      doc.activeElement = layer.kids[0];
+      state.context.model = "claude-sonnet-4-20260101";
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].textContent, "Sonnet 4");
+      assert.equal(doc.activeElement, layer.kids[0], "the target under the finger keeps the focus");
+      // An offered permission whose value is unknown still gets its own target on the bar.
+      delete state.context.permission_mode;
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[1].textContent, "Permissions");
+      assert.equal(layer.kids[1].attrs["aria-label"], "Permissions: Not known. Change");
+      // The visible word can stay the same while the reported value changes.
+      delete state.context.model;
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Not known. Change");
+      state.context.model = "Model";
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Model. Change");
+      delete state.context.model;
+      renderContextChips(list, session, state);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Not known. Change");
+    } finally {
+      global.CSSStyleSheet = hadSheets;
+      setPhoneOpener(null);
+      connectSettings(null);
+    }
+  });
