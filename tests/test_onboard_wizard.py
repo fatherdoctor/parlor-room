@@ -197,7 +197,7 @@ class SetupTests(unittest.TestCase):
                 made, pressed = [], []
 
                 def make_link():
-                    made.append("the link")
+                    made.append((said.getvalue(), len(pressed)))  # What was said and asked before the link is made.
                     return "the link"
 
                 def ask(prompt):
@@ -212,11 +212,9 @@ class SetupTests(unittest.TestCase):
                                   f"port {port} is taken" in text, "press Enter" in text + prompted),
                                  (ssh, ssh, ssh, enters), text + prompted)
                 self.assertEqual(pressed, [browser_place.WORDS["enter"]] if enters else [], text)
-                if ssh:
-                    self.assertLess(text.index("run it again"), text.index("the link"), text)
-                else:
-                    self.assertIn(browser_place.WORDS["here"], text)
-                self.assertEqual(made, ["the link"])
+                (before, asked), = made
+                self.assertIn("run it again" if ssh else browser_place.WORDS["here"], before)
+                self.assertEqual(asked, len(pressed), text)
 
     def test_two_agents_in_one_run_get_two_names(self):
         for name, answers, expected in (
