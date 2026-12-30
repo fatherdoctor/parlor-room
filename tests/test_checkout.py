@@ -13,13 +13,13 @@ def git(*args):
 
 @unittest.skipUnless((ROOT / ".git").exists(), "this copy has no git data")
 class LineEndTests(unittest.TestCase):
-    def test_text_files_have_unix_line_ends_and_pictures_are_left_alone(self):
+    def test_text_files_have_unix_line_ends_and_pictures_and_fonts_are_left_alone(self):
         rows = [line.split("\t", 1) for line in git("ls-files", "--eol").splitlines()]
         self.assertTrue(rows)
         for state, path in rows:
             with self.subTest(path):
                 stored, _, rule = state.split(maxsplit=2)
-                if path.endswith(".png"):
+                if path.endswith((".png", ".woff2")):
                     self.assertEqual((stored, rule.strip()), ("i/-text", "attr/-text"))
                 else:
                     self.assertIn(stored, ("i/lf", "i/none"))
