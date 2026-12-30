@@ -147,11 +147,11 @@ export function RoomsDialog({ dialog, title, onClose, children, compact = false,
 const isLinked = row => row.state !== "not_linked";
 
 // One row for each agent. `ticked` and `locked` are sets of IDs, and `notes` has for an ID { words, refused }. An agent that
-// is not linked has no box, but one that is in the room keeps it, so that it can be taken out. `extra(row)` draws more below
-// a row, outside its label.
+// is not linked has no box, but one that is in the room keeps it, so that it can be taken out. Its line links to the guide
+// of the room access. `extra(row)` draws more below a row, outside its label.
 export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
   if (!rows.some(row => isLinked(row) || ticked.has(row.id))) {
-    return html`<p>No agent is linked yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to link an agent</a></p>`;
+    return html`<p>No agents can join rooms yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to link an agent</a></p>`;
   }
   return html`<div role="list">${rows.map(row => {
     const on = ticked.has(row.id);
@@ -165,7 +165,8 @@ export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
       <span class="name">${formal}</span>
       ${(showChat || text(row.handle)) && html`<small>${[showChat && chat, text(row.handle) && `@${row.handle}`]
         .filter(Boolean).join(" · ")}</small>`}
-      ${text(row.line) && html`<small class="agent-line">${row.line}</small>`}`;
+      ${text(row.line) && html`<small class="agent-line">${row.state === "not_linked"
+        ? html`<a href=${DOCS} target="_blank" rel="noopener noreferrer">${row.line}</a>` : row.line}</small>`}`;
     const note = notes[row.id];
     return html`
       <div role="listitem" key=${row.id} data-agent=${row.id}>

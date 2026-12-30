@@ -11,6 +11,9 @@ import { openTrophies } from "../trophies/window.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { agentsState } from "./join-card.js";
 
+// The page of the guide that holds the commands of the host computer for one agent.
+const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
+
 const { moveChat } = upcalls("moveChat");
 
 export function AgentsSetting({ RemoveAccess }) {
@@ -171,6 +174,7 @@ export function AgentsSetting({ RemoveAccess }) {
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>
-      <p class="dialog-note">Hide only takes an agent off your list. To remove it for good, use <code>parlor-room leave</code> at the computer. For an agent linked by hand, use <code>parlor-room unlink FOLDER ID</code> or take its row out of the configuration.</p>
+      <p class="dialog-note">Hiding takes the agent off your list. Remove it on the host computer. <a href=${DOCS}
+        target="_blank" rel="noopener noreferrer">How to remove an agent</a></p>
     </div>`;
 }

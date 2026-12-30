@@ -12,7 +12,8 @@ from importlib import import_module
 
 # The module files of the design, section 3.14, in its order.
 MODULES = ("records", "envelope", "keys", "outbox", "inbox", "border", "roster", "receipts", "retention",
-           "carrier_socket", "carrier", "carrier_journal", "carrier_git", "api", "api_members", "api_settings", "cli")
+           "carrier_socket", "carrier", "carrier_journal", "carrier_chunks", "carrier_git", "api",
+           "api_members", "api_settings", "cli")
 
 
 class NotBuilt(Exception):

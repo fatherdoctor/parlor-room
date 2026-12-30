@@ -129,12 +129,17 @@ function sameChoice(choice, other) {
 // The only permissions with an order that is known.
 const ORDERED = [":read-only", ":workspace", ":danger-full-access"];
 export const WIDER = "Wider than now.";
+// Where one of the two is not one of the built-in permissions, no order is known, so the page says only that the
+// access may grow. It keeps the words "Wider than now." for a change the code can measure.
+const BROADER = "May give broader access.";
+// The permissions of now may be unknown; the same sentence then keeps that fact beside the words of the change.
+const UNKNOWN_NOW = "May give broader access: the present permissions are not known.";
 
 // What a choice of permissions is next to the one of now, or nothing for a narrower one.
 export function widerWords(choice, reported) {
   if (!choice.wider) return "";
-  if (reported.raw === NOT_KNOWN) return "Can be wider than now: the present permissions are not known.";
-  return ORDERED.includes(choice.id) && ORDERED.includes(reported.raw) ? WIDER : "Can be wider than now.";
+  if (reported.raw === NOT_KNOWN) return UNKNOWN_NOW;
+  return ORDERED.includes(choice.id) && ORDERED.includes(reported.raw) ? WIDER : BROADER;
 }
 
 // Called with each snapshot. A null session is a sign-out.

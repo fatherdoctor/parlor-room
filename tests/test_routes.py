@@ -87,7 +87,6 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/exchange/confirm"): "exchange_confirm",
             ("POST", "/api/exchange/cut"): "exchange_cut",
             ("POST", "/api/exchange/delete"): "exchange_delete",
-            ("POST", "/api/exchange/handle"): "exchange_handle",
             ("POST", "/api/exchange/hold"): "exchange_hold",
             ("GET", "/api/exchange/members"): None,
             ("POST", "/api/exchange/purge-external"): "exchange_purge",
@@ -345,6 +344,9 @@ class RouteTests(unittest.TestCase):
         self.server.routes = {key: Route(handler=handler, action=route.action)
                               for key, route in self.server.routes.items()}
         return handler
+
+    def test_the_member_decision_route_is_gone(self):
+        self.assertEqual(self.call("POST", "/api/exchange/handle", cookie=self.cookie)[0], 404)
 
     def test_every_route_is_refused_before_its_handler(self):
         handler = self.record_handlers()

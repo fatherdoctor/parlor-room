@@ -1,8 +1,8 @@
 """The git carrier: every call of the `git` program (docs/designs/v05-exchange-room.md, section 3.10). It is the
 only file of the package that starts a process.
 
-`GitCarrier` has the methods that the loop of `carrier.py` calls: `fetch`, `has`, `files`, `read`, `build` and
-`push`. A tip is a commit ID. A method that fails raises `CarrierError` with a word of `records.CARRIER_RESULTS`
+`GitCarrier` has the methods that the loop of `carrier.py` calls: `fetch`, `has`, `files`, `read`, `build`,
+`push` and `remove`. A tip is a commit ID. A method that fails raises `CarrierError` with a word of `records.CARRIER_RESULTS`
 and a short machine word or None: never a path, an address or words of git. The loop decides about passes, chunks
 and numbers, and keeps the journal; `setup_check` uses the same journal.
 
@@ -26,6 +26,7 @@ import subprocess
 import tempfile
 import time
 import weakref
+from contextlib import suppress
 from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
@@ -367,6 +368,7 @@ class GitCarrier:
         for path, blob in self._list(tip).items():
             if known.get(path) != blob and looks_secret(self.read(tip, path)):
                 raise CarrierError("secret_blocked")
+        old = force                     # whatever is known of a forced push: the replaced text does not stay here
         try:
             self._git("push", site=site, commit=self._commit(tip), expected=expected or "")
         except CarrierError as error:
@@ -382,8 +384,23 @@ class GitCarrier:
             if now != expected:
                 raise CarrierError("habit_broken", "own_branch") from None
             if force and error.detail == "rule":
+                old = False             # nothing was replaced, and the next push needs what this clone has
                 raise CarrierError("force_refused", "rule") from None
             raise
+        finally:
+            if old:
+                with suppress(CarrierError, OSError):       # what could not be removed, the next `_ready` removes
+                    self._discard()
+
+    @_mended
+    def remove(self, ended):
+        """The folder goes, clone and mark, when it is the carrier's own, nobody holds it, and `ended()` says under this
+        hold that its pairing is over. The lock file stays."""
+        self.hold()
+        if ended():
+            self._discard()
+            self.mark.unlink()
+            self.folder.rmdir()
 
     # --- The setup try ---
 

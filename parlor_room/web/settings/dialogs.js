@@ -59,7 +59,8 @@ function Theme() {
 const wideScreen = () => typeof window.matchMedia === "function" && window.matchMedia("(min-width: 44.0625rem)").matches;
 
 // One section for each entry of the slot, by order. An entry that draws nothing leaves its section empty, and
-// settings.css hides that section.
+// settings.css hides that section. The title holds `tabindex="-1"` so that openDialog can put the focus on it when the
+// sheet opens; it stays out of the order of Tab.
 function Settings() {
   useStore(me);
   const entries = useSlot("settings");
@@ -96,7 +97,7 @@ function Settings() {
   }, [wide, sections, selected]);
   return html`
     <div class="settings-sidebar">
-      <h2 id="settings-title">Settings</h2>
+      <h2 id="settings-title" tabindex="-1">Settings</h2>
       ${wide && html`<nav aria-label="Settings sections" class="settings-nav">
         ${sections.map(({ node, title }) => html`<button type="button" key=${node} aria-current=${node === selected ? "true" : undefined}
           onClick=${() => setSelected(node)}>${title}</button>`)}
@@ -118,7 +119,7 @@ function Settings() {
         </section>`)}
       </div>
       <form method="dialog" class="settings-close">
-        <button type="submit" class="secondary" autofocus>Done</button>
+        <button type="submit" class="secondary">Done</button>
       </form>
     </div>
   `;
@@ -148,6 +149,10 @@ function openDialog(event) {
   const dialog = element(opener.getAttribute("aria-controls"));
   if (dialog.id === "settings-dialog") {
     dialog.showModal();
+    // The focus stands on the title, and the sheet starts at its top. autofocus on the Done button at the foot opened
+    // a phone past "Settings" and "Colors".
+    element("settings-title")?.focus();
+    dialog.scrollTop = 0;
     document.dispatchEvent(new Event("settings-open"));
     return;
   }

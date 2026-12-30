@@ -363,12 +363,12 @@ test("live settings from snapshots", async t => {
     assert.match(host.textContent, /Change the permissions to Workspace\?/);
     assert.doesNotMatch(host.textContent, /ider than now/);
 
-    // The words are sure only between two built-in profiles.
+    // The words are sure only between two built-in profiles; anywhere else only that access may grow.
     const words = (id, raw) => live.widerWords({ id, wider: true }, { raw });
     assert.equal(words(":danger-full-access", ":workspace"), "Wider than now.");
-    assert.equal(words(":read-only", "own"), "Can be wider than now.");
-    assert.equal(words("own", ":danger-full-access"), "Can be wider than now.");
-    assert.equal(words("own", "other"), "Can be wider than now.");
+    assert.equal(words(":read-only", "own"), "May give broader access.");
+    assert.equal(words("own", ":danger-full-access"), "May give broader access.");
+    assert.equal(words("own", "other"), "May give broader access.");
 
     // The session offers permissions and does not say which it has. An older value of the list of chats does not count.
     session.context.permission_mode = ":danger-full-access";
@@ -376,7 +376,7 @@ test("live settings from snapshots", async t => {
     await draw("permission_mode", true);
     assert.equal(buttons()[0].textContent, "Not known");
     await press("Read only");
-    assert.match(host.textContent, /Can be wider than now: the present permissions are not known\. Change the permissions/);
+    assert.match(host.textContent, /May give broader access: the present permissions are not known\. Change the permissions/);
     await press("Change to Read only");
     assert.deepEqual(calls.pop(),
       { session: "chat", field: "permission_mode", offer: "modes", choice: ":read-only", confirmed: true });

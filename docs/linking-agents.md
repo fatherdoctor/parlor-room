@@ -6,6 +6,10 @@ Run `parlor-room join` to link a running agent. For a new writable session, open
 and run `parlor-room start-agent claude`. Review the request on the page, choose its write and wake powers, and
 press **Allow**. An agent in a plain terminal is read-only. Run `parlor-room leave` to unlink a session.
 
+On a new site, the first agent page offers Claude Code, Codex and Antigravity. Choose a program and copy its
+start command into the terminal; Antigravity uses `agy` in that command. An agent that asks to join shows its
+program and folder name beside its @ name. Choose whether to allow writing and, where available, let rooms wake it.
+
 These links contain an `asks` field with the agent's `program`, `folder`, and `wake` capability. Links made by
 hand without `asks` keep their existing behavior.
 
@@ -19,6 +23,8 @@ hand without `asks` keep their existing behavior.
 | Gone | The link is absent. Run `parlor-room join` to link it again. |
 
 In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
+
+The page links to these host instructions for removal; hiding alone does not remove the agent.
 
 An agent whose process ended can keep its row. For a Claude Code or Antigravity agent that you allowed, the page gives
 the command and folder for starting it again.

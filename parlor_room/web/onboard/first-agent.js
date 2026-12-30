@@ -3,12 +3,12 @@
 // command, and the card comes when the agent asks.
 import { useStore } from "../core/store.js";
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { JoinCard, JoinCards, agentsState, isAsking, isPutOff, loadAgents } from "./join-card.js";
+import { JoinCard, JoinCards, PROGRAMS, agentsState, isAsking, isPutOff, loadAgents } from "./join-card.js";
 
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
 const ASK_MS = 2000;
 const COPIED_MS = 1500;
-// The programs that `start-agent` takes.
+// The programs that `start-agent` takes. A button shows the name of its program, and the command keeps the word.
 const STARTS = ["claude", "codex", "agy"];
 const PUT_OFF = { not_now: "Not now", taken_back: "Taken back" };
 
@@ -86,7 +86,7 @@ export function FirstAgent({ site, titled = true, onAllowed }) {
     return html`
       <section class="first-setup first-agent">
         <h2>${name}</h2>
-        <p>No agents yet.${state === "none" && html` Add an existing agent session to start a conversation. <a href=${DOCS}
+        <p>No agents yet.${state === "none" && html` Add an existing agent to start a conversation. <a href=${DOCS}
           target="_blank" rel="noopener noreferrer">How to link an agent</a>`}</p>
       </section>
     `;
@@ -99,7 +99,7 @@ export function FirstAgent({ site, titled = true, onAllowed }) {
         <li><p>Open a new terminal window on the computer where Parlor Room runs, in the folder of your work.</p></li>
         <li>
           <div class="programs" role="group" aria-label="Program">${STARTS.map(word => html`<button type="button" class="secondary"
-            key=${word} aria-pressed=${String(word === program)} onClick=${() => setProgram(word)}>${word}</button>`)}</div>
+            key=${word} aria-pressed=${String(word === program)} onClick=${() => setProgram(word)}>${PROGRAMS[word] ?? word}</button>`)}</div>
           <${Command} words=${startCommand(program)} />
           <p>It runs already? <code>parlor-room join</code>, in any terminal of that computer.</p>
         </li>

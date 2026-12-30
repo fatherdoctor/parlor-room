@@ -26,6 +26,27 @@ const PASSKEYS_OFF = {
   ready: "Passkeys are off. Turn them on: parlor-room passkeys on",
 };
 
+// A device that was not used for 30 days or more is a device that nobody uses now: its dot is gray, and no new word
+// says so. The device in use is green whatever its last day; a box that is signed out already stands gray; and a box
+// whose day is not known stays green, since nothing says that it is old. The clock is read where the box is drawn, as
+// the state words of devices_parts.js read it.
+const IDLE_DAYS = 30;
+const DAY = /^\d{4}-\d\d-\d\d$/;
+const atNoon = (year, month, day) => Date.UTC(year, month - 1, day, 12);
+
+// The day the state line of a box shows: the newest day of its sign-ins.
+const lastDay = box => box.sessions.map(item => item.last_used_day)
+  .filter(day => typeof day === "string" && DAY.test(day)).sort().at(-1) ?? null;
+
+// Whether the dot of the box is gray: a box that is signed in, is not the one in use, and whose last day is 30 days or
+// more before today. Both days are read at noon, so the hour of the clock changes nothing.
+function idle(box, now) {
+  const day = lastDay(box);
+  if (!day || box.here || !box.signedIn) return false;
+  const then = atNoon(+day.slice(0, 4), +day.slice(5, 7), +day.slice(8, 10));
+  return atNoon(now.getFullYear(), now.getMonth() + 1, now.getDate()) - then >= IDLE_DAYS * 86400000;
+}
+
 function Tile({ kind }) {
   const drawing = kind === "computer" ? html`
     <rect x="3" y="4" width="18" height="12" rx="2" />
@@ -120,6 +141,9 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
   const canSignOut = box.signedIn && !listed;
   const canRemove = Boolean(passkeys && box.passkey && !box.here && !only && !listed);
   const soleNote = Boolean(passkeys && box.passkey && !box.here && only && !listed);
+  // A green dot for a device that is in use or was used lately, a gray one for a device that was not used for 30 days
+  // or more, and the hollow one of a device that is signed out.
+  const dot = box.signedIn ? (idle(box, new Date()) ? "dot idle" : "dot") : "dot off";
 
   // The pressed button goes away with each change, so the focus moves to the one that took its place.
   useLayoutEffect(() => {
@@ -259,18 +283,19 @@ function DeviceBox({ box, of, passkeys, only, affected, mail, turn, onGone, onRe
       <${Tile} kind=${box.kind} />
       <div class="dv-body" id=${words}>
         <div class="nm">
-          <span>${box.name}</span>
-          ${box.here ? html`<span class="pill">You are here</span>` : null}
+          <span class="nm-name">${box.name}${box.here ? html`<span class="pill">You are here</span>` : null}</span>
           ${canRename && asking !== "rename" ? html`
             <button type="button" class="bt link" ref=${renameBtn} data-ask="rename" aria-describedby=${words}
                     onClick=${() => ask("rename")}>Rename</button>
           ` : null}
         </div>
         <div class="st">
-          <span class=${`dot${box.signedIn ? "" : " off"}`} aria-hidden="true"></span>
+          <span class=${dot} aria-hidden="true"></span>
           ${stateWords(box)}
         </div>
-        ${box.viaPasskey ? html`<div class="st-via">Signs in with the passkey of ${passkeyName(box.viaPasskey)}</div>` : null}
+        ${box.viaPasskey ? html`
+          <div class="st-via">Signs in with the passkey of ${passkeyName(box.viaPasskey)}. Rename or remove it there.</div>
+        ` : null}
         ${soleNote ? html`<div class="st-via">Last passkey. Remove with <code>parlor-room key</code> command</div>` : null}
       </div>
       ${!asking && !listed ? html`
@@ -478,6 +503,9 @@ export function DevicesSetting() {
     </div>
     ${person.mode === "link" ? html`
       <p class="dialog-note device-mode">${PASSKEYS_OFF[person.passkey_status] ?? "Passkeys are off."}</p>
+    ` : null}
+    ${passkeys ? html`
+      <p class="dialog-note device-keeps">Sign out keeps the passkey. Remove deletes it.</p>
     ` : null}
     <ul class="dv-list" role="list" aria-labelledby="devices-title">
       ${ownBoxes.map(box => html`

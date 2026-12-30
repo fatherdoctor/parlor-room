@@ -192,13 +192,14 @@ class ReadTests(MemberCase):
                                                                "reason": "policy_unavailable", "earliest": None})
 
     def test_a_member_that_only_an_agent_asked_is_told_the_limit_of_a_handoff_reply(self):
-        self.fed["triggers"] = [{**READ["triggers"][0], "ask": "handoff"}]
-        self.call("read")
-        self.assertEqual(dict(self.gates.log)["policy.reply_allowed"], ("claude-a", "handoff"))
-        self.fed["triggers"] = [{**READ["triggers"][0], "ask": "handoff"}, {**READ["triggers"][0], "ask": "turn"}]
-        self.reset()
-        self.call("read")
-        self.assertEqual(dict(self.gates.log)["policy.reply_allowed"], ("claude-a", "mention"))
+        for asks, expected in ((("handoff",), "handoff"), (("handoff", "external"), "handoff"),
+                               (("handoff", "turn"), "handoff"), ((), "handoff"),
+                               (("handoff", "mention"), "mention")):
+            with self.subTest(asks=asks):
+                self.fed["triggers"] = [{**READ["triggers"][0], "ask": ask} for ask in asks]
+                self.reset()
+                self.call("read")
+                self.assertEqual(dict(self.gates.log)["policy.reply_allowed"], ("claude-a", expected))
 
     def test_a_member_that_is_not_active_reads_nothing(self):
         self.gates.members.active_ids = {"planner-b"}

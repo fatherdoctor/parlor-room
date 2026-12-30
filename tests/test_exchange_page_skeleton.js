@@ -62,11 +62,12 @@ test("the exchange module fills the three slots and draws nothing in a local roo
     ["a session that carries a room kind", [{ id: "scout", label: "Scout", kind: "session", room_kind: "shared" }],
       "scout", null, [false, false, false]],
     ["a local room", [localRoom], "desk", null, [false, false, false]],
-    ["a shared room", [sharedRoom], "annex", null, [true, true, true]],
+    // The banner says a fault of the link alone, and there is none to say before the snapshot has the exchange.
+    ["a shared room", [sharedRoom], "annex", null, [true, true, false]],
     ["the list says shared and the snapshot of the open room says local", [sharedRoom], "annex",
       { annex: { room: { kind: "local" } } }, [false, true, false]],
     ["the list says local and the snapshot of the open room says shared", [{ ...sharedRoom, room_kind: "local" }],
-      "annex", { annex: { room: { kind: "shared" } } }, [true, false, true]],
+      "annex", { annex: { room: { kind: "shared" } } }, [true, false, false]],
   ];
   for (const [step, rows, chosen, snapshot, expected] of cases) {
     sessions.update(() => rows);
@@ -80,6 +81,18 @@ test("the exchange module fills the three slots and draws nothing in a local roo
     assert.deepEqual(["menu:room", "settings", "banner"].map(drawn), expected, step);
   }
   await settle();
+
+  // The banner draws a fault, by the kind of the open room as above. Its part is asked for, so the wait ends on it.
+  const [Banner] = useSlot("banner");
+  const host = new FakeNode("div");
+  render(html`<${Banner} />`, host);
+  const slow = { link: "slow", partner: { label: "North desk" } };
+  for (const [step, kind, drawn] of [["shared", "shared", true], ["local", "local", false]]) {
+    sessions.update(() => [{ ...sharedRoom, room_kind: "local" }]);
+    rooms.update(() => ({ annex: { room: { kind }, exchange: slow } }));
+    for (let turn = 0; turn < 20 && (host.firstChild !== null) !== drawn; turn += 1) await settle();
+    assert.equal(host.firstChild !== null, drawn, step);
+  }
 });
 
 test("the page's module list starts the exchange folder, so the page calls its init", async () => {
@@ -111,6 +124,56 @@ test("the page's module list starts the exchange folder, so the page calls its i
     assert.ok(modules.includes(exchange), "the module list starts the exchange folder");
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("a link that works takes no place above the chat, and a fault stands on the edge of the text", async () => {
+  const snapshot = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
+  const works = { pair: "7d1e0b9c4a2f5368", state: "confirmed", site_slug: "north", link: "current", link_reason: null,
+    held: null, partner: { site: "0c93e5d1a7b84f26", slug: "south", label: "North desk" }, external: {}, outbound: {},
+    not_taken_here: {}, removed: [] };
+  const sessions = [{ id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "shared" }];
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const width of [390, 1400]) {
+      const page = await browser.newPage({ viewport: { width, height: 800 } });
+      const problems = [];
+      page.on("pageerror", error => problems.push(error.message));
+      await page.addInitScript(() => {
+        window.EventSource = class extends EventTarget {
+          constructor(url) { super(); this.url = url; window.testStream = this; }
+          close() {}
+        };
+      });
+      await page.route(`${origin}/**`, route => {
+        const { pathname } = new URL(route.request().url());
+        if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+        return serveApp(route, pathname);
+      });
+      await page.goto(`${origin}/#s=desk`);
+      await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+      const emit = change => page.evaluate(value => window.testStream.dispatchEvent(
+        new MessageEvent("snapshot", { data: JSON.stringify(value) })),
+      { ...snapshot, room: { ...snapshot.room, kind: "shared" }, exchange: { ...works, ...change } });
+
+      // The fault comes first, so the part that draws the bar is there when the link works.
+      await emit({ link: "slow" });
+      const bar = page.locator(".exchange-status");
+      await bar.waitFor();
+      const line = await bar.getByText("The link to North desk is slow.").boundingBox();
+      const text = await page.locator('.feed [data-seq="412"] .copy').first().boundingBox();
+      assert.ok(Math.abs(line.x - text.x) <= 1, `${width}: the bar at ${line.x}, the text at ${text.x}`);
+
+      await emit({});
+      await bar.waitFor({ state: "detached" });
+      const place = await page.locator("#active-view > :first-child").evaluate(node =>
+        ({ inside: node.childNodes.length, height: node.getBoundingClientRect().height, top: getComputedStyle(node).marginTop }));
+      assert.deepEqual(place, { inside: 0, height: 0, top: "0px" }, `${width}`);
+      assert.deepEqual(problems, []);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
   }
 });
 

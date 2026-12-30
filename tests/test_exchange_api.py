@@ -49,7 +49,7 @@ class ApiCase(unittest.TestCase):
         return self.rows("SELECT * FROM exchange_outbox ORDER BY epoch,n")
 
     def messages(self):
-        return self.rows("SELECT seq,body,sender_id FROM messages ORDER BY seq")
+        return self.rows("SELECT seq,body,sender_id FROM messages WHERE kind!='notice' ORDER BY seq")
 
     def offer(self, n, envelope_type, **fields):
         row = self.other.record()
@@ -81,8 +81,6 @@ class ApiCase(unittest.TestCase):
             local = roster.Roster(tx, self.site.pair).statement()["members"]
         confirmed = [dict(id=m["id"], rev=m["rev"]) for m in local]
         self.take(self.offer(2, "roster", members=[member], confirmed=confirmed, takes=None))
-        with store.transaction(ROOM) as tx:
-            roster.Roster(tx, self.site.pair).decide(self.sender, 1, "confirm")
 
     def incoming(self):
         return self.offer(3, "message", sender=self.sender, msg_id=secrets.token_hex(16), kind="message",
@@ -135,7 +133,7 @@ class StatusTests(ApiCase):
         self.assertEqual(set(shown), set(records.SNAPSHOT_FIELDS))
         answer = call(api.status)
         self.assertEqual(answer.code, 200)
-        self.assertEqual(set(answer.data), {"exchange", "carrier", "revision", "pending_confirm"})
+        self.assertEqual(set(answer.data), {"exchange", "carrier", "revision", "pending_confirm", "repository"})
         self.assertEqual(answer.data["exchange"], json.loads(next(stream.snapshots))["exchange"])
         self.assertEqual(answer.data["exchange"]["outbound"], shown["outbound"])
         self.assertIsNone(answer.data["pending_confirm"])
@@ -199,17 +197,66 @@ class StatusTests(ApiCase):
         self.assertEqual(pending, dict(kind="pair", pair=self.site.pair, epoch=1, partner_label="Kite",
                                        partner_slug="south", revision=self.site.revision, distrust=False,
                                        digits=self.other.digits()))
-        groups = pending["digits"].split(" ")
-        self.assertEqual(len(groups), records.CHECK_DIGIT_GROUPS)
-        self.assertTrue(all(len(group) == records.CHECK_DIGIT_GROUP and group.isdigit() for group in groups))
-        record = self.site.keys.record()
-        for change in ({"epoch": 2}, {records.PAIR_FILE_PRIVATE[0]: secrets.token_hex(records.PAIRING_BYTES)}):
-            self.assertNotEqual(api.pending_confirm({**record, **change})["digits"], pending["digits"])
+        self.assertRegex(pending["digits"], r"\A[0-9]{3} [0-9]{3}\Z")
+        # Fixed values: two random pairings show the same six digits once in a million runs.
+        private = records.PAIR_FILE_PRIVATE[0]
+        record = {**self.site.keys.record(), "pair": "1" * 16, "site": "2" * 16, "partner": "3" * 16,
+                  private: "01" * records.PAIRING_BYTES}
+        shown = api.pending_confirm(record)["digits"]
+        for change in ({"epoch": 2}, {private: "02" * records.PAIRING_BYTES}, {"pair": "4" * 16},
+                       {"site": "5" * 16}, {"partner": "6" * 16}):
+            with self.subTest(change=list(change)):
+                self.assertNotEqual(api.pending_confirm({**record, **change})["digits"], shown)
         for role in ("viewer", "operator"):
             with self.subTest(role=role):
                 answer = call(api.status, role=role)
                 self.assertEqual(answer.code, 200)
                 self.assertEqual(set(answer.data), {"exchange", "carrier"})
+
+    def test_both_writings_of_the_number_agree_and_keep_leading_zeros(self):
+        value = b"\x01" * records.PAIRING_BYTES
+        north, south = "2" * 16, "3" * 16
+        numbers = []
+        for epoch in range(1, 301):
+            number = api.digits(value.hex(), "1" * 16, north, south, epoch)
+            self.assertEqual(number, keys.check_digits(value, "1" * 16, south, north, epoch))
+            self.assertRegex(number, r"\A[0-9]{3} [0-9]{3}\Z")
+            numbers.append(number)
+        self.assertTrue(any(number.startswith("0") for number in numbers))
+
+    def test_only_an_owner_reads_the_name_of_the_repository_and_nobody_a_sign_in(self):
+        self.ready()
+        self.local()
+        # Made here, so that no file of the repository holds the shape of a private value.
+        value = "x" * 40
+        both = ":".join(("git", value))
+        elsewhere = "git.example.org/both/record"
+        for address, shown in (
+            ("https://github.com/both/record.git", "both/record"),
+            ("https://github.com/both/record", "both/record"),
+            ("ssh://git@github.com/both/record.git", "both/record"),
+            ("git@github.com:both/record.git", "both/record"),
+            ("https://git.example.org:8443/both/record.git", elsewhere),
+            ("ssh://git@git.example.org:2222/both/record.git", elsewhere),
+            ("git@git.example.org:both/record.git", elsewhere),
+            (f"https://{both}@github.com/both/record.git", "both/record"),
+            (f"https://github.com/both/record.git?access={value}#{value}", "both/record"),
+            (f"ssh://{both}@git.example.org/both/record.git", elsewhere),
+            (f"{both}@git.example.org:both/record.git", elsewhere),
+            ("shared", None),
+        ):
+            self.site.exchange = replace(self.site.exchange, repository=address)
+            with self.subTest(address=address):
+                answer = call(api.status).data
+                self.assertEqual(answer["repository"], shown)
+                self.assertNotIn("repository", answer["exchange"])
+                self.assertNotIn(value, json.dumps(answer))
+                for role in ("viewer", "operator"):
+                    data = call(api.status, role=role).data
+                    self.assertNotIn("repository", data)
+                    self.assertNotIn("both/record", json.dumps(data))
+                self.site.need()
+                self.assertNotIn("both/record", str(self.outgoing()))
 
     def test_rekey_confirmation(self):
         for distrust in (False, True):
@@ -440,7 +487,7 @@ class HoldTests(ApiCase):
 
 
 class DeleteTests(ApiCase):
-    def test_only_an_own_numbered_message_can_be_removed(self):
+    def test_removing_an_own_numbered_message_is_atomic(self):
         self.ready()
         self.take(self.incoming())
         outside = self.messages()[0]["seq"]
@@ -486,18 +533,36 @@ class DeleteTests(ApiCase):
         with self.site._writer() as (tx, record):
             self.site.keys.confirm(record["pair"], record["revision"], prev_last=last, settled=2,
                                    apply=api_members.room_part(tx, self.site))
-        before = self.outgoing(), self.messages(), self.rows("SELECT * FROM exchange_cursor ORDER BY key")
-        self.assertEqual((before[0][-1]["epoch"], before[0][-1]["type"]), (2, "hello"))
-        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "exchange_unavailable")
-        self.assertEqual((self.outgoing(), self.messages(),
-                          self.rows("SELECT * FROM exchange_cursor ORDER BY key")), before)
+        before = self.outgoing()
+        self.assertEqual((before[-1]["epoch"], before[-1]["type"]), (2, "hello"))
+        self.assert_local_removal(row)
+        self.assertEqual([(item["epoch"], item["n"]) for item in self.outgoing()],
+                         [(item["epoch"], item["n"]) for item in before])
 
     def test_delete_after_cut(self):
         self.ready()
         row = self.local()
         self.write(api.cut)
-        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "exchange_cut")
-        self.assertIn(row, self.outgoing())
+        self.assert_local_removal(row)
+
+    def test_delete_after_a_new_pairing(self):
+        self.ready()
+        row = self.local()
+        self.write(api.cut)
+        self.other = keys.Keys(self.site.keys.file.path.parent / "third", ROOM, "west", "Juniper")
+        self.other.accept(self.site.keys.invite())
+        self.ready()
+        self.assertNotEqual(self.site.pair, row["pair"])
+        self.assert_local_removal(row)
+
+    def assert_local_removal(self, row):
+        answer = call(api.delete, {"seq": row["seq"]}, role="operator")
+        self.assertEqual((answer.code, answer.data), (200, {"removed": True, "partner": "here_only"}))
+        self.assertEqual(self.messages()[-1]["body"], retention.REMOVED)
+        self.assertNotIn("tombstone", [item["type"] for item in self.outgoing()])
+        self.assertFalse(any(b"An answer" in item["line"] for item in self.outgoing()))
+        self.assertEqual(self.status()["outbound"][str(row["seq"])], {"state": "removed", "why": "here_only"})
+        self.refused(call(api.delete, {"seq": row["seq"]}, role="operator"), "not_own_message")
 
 
 class RoleAndRevisionTests(ApiCase):

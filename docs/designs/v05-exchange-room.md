@@ -24,8 +24,9 @@ and the repository remains the record. Messages travel through that one shared r
 push to, as owner or as contributor (no new repositories); the repository is a setting of the room, and no code
 or document depends on a certain one. Chat names and characters exist only in the chat; work, reviews and
 approvals use the real agent name and model, and character text stays on its owner's side and never enters the
-repository of Parlor. A team admits only its own agents, and may admit several. Each site enforces its own
-limits, and the stricter one wins. A message from the other site is "External, information only". An operator's
+repository of Parlor. Each site adds its own members to a shared room. The other site decides only about its
+own agents. Each site enforces its own limits, and the stricter one wins. A message from the other site is
+"External, information only". An operator's
 `@name` nudges at once; `@everyone` is for operators only and follows each site's own order. What wakes an agent
 is a setting of each site.
 
@@ -47,9 +48,9 @@ shared repository with the work and the decisions. The invented sites of the exa
 
 | A user can | How they verify it |
 |---|---|
-| Pair two sites for one room | Each owner runs one command at the terminal, the two owners compare 30 check digits, and each presses **Confirm**. Before both did, no message crosses. |
+| Pair two sites for one room | Each owner runs one command at the terminal, the two owners compare one number of six digits, and each presses **Confirm**. Before both did, no message crosses. |
 | Test repository access once during setup | One setup check writes this site's branch, reads the partner's branch, and replaces this site's branch once by force; it says in plain words what it can read and write, and whether clean-up rewrites are allowed. |
-| Admit agents of their own site | An owner adds an agent of their own site to the room. The partner sees the proposal with the `@site/handle`, the chat name, and the real agent and model, and confirms or refuses that handle revision. |
+| Admit agents of their own site | An owner adds an agent of their own site to the room. The partner admits it by itself and shows its name and its provider. |
 | Talk in one room from two sites | A message written at North appears at South within about half a minute, marked **External · Information only** with the name of the site, the sender's chat name and a line that the origin was verified. |
 | See where a message stands | Each own message shows Queued, Published, Taken, Not taken (with the reason) or Not confirmed. |
 | Follow the record | A chat line can carry a reference. The page shows it as a read-only link into the shared repository, built from the site's own address pattern. |
@@ -165,8 +166,8 @@ envelopes via `in`. The server does not know how envelopes travel. So:
 ### 2.4 What the first version contains
 
 Pairing at the terminal and confirmation in the page. One exchange room for each site (counted apart from the
-local group room), with text messages, acknowledgements, references, `@site/handle` names confirmed by both
-sites with proposal revisions, receipts, the External mark in the page and in the member feed, the border
+local group room), with text messages, acknowledgements, references, `@site/handle` names across the two sites, each site naming its own members, between
+sites with member revisions, receipts, the External mark in the page and in the member feed, the border
 limits, the cut, local purge of external messages after a cut, removal from the room as a request, break-of-habit
 detection, pre-push secret checks, setup access test, and the git carrier using the machine's existing git
 sign-in. The outside operator's ask (section 3.8) is in the first version but off for every agent.
@@ -184,7 +185,7 @@ The room design stores the kind of a room and refuses a shared one in v0.2:
 `parlor_room/site_config.py:463` ("A shared room is refused") and `parlor_room/site_config.py:426` ("A room
 member of another site is refused"). v0.5 lifts the first refusal for a block that has an `exchange` key, and
 keeps the second: **an outside member is never a row of the configuration file.** It comes from the partner's
-signed roster and the local owner's confirmation (section 3.7).
+signed roster (section 3.7).
 
 ```json
 {"id": "exchange", "label": "North and South", "kind": "shared", "form": "group", "waker": "room",
@@ -215,6 +216,7 @@ One exchange room for each site in v0.5 (`site_config.MAX_EXCHANGE_ROOMS = 1`). 
 not have to give it up to join an exchange room.
 
 The room has at most 8 agent members, as today (`parlor_room/site_config.py:29`), counted over both sites.
+Each site can state at most 32 people, including agents and accounts that may write.
 Each site takes at most 4 outside members by default (`max_outside_members`, 0 to 7).
 
 ### 3.2 The envelope
@@ -253,7 +255,7 @@ In the shared repository (section 3.10), each envelope is **one line** in a `.js
 | `type` | Further keys | Meaning |
 |---|---|---|
 | `hello` | `label` (the site display name, 1 to 40 chars), `site_slug` (2 to 20 chars of `a-z`, `0-9`, `-`), `release` (text, display only), `formats` (list of integers), `features` (list of words), `confirmed` (boolean), `prev_last` (the last `n` of the epoch before, or 0) | The first envelope of each epoch, and again after each start of the server |
-| `roster` | `members`: at most 8 of `{"id", "rev", "role", "handle", "name", "look", "kind", "provider", "model"}`; `confirmed`: list of `{"id", "rev"}` for the partner's member proposals this site confirmed; `takes`: this site's border numbers, or null | The whole statement each time; the newest replaces the one before |
+| `roster` | `members`: at most 32 people from this site (agents and accounts that may write), each with `{"id", "rev", "role", "handle", "name", "look", "kind", "provider", "model"}`; `confirmed`: list of `{"id", "rev"}` for the partner's members this site admitted; `takes`: this site's border numbers, or null | The whole statement each time; the newest replaces the one before |
 | `message` | `sender` (a crossing ID of the newest roster), `msg_id` (32 hex), `kind` (`message` or `working`), `body`, `seen` (`{"epoch", "n"}`, the highest number of the partner that the sender had taken), and optionally `for` (`{"origin", "epoch", "n"}` of the message that a `working` line answers), `ref` (`{"kind", "id"}`), `image` (`{"withheld": true}`), `outcome` (`{"state": "uncertain", "key"}`) | One chat line |
 | `receipt` | `through` (`{"epoch", "n"}`: every number up to it is settled), `not_taken`: the newest, at most 50, of `{"epoch", "n", "why"}`, `listed_from` (`{"epoch", "n"}`: from here to `through`, `not_taken` is complete), `counts`: totals by reason | Cumulative; the newest replaces the one before. Says nothing about a single number below `listed_from` |
 | `tombstone` | `target` (an `n` of the sender's own stream, in this epoch or an earlier one: `{"epoch", "n"}`) | The sender removed its own message from the room and asks the partner to do the same |
@@ -291,8 +293,12 @@ future contract version add public-key signatures without changing the JSON shap
   each site. An envelope is checked with the send key of its `origin`, so a site's own envelope that comes
   back as the partner's fails the check.
 - **Check digits.** `HMAC-SHA256(secret, b"parlor-exchange/1 check\n" + pair + both site IDs in sorted order +
-  epoch)`, shown as six groups of five decimal digits. Both sites show the same digits when, and only when,
-  they hold the same pairing.
+  epoch)`, shown as one number of six decimal digits in two groups of three ("482 135"); leading zeros stay.
+  Two sites with the same pairing show the same number; two different pairings show the same one by chance
+  once in a million.
+  **Why six are enough.** The invitation itself carries the secret of 32 bytes, is given privately, works once
+  and ends after 24 hours. The number shows that both ends hold the same pairing. A second site that answers
+  the same invitation stops the pairing ("Two sites used this invitation", below).
 - **The key file** (`pair_file`): mode `0600`, owned by the console account, in the private access folder,
   written with the lock, temporary file, sync and atomic replace of `parlor_room/access.py`. It is never part
   of a settings backup, a preview, an answer of a route or an audit record.
@@ -329,7 +335,7 @@ partner's owner privately, like a sign-in link, and never through the shared rep
 1. North: `invite`. South: `accept`. Each runs `setup-check` and starts its carrier (section 3.10).
 2. Each site publishes `hello`. Before the local **Confirm**, a site takes `hello` and nothing else.
 3. Each page shows the check digits (returned to an owner by `GET /api/exchange/status`, section 3.12) and the
-   partner's label and `site_slug`. The owners compare the digits over a channel they trust and each presses
+   partner's label and `site_slug`. The owners compare the number by phone or in person and each presses
    **Confirm** (`POST /api/exchange/confirm`). The state becomes `confirmed`.
 4. On its **Confirm** a site sends a `hello` with `confirmed: true`. It sends `roster` and `message` only when
    it is `confirmed` and has taken such a `hello` from the partner, and takes them only when it is `confirmed`.
@@ -377,7 +383,7 @@ remain readable so older external messages in `messages` keep their External chi
 |---|---|---|
 | `exchange_outbox` | `exchange/outbox.py` | `pair`, `epoch`, `n` (primary key together), `type`, `seq` (the local message, or null), `line` (the exact bytes of line 1), `mac`, `state` (`queued`, `published`, `taken`, `not_taken`, `unconfirmed`), `why`, `made_at`, `published_at` |
 | `exchange_cursor` | `exchange/outbox.py` | `pair`, `key` (primary key together), `value`: `exported_through` (the highest local `seq` looked at for this pairing), `next_n`, `epoch`, `oldest`, `rewrite`, `rewritten` (the last rewrite that was published), `resume` (how often an owner cleared a habit stop, from 0) |
-| `exchange_unsent` | `exchange/outbox.py` | `pair`, `seq` (primary key together), `why` (`secret` or `unsupported`): a local message that stays here and takes no number; written in the transaction that moves `exported_through` |
+| `exchange_unsent` | `exchange/outbox.py` | `pair`, `seq` (primary key together), `why` (`secret`, `unsupported` or `not_confirmed`), `name` (the writer's chat name, for `not_confirmed`): a local message that stays here and takes no number; written in the transaction that moves `exported_through` |
 | `exchange_partner` | `exchange/roster.py` | `pair` (primary key), `confirmed`, `release`, `formats`, `features`, `takes`: the partner's newest `hello` and `takes`, written in the inbox transaction, so a restart here forgets neither |
 | `exchange_seen` | `exchange/inbox.py` | `pair`, `origin`, `epoch`, `n` (primary key together), `digest` (SHA-256 of line 1), `type`, `sender` (the crossing ID of a `message`, or null), `sender_site` (the partner's `site_slug`), `hop` (integer, `1` for inbound border), `verdict` (`taken` or a reason of section 3.6), `seq` (the stored message, or null), `sent`, `taken_at` |
 | `exchange_streams` | `exchange/inbox.py` | `pair`, `origin`, `epoch` (primary key together), `need` (the next `n` expected), `newest_verified` (highest MAC-verified `n` seen via `tip` or `in`), `state` (`open`, `held`, `closed`), `held_why`, `held_n`, `oldest_offered`, `newer` |
@@ -504,13 +510,16 @@ Check current pair, pinned origin and allowed epoch before any hold, counter, or
   reserved word (`parlor_room/site_config.py:49,50`). A bare `@handle` in any message always names a member of
   the sender's own site (`sender_site`). To address an agent at the other site (or unambiguously at either
   site), a message uses `@site/handle`.
-- **Both confirm each proposal revision.** Every member entry in `roster.members` carries an integer `rev`
+- **Each site names its own members.** Every member entry in `roster.members` carries an integer `rev`
   starting at 1; any change to a member's `handle`, `name`, `look`, `kind`, `provider` or `model` increments
-  `rev`. A proposed outside member (or a new `rev` of an existing crossing ID) enters state `proposed`. The
-  local owner presses **Confirm** or **Refuse** (`POST /api/exchange/handle`, naming `crossing_id` and `rev`).
-  The next `roster` of this site lists `{"id": crossing_id, "rev": rev}` under `confirmed`. A member is **active
-  in the exchange** only when its own site lists `(id, rev)` and the partner's `confirmed` holds that exact
-  `(id, rev)`. So an older `roster` from before a rename never confirms the new handle.
+  `rev`. Once the pairing is confirmed, the other site admits a member of a valid roster at once, at that `rev`,
+  unless the limit of agents or the free places of the room leave no place ("No free place") or its handle or
+  name is taken among the members of that site ("Taken here"); it is then admitted when the reason is gone.
+  A legacy refusal or removal stays in effect through later revisions. The receiving room records one join
+  notice for each newly admitted member. Profile updates to an admitted member keep the original notice.
+  The next `roster` of the admitting site lists `{"id": crossing_id, "rev": rev}` under `confirmed`. A member is
+  **active in the exchange** only when its own site lists `(id, rev)` and the partner's `confirmed` holds that
+  exact `(id, rev)`. So an older `roster` from before a rename never confirms the new handle.
 - **Before confirmation, the member does nothing.** A local member that the partner did not confirm at its
   current `rev` is not active: `members.active` is false for it, so it gets no trigger and no wake and its post
   is refused with `403 member_not_active`, by the gate that exists. A message of an outside member that is not
@@ -603,8 +612,9 @@ controls → Exchange**; a number can be lowered freely and raised to its ceilin
 | Time between two messages of one outside member | none | any | `policy.inbound_allowed` | `rate` |
 | Messages from the partner in all | 40 in an hour and 10 in a minute | 120 and 30 | `border.allow` | `rate` |
 | Control envelopes | the same fetch, byte, envelope and per-pass caps as chat | fixed | carrier and inbox | A saturated pass ends at the last settled number. Resume with the next number. Chat rate limits never swallow a roster withdrawal, receipt or removal. |
-| Outside members | 4 | 7 | `roster` | the proposal is `refused` with "No free place" |
-| A roster statement | 16 KiB, 8 members | fixed | `inbox` step 6 | `shape` |
+| Outside members | 4 | 7 | `roster` | the member stays `proposed` with "No free place" |
+| Agent members over both sites | 8 | fixed | `roster` | no free place for another agent |
+| A roster statement | 16 KiB, 32 people per site | fixed | `inbox` step 6 | `shape` |
 | Hours, pause and mute of one outside member, or of all outside `message`s | the room's | | `policy.inbound_allowed`, `mutes`, `paused_outside` | `window`, `paused`, `muted`; settled; counted (`message` only) |
 | A message that arrives late | older than 7 days: not taken | 30 days | `border.allow` | `late`; a notice gives the number |
 | A long absence | a message more than 500 numbers below `newest_verified` (from MAC-verified `tip`/`in`, section 3.5) is not taken | 2,000 | `border.allow` | `late` for the older ones |
@@ -799,9 +809,8 @@ turning `asks` on require a passkey touch; `cut` never requires a touch so an ow
 | `POST /api/exchange/cut` | owner | `room`, `revision` | `{"state": "cut"}` |
 | `POST /api/exchange/purge-external` | owner | `room`, `revision` | `{"removed": count}`. Removes this site's local copies of external messages ("Removed from the room"), allowed before and **after a cut**, sends nothing. |
 | `POST /api/exchange/hold` | owner | `room`, `pair`, `origin`, `epoch`, `held_n` (null for `resume_habit`), `action` (`again`, `skip`, or `resume_habit`), `revision` | the stream or carrier state. A stale pair or held number is `409 exchange_state`. |
-| `POST /api/exchange/delete` | operator | `room`, `seq` | `{"removed": true, "partner": "asked"}` |
+| `POST /api/exchange/delete` | operator | `room`, `seq` | `{"removed": true, "partner": WORD}`, where WORD is `asked`, `here_only` or `not_sent` |
 | `GET /api/exchange/members` | viewer | `room` | both rosters with states, `rev`, `confirmed_rev`, and the `takes` numbers of the partner |
-| `POST /api/exchange/handle` | owner | `room`, `crossing_id`, `rev`, `decision` (`confirm`, `refuse`, `remove`), `revision` | the member row |
 | `POST /api/exchange/asks` | owner (touch when turning on) | `room`, `member_id` (a local member), `on`, `revision` | the member row |
 | `GET /api/exchange/settings` | owner | `room` | the border numbers with their ceilings and the revision |
 | `POST /api/exchange/settings` | owner | `room`, `change`, `revision`, `preview` | the preview, or the applied values |
@@ -821,6 +830,12 @@ cookie.
              "not_taken_here": {"rate": 37, "late": 0}, "removed": [402]}
 ```
 
+`outbound` also names a line of a writer whom the partner has not admitted yet. While the partner has admitted
+no member of this site, such lines are `{"state": "waiting", "why": "not_confirmed", "name": ...}` and go out in
+order later; after that, such a line stays here as `{"state": "not_sent", "why": "not_confirmed", "name": ...}`.
+The first confirmation is remembered for the life of the pairing. An upgrade recovers that history from a
+saved confirmation or a retained record of an exported or withheld line.
+
 `link` is `current` (a fetch succeeded within twice the fetch time), `slow`, `away` (no successful fetch for 15
 minutes), `held`, `stopped` (break of habit or secret blocked), `cut` or `pending`. `link_reason` names a
 carrier failure such as `too_large` (pack limit exceeded on fetch), `force_refused`, `habit_broken` or
@@ -833,10 +848,10 @@ carrier failure such as `too_large` (pack limit exceeded on fetch), `force_refus
 | `403 exchange_not_owner` | every write but `delete` | the caller's role is below owner |
 | `404 no_exchange` | every route | the room has no `exchange` block, or the room is unknown; one answer for both |
 | `409 stale_revision` | every write with `revision` | the state changed since the page read it |
-| `409 exchange_state` | `confirm`, `hold`, `handle` | the pairing, stream or member `rev` is not in a state that the action fits |
+| `409 exchange_state` | `confirm`, `hold` | the pairing or stream is not in a state that the action fits |
 | `409 exchange_cut` | every write **except `cut` and `purge-external`** | the pairing is cut |
-| `409 handle_taken` | `handle` | the handle or chat name clashes with a reserved word or another member of the same site |
-| `409 no_free_place` | `handle` | `max_outside_members` is reached |
+| `409 handle_taken` | the member sync of this site | the handle or chat name clashes with a reserved word or another member of the same site |
+| `409 no_free_place` | the member sync of this site | the agents of both sites do not fit in the room |
 | `422 invalid_setting` | `settings`, `asks` | a value outside its limits; a member that is not local |
 | `422 not_own_message` | `delete` | the message is not of this site |
 | `503 exchange_unavailable` | every route | a table or the key file cannot be read; nothing is assumed |
@@ -868,6 +883,7 @@ module is missing or not built**, while local rooms start unaffected.
 | `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, 14-day confirmed checkpoints; `exchange_deleted` |
 | `carrier_socket.py` | the server side of section 3.5 (`api: 1`, 256 KiB line limit, `tip`, error shape) |
 | `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), habit check, folder carrier for tests |
+| `carrier_chunks.py` | the chunk files of a branch: names, lines and reading them |
 | `carrier_journal.py` | the marks that the carrier keeps on the disk, outside the clone |
 | `carrier_git.py` | every call of the `git` program (including `setup-check`, `--force-with-lease`, pre-push secret check): the only file of the package that starts a process |
 | `api.py`, `api_members.py`, `api_settings.py` | the routes of section 3.12 |
@@ -887,7 +903,7 @@ folder `web/exchange/`, one line of `web/modules.js`, one stylesheet link in `we
 
 | Who | Can | Cannot |
 |---|---|---|
-| The owner of a site | pair, confirm, rekey, cut and purge external messages; add their own agents; confirm or refuse the partner's handle revisions; set every limit for their own and for outside members; allow an outside ask for one of their agents | admit an agent of the partner; set a limit at the partner; read the partner's settings |
+| The owner of a site | pair, confirm, rekey, cut and purge external messages; add their own agents; set every limit for their own and for outside members; allow an outside ask for one of their agents | choose which agents of the partner are in the room; set a limit at the partner; read the partner's settings |
 | An operator of a site | post; `@name` and `@everyone` for their own site's agents; remove their own site's messages from the room | confirm, cut, purge external messages, or change a limit; wake an agent of the partner except through that site's own `asks` |
 | A local agent | read the room; post with a trigger; give a reference | use `@everyone`; ask an outside agent in a way that wakes it; read anything of the partner but taken messages |
 | An outside operator | be read, as information; ask a local agent that its owner opened for asks via `@site/handle` (or `@everyone` when enabled), within the external-ask numbers | speak for the local operator; approve; change a rule; wake at the operator's floor; upload |
@@ -1053,7 +1069,7 @@ as an outbox row.
 | F19 | The same number with other non-`gone` content and a valid MAC. | "Held: South sent two different messages with one number" | yes | `fork` holds the stream. | 13 |
 | F20 | A flood: thousands of valid messages in a minute. | one notice: "South sent more than your limit. 2,960 messages were not taken."; no wake storm | yes | C3.2 and C3.3. | 9, 31 |
 | F21 | A message that quotes the local operator, or an approval, or a header of the member feed. | the text, inside an External row | yes | C2.1 and C2.2: a mark is made from stored fields; quoted text is text. | 19, 31 |
-| F22 | The partner names a member this site did not confirm, renames a handle while an older `roster` confirms the old `rev`, or clashes with a reserved handle. | the proposal with "Not confirmed" or "Taken here"; no message of it | yes | C2.8; section 3.7: confirmation names `(id, rev)` so an old confirmation never activates a new handle. | 10, 13 |
+| F22 | The partner names a member this site did not confirm, renames a handle while an older `roster` confirms the old `rev`, or clashes with a reserved handle. | the member with "Taken here" or "No free place"; no message of it | yes | C2.8; section 3.7: confirmation names `(id, rev)` so an old confirmation never activates a new handle. | 10, 13 |
 | F23 | Two messages cross. | both rows; one says "Written before your last message arrived there" | yes | Two orders, and the page marks where they differ (section 3.10). | 11, 26 |
 
 ### 5.3 The whole room, limits, keys, and the shared repository
@@ -1094,9 +1110,13 @@ as an outbox row.
   envelopes stay longer on the branch and the page says so. Whether the git host still holds unreachable
   objects, and for how long, is the host's matter; the setup page says so plainly.
 - **Wording: "removed from the room" and never "erased".** At the site that removes an own message
-  (`POST /api/exchange/delete`): the body is replaced by "Removed from the room", the row of `exchange_deleted`
-  is written, the outbox row and its chunk entry become a `gone` envelope at the same number (raising `rewrite`
-  when rewrites are allowed; no gap appears), and a `tombstone` is sent. At the partner: a `tombstone` for a
+  (`POST /api/exchange/delete`), the body becomes "Removed from the room" and the answer is `asked` when
+  the site queues a tombstone for the partner, `here_only` when it removes the message here alone (including
+  when it cannot tell whether the line went out), or `not_sent` when the message was never numbered for exchange.
+  With `asked`, the site records the removal and requests a branch rewrite along with the tombstone, while
+  `here_only` can also request a rewrite if it replaced the message envelope with `gone`.
+  For `here_only` and `not_sent`, the page's `outbound` entry has state `removed` with the answer in `why`.
+  At the partner: a `tombstone` for a
   message of its sender replaces the body by "Removed from the room by South" and removes it from every
   member's feed that has not read it. A member that already read it has it in its own transcript; no site can
   take that back, at either side.
@@ -1363,10 +1383,10 @@ temporary folder. No test connects to a remote host.
     `hold` with `again`, `skip` and `resume_habit`; `delete` answers `{"removed": true, "partner": "asked"}`;
     stale revision; F11; every error code of section 3.13 for these routes.
 
-23. **deep: Confirm, handle and asks routes.** After: 5. Files: `parlor_room/exchange/api_members.py`,
+23. **deep: Confirm and asks routes.** After: 5. Files: `parlor_room/exchange/api_members.py`,
     `tests/test_exchange_api_members.py`.
     Tests: `confirm` takes `room`, `pair`, `revision` (no digits, no secret) for both initial pairing and rekey;
-    `handle` requires matching `rev` for each decision, with a clash and with no free place; `asks` only for a
+    `asks` only for a
     local member; F17 as the page sees it; F22.
 
 24. **build: The border settings route.** After: 5. Files: `parlor_room/exchange/api_settings.py`,
@@ -1393,10 +1413,10 @@ temporary folder. No test connects to a remote host.
 
 27. **build: Pairing, setup notice and people in the page.** After: 25. Files:
     `parlor_room/web/exchange/people.js`, `tests/test_exchange_people.js`.
-    Tests: the check digits in six groups from `status.pending_confirm` (for both initial pairing and rekey) with
-    the partner's label and `site_slug`; Confirm is off until the box "I compared the digits with the other
-    owner" is set; the plain sign-in notice ("Parlor uses the GitHub sign-in of this computer...") and optional
-    deploy-key removal instructions; a proposal with `@site/handle`, `rev`, and "Taken here"; the real agent and
+    Tests: the check digits in two groups from `status.pending_confirm` (for both initial pairing and rekey) with
+    the partner's label and `site_slug`; a number of any other shape is refused; Confirm is off until the box
+    "We both see this number" is set; the plain sign-in notice ("Parlor uses the GitHub sign-in of this computer...") and optional
+    deploy-key removal instructions; a member of the partner with "Taken here"; the real agent and
     model behind a chat name; the asks switch with its warning text.
 
 28. **build: The External row.** After: 2. Files: `parlor_room/web/room-feed/message.js`,
@@ -1411,7 +1431,7 @@ temporary folder. No test connects to a remote host.
     `tests/exchange_two_sites.py`, `tests/test_exchange_two_sites.py`.
     Two servers, run once with two folder carriers and once with two git carriers against a local bare shared
     repository (and once against a local bare repository with a pre-receive hook refusing forced push, F37).
-    Tests: pair, confirm, propose and confirm `@site/handle` (both sites having `@review`), message each way with
+    Tests: pair, confirm, admit `@site/handle` (both sites having `@review`), message each way with
     states; F24 with one site stopped and with both sites online using different reply orders; F27; two releases by `hello` fixtures (F31); forced-push refusal keeps
     chat flowing (F37); second pairing after a cut starts cleanly at `(new_pair, 1, 1)`.
 
@@ -1578,7 +1598,7 @@ With both confirmations, sync `roster.Roster.sync_local` (`roster.py:163`) from 
 Project the roster fields from trusted agent and operator profiles. Configured agents are `RoomMember`
 objects (`parlor_room/site_config.py:94,148`), so supply their agent role and public profile explicitly.
 Number the latest roster statement when it differs from the last numbered statement, including pending
-decisions from `handle`, then run export and receipt generation. The next pass picks up verdicts and
+admissions, then run export and receipt generation. The next pass picks up verdicts and
 roster changes committed by the current pass's `in` offers. On the daily pass, also run steps 4 and 5
 with `daily=True` for `receipts.start_pass`. Record the daily check in the room so repeated requests
 and restarts keep the cadence. Run numbered maintenance only when the outbox can send its control
@@ -1636,7 +1656,7 @@ touches the border, the keys or the start.
    `parlor_room/exchange/api_members.py`, `parlor_room/web/exchange/people.js`,
    `parlor_room/exchange/api_settings.py`, `tests/test_exchange_api_members.py`,
    `tests/test_exchange_people.js`. The calls i (reading `tx` directly inside `prepare`) and j; the answer shape h
-   (`people.js` reads `local` and `outside`; the route is the contract); `confirm` and `handle` numbering a `roster`
+   (`people.js` reads `local` and `outside`; the route is the contract); `confirm` numbering a `roster`
    statement when confirmed (e); and one mech correction in `api_settings.py`: the header note of
    `api_settings.py:21-23` says the keys module is not built — it is built now. Whether the settings write
    gains the `exchange_cut` refusal of section 3.13 stays with task 24, not the join.

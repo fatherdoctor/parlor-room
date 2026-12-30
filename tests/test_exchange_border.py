@@ -6,9 +6,11 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 import exchange_fakes as fakes
-from parlor_room.exchange import api_settings, border, records, retention, roster
+from exchange_shapes import FIELD_CHECKS
+from parlor_room.exchange import api_settings, border, envelope, records, retention, roster
 from parlor_room.room import policy, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.site_config import RoomConfig
@@ -94,6 +96,7 @@ class BorderTests(unittest.TestCase):
             tx.execute("RELEASE example")
 
     def test_limits(self):
+        self.enterContext(patch.dict(FIELD_CHECKS["roster"], members=envelope.FIELD_CHECKS["roster"]["members"]))
         # Section 3.9 in order. For the unbuilt carrier, check its fixed contract.
         defaults = fakes.FakeSite().border.settings
 
@@ -113,7 +116,7 @@ class BorderTests(unittest.TestCase):
             ("controls", self.controls, ()),
             ("outside members", self.places, (defaults["max_outside_members"],)),
             boundary("roster", records.ROSTER_BYTES, "shape"),
-            boundary("members", records.ROOM_MEMBERS, "shape"),
+            boundary("members", records.ROSTER_PEOPLE, "shape"),
             ("hours, pause and mute", self.settled, ()),
             boundary("late_days", defaults["late_days"] * DAY, "late"),
             boundary("long_absence", defaults["long_absence"], "late"),
@@ -139,16 +142,12 @@ class BorderTests(unittest.TestCase):
             sample = statement["members"][0]
             statement["members"] = [dict(sample, id=secrets.token_hex(6), handle=name.lower(), name=name)
                                     for name in ("Rivet", "Moss", "Kite", "Scout", "Pebble")]
+            people.hello(json.loads(room.site.from_partner("hello").line))
             people.receive(statement)
+            blocked = people.outside_blocks(people.members())
             for index, member in enumerate(statement["members"], 1):
-                if index <= limit:
-                    people.decide(member["id"], member["rev"], "confirm")
-                    self.assertTrue(people.confirmed(member["id"]))
-                else:
-                    with self.assertRaises(Refusal) as caught:
-                        people.decide(member["id"], member["rev"], "confirm")
-                    self.assertEqual(caught.exception.error, "no_free_place")
-                    self.assertFalse(people.confirmed(member["id"]))
+                self.assertEqual(people.confirmed(member["id"]), index <= limit)
+                self.assertEqual(blocked.get(member["id"]), None if index <= limit else "no_free_place")
 
     def boundary(self, label, limit, refusal):
         for delta in (-1, 0, 1):

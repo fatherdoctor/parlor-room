@@ -108,8 +108,8 @@ PAIR_FILE_MODE = 0o600
 INVITATION_PREFIX = "parlor-exchange-1."
 INVITATION_FIELDS = ("pair", "site", "site_slug", "epoch", "secret", "label", "expires")
 INVITATION_SECONDS = 24 * 60 * 60
-CHECK_DIGIT_GROUPS = 6
-CHECK_DIGIT_GROUP = 5
+CHECK_DIGIT_GROUPS = 2
+CHECK_DIGIT_GROUP = 3
 PIN_OFFERS = 4                  # the first envelopes of other branches offered while `partner` is null
 
 
@@ -123,9 +123,10 @@ class Table(NamedTuple):
 
 TABLES = {
     "exchange_outbox": Table("outbox", ("pair", "epoch", "n", "type", "seq", "line", "mac", "state", "why",
-                                        "made_at", "published_at"), ("pair", "epoch", "n")),
+                                        "made_at", "published_at", "gone_line", "gone_mac"), ("pair", "epoch", "n")),
     "exchange_cursor": Table("outbox", ("pair", "key", "value"), ("pair", "key")),
-    "exchange_unsent": Table("outbox", ("pair", "seq", "why"), ("pair", "seq")),
+    "exchange_local_removals": Table("outbox", ("seq", "why"), ("seq",)),
+    "exchange_unsent": Table("outbox", ("pair", "seq", "why", "name"), ("pair", "seq")),
     "exchange_partner": Table("roster", ("pair", "confirmed", "release", "formats", "features", "takes"),
                               ("pair",)),
     "exchange_seen": Table("inbox", ("pair", "origin", "epoch", "n", "digest", "type", "sender", "sender_site",
@@ -141,10 +142,12 @@ TABLES = {
     "exchange_deleted": Table("retention", ("pair", "origin", "epoch", "n", "seq", "by", "at"),
                               ("pair", "origin", "epoch", "n")),
 }
-CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume")
+CURSOR_NAMES = ("exported_through", "next_n", "epoch", "oldest", "rewrite", "rewritten", "resume",
+                "legacy_exported_through")
 SETTINGS_REVISION = "revision"          # the one row of `exchange_settings` that is no border number
 OUTBOX_STATES = ("queued", "published", "taken", "not_taken", "unconfirmed")
-UNSENT_REASONS = ("secret", "unsupported")
+NOT_CONFIRMED = "not_confirmed"
+UNSENT_REASONS = ("secret", "unsupported", NOT_CONFIRMED)
 STREAM_STATES = ("open", "held", "closed")
 MEMBER_SITES = ("local", "outside")
 MEMBER_STATES = ("proposed", "confirmed", "refused", "withdrawn")
@@ -241,6 +244,7 @@ TAKES_FIELDS = ("member_per_hour", "partner_per_hour", "partner_per_minute", "la
 INBOUND_POLICY = ("inbound_per_hour", "inbound_gap")
 
 ROOM_MEMBERS = 8                        # agent members over both sites
+ROSTER_PEOPLE = 32                     # agents and accounts stated by one site
 ROSTER_BYTES = 16 * 1024                # one roster statement
 ASK_FRESH_SECONDS = 15 * 60             # `sent` within this of the local clock, or the mention is text
 BACKLOG_SECONDS = 15 * 60               # an older `sent` is counted in its own time
@@ -281,11 +285,14 @@ LINK_REASONS = ("too_large", "force_refused", "habit_broken", "secret_blocked")
 SNAPSHOT_FIELDS = ("pair", "state", "site_slug", "partner", "link", "link_reason", "rewrite_supported",
                    "last_in", "last_out", "held", "external", "outbound", "not_taken_here", "removed")
 SNAPSHOT_PARTNER_FIELDS = ("site", "slug", "label")
+WAITING = "waiting"                     # `outbound` of a message that has no number yet, with `why`
+# The `why` of a waiting message while the secret check cannot run, beside NOT_CONFIRMED.
+WAITS_FOR_FILE = "secret_files"         # a file of the settings, with `file` (its place, from 1) and `of` (how many)
+WAITS_FOR_ACCESS = "access"             # the list of devices and invitations
 NOT_SENT = "not_sent"                   # `outbound` of a message that stayed local, with `why`
 PENDING_CONFIRM_FIELDS = ("pair", "epoch", "digits", "partner_label", "partner_slug", "revision", "kind",
                           "distrust")
 CONFIRM_KINDS = ("pair", "rekey")
-HANDLE_DECISIONS = ("confirm", "refuse", "remove")
 
 
 # --- Routes and error words (3.12, 3.13) ---
@@ -299,7 +306,6 @@ ROUTES = (
     ("POST", "/api/exchange/hold", "owner"),
     ("POST", "/api/exchange/delete", "operator"),
     ("GET", "/api/exchange/members", "viewer"),
-    ("POST", "/api/exchange/handle", "owner"),
     ("POST", "/api/exchange/asks", "owner"),
     ("GET", "/api/exchange/settings", "owner"),
     ("POST", "/api/exchange/settings", "owner"),

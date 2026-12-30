@@ -504,7 +504,7 @@ web/
 ```
 
 The folders `room-controls/` and `room-mute/` of the plan do not exist. The room's controls are in the menu **More**
-(**Rename**, **Agents**, **Answers in order**, **Room limits**, **Unnamed messages**, **Delete room**; `rooms/`) and in
+(**Rename**, **Agents**, **Answers in order**, **Room limits**, **Messages without @**, **Delete room**; `rooms/`) and in
 the menu at an agent's face (**Nudge**, **Mute**, **Remove from room**; `room-feed/`). There is no Participants screen,
 Mute dialog, mute banner or Active mutes list.
 
@@ -1041,6 +1041,8 @@ pattern of `parlor_room/remote/__init__.py` (`MODULES` + `NotBuilt`): a configur
 block refuses to start while any exchange module is missing or not built, while local rooms start unaffected
 (the fail-closed start check of section 4.4, kept inside the exchange package).
 
+Two sites compare one number of six digits when they connect (design section 3.3).
+
 | File (under `parlor_room/exchange/`) | Owns |
 |---|---|
 | `__init__.py` | `MODULES`, `NotBuilt`, `start_check`, `start(settings)` |
@@ -1055,6 +1057,7 @@ block refuses to start while any exchange module is missing or not built, while 
 | `retention.py` | removal from the room, tombstones, `purge-external`, pruning of external text, the 14-day confirmed checkpoints; `exchange_deleted` |
 | `carrier_socket.py` | the server side of the carrier socket (section 11.2) |
 | `carrier.py` | the carrier's loop, pass times, chunking (100 msgs / 64 KiB), the habit check, the folder carrier for tests |
+| `carrier_chunks.py` | the chunk files of a branch: names, lines and reading them |
 | `carrier_journal.py` | the marks that the carrier keeps on the disk, outside the clone |
 | `carrier_git.py` | every call of the `git` program (section 11.3): the only file of the package that starts a process |
 | `api.py`, `api_members.py`, `api_settings.py` | the routes of the design's section 3.12: the three new route modules of section 3.2 |

@@ -185,7 +185,7 @@ class ListTests(AllowCase):
         self.now[0] += 5
         self.link("kite")
         self.allow("kite")
-        # Moss suggests a handle that another agent has, and the label of Juniper gives none.
+        # Moss suggests a handle that another agent has, and the label of Juniper falls back to its registration ID.
         self.link("moss", handle="kite")
         self.link("juniper", handle=None, label="!!!")
         # Scout runs in a plain terminal, and Pebble never asked.
@@ -198,12 +198,16 @@ class ListTests(AllowCase):
         # Those that ask first, the oldest first; then the others by label. A link that never asked is not here.
         self.assertEqual(list(rows), ["rivet", "juniper", "moss", "kite", "scout"])
         self.assertEqual({name: (row["handle"], row["state"], row["since"]) for name, row in rows.items()}, {
-            "rivet": ("rivet", "asks", start), "juniper": (None, "asks", start + 5), "moss": ("kite-2", "asks", start + 5),
+            "rivet": ("rivet", "asks", start), "juniper": ("juniper", "asks", start + 5), "moss": ("kite2", "asks", start + 5),
             "kite": ("kite", "allowed", start + 5), "scout": ("scout", "not_now", start + 10)})
         self.assertEqual({key: rows["scout"][key] for key in ("program", "folder", "can_write", "can_wake", "why", "write", "wake")},
                          {"program": "agy", "folder": "~", "can_write": False, "can_wake": False, "why": "no_terminal",
                           "write": False, "wake": False})
         self.assertEqual((rows["kite"]["write"], rows["kite"]["wake"], rows["kite"]["why"]), (True, True, None))
+
+        self.assertEqual(self.tap("allow", "moss", handle="kite2", write=False, wake=False)[0], 200)
+        self.link("spruce", handle=None, label="Ki-te")
+        self.assertEqual(self.row("spruce")["handle"], "kite3")
 
     def test_a_process_that_ended_leaves_the_row_and_says_so(self):
         process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],

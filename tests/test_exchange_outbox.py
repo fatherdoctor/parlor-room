@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.exchange import carrier_socket, keys, outbox, records
+from parlor_room.exchange import carrier_socket, keys, outbox, records, roster
 from parlor_room.room import images, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
@@ -114,6 +114,13 @@ class OutboxCase(unittest.TestCase):
             stored = outbox.confirm(tx, self.north.keys.record(), through)
         self.north.state = "confirmed"
         return stored
+
+    def decided(self, *confirmed):
+        """The statement of the partner that confirms these members of North at their first revision."""
+        with self.tx() as tx:
+            roster.Roster(tx, self.north.pair).receive({
+                "members": [], "takes": None,
+                "confirmed": [{"id": self.crossing(member_id), "rev": 2} for member_id in confirmed]})
 
     def pair_up(self):
         self.confirm()
@@ -287,19 +294,54 @@ class ContentTests(OutboxCase):
         self.post("A notice.", AGENT, kind="notice")
         self.post("From nobody on the roster.", "session-kite")
         self.assertEqual((self.export(), self.outbound()), ([], {}))
+        self.decided(OPERATOR)
         for changes in ({"confirmed_rev": 1}, {"confirmed_rev": None}, {"state": "proposed"}, {"state": "withdrawn"},
                         {"site": "outside"}, {"pair": SECOND_PAIR}):
             with self.subTest(member=changes):
                 with self.tx() as tx:
-                    tx.execute("DELETE FROM exchange_members")
-                self.member(AGENT, **changes)
-                self.post(sender=AGENT)
+                    tx.execute("DELETE FROM exchange_members WHERE member_id = ?", (AGENT,))
+                self.member(AGENT, name="Juniper", **changes)
+                seq = self.post(sender=AGENT)
                 self.assertEqual(self.export(), [])
+                expected = ({"state": "not_sent", "why": "not_confirmed", "name": "Juniper"}
+                            if "confirmed_rev" in changes
+                            or changes.get("state") == "proposed" else None)
+                self.assertEqual(self.outbound().get(str(seq)), expected)
         self.member(AGENT)
+        self.decided(AGENT)
         self.post(sender=AGENT)
         self.assertEqual(self.export(), [(1, 1)])
         with self.tx() as tx, self.assertRaises(ValueError):
             outbox.export(tx, {**self.north.keys.record(), "room": "desk"}, self.check)
+
+    def test_the_wait_of_the_first_day_never_comes_back(self):
+        def state_all(rev):
+            for member_id in MEMBERS:
+                self.member(member_id, name="Juniper", rev=rev, confirmed_rev=None, state="proposed")
+
+        # The next statement of the partner drops the confirmation, or the names change; a pass came before, or none.
+        for pair, pass_between, dropped in (
+                (SECOND_PAIR, True, True), ("11ee" * 4, False, False), ("22dd" * 4, False, True)):
+            with self.subTest(pass_between=pass_between, dropped=dropped):
+                self.north, self.south = fakes.two_sites()
+                self.north.pair = self.south.pair = pair
+                self.confirm()
+                self.partner()
+                state_all(2)
+                self.decided(OPERATOR)
+                if pass_between:
+                    self.assertEqual(self.export(), [])
+                state_all(3)
+                if dropped:
+                    self.decided()
+                passed_over = [self.post(sender=member_id) for member_id in MEMBERS]
+                self.assertEqual(self.export(), [])
+                self.assertEqual(self.outbound(), {
+                    str(seq): {"state": "not_sent", "why": "not_confirmed", "name": "Juniper"} for seq in passed_over})
+                self.member(OPERATOR, name="Juniper", rev=3, confirmed_rev=3)
+                self.post("After the new confirmation.")
+                self.assertEqual(self.export(), [(1, 1)])
+                self.assertEqual([payload["body"] for payload in self.payloads()], ["After the new confirmation."])
 
     def test_an_envelope_holds_its_fields_and_nothing_else_of_the_room(self):
         self.pair_up()
@@ -432,6 +474,23 @@ class CarrierTests(OutboxCase):
                          [(1, "gone", None), (2, "gone", None), (3, "message", "Three.")])
         self.assertEqual(len(self.outbound()), 1)
         self.assert_south_takes(self.rows())
+
+    def test_an_outbox_of_an_earlier_build_is_upgraded_once(self):
+        self.pair_up()
+        seq = self.post("One.")
+        self.export()
+        with self.tx() as tx:
+            for name in ("gone_line", "gone_mac"):
+                tx.execute(f"ALTER TABLE exchange_outbox DROP COLUMN {name}")
+            tx.execute("UPDATE exchange_cursor SET value = ? WHERE key = 'oldest'",
+                       (json.dumps({"epoch": 1, "n": 2}),))
+        self.start()
+        self.post("Two.")
+        self.export()
+        self.start()
+        rows, marks = self.stored()
+        self.assertEqual([row["gone_line"] is not None for row in rows], [False, True])
+        self.assertEqual({row["key"]: row["value"] for row in marks}["legacy_exported_through"], seq)
 
     def test_the_envelopes_after_one_place_come_in_order(self):
         self.pair_up()

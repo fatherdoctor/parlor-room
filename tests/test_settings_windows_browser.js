@@ -74,6 +74,7 @@ const devicesPageHtml = pageHtml
     '<link rel="stylesheet" href="/settings/settings.css"><link rel="stylesheet" href="/access/devices.css">')
   .replace("function First()", `import { DevicesSetting } from '/access/devices.js';
 provide('settings', {id:'devices', order:50, component:DevicesSetting});
+window.setPerson = setMe;
 function First()`);
 
 test("sign out confirmation keeps one question and restores focus on wide and phone", async () => {
@@ -102,6 +103,157 @@ test("sign out confirmation keeps one question and restores focus on wide and ph
       } else await cancel.click();
       await cancel.waitFor({ state: 'detached' });
       assert.equal(await opener.evaluate(node => node === document.activeElement), true);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+// The person of three boxes, each with one Rename: one in use with a short name and the "You are here" pill, one whose
+// name is one long word with no room to break, and one of a short name. A box takes the name of its passkey. All
+// people, devices and passkeys here are invented.
+const devicesMe = {
+  account: "kite", label: "Kite", role: "viewer", revision: 1, capabilities: ["read"], mail: [], mode: "passkey",
+  devices: [
+    { id: "d-here", issued: 1764763200, last_used_day: "2026-06-15", kind: "computer", passkey: "p1", this_device: true },
+    { id: "d-long", issued: 1764763200, last_used_day: "2026-06-14", kind: "phone", passkey: "p2" },
+    { id: "d-short", issued: 1764763200, last_used_day: "2026-06-13", kind: "tablet", passkey: "p3" },
+  ],
+  passkeys: [
+    { id: "p1", label: "Desk", syncs: true, last_used_day: "2026-06-15", kind: "computer", this: true },
+    { id: "p2", label: "Gardenlaptop".repeat(6), syncs: false, last_used_day: "2026-06-14", kind: "phone", this: false },
+    { id: "p3", label: "My tablet", syncs: false, last_used_day: "2026-06-13", kind: "tablet", this: false },
+  ],
+};
+
+test("Rename keeps one place in every box at 320, 390 and 1180 px, and nothing scrolls sideways", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const width of [320, 390, 1180]) {
+      const page = await browser.newPage({ viewport: { width, height: 820 } });
+      await page.route('http://localhost/**', route => {
+        const pathname = new URL(route.request().url()).pathname;
+        // Opening Settings in passkey mode asks the server for the person: the section listens for "settings-open"
+        // (access/devices.js) and asks again, since another device can have made or removed a passkey. The answer here
+        // is a 404, which core/me.js takes for a route the server has not; the person set below then stands. Nothing
+        // else is asked: this person is no owner, and "Add a device" asks only on a press.
+        if (pathname === '/api/me') return route.fulfill({ status: 404, json: { error: "none" } });
+        return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: devicesPageHtml }) : serveApp(route, pathname);
+      });
+      await page.goto('http://localhost/');
+      // The person is set before the sheet opens, so that the first draw of the section draws these boxes.
+      await page.waitForFunction(() => typeof window.setPerson === 'function');
+      await page.evaluate(value => window.setPerson(value), devicesMe);
+      await page.locator('#rail-settings').click();
+      if (width > 700) await page.getByRole('button', { name: 'Devices', exact: true }).click();
+      const dialog = page.locator('#settings-dialog');
+      const boxes = dialog.locator('.dv');
+      await boxes.nth(2).waitFor();
+      assert.equal(await boxes.count(), 3, `${width} px: three boxes`);
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), `${width} px: nothing scrolls sideways`);
+      const ends = [];
+      for (const [index, place] of [[0, 'a short name with You are here'], [1, 'a long name'], [2, 'a short name']]) {
+        const box = boxes.nth(index);
+        const line = box.locator('.nm');
+        const name = line.locator('.nm-name');
+        const rename = box.getByRole('button', { name: 'Rename', exact: true });
+        assert.equal(await rename.count(), 1, `${width} px, ${place}: one Rename`);
+        const drawn = await Promise.all([name.boundingBox(), rename.boundingBox(), line.boundingBox()]);
+        assert.ok(drawn.every(Boolean), `${width} px, ${place}: the name, the line and Rename are all drawn`);
+        const [text, button, row] = drawn;
+        assert.ok(text.x < button.x, `${width} px, ${place}: the name stands before Rename`);
+        assert.ok(button.y < text.y + text.height && button.y + button.height > text.y,
+          `${width} px, ${place}: Rename shares the one line of the name, and takes no line of its own`);
+        // How far Rename stands from the end of the line of its own box.
+        const flush = button.x + button.width - row.x - row.width;
+        ends.push(flush);
+        assert.ok(Math.abs(flush) <= 1, `${width} px, ${place}: Rename stands at the end of that line: ${flush}`);
+        assert.ok(button.x >= 0 && button.x + button.width <= width, `${width} px, ${place}: Rename is in the page`);
+      }
+      assert.ok(Math.max(...ends) - Math.min(...ends) <= 1,
+        `${width} px: Rename keeps one place in every box, whatever the name holds: ${ends}`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+// The label "You are here" is one piece at a phone width. The person is the one of the test above with a longer name on
+// the device in use, so that the label cannot stand beside it at either width and has to go whole to the line below.
+// One table of the three boxes: the box in use with the label, a box of a long name, and a box of a short name. At each
+// of the two widths the words of the label stand on one line, the whole of it stands below the name and inside the name
+// line, Rename keeps the right of its box, and neither the page nor the sheet grows past the window. All people,
+// devices and passkeys here are invented.
+const longName = {
+  ...devicesMe,
+  passkeys: devicesMe.passkeys.map(item => (item.id === "p1" ? { ...item, label: "KitchenTablet" } : item)),
+};
+
+test("the You are here label stays in one piece at 320 and 390 px", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const [width, place] of [[320, "a small phone"], [390, "a phone"]]) {
+      const page = await browser.newPage({ viewport: { width, height: 820 } });
+      await page.route('http://localhost/**', route => {
+        const pathname = new URL(route.request().url()).pathname;
+        // As in the test above: the ask for the person meets a 404, and the person set below stands.
+        if (pathname === '/api/me') return route.fulfill({ status: 404, json: { error: "none" } });
+        return pathname === '/' ? route.fulfill({ contentType: 'text/html', body: devicesPageHtml }) : serveApp(route, pathname);
+      });
+      await page.goto('http://localhost/');
+      await page.waitForFunction(() => typeof window.setPerson === 'function');
+      await page.evaluate(value => window.setPerson(value), longName);
+      await page.locator('#rail-settings').click();
+      const boxes = page.locator('#settings-dialog .dv');
+      await boxes.nth(0).locator('.nm .pill').waitFor();
+      const room = await page.evaluate(() => {
+        const sheet = document.querySelector("#settings-dialog");
+        return { page: document.documentElement.scrollWidth, window: window.innerWidth,
+          sheet: sheet.scrollWidth, sheetRoom: sheet.clientWidth };
+      });
+      assert.ok(room.page <= room.window, `${width} px, ${place}: the page is no wider than the window: ${room.page} of ${room.window}`);
+      assert.ok(room.sheet <= room.sheetRoom, `${width} px, ${place}: the sheet holds its own width: ${room.sheet} of ${room.sheetRoom}`);
+      for (const { at, what, label } of [
+        { at: 0, what: "the box in use, with the label", label: true },
+        { at: 1, what: "a box of a long name", label: false },
+        { at: 2, what: "a box of a short name", label: false },
+      ]) {
+        const box = boxes.nth(at);
+        const line = box.locator('.nm');
+        const name = line.locator('.nm-name');
+        const rename = box.getByRole('button', { name: 'Rename', exact: true });
+        assert.equal(await rename.count(), 1, `${width} px, ${what}: one Rename`);
+        const [button, row] = await Promise.all([rename.boundingBox(), line.boundingBox()]);
+        assert.ok(button && row, `${width} px, ${what}: Rename and the name line are drawn`);
+        const flush = button.x + button.width - row.x - row.width;
+        assert.ok(Math.abs(flush) <= 1, `${width} px, ${what}: Rename stands at the right of the box: ${flush}`);
+        const pill = box.locator('.nm .pill');
+        assert.equal(await pill.count(), label ? 1 : 0, `${width} px, ${what}: the label`);
+        if (!label) continue;
+        // One line of words in the label, and a box of the label no taller than two lines of its own size: a label that
+        // broke inside its colored box would stand twice as high. The whole of the label stands beside the name or on
+        // the line below it (the width of a font decides which), and no part of it hangs past the end of the name line.
+        const drawn = await name.evaluate(node => {
+          const label = node.querySelector(".pill");
+          const text = [...node.childNodes].find(item => item.nodeType === Node.TEXT_NODE);
+          const words = document.createRange();
+          words.selectNode(text);
+          const marks = document.createRange();
+          marks.selectNodeContents(label);
+          const labelBox = label.getBoundingClientRect();
+          const last = [...words.getClientRects()].pop();
+          return { lines: marks.getClientRects().length, height: labelBox.height, top: labelBox.top, left: labelBox.left,
+            right: labelBox.right, step: parseFloat(getComputedStyle(label).fontSize),
+            under: words.getBoundingClientRect().bottom, end: last.right, lastTop: last.top };
+        });
+        assert.equal(drawn.lines, 1, `${width} px, ${place}: the words of the label never break inside`);
+        assert.ok(drawn.height <= drawn.step * 2,
+          `${width} px, ${place}: the label is one line high: ${drawn.height} of ${drawn.step * 2}`);
+        const below = drawn.top >= drawn.under - 1;
+        const beside = drawn.left >= drawn.end - 1 && drawn.top < drawn.under && drawn.top + drawn.height > drawn.lastTop;
+        assert.ok(below || beside, `${width} px, ${place}: the label stands whole beside the name or below it: `
+          + `top ${drawn.top}, left ${drawn.left}, name ends ${drawn.end} and ${drawn.under}`);
+        assert.ok(drawn.right <= row.x + row.width + 1,
+          `${width} px, ${place}: the label stays inside the name line: ${drawn.right} of ${row.x + row.width}`);
+      }
       await page.close();
     }
   } finally { await browser.close(); }

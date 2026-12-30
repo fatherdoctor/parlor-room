@@ -9,8 +9,8 @@ the room is unknown, or it has no `exchange` block; one answer for both.
 
 What this file holds — the five routes of the table, and `start_pass` beside them:
 
-    status           the `exchange` key of the snapshot and the carrier, and for an owner only the revision
-                     and the open confirmation with its check digits (section 3.12)
+    status           the `exchange` key of the snapshot and the carrier, and for an owner only the revision,
+                     the open confirmation with its check digits (section 3.12) and the name of the repository
     cut              the cut of section 3.11, with the cancellation of the open `external` triggers
     purge-external   the removal of this site's local copies of external messages; it sends nothing
     hold             the owner's choice for a held stream or a stopped carrier (sections 3.6 and 3.10)
@@ -19,12 +19,13 @@ What this file holds — the five routes of the table, and `start_pass` beside t
 """
 
 import hmac
+from urllib.parse import urlsplit
 
 from .. import routes
 from ..room import store
 from ..room.pipeline import Refusal
 from ..routes import Response, Route
-from . import border, envelope, inbox, keys, outbox, receipts, records, retention
+from . import border, inbox, outbox, receipts, records, retention
 
 
 FAILURES = (*store.DATABASE_ERRORS, Refusal, RecursionError)
@@ -60,8 +61,8 @@ def _stale(record, revision):
 # --- GET /api/exchange/status ---
 
 def digits(pairing_value, pair, site, partner, epoch):
-    """The check digits two owners compare over a channel they trust (section 3.3): HMAC-SHA256 of the
-    pairing value over the pair, both site IDs in sorted order and the epoch, shown as six groups of five
+    """The check digits two owners compare by phone or in person (section 3.3): HMAC-SHA256 of the
+    pairing value over the pair, both site IDs in sorted order and the epoch, shown as two groups of three
     decimal digits. The pairing value itself never enters an answer of a route."""
     raw = hmac.digest(bytes.fromhex(pairing_value),
                       records.CHECK_LABEL + pair.encode("ascii")
@@ -112,8 +113,9 @@ def snapshot(tx, record, reports):
     """Both routes hold the room writer and pairing lock through commit, including receipt changes.
 
     The marks and the removals belong to the messages of the room, so they are read for all pairings (section
-    3.4). Everything else belongs to the current pair. `crossings` is not given: no message counts as crossed."""
-    pair, origin = record["pair"], record["partner"]
+    3.4). Everything else belongs to the current pair. `crossings` is not given: no message counts as crossed.
+    Why the secret check could not run is what the last pass of the running exchange found."""
+    pair, origin, site = record["pair"], record["partner"], running(tx.room.id)
     rows = [dict(row) for row in tx.execute(
         "SELECT epoch,n,type,seq,state,why,published_at FROM exchange_outbox WHERE pair=?", (pair,))]
     for moved in receipts.unconfirmed(rows, tx.now):
@@ -124,11 +126,24 @@ def snapshot(tx, record, reports):
                       " (SELECT MIN(rowid) FROM exchange_seen WHERE seq IS NOT NULL GROUP BY seq)")
     streams = tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? ORDER BY epoch", (pair, origin))
     removed = tx.execute("SELECT DISTINCT seq FROM exchange_deleted ORDER BY seq")
-    unsent = tx.execute("SELECT seq,why FROM exchange_unsent WHERE pair=?", (pair,))
+    unsent = outbox.local_outbound(tx, pair, record, site.unchecked if site else None)
     partner = dict(site=origin, slug=record["partner_slug"], label=record["partner_label"])
     return receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,
                              state=record["state"], site_slug=record["site_slug"], partner=partner,
                              removed=removed, unsent=unsent)
+
+
+def repository(address):
+    """OWNER/NAME of the configured address (`https://`, `ssh://` or `user@host:path`), with the host before it when
+    that is not github.com. The user, the password, the port and the query of the address are never in it. None for
+    a text that names no host and path."""
+    if "://" not in address:
+        address = "ssh://" + address.rpartition("@")[2].replace(":", "/", 1)
+    parts = urlsplit(address)
+    path = parts.path.strip("/").removesuffix(".git")
+    if not parts.hostname or not path:
+        return None
+    return path if parts.hostname == "github.com" else f"{parts.hostname}/{path}"
 
 
 def status(request):
@@ -141,6 +156,7 @@ def status(request):
             if _owner(request):
                 answer["revision"] = record["revision"]
                 answer["pending_confirm"] = pending_confirm(record)
+                answer["repository"] = repository(site.exchange.repository)
     except FAILURES:
         return _error("exchange_unavailable")
     return Response(200, answer)
@@ -266,10 +282,7 @@ def _stream(tx, record, body):
 # --- POST /api/exchange/delete ---
 
 def delete(request):
-    """The removal of an own message from the room (section 5.4): a `gone` envelope takes the place of its
-    outbox row, a rewrite is asked, and a `tombstone` asks the partner. The partner's side is a request and
-    never an erasure, so the answer says `asked`. Its role is the operator's; `server.py` checks it before
-    this handler, and `delete` is the one write of this file that checks no role (section 3.13)."""
+    """Remove an own message. The server checks the operator role before calling this handler."""
     body = _fields(request)
     site = running(body.get("room"))
     if site is None:
@@ -277,24 +290,14 @@ def delete(request):
     seq = body.get("seq")
     try:
         with site._writer() as (tx, record):
-            if record["state"] == "cut":
-                return _error("exchange_cut")
             if type(seq) is not int or not 0 < seq < 2 ** 63:
                 return _error("not_own_message")
-
-            # A gone can replace a message in an earlier epoch while the tombstone uses today's epoch.
-            def sign(epoch, line):
-                # An open key change froze this epoch: a tombstone in it would pass the bound the partner was told.
-                if not outbox._may_send(tx, record, "tombstone"):
-                    raise Refusal(503, "exchange_unavailable")
-                for row in (record, *record["closed"]):
-                    if row["epoch"] == epoch:
-                        send = keys.send_key(bytes.fromhex(row["secret"]), record["pair"], record["site"], epoch)
-                        return envelope.check_value(send, line)
-                raise Refusal(503, "exchange_unavailable")
-
             try:
-                retention.delete(tx, seq, pair=record["pair"], site=record["site"], epoch=record["epoch"], seal=sign)
+                partner = retention.delete(
+                    tx, seq, pair=record["pair"], site=record["site"], epoch=record["epoch"],
+                    seal=lambda epoch, line: outbox._seal(record, epoch, line),
+                    may_send=lambda: outbox._may_send(tx, record, "tombstone"),
+                )
             except ValueError as error:
                 # Leave the writer with an exception so no partial removal can commit.
                 raise Refusal(records.ERRORS["not_own_message"], "not_own_message") from error
@@ -302,7 +305,7 @@ def delete(request):
         return _error("not_own_message" if refusal.error == "not_own_message" else "exchange_unavailable")
     except FAILURES:
         return _error("exchange_unavailable")
-    return Response(200, {"removed": True, "partner": "asked"})
+    return Response(200, {"removed": True, "partner": partner})
 
 
 ROUTES = {

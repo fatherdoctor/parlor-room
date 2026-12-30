@@ -103,14 +103,17 @@ test("Delete room asks once; the box is off each time, and Cancel sends nothing"
     await withPage(async ({ page, server, dialog, dots, choose, hasFocus }) => {
       const box = dialog.getByRole("checkbox", { name: "Remove the messages too" });
       await choose("Delete room");
-      await dialog.getByText("moved aside on the server, not erased").waitFor();
+      const kept = dialog.getByText("The server keeps the room’s messages."), erased = dialog.getByText("erased for good");
+      await kept.waitFor();
+      assert.equal(await erased.count(), 0, "a clear box erases nothing");
       const question = await dialog.boundingBox();
       assert.equal(Math.round(question.width), 440);
       assert.ok(Math.abs(question.x + question.width / 2 - 640) < 2);
       assert.deepEqual(await dialog.locator(".actions button").allTextContents(), ["Cancel", "Delete"]);
       assert.equal(await hasFocus(dialog.getByRole("button", { name: "Cancel" })), true);
       await box.click();
-      await dialog.getByText("erased for good").waitFor();
+      await erased.waitFor();
+      assert.equal(await kept.count(), 0, "a ticked box keeps nothing");
       await dialog.getByRole("button", { name: "Cancel" }).click();
       await dialog.waitFor({ state: "detached" });
       assert.deepEqual([server.posts.length, await hasFocus(dots)], [0, true]);
@@ -149,7 +152,7 @@ test("until a new room takes agents nothing offers one, and the rooms that are t
     await list.getByText("Rooms", { exact: true }).waitFor();
     assert.equal(await button.count(), 0);
     await dots.click();
-    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
+    assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Messages without @", "Delete room"]);
   }, { rooms: [garden], takes: false });
   await withPage(async ({ page, list, button }) => {
     await page.waitForTimeout(200);
@@ -273,7 +276,7 @@ for (const width of [360, 768, 1440]) {
       await dots.focus();
       await page.keyboard.press("Enter");
       await entries.first().waitFor();
-      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Unnamed messages", "Delete room"]);
+      assert.deepEqual(await entries.allTextContents(), ["Rename", "Agents", "Answers in order", "Room limits", "Messages without @", "Delete room"]);
       const line = await page.getByRole("menu").getByRole("separator").boundingBox();
       const last = await entries.last().boundingBox(), next = await page.locator("#open-details").boundingBox();
       assert.ok(last.y + last.height <= line.y && line.height > 0 && line.y + line.height <= next.y, "a line between the two groups");
@@ -287,7 +290,7 @@ for (const width of [360, 768, 1440]) {
       await entries.first().waitFor({ state: "hidden" });
       assert.equal(await hasFocus(dots), true, "Escape in the menu");
 
-      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Room limits", dialog], ["Unnamed messages", dialog], ["Delete room", dialog]]) {
+      for (const [name, part] of [["Rename", field], ["Agents", dialog], ["Answers in order", dialog], ["Room limits", dialog], ["Messages without @", dialog], ["Delete room", dialog]]) {
         await choose(name);
         await part.waitFor();
         assert.equal(await entries.first().isVisible(), false, name);
@@ -320,7 +323,8 @@ test("the room's entries go with the right while the menu is open, and a direct 
 test("on a phone Rename has room beside four agents", async () => {
   await withPage(async ({ page, choose, emit }) => {
     await emit(snapshotOf({ ...garden, agents: ["rivet", "moss", "kite", "scout"] }));
-    await page.locator(".face-row button").nth(3).waitFor();
+    // On a phone the head holds two faces and the "+2" button beside the name of the room.
+    await page.locator(".face-row button").nth(2).waitFor();
     await choose("Rename");
     const [form, cancel, save] = await page.locator(".name-edit, .name-edit button").evaluateAll(nodes => nodes.map(node => {
       const { left, right } = node.getBoundingClientRect();

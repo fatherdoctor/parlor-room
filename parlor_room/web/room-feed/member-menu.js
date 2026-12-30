@@ -3,6 +3,7 @@
 import { request } from "../core/api.js";
 import { anchorDialog } from "../lib/anchored-dialog.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { SiteName } from "./external.js";
 import { Face, formalName, memberName, providerWords, stateWords } from "./members.js";
 import { loadRenameStyle } from "./rename.js";
 
@@ -27,12 +28,11 @@ export async function changeMember(action, roomId, memberId, extra) {
   }
 }
 
-// What says that a member belongs to the other site: the mark that is seen, and the words for a title and a screen reader.
-// `site` is the label of that site, or null for a local member.
-export const SiteMark = ({ site }) => site ? html`<span class="member-site">External · ${site}</span>` : null;
+// What says that a member belongs to the other site where no mark stands: the words for a title and a screen reader.
+// `site` is the label of that site, or null for a local member. The mark itself is SiteMark of external.js.
 export const siteWords = site => site ? `, External, ${site}` : "";
 
-export const isSheet =() => matchMedia("(max-width: 44rem)").matches;
+export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
 
 // `opener` is the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
@@ -133,10 +133,9 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
       <div class="menu-body">
         <div class="member" data-color=${member.color}>
           <${Face} member=${member} state />
-          <span class="name">${name}<span class="visually-hidden">${stateWords(member)}</span>
+          <span class="name"><${SiteName} name=${name} site=${site}><span class="visually-hidden">${stateWords(member)}</span></${SiteName}>
             ${formal && formal !== name && html` <small class="list-name" title="The name in the chat list">${formal}</small>`}</span>
-          <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}</small>
-          <${SiteMark} site=${site} />
+          <small>${member.handle && html`<span class="handle">@${member.handle}</span> · `}${providerWords(member)}${site && html` · <bdi class="site-label">${site}</bdi>`}</small>
         </div>
         ${asking ? html`
           <p>Remove ${name} from this room? Its session goes on.</p>

@@ -24,6 +24,11 @@ one of the account, made here and never stored with the account: the account ID,
 Who is confirmed is asked of `roster.Roster.members()`, because the partner's confirmation of this site's members
 stands beside the table and not in it.
 
+A writer waits while the partner has not confirmed its statement of now. Until the partner confirms the first member
+of this site in a pairing, `export` stops before the first line of such a writer, and the lines keep their order.
+From then on, also when no member is confirmed at its newest statement, such a line is passed over for good with the
+reason `not_confirmed`, and the lines of the others go on. The roster keeps that moment.
+
 The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
 one transaction, so a stop at any point leaves all of them or none.
 
@@ -42,7 +47,7 @@ from contextlib import contextmanager
 from ..masking import mask_text
 from ..room import store
 from ..room.pipeline import Refusal
-from . import keys, records, roster
+from . import keys, receipts, records, roster
 
 
 _OPERATOR = records.MEMBER_ROLES[1]
@@ -61,6 +66,8 @@ SCHEMA = (
         why TEXT,
         made_at INTEGER NOT NULL,
         published_at INTEGER,
+        gone_line BLOB,
+        gone_mac TEXT,
         PRIMARY KEY (pair, epoch, n))""",
     # A message has one number in a pairing, whatever the code above it does.
     "CREATE UNIQUE INDEX IF NOT EXISTS exchange_outbox_once ON exchange_outbox (pair, seq) WHERE seq IS NOT NULL",
@@ -73,7 +80,11 @@ SCHEMA = (
         pair TEXT NOT NULL,
         seq INTEGER NOT NULL,
         why TEXT NOT NULL,
+        name TEXT,
         PRIMARY KEY (pair, seq))""",
+    """CREATE TABLE IF NOT EXISTS exchange_local_removals (
+        seq INTEGER PRIMARY KEY,
+        why TEXT)""",
     "INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('exchange_outbox', 1)",
 )
 
@@ -92,9 +103,30 @@ def ensure_schema(tx):
     """Create this module's tables."""
     for statement in SCHEMA:
         tx.execute(statement)
+    if "name" not in {row["name"] for row in tx.execute("PRAGMA table_info(exchange_unsent)")}:
+        tx.execute("ALTER TABLE exchange_unsent ADD COLUMN name TEXT")
+    columns = {row["name"] for row in tx.execute("PRAGMA table_info(exchange_outbox)")}
+    if "gone_line" not in columns:
+        tx.execute("ALTER TABLE exchange_outbox ADD COLUMN gone_line BLOB")
+        tx.execute("ALTER TABLE exchange_outbox ADD COLUMN gone_mac TEXT")
+        # Older clean-ups left only the export cursor as evidence for dropped message numbers.
+        tx.execute("INSERT INTO exchange_cursor (pair, key, value)"
+                   " SELECT pair, 'legacy_exported_through', value FROM exchange_cursor AS exported"
+                   " WHERE key = 'exported_through' AND EXISTS (SELECT 1 FROM exchange_cursor AS oldest"
+                   " WHERE oldest.pair = exported.pair AND oldest.key = 'oldest'"
+                   " AND (json_extract(oldest.value, '$.epoch') > 1 OR json_extract(oldest.value, '$.n') > 1))")
 
 
 # --- What must stay here ---
+
+class CheckRefusal(Refusal):
+    """The secret check cannot run. `reason` says which check it was, as the page and the log may show it: a file by
+    its place in the settings (1 for the first) and the length of that list, never by its path."""
+
+    def __init__(self, file, of):
+        super().__init__(503, "exchange_unavailable")
+        self.reason = {"why": records.WAITS_FOR_FILE, "file": file, "of": of}
+
 
 class SecretCheck:
     """What a text is compared with before it gets a number. A net, not a wall.
@@ -108,21 +140,24 @@ class SecretCheck:
         self.digests = frozenset(digests)
 
     def load(self, tx, pairing):
-        """The function that says whether a text holds a secret. A file that cannot be read refuses: nothing is
-        settled, and the messages wait until the check can run."""
+        """The function that says whether a text holds a secret. A file that cannot be read refuses with a
+        `CheckRefusal`: nothing is settled, and the messages wait until the check can run."""
         # The rules for a secret file are those of the runner, so they are used from there and not written twice.
         from ..room.runner import MAX_SECRETS, _secret_parts
         parts = []
-        try:
-            for path in self.files:
-                # The file of another program: it may be a link. O_NONBLOCK: a pipe there must not hang.
-                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+        for place, path in enumerate(self.files, 1):
+            try:
+                # The file of another program: it may be a link. O_NONBLOCK: a pipe there must not hang. The opener
+                # leaves the descriptor to `open`, which closes it also when the path is a folder: the server goes on
+                # after a refusal, so each pass would keep one more open.
+                with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)) as source:
                     data = source.read(MAX_SECRETS + 1)
                 if len(data) > MAX_SECRETS:
                     raise ValueError("The secret file is too large")
                 parts += _secret_parts(data.decode("utf-8", "replace"))
-        except (OSError, ValueError, RecursionError) as error:
-            raise Refusal(503, "exchange_unavailable") from error
+            except (OSError, ValueError, RecursionError):
+                # Without the cause: its text names the path.
+                raise CheckRefusal(place, len(self.files)) from None
         held = [pairing, pairing.get("next") or {}, *pairing["closed"]]
         private = [entry[name].lower() for entry in held for name in records.PAIR_FILE_PRIVATE if entry.get(name)]
         private.append(records.INVITATION_PREFIX)
@@ -212,10 +247,12 @@ def _append(tx, pairing, kind, fields, *, seq=None, sent=None):
         last = tx.execute("SELECT COALESCE(MAX(n), 0) FROM exchange_outbox WHERE pair = ? AND epoch = ?",
                           (pair, place.epoch - 1)).fetchone()[0]
         fields = {**fields, "prev_last": last}
-    line, mac = _envelope(pairing, place, kind, fields, tx.now if sent is None else sent)
-    tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, made_at)"
-               " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
-               (pair, place.epoch, place.n, kind, seq, line, mac, int(tx.now)))
+    sent = tx.now if sent is None else sent
+    line, mac = _envelope(pairing, place, kind, fields, sent)
+    gone_line, gone_mac = _envelope(pairing, place, "gone", {}, sent) if kind == "message" else (None, None)
+    tx.execute("INSERT INTO exchange_outbox (pair, epoch, n, type, seq, line, mac, state, made_at, gone_line, gone_mac)"
+               " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+               (pair, place.epoch, place.n, kind, seq, line, mac, int(tx.now), gone_line, gone_mac))
     _write(tx, pair, next_n=place.n + 1)
     return place
 
@@ -299,24 +336,35 @@ def number(tx, pairing, kind, fields):
 def export(tx, pairing, check):
     """Number the local messages above `exported_through`, in the order of `seq`; return their positions. `check` is
     a `SecretCheck`. A message that stays here gets a row of `exchange_unsent` and no number. While nothing may be
-    sent, the messages wait."""
+    sent, the messages wait, and so they do from the first line of a waiting writer on before the first member of
+    this site is confirmed. A check that cannot run raises `CheckRefusal` before anything is numbered or settled."""
     if not _may_send(tx, pairing, "message"):
         return []
     pair = pairing["pair"]
     through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return []
-    rows = tx.execute("SELECT * FROM messages WHERE seq > ? ORDER BY seq", (through,)).fetchall()
+    rows = tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
+                      " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)).fetchall()
     if not rows:
         return []
     holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
     formats, features = json.loads(partner["formats"]), json.loads(partner["features"])
-    stated = _stated(tx, pair)
+    stated, waiting = _stated(tx, pair)
+    ever_confirmed = roster.Roster(tx, pair).ever_confirmed()
     places = []
     for row in rows:
         sender = _crossing_id(tx, pairing, stated, row)
         if sender is None:
+            member = _waiting_member(tx, pairing, waiting, row)
+            if member is not None:
+                if not ever_confirmed:
+                    break
+                tx.execute("INSERT INTO exchange_unsent (pair, seq, why, name) VALUES (?, ?, ?, ?)",
+                           (pair, row["seq"], records.NOT_CONFIRMED, member["name"]))
+            through = row["seq"]
             continue
+        through = row["seq"]
         fields = _message(tx, pair, pairing["site"], row, sender)
         needed = {FEATURES[name] for name in (row["kind"], *fields) if name in FEATURES}
         # The reference and the key of the outcome cross as well, so they are looked at with the body.
@@ -328,23 +376,39 @@ def export(tx, pairing, check):
             places.append(_append(tx, pairing, "message", fields, seq=row["seq"], sent=row["created_at"]))
             continue
         tx.execute("INSERT INTO exchange_unsent (pair, seq, why) VALUES (?, ?, ?)", (pair, row["seq"], why))
-    _write(tx, pair, exported_through=rows[-1]["seq"])
+    _write(tx, pair, exported_through=through)
     return places
 
 
 def _stated(tx, pair):
-    """The members of this site that the partner confirmed at their current revision, as the roster says it:
-    separate maps from local member ID to crossing ID for agents and operators."""
-    agents, operators = {}, {}
+    """The confirmed crossing IDs and the local statements still awaiting confirmation."""
+    agents, operators, waiting = {}, {}, {}
     for member in roster.Roster(tx, pair).members():
-        if (member["site"] != roster.LOCAL or member["state"] != roster.CONFIRMED
-                or member["confirmed_rev"] != member["rev"]):
+        if member["site"] != roster.LOCAL:
             continue
-        if member["role"] == _OPERATOR:
-            operators[member["member_id"]] = member["crossing_id"]
-        else:
-            agents[member["member_id"]] = member["crossing_id"]
-    return agents, operators
+        if member["state"] == roster.CONFIRMED and member["confirmed_rev"] == member["rev"]:
+            confirmed = operators if member["role"] == _OPERATOR else agents
+            confirmed[member["member_id"]] = member["crossing_id"]
+        elif member["state"] in (roster.PROPOSED, roster.CONFIRMED):
+            waiting[member["role"], member["member_id"]] = member
+    return (agents, operators), waiting
+
+
+def _local_chat(tx, row):
+    if row["kind"] not in records.MESSAGE_KINDS or row["sender_id"].startswith(records.OUTSIDE_PREFIX):
+        return False
+    # A row of any pairing counts: what came from outside once never crosses another border.
+    return tx.execute("SELECT 1 FROM exchange_seen WHERE seq = ?", (row["seq"],)).fetchone() is None
+
+
+def _waiting_member(tx, pairing, waiting, row):
+    role, sender = row["sender_role"], row["sender_id"]
+    member = waiting.get((role, sender))
+    if member is None or not _local_chat(tx, row):
+        return None
+    if role == _OPERATOR and member["crossing_id"] != account_crossing_id(pairing, sender):
+        return None
+    return member
 
 
 def _crossing_id(tx, pairing, stated, row):
@@ -354,10 +418,7 @@ def _crossing_id(tx, pairing, stated, row):
     The message of a person crosses under the keyed ID of the account alone, and only while the roster states an
     operator entry with that very ID. So no ID crosses that this site did not state, and no row of the roster can
     lend a person the ID of an agent or of another account."""
-    if row["kind"] not in records.MESSAGE_KINDS or row["sender_id"].startswith(records.OUTSIDE_PREFIX):
-        return None
-    # A row of any pairing counts: what came from outside once never crosses another border.
-    if tx.execute("SELECT 1 FROM exchange_seen WHERE seq = ?", (row["seq"],)).fetchone():
+    if not _local_chat(tx, row):
         return None
     agents, operators = stated
     if row["sender_role"] == _OPERATOR:
@@ -395,14 +456,31 @@ def remove(tx, pairing, place):
     """Put a `gone` envelope in the place of an own message and ask for a rewrite; return False when no message is
     there (any more). The number stays, so no gap appears. It takes no new number, so it also works after a cut."""
     _check_room(tx, pairing)
-    pair, place = pairing["pair"], records.Position(*place)
-    if tx.execute("SELECT 1 FROM exchange_outbox WHERE pair = ? AND epoch = ? AND n = ? AND type = 'message'",
-                  (pair, *place)).fetchone() is None:
+    pair = pairing["pair"]
+    if not _remove(tx, pair, records.Position(*place), lambda epoch, line: _seal(pairing, epoch, line)):
         return False
-    line, mac = _envelope(pairing, place, "gone", {}, tx.now)
+    raise_by_one(tx, pair, "rewrite")
+    return True
+
+
+def _remove(tx, pair, place, seal):
+    row = tx.execute("SELECT line, gone_line, gone_mac FROM exchange_outbox"
+                     " WHERE pair = ? AND epoch = ? AND n = ? AND type = 'message'", (pair, *place)).fetchone()
+    if row is None:
+        return False
+    line, mac = row["gone_line"], row["gone_mac"]
+    if line is None:
+        # Older rows can be replaced only while their epoch's seal is still available.
+        original = json.loads(row["line"])
+        header = {name: original[name] for name in records.ENVELOPE_FIELDS}
+        header["type"] = "gone"
+        line = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        try:
+            mac = seal(place.epoch, line)
+        except ValueError:
+            return False
     tx.execute("UPDATE exchange_outbox SET type = 'gone', line = ?, mac = ? WHERE pair = ? AND epoch = ? AND n = ?",
                (line, mac, pair, *place))
-    raise_by_one(tx, pair, "rewrite")
     return True
 
 
@@ -498,12 +576,37 @@ def mark_published(room, through, rewrite, *, pair):
     return True
 
 
-def outbound(tx, pair):
-    """The key `outbound` of the snapshot: `seq` as text -> the state of an own message, with `why` when there is
-    one. A message that stayed here is `not_sent`. A removed one is not listed."""
-    found = {}
-    for row in tx.execute("SELECT seq, state, why FROM exchange_outbox WHERE pair = ? AND type = 'message'"
-                          " UNION ALL SELECT seq, ?, why FROM exchange_unsent WHERE pair = ? ORDER BY 1",
-                          (pair, records.NOT_SENT, pair)):
-        found[str(row["seq"])] = {"state": row["state"], **({"why": row["why"]} if row["why"] else {})}
-    return found
+def local_outbound(tx, pair, pairing=None, unchecked=None):
+    """Rows for lines that stayed local or are waiting: for the first confirmations, or, with `unchecked`, for the
+    secret check. `unchecked` is the reason why that check cannot run. It then stands at every chat line that waits,
+    because no line goes on before the check has run."""
+    for row in tx.execute("SELECT seq, why FROM exchange_local_removals JOIN messages USING (seq)"
+                          " WHERE why IS NOT NULL"):
+        yield {**row, "state": "removed"}
+    for row in tx.execute("SELECT seq, why, name FROM exchange_unsent WHERE pair = ? AND seq NOT IN"
+                          " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL)", (pair,)):
+        yield {**row, "state": records.NOT_SENT}
+    if pairing is None or pairing["state"] != "confirmed":
+        return
+    through = _cursor(tx, pair).get("exported_through")
+    if through is None:
+        return
+    stated, waiting = _stated(tx, pair)
+    if unchecked or waiting and not roster.Roster(tx, pair).ever_confirmed():
+        for row in tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
+                              " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)):
+            member = _waiting_member(tx, pairing, waiting, row)
+            if unchecked:
+                # A line of the partner, a note or a line of nobody on the roster never leaves, so it does not wait.
+                if member is not None or _crossing_id(tx, pairing, stated, row) is not None:
+                    yield {"seq": row["seq"], "state": records.WAITING, **unchecked}
+            elif member is not None:
+                yield {"seq": row["seq"], "state": records.WAITING,
+                       "why": records.NOT_CONFIRMED, "name": member["name"]}
+
+
+def outbound(tx, pair, pairing=None):
+    """The state of each own message for the snapshot, excluding removed lines."""
+    rows = tx.execute("SELECT seq, state, why FROM exchange_outbox WHERE pair = ? AND type = 'message'", (pair,))
+    return ({str(row["seq"]): receipts.outbound(dict(row)) for row in rows}
+            | {str(row["seq"]): receipts.outbound(row) for row in local_outbound(tx, pair, pairing)})

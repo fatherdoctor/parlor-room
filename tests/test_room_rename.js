@@ -1,6 +1,7 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The dialog "Name and icon" of the menu at a face. The test plays the route, and no request leaves it.
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -225,29 +226,38 @@ test("the @ name is there only with the key handles, and is sent only when it wa
   }, { list: [members[0], withHandles[1]] });
 });
 
-test("a typed name offers its short form, and a tap only fills the field", async () => {
+test("the server and rename offer fold the same names, and an offer only fills the field when pressed", async () => {
   const cases = [
-    ["Juniper the Gardener", "juniper"], ["Critic", "critic"], ["J the Gardener", "j-the-gardener"],
-    ["Fern the Gardener", "fern-the-gardener"], ["Fern", null], ["Moss", null], ["Café owner", "cafe"], ["?! …", null],
-    ["Planner-B", null], ["Room keeper", null], [`${"x".repeat(21)} y`, null],
-    // An old handle of another member is free only when it is not reserved.
-    ["Claude-A", "claude-a"], ["Kite", null], ["Kite the Builder", "kite-the-builder"],
+    ["Juniper Vale", "junipervale"], ["Café owner", "cafeowner"], ["Dr. Moss-Hill 2", "drmosshill2"],
+    ["🌿", null], ["Greenhouse Gardener Extra", "greenhousegardenerex"],
+    ["Everyone", null], ["J", null],
+    ["Juniper the Gardener", "juniperthegardener"], ["Critic", "critic"], ["J the Gardener", "jthegardener"],
+    ["Fern the Gardener", "fernthegardener"], ["?! …", null], ["Planner-B", "plannerb"],
+    ["Room keeper", "roomkeeper"], ["Claude-A", "claudea"], ["Kite the Builder", "kitethebuilder"],
   ];
+  const server = execFileSync("python3", ["-B", "-c",
+    "import json, sys; from parlor_room.site_config import default_handle; " +
+    "print(json.dumps([default_handle(name) for name in json.load(sys.stdin)]))"], {
+    cwd: path.join(__dirname, ".."), input: JSON.stringify(cases.map(([name]) => name)), encoding: "utf8",
+  });
+  assert.deepEqual(JSON.parse(server), cases.map(([, handle]) => handle));
   await withRoom(async ({ page, sends, open, face, field, at, offer }) => {
     await open(face(1));
     assert.equal(await offer.count(), 0, "nothing was typed");
-    for (const [name, expected] of cases) {
+    for (const [name, expected] of [...cases, ["Fern", null], ["Moss", null], ["Kite", null]]) {
       await field.fill(name);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.deepEqual(await offer.allTextContents(), expected ? [`Use @${expected}`] : [], name);
       assert.equal(await at.inputValue(), "planner-b", "the page does not fill the field by itself");
+      if (expected) {
+        await offer.click();
+        await offer.waitFor({ state: "detached" });
+        assert.equal(await at.inputValue(), expected, name);
+        await at.fill("planner-b");
+      }
     }
-    await field.fill("Juniper the Gardener");
-    await offer.click();
-    await offer.waitFor({ state: "detached" });
-    assert.equal(await at.inputValue(), "juniper");
     assert.deepEqual(sends, []);
-  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "kite", "claude-a"], reserved: [{ handle: "kite", until: LAST_DAY }] },
+  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "kite", "claudea"], reserved: [{ handle: "kite", until: LAST_DAY }] },
     withHandles[1]],
     removed: [{ id: "agy-c", handle: "moss", label: "Critic", provider: "gemini" }] });
 });
@@ -412,7 +422,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
-      handle: "juniper-2" }]);
+      handle: "juniperthegardener-2" }]);
   }, { list: withHandles });
 });
 

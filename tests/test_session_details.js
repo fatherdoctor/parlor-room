@@ -249,7 +249,7 @@ test("on a phone a value with an offer has its choices in Connection details, an
       await details.getByText("Now: example-2").waitFor();
       assert.equal(await value.evaluate(node => node === document.activeElement), true);
       await details.getByRole("button", { name: /^Permissions: / }).click();
-      assert.deepEqual(await details.locator(".live-setting-options small").allTextContents(), ["Can be wider than now."]);
+      assert.deepEqual(await details.locator(".live-setting-options small").allTextContents(), ["May give broader access."]);
       await details.getByRole("button", { name: "Everything" }).click();
       await details.getByText("Full access:").waitFor();
       await page.keyboard.press("Escape");
@@ -314,7 +314,7 @@ for (const [name, view, row] of [
         await list.waitFor({ state: "detached" });
 
         await open("permission_mode", 300);
-        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT, "Can be wider than now."], "all of the words for a screen reader");
+        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT, "May give broader access."], "all of the words for a screen reader");
         assert.ok(await rows.locator("small").first().evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
           && node.scrollWidth <= node.clientWidth && getComputedStyle(node).textOverflow === "clip"), "it wraps, and nothing is cut");
         if (view.hasTouch) await page.touchscreen.tap(400, 300);
@@ -340,7 +340,7 @@ for (const [name, view, row] of [
         await emit({ setting_offers: { permission_mode: { id: "own", choices: [first, second,
           { ...third, warning: "It is not known here." }] } } });
         await rows.nth(2).click();
-        assert.match(await question.textContent(), /Change the permissions\?.*It is not known here\. Can be wider than now\./);
+        assert.match(await question.textContent(), /Change the permissions\?.*It is not known here\. May give broader access\./);
         assert.doesNotMatch(await question.textContent(), /everything without asking|Give /);
         await page.keyboard.press("Escape");
         await emit();

@@ -16,7 +16,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from parlor_room import routes
-from parlor_room.exchange import api, api_members, keys, outbox, records, roster, running
+from parlor_room.exchange import api, api_members, border, keys, outbox, records, roster, running
 from parlor_room.room import store
 from parlor_room.server import api_table
 
@@ -143,6 +143,8 @@ class CrossingTests(OutboxCase):
     def test_each_account_crosses_under_its_own_keyed_id_and_nothing_else_of_it(self):
         self.confirm()
         self.partner()
+        with self.tx() as tx:
+            border.ensure_schema(tx)    # the numbers that an admission reads
         record = self.north.keys.record()
         rivet, moss, kite, scout = (f"{MARK}-account-{name}" for name in ("rivet", "moss", "kite", "scout"))
         operator = records.MEMBER_ROLES[1]

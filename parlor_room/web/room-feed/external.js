@@ -16,14 +16,31 @@ export function externalOrigin(item, exchange, member) {
   return { slug, label: label ?? slug ?? "Outside site", sent: row?.sent };
 }
 
+// The one mark of a member of the other site: a globe of lines on a grid of 16 by 16. `site` is the label that
+// `externalOrigin` gives, or null for a local member. The word "blue" lets the look give the color, as for a member.
+export function SiteMark({ site }) {
+  if (!site) return null;
+  const words = `External, ${site}`;
+  return html`<span class="site-mark" role="img" data-color="blue" title=${words} aria-label=${words}>
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path
+      d="M1.5 8a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0M1.5 8h13M8 1.5C4.6 5 4.6 11 8 14.5M8 1.5C11.4 5 11.4 11 8 14.5" /></svg>
+  </span>`;
+}
+
+// A name with the mark directly after it. Only the name gives way when the line is too short, so the mark is always
+// seen. A local name stays as it is. `children` are the states of the member, for a screen reader.
+export function SiteName({ name, site, children }) {
+  if (!site) return html`${name}${children}`;
+  return html`<span class="site-name"><bdi title=${name}>${name}</bdi>${children}<${SiteMark} site=${site} /></span>`;
+}
+
 // Adapted from Alibaba ChatUI, MessageStatus/index.tsx, 06c3126ad25a, MIT.
 // The stored origin supplies the status directly. There are no timers or actions.
-function ExternalMark({ site }) {
-  return html`<div class="external-origin">
-    <span class="external-chip">External · Information only</span>
-    <span><bdi>${site}</bdi></span>
-    <span class="external-verified">Origin verified</span>
-  </div>`;
+function OriginFacts({ site }) {
+  return html`
+    <div><bdi>${site}</bdi></div>
+    <div>Information only</div>
+    <div>Origin verified</div>`;
 }
 
 // Adapted from Hugging Face Chat UI, markedLight.ts, cb524e11a5d6, Apache-2.0.
@@ -50,18 +67,17 @@ export function External({ item, member, origin, time, sent, children }) {
   const head = html`
     <div class="by">
       <details class="external-sender">
-        <summary class="name"><bdi>${name}</bdi></summary>
+        <summary class="name"><${SiteName} name=${name} site=${origin.label} /></summary>
         <div class="external-details">
+          <${OriginFacts} site=${origin.label} />
           ${address && html`<div><bdi>${address}</bdi></div>`}
-          <div><bdi>${origin.label}</bdi></div>
           ${agent && html`<div><bdi>${agent}</bdi></div>`}
           ${model && html`<div><bdi>${model}</bdi></div>`}
           ${origin.sent && html`<div>Sent ${sent} by the site's clock</div>`}
         </div>
       </details>
       ${time}
-    </div>
-    <${ExternalMark} site=${origin.label} />`;
+    </div>`;
   return html`
     <${Bubble} id=${item.id} role=${role} name="external-message" face=${html`<${Face} member=${face} />`}
       head=${head} data-seq=${item.seq} data-color=${color} data-other="">
