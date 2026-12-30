@@ -155,7 +155,8 @@ class RequestTests(unittest.TestCase):
                 self.assertTrue(ended.isdisjoint(choices))
                 self.assertTrue(set(waiting.values()).isdisjoint(choices))
                 for other in cards.values():
-                    self.assertNotIn(number, other)
+                    # A shared choice could be the number of neither card, and the list would show that.
+                    self.assertTrue(set(choices).isdisjoint(other))
                 if i < 14:
                     ended.add(number)
                     if i % 2:
@@ -177,6 +178,20 @@ class RequestTests(unittest.TestCase):
         self.now = 360
         self.random.seed(7)
         self.assertEqual(self.start()["number"], request["number"])
+
+    def test_no_free_numbers(self):
+        class FourNumbers:
+            def sample(self, population, count):
+                return list(population[:4])
+
+        self.table = Requests(lambda: self.now, FourNumbers())
+        request = self.start()
+        self.assertEqual(self.table.start(PEER), "numbers")
+        self.assertIsNone(self.cancel(request))
+        self.now = 179.5
+        self.assertEqual(self.table.start(PEER), "numbers")
+        self.now = 180
+        self.start()
 
     def test_last_place(self):
         for count, peer in ((4, lambda i: PEER), (16, lambda i: f"192.0.2.{i + 1}")):

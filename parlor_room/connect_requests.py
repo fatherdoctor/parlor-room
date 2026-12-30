@@ -85,19 +85,17 @@ class Requests:
                 return "unavailable"
 
             blocked = set(self._recent)
-            shown = set()
+            # Waiting cards share no choice: a shared one could be the number of neither,
+            # so the owner's list would give a part of the answer away.
             for row in waiting:
-                blocked.add(row["number"])
-                shown.update(row["choices"])
-            available = [n for n in order if n not in blocked]
-            number = next((n for n in available if n not in shown), None)
-            if number is None or len(available) < 4:
+                blocked.update(row["choices"])
+            choices = [n for n in order if n not in blocked][:4]
+            if len(choices) < 4:
                 return "numbers"
-            available.remove(number)
-            choices = sorted([number, *available[:3]])
+            number = choices[0]
             self._rows[ident] = {
                 "status": "waiting", "end": now + WAIT, "digest": digest,
-                "peer": peer, "seen": seen, "number": number, "choices": choices,
+                "peer": peer, "seen": seen, "number": number, "choices": sorted(choices),
             }
             self._starts.append((now + HOUR, peer))
             return {"id": ident, POLL_FIELD: value, "number": number, "seconds": WAIT}
