@@ -27,7 +27,7 @@ const juniper = { ...withHandles[0], handle: "juniper", handles: ["juniper", "ki
   reserved: ["kite", "scout"].map(handle => ({ handle, until: LAST_DAY })), profile: { name: "Juniper", look: "teal", face: null } };
 
 async function withRoom(run, { list = members, removed = [], sessions = [desk], answer = () => ({ json: { profile: NONE } }),
-  viewport = { width: 1280, height: 720 }, hasTouch = false } = {}) {
+  agents = null, viewport = { width: 1280, height: 720 }, hasTouch = false } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport, hasTouch });
@@ -49,6 +49,7 @@ async function withRoom(run, { list = members, removed = [], sessions = [desk], 
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site", ...(person && { person }) }, sessions } });
+      if (pathname === "/api/rooms" && agents) return route.fulfill({ json: { takes_agents: false, rooms: [], sessions: agents } });
       if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
         sends.push([pathname, route.request().postDataJSON()]);
         const given = await answer(sends.length);
@@ -351,12 +352,45 @@ test("a reserved @ name is refused with its agent and its day, and a bad form is
     const words = await refused.textContent();
     for (const part of ["@kite", "Juniper"]) assert.ok(words.includes(part), words);
     assert.equal(sends[0][1].handle, "kite");
-    // One that the page knows no holder of, such as an agent that was taken out.
+    // One that no agent in the room holds: the words say how to get it back from an agent that was taken out.
     await at.fill("pebble");
     await button("Save").press("Enter");
-    await refused.filter({ hasNotText: "January 21" }).waitFor();
+    await refused.filter({ hasNotText: "Juniper" }).filter({ hasText: "with Agents" }).waitFor();
     assert.equal(sends.length, 2);
-  }, { list: [juniper, withHandles[1]], answer: () => ({ status: 409, json: { error: "handle_reserved" } }) });
+  }, { list: [juniper, withHandles[1]], removed: [{ id: "agy-c", handle: "moss", label: "Moss", provider: "gemini" }],
+    // The whole answer of the server, for each of the two holders.
+    answer: count => ({ status: 409, json: { error: "handle_reserved", until: LAST_DAY, retry_after: null,
+      ...(count === 1 ? { agent: "claude-a", name: "Juniper" } : { agent: "agy-c", name: "Moss" }) } }) });
+});
+
+test("a taken name is refused with the agent that has it, also with one that was taken out", async () => {
+  // The value, the error, the agent, and whether the words say how to get the name back from it.
+  const cases = [
+    ["handle", "claude-a", "handle_taken", "Reviewer", false],
+    ["name", "@REVIEWER", "name_taken", "Reviewer", false],
+    ["handle", "moss", "handle_taken", "Kite", true],
+    ["name", "kite", "name_taken", "Kite", true],
+    ["name", "Critic", "name_taken", "Kite", false], // its label, which no dialog changes
+    ["name", "Pebble", "name_taken", null, false], // a holder that the page does not know
+  ];
+  const removed = [{ id: "agy-c", handle: "moss", label: "Critic", provider: "gemini" }];
+  const agents = [{ id: "agy-c", label: "Critic", handle: "moss", profile: { ...NONE, name: "Kite" } }];
+  await withRoom(async ({ page, dialog, open, face, field, at, button }) => {
+    await page.waitForFunction(async () => (await import("/core/store.js")).getState()["ui.rooms"]?.read === true);
+    for (const [part, value, error, holder, back] of cases) {
+      const words = `${error} ${value}`;
+      await open(face(1));
+      await (part === "name" ? field : at).fill(value);
+      await button("Save").press("Enter");
+      const refused = dialog.locator(`[data-part="${part}"] > [role=alert]`).filter({ hasText: /\S/ });
+      await refused.waitFor();
+      const shown = await refused.textContent();
+      for (const name of ["Reviewer", "Kite"]) assert.equal(shown.includes(name), name === holder, `${words}: ${shown}`);
+      assert.equal(shown.includes("with Agents"), back, `${words}: ${shown}`);
+      await button("Cancel").click();
+      await dialog.waitFor({ state: "detached" });
+    }
+  }, { list: withHandles, removed, agents, answer: count => ({ status: 409, json: { error: cases[count - 1][2], retry_after: null } }) });
 });
 
 test("without the key reserved the dialog says nothing of old @ names", async () => {

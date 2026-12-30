@@ -1,7 +1,7 @@
 // The dialog "Name and icon": the face, the color, the name and the word after the "@" of one member, or how the person who
 // runs the room is shown. It only asks the server to keep them. The room shows them at once or with the next snapshot, and no
 // message goes to an agent.
-import { useStore } from "../core/store.js";
+import { getState, useStore } from "../core/store.js";
 import { allFaces, currentLook } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Face, formalName, memberName, text } from "./members.js";
@@ -56,19 +56,63 @@ function offerFor(name, present, taken) {
 
 const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";
 
-// `others` are the members that can hold the handle. One that was taken out is not among them, and neither is its day.
-function refusal(error, handle, others) {
+// A name as the server compares it (chat_name_key in site_config.py).
+const nameKey = name => (text(name) ?? "").normalize("NFKC").toLowerCase().replace(/^[@ ]+/, "");
+
+// The members that were taken out of the room, each with its chat name when the list of the agents has it. The snapshot has
+// only the handle and the label of such a member.
+function withChatNames(removed) {
+  const listed = getState()["ui.rooms"]?.sessions ?? [];
+  return removed.map(agent => ({ ...agent, profile: listed.find(({ id }) => id === agent.id)?.profile }));
+}
+
+// How to get a name back from an agent that was taken out: only the dialog of a member that is in the room changes its names.
+const wayBack = name => `bring ${name} back with Agents, change or free the name in its dialog, then take it out again.`;
+
+// Who has the name that was refused as taken, or null when the page cannot tell. A row of the chat list has no handle and
+// may share no room with this agent, and the server does not compare with a member of another site.
+function takenBy(word, value, others, out) {
+  const key = nameKey(value);
+  if (!key) return null;
+  const has = ({ handle, label, profile }) => [handle, label, profile?.name].some(name => nameKey(name) === key);
+  const present = others.find(other => text(other.handle) && other.site !== "outside" && has(other));
+  if (present) return `${memberName(present)} has this ${word}. Choose another one.`;
+  const gone = out.find(has);
+  if (!gone) return null;
+  const name = memberName(gone);
+  const who = `${name} has this ${word} and was taken out of this room.`;
+  // No dialog changes the label.
+  return nameKey(gone.label) === key ? `${who} Choose another one.` : `${who} Choose another one, or ${wayBack(name)}`;
+}
+
+// Whom an old handle is kept for. The answer of the server (`error.answer`) names an agent that is not in the room.
+function keptFor(handle, answer, others, out) {
+  for (const other of others) {
+    const kept = oldNames(other).find(entry => entry.handle.toLowerCase() === handle);
+    if (!kept) continue;
+    const name = memberName(other);
+    return `@${handle} is kept for ${name} until ${day(kept.until)}. You can free it in ${name}'s dialog.`;
+  }
+  const name = text(answer?.name);
+  if (!name || !Number.isSafeInteger(answer.until)) {
+    return `This @ name is kept for another agent. Choose another one. If that agent was taken out of this room, ${wayBack("it")}`;
+  }
+  const kept = `@${handle} is kept for ${name} until ${day(answer.until)}.`;
+  // One request changes every room of the agent, so the holder can be in another one.
+  return out.some(({ id }) => id === answer.agent) ? `${kept} It was taken out of this room. To free the name, ${wayBack(name)}`
+    : `${kept} You can free it in ${name}'s dialog in another room.`;
+}
+
+// `values` are those that were sent, `others` the other members, and `removed` those that were taken out of the room.
+function refusal(error, values = {}, others = [], removed = []) {
+  const out = withChatNames(removed);
   if (error.error === "handle_reserved") {
-    for (const other of others) {
-      const kept = oldNames(other).find(entry => entry.handle.toLowerCase() === handle);
-      if (!kept) continue;
-      const name = memberName(other);
-      return { field: "handle", note: `@${handle} is kept for ${name} until ${day(kept.until)}. You can free it in ${name}'s dialog.` };
-    }
-    return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
+    return { field: "handle", note: keptFor(values.handle, error.answer, others, out) };
   }
   const [field, note] = REFUSED[error.error] ?? ["", failed(error)];
-  return { field, note };
+  const holder = error.error === "handle_taken" ? takenBy("@ name", values.handle, others, out)
+    : error.error === "name_taken" ? takenBy("name", values.name, others, out) : null;
+  return { field, note: holder ?? note };
 }
 
 // The old handles of a member, each with the button that frees it. `free(handle)` asks the server.
@@ -189,8 +233,9 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   // A server that keeps the old ones for their member has the key `reserved` too.
   const keepsOld = Array.isArray(subject.reserved);
   const others = members.filter(({ id }) => id !== subject.id);
+  const gone = Array.isArray(removed) ? removed.filter(agent => typeof agent?.id === "string") : [];
   // A member that was taken out keeps its handle. An old handle of another member is free when it is not reserved.
-  const taken = [...others, ...others.flatMap(oldNames), ...(Array.isArray(removed) ? removed : [])]
+  const taken = [...others, ...others.flatMap(oldNames), ...gone]
     .map(other => text(other?.handle)?.toLowerCase()).filter(Boolean);
   const offer = hasHandles && nameTyped ? offerFor(name, subject.handle, taken) : null;
 
@@ -242,7 +287,7 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
       await save(values);
     } catch (error) {
       sent.current = false;
-      setRefused(refusal(error, values.handle, others));
+      setRefused(refusal(error, values, others, gone));
       return;
     }
     dialog.current?.close();
