@@ -1,8 +1,8 @@
 """The answer to a permission menu of Antigravity CLI: the limits of docs/designs/gemini-permission-menu.md, sections 4
 and 5.
 
-The screens are the raw captures in probes/screens/. The tmux is a stand-in that works out the conditions of the gate
-over the screen that it shows; one test at the end asks a real tmux. The server's account is a stand-in too.
+The screens are the raw captures in probes/screens/. The stand-in works out the conditions of the gate over the
+screen that it shows. The tests at the end also ask a real tmux.
 """
 
 import contextlib
@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from parlor_room.gemini_menu import load_menus
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, MenuAnswers, process_version
 from parlor_room.permission_relay import PermissionRelay
 from parlor_room.terminal_gate import FIELDS
@@ -480,6 +481,9 @@ class AnswerTests(unittest.TestCase):
 
         # Three parts with dots between them, made here.
         hidden = ".".join(("eyJ" + "x" * 20, "eyJ" + "x" * 20, "x" * 43))
+        prefix = "glpat" + "-" + "x" * 20
+        hidden_label = SimpleNamespace(
+            rows=[row.replace("'touch'", f"'{prefix}'") for row in MENU.rows], cursor=MENU.cursor, size=MENU.size)
         cases = {
             "a version without a list": {"version": "1.6.4"},
             "no answer about the version": {"version": None},
@@ -488,8 +492,8 @@ class AnswerTests(unittest.TestCase):
             "the owner has it off": {"wanted": lambda: False},
             "nobody turned the answers on": {"answers": False},
             "a sign that tmux reads": {"screen": changed(MENU, TOUCH, "   echo #(touch kite.txt)")},
-            "a row that also stands higher": {"screen": changed(MENU, "● Ran (touch alpha.txt) (ctrl+o to expand)", "Command")},
             "a text that the page may not show": {"screen": changed(MENU, TOUCH, "   echo " + hidden)},
+            "a label with masked text": {"screen": hidden_label},
             "no message box was seen": {"box": False},
         }
         for name, case in cases.items():
@@ -535,28 +539,33 @@ class RealProgramTests(unittest.TestCase):
             finally:
                 process.kill()
 
-    @unittest.skipUnless(os.path.exists("/usr/bin/tmux"), "requires tmux")
-    def test_a_real_tmux_compares_the_rows_and_types_one_digit(self):
-        rows = [r"""   printf 'a.b [c] (d, e} {f | g $h \ ^i *j k+ l? m; n: 50% ~ "o"'""", "", "> 1. Yes, run command", "  4. No, cancel"]
+    def real_pane(self, columns, height):
         program, script, typed = self.root / "agy", self.root / "menu.py", self.root / "typed"
+        screen = self.root / "screen"
+        screen.touch()
         program.symlink_to(os.path.realpath(sys.executable))
-        script.write_text("import os, sys, tty\ntty.setraw(0)\n"
-                          f"sys.stdout.write({chr(10).join(rows)!r}.replace(chr(10), chr(13) + chr(10)))\n"
-                          "sys.stdout.flush()\n"
-                          "out = open(sys.argv[1], 'ab', buffering=0)\n"
-                          "while key := os.read(0, 1):\n    out.write(key)\n")
+        script.write_text(
+            "import os, select, tty\nfrom pathlib import Path\ntty.setraw(0)\n"
+            "previous = b''\n"
+            f"with open({str(typed)!r}, 'ab', buffering=0) as out:\n"
+            "    while True:\n"
+            f"        shown = Path({str(screen)!r}).read_bytes()\n"
+            "        if shown != previous:\n"
+            "            os.write(1, shown)\n"
+            "            previous = shown\n"
+            "        if select.select([0], [], [], 0.01)[0]:\n"
+            "            out.write(os.read(0, 1))\n")
 
         def tmux(*args, check=True):
             return subprocess.run(["/usr/bin/tmux", "-S", str(self.root / "tmux.sock"), "-f", "/dev/null", *args],
-                                  capture_output=True, text=True, timeout=5, check=check).stdout.strip()
+                                  capture_output=True, text=True, timeout=5, check=check).stdout.rstrip("\n")
 
-        tmux("new-session", "-d", "-s", "desk", "-x", "100", "-y", "12", str(program), str(script), str(typed))
+        tmux("new-session", "-d", "-s", "desk", "-x", str(columns), "-y", str(height), str(program), str(script))
         self.addCleanup(tmux, "kill-server", check=False)
         tag = secrets.token_hex(16)
         tmux("set-option", "-s", "@parlor_room_owner", tag)
         pane, pid = tmux("list-panes", "-t", "desk", "-F", "#{pane_id} #{pane_pid}").split()
         self.until(typed.exists, "the program did not start")
-        self.until(lambda: "4. No, cancel" in tmux("capture-pane", "-p", "-t", pane), "the rows did not come")
         switch = self.root / "enable"
         switch.write_text("enabled\n")
         switch.chmod(0o600)
@@ -567,6 +576,23 @@ class RealProgramTests(unittest.TestCase):
             "transcript": str(self.root / "view.jsonl"), "input_lock": str(self.root / "input.lock"),
             "caller_uid": os.geteuid() + 1, "pane": pane,
             "automatic": {"pane_pid": int(pid), "pane_start_ticks": ticks, "enable_file": str(switch)}})
+        def paint(rows, cursor):
+            x, y = cursor
+            frame = "\x1b[2J\x1b[H" + "\r\n".join(rows) + f"\x1b[{y + 1};{x + 1}H"
+            pending = screen.with_suffix(".next")
+            pending.write_text(frame, encoding="utf-8")
+            pending.replace(screen)
+            self.until(lambda: (tmux("capture-pane", "-p", "-t", pane).splitlines()[:len(rows)],
+                                tmux("display-message", "-p", "-t", pane, "#{cursor_x}:#{cursor_y}"))
+                       == (rows, f"{x}:{y}"), "the screen did not come")
+
+        return gate, typed, paint
+
+    @unittest.skipUnless(os.path.exists("/usr/bin/tmux"), "requires tmux")
+    def test_a_real_tmux_compares_the_rows_and_types_one_digit(self):
+        rows = [r"""   printf 'a.b [c] (d, e} {f | g $h \ ^i *j k+ l? m; n: 50% ~ "o"'""", "", "> 1. Yes, run command", "  4. No, cancel"]
+        gate, typed, paint = self.real_pane(100, 12)
+        paint(rows, (0, 3))
         gate.inspect()
         self.assertIsNotNone(gate.look)
         self.assertEqual((gate.look[1][:4], gate.pane_size()[0]), (rows, 100))
@@ -587,6 +613,62 @@ class RealProgramTests(unittest.TestCase):
         self.until(typed.read_bytes, "the digit did not come")
         time.sleep(0.2)
         self.assertEqual(typed.read_bytes(), b"1")
+
+    @unittest.skipUnless(os.path.exists("/usr/bin/tmux"), "requires tmux")
+    def test_a_real_tmux_guards_the_menu_after_a_decline(self):
+        gate, typed, paint = self.real_pane(120, 140)
+        menus = MenuAnswers(gate, PermissionRelay(gate, None), SCREENS)
+        menus.after_seconds = 0
+        menus.asked = gate.owner_pid, gate.owner_ticks
+        menus.version, menus.menus = KNOWN, load_menus(KNOWN, SCREENS)
+
+        def after_decline(screen, header):
+            return [header, "  ⎿  User declined the tool call", *screen.rows[2:]]
+
+        command = after_decline(MENU, "Command")
+        create = after_decline(capture("01-four-menus-widths", "menus", "create_file", "120"), "Create file")
+        at = command.index(TOUCH)
+        taller = [*command[:at - 5], *command[at - 4:at], "   touch kite.txt", *command[at:]]
+        long_rows = [*command[:at], *(f"   {n:03} " + "x" * 110 for n in range(100)), *command[at:]]
+        cases = (
+            ("command allow", command, None, "allow", b"1"),
+            ("command deny", command, None, "deny", b"4"),
+            ("file allow", create, None, "allow", b"1"),
+            ("file deny", create, None, "deny", b"2"),
+            ("question repeated", [*command[:2], "Run this command?", *command[3:]], None, None, b""),
+            ("number repeated", [*command[:2], command[at + 4], *command[3:]], None, None, b""),
+            ("rule repeated", [*command[:2], command[at - 3], *command[3:]], None, None, b""),
+            ("header alone", ["Command"], None, None, b""),
+            ("header out of place", [*command[:at - 4], "", *command[at - 3:]], None, None, b""),
+            ("condition too large", long_rows, None, None, b""),
+            ("text changes", command, [*command[:at], "   touch kite.txt", *command[at + 1:]], "allow", b""),
+            ("menu grows", command, taller, "allow", b""),
+            ("menu shrinks", taller, command, "allow", b""),
+        )
+        call = gate.call
+
+        def replace_before_number(command, *args, **kwargs):
+            if command == "if-shell" and args[4].startswith("send-keys"):
+                paint(replacement, cursor)
+            return call(command, *args, **kwargs)
+
+        for name, rows, replacement, choice, digit in cases:
+            with self.subTest(name):
+                menus.begin("")
+                typed.write_bytes(b"")
+                cursor = (0, len(rows) - 1)
+                paint(rows, cursor)
+                gate.inspect()
+                shown = menus.shown()
+                self.assertEqual(shown is not None and menus.pressable(shown), choice is not None)
+                if choice is not None:
+                    send = call if replacement is None else replace_before_number
+                    with patch.object(gate, "call", send):
+                        result = menus.press(f"{menus.episode}:{shown.name}", choice)
+                    self.assertEqual(result, "uncertain" if digit else "gone")
+                if digit:
+                    self.until(typed.read_bytes, "the digit did not come")
+                self.assertEqual(typed.read_bytes(), digit)
 
 
 if __name__ == "__main__":

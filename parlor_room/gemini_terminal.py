@@ -43,6 +43,7 @@ from .gemini_terminal_parts import (
     row_notice_text, turn_id_for_row, upload_digest,
 )
 from .local_socket import clear_socket, peer_uid, unix_server
+from .masking import mask_text
 from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
 from .permission_relay import APPLIED, GONE, UNCERTAIN, VERBS as PERMISSION_VERBS, InnerProducer, permission_reply
 from .pictures import owner_sweeps
@@ -111,6 +112,14 @@ class ShownMenu:
     name: str  # the fingerprint
     menu: Menu
     size: tuple
+    look: tuple
+
+    @property
+    def compared_places(self):
+        header, *body = self.menu.places
+        # The rule fixes the start of the menu even when a declined menu left the same header above it.
+        start = (header + 1,) if self.menu.header in self.menu.above else (header, header + 1)
+        return (*start, *body, *self.menu.numbered.values())
 
 
 class MenuAnswers:
@@ -169,19 +178,24 @@ class MenuAnswers:
     def shown(self):
         """The menu that the last look shows, or None."""
         gate, listed = self.gate, self.listed()
-        if listed is None or gate.look is None or not gate.look[4]:
+        look = gate.look
+        if listed is None or look is None or not look[4]:
             return None
         size = gate.pane_size()
         if size is None:
             return None
         try:
-            menu = read_menu(gate.look[1], size[0], listed)
+            menu = read_menu(look[1], size[0], listed)
         except (KeyError, TypeError, IndexError, AttributeError):
             return None  # A list with a part missing.
         if menu is None:
             return None
+        # A numbered label can contain a command prefix. Keep masked text out of the tmux arguments.
+        if any(mask_text(label) != label for label in menu.labels.values()):
+            return None
         pane = (gate.pane, gate.pane_fields(), gate.owner_pid, gate.owner_ticks, gate.generation)
-        return ShownMenu(fingerprint(menu, pane=pane, version=self.version, columns=size[0], height=size[1]), menu, size)
+        return ShownMenu(fingerprint(menu, pane=pane, version=self.version, columns=size[0], height=size[1]),
+                         menu, size, look)
 
     def same_record(self, name):
         """False when the record of the conversation has another size or file than at the first look at this menu."""
@@ -254,7 +268,7 @@ class MenuAnswers:
             return False
         state = self.state()
         return state is not None and self.gate.menu_stands(
-            state, shown.size, (*menu.places, menu.numbered[menu.allow], menu.numbered[menu.deny]))
+            state, shown.size, shown.compared_places, look=shown.look)
 
     @staticmethod
     def content(menu):
@@ -344,8 +358,8 @@ class MenuAnswers:
         # Noted before the key: a failure from here on counts as a number that went out.
         self.sent, self.blocked = (request, number), True
         gate.digit_left = self.box if left is None else left
-        pressed = gate.press_number(state, shown.size, menu.places, menu.numbered[number], number,
-                                    time.monotonic() + self.press_seconds)
+        pressed = gate.press_number(state, shown.size, shown.compared_places, menu.numbered[number], number,
+                                    time.monotonic() + self.press_seconds, look=shown.look)
         if pressed == "stale":
             self.sent, self.blocked, gate.digit_left = None, False, left
             return GONE
