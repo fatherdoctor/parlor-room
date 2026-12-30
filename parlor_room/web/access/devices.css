@@ -89,6 +89,11 @@
    beside "You are here". The name takes the room that is left, so the line never grows past the box, and nothing
    scrolls sideways at 320 px. */
 .dv .nm > .nm-name { flex: 1 1 0; min-inline-size: 0; }
+/* The name item also holds lines of its own: the label is one piece, its words never break inside the colored box, and
+   when the whole of it does not fit beside the name it stands whole on the line below, inside the same item, while
+   Rename keeps the end of the name line. Where the name and the label do stand on one line, they keep one baseline, as
+   inline text did. The two rules of this selector stay apart: tests/test_access_devices.js reads the first as it is. */
+.dv .nm > .nm-name { display: flex; flex-wrap: wrap; align-items: baseline; }
 .dv .nm > .nm-name > .pill { margin-inline-start: .55rem; }
 .dv .nm > .bt.link { flex: none; }
 .dv .st { font-size: .875rem; color: var(--text); margin-block-start: .1rem; }
@@ -107,6 +112,7 @@
 .dv .st .dot.idle { background: var(--muted); }
 .dv .st-via { font-size: .8125rem; color: var(--text); margin-block-start: .15rem; }
 
+/* The label of the device in use: one colored box, and its words never break inside it. */
 .pill {
   font-size: .75rem;
   font-weight: 700;
@@ -114,6 +120,7 @@
   border-radius: 1rem;
   background: var(--tint, var(--accent));
   color: var(--panel);
+  white-space: nowrap;
 }
 
 .dv .act { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; }
