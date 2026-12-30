@@ -68,7 +68,7 @@ async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: t
 
 test("a face in the head, in the list and at a message opens the same menu; the person's own opens the dialog for the name and icon", async () => {
   await withRoom(async ({ page, menu, items }) => {
-    const all = ["Open session", "Nudge", "Mute", "Remove from room"];
+    const all = ["Open chat", "Nudge", "Mute", "Remove from room"];
     for (const face of ['.room-side .member[data-color]:not([data-role]) button.name', '.message[data-seq="414"] .face',
       '.message[data-seq="414"] button.name']) {
       await page.locator(face).first().click();
@@ -112,7 +112,7 @@ test("an entry stands in the menu only when the server offers it; with none the 
       assert.equal(await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).evaluate(node => node === document.activeElement), true);
     }
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();
-    assert.deepEqual(await items(), ["Open session"], "it needs only the chat");
+    assert.deepEqual(await items(), ["Open chat"], "it needs only the chat");
   });
 });
 
@@ -265,7 +265,7 @@ test("the menu works by keyboard, and Escape gives the focus back to the face", 
     await face.focus();
     await page.keyboard.press("Enter");
     await menu.waitFor();
-    assert.equal(await focused(), "Open session");
+    assert.equal(await focused(), "Open chat");
     await page.keyboard.press("ArrowDown");
     assert.equal(await focused(), "Nudge");
     await page.keyboard.press("ArrowUp");
@@ -302,10 +302,10 @@ test("wide member menu anchors to its opener and the question is centered", asyn
   });
 });
 
-test("Open session shows the agent's own chat", async () => {
+test("Open chat shows the agent's own chat", async () => {
   await withRoom(async ({ page, choose }) => {
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();
-    await choose("Open session");
+    await choose("Open chat");
     await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
     assert.equal(new URL(page.url()).hash, "#s=demo");
     assert.equal(await page.locator(".room, .member-menu").count(), 0);
@@ -338,7 +338,7 @@ test("a refusal of the endpoint after the nudge shows in the open menu", async (
     await choose("Nudge");
     await says("Asked to look.");
     await emit(refused("unavailable"));
-    await says("It cannot be woken now. Look at its session.");
+    await says("It cannot be woken now. Look at its chat.");
     await emit(refused("off"));
     await says("Its wakes are switched off.");
     // The next look reached it.
@@ -365,7 +365,7 @@ test("Remove asks once, and only the second press removes", async () => {
   await withRoom(async ({ page, menu, acts, choose, focused }) => {
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     await choose("Remove from room");
-    await menu.getByText("Remove Planner from this room? Its session goes on.").waitFor();
+    await menu.getByText("Remove Planner from this room? Its chat goes on.").waitFor();
     assert.equal(await focused(), "Cancel");
     await menu.getByRole("button", { name: "Cancel" }).click();
     assert.equal(acts.length, 0);
