@@ -17,6 +17,7 @@ const slice = createSlice("ui.colors", { shown: STANDARD, note: "" });
 const colorState = state => state["ui.colors"];
 
 let stored = STANDARD; // What the server has, as far as this page knows.
+let confirmed = STANDARD; // The last choice that the person made here. A preview changes `shown` and never this.
 let saving = false;
 let ownUntil = -Infinity; // An answer asked for before this time is older than what the person did here.
 
@@ -105,22 +106,27 @@ export function previewColor(choice) {
   show(knownChoice(choice));
 }
 
-// Shows the choice at once and saves it. One save runs at a time, and the last choice wins.
+// Shows the choice at once and saves it. One save runs at a time, and the last choice wins. A preview that is on the page
+// when the save ends stays there, still not saved, and keeps its time.
 export async function chooseColor(choice) {
   previewColor(choice);
+  confirmed = knownChoice(choice);
   if (saving) return;
   saving = true;
   try {
-    for (let wanted = null; wanted !== colorState(getState()).shown;) {
-      wanted = colorState(getState()).shown;
+    for (let wanted = null; wanted !== confirmed;) {
+      wanted = confirmed;
       await request("/api/settings/color", { color: wanted === STANDARD ? null : wanted });
       stored = wanted;
     }
   } catch {
-    show(stored, SAVE_FAILED);
+    const { shown } = colorState(getState());
+    show(shown === confirmed ? stored : shown, SAVE_FAILED);
+    confirmed = stored;
   } finally {
     saving = false;
-    ownUntil = performance.now();
+    const now = performance.now();
+    ownUntil = colorState(getState()).shown === confirmed ? now : Math.max(ownUntil, now);
     keepCopy();
   }
 }
