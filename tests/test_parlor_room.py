@@ -88,15 +88,24 @@ class ConsoleUserReachTests(unittest.TestCase):
 
 class CodexEarlierTests(unittest.TestCase):
     def test_read_only_bridge_pages_registered_history_and_rejects_stale_generation(self):
+        from datetime import datetime, timezone
         from test_transcript_codex import THREAD, encode, meta, told
+
+        now = int(datetime.now(timezone.utc).timestamp())
+
+        def answer(i):
+            stamp = datetime.fromtimestamp(now - i * 3600, timezone.utc)
+            return encode(dict(told(str(i), id=str(i)), timestamp=stamp.isoformat()))
+
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, CODEX_HOME=folder), \
+                patch("time.time", return_value=now), \
                 patch("parlor_room.codex_read_bridge.peer_uid", return_value=1234):
             # The saved file of the thread: 200 answers, an hour apart, the oldest first. No call lists them.
             root = Path(folder) / "sessions"
             root.mkdir()
             rollout = root / "rollout.jsonl"
             rollout.write_bytes(encode(meta()) + b"".join(
-                encode(told(str(i), id=str(i), hours=i + 0.5)) for i in reversed(range(200))))
+                answer(i) for i in reversed(range(200))))
             adapter = CodexAdapter("/example/socket", THREAD)
             adapter._generation = "a" * 32
             asked = []
@@ -121,7 +130,7 @@ class CodexEarlierTests(unittest.TestCase):
                     self.assertIsNone(last["earlier"])
                     all_rows = last["events"] + first["events"] + snapshot["events"]
                     # The pages end at the answers of a week ago.
-                    self.assertEqual([int(row["id"]) for row in all_rows], list(reversed(range(168))))
+                    self.assertEqual([int(row["id"]) for row in all_rows], list(reversed(range(169))))
                     with self.assertRaises((RuntimeError, ValueError)):
                         client.earlier_page("b" * 32, snapshot["earlier"])
                     self.assertEqual(set(asked), {"thread/read"})

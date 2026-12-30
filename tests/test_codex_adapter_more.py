@@ -300,6 +300,17 @@ class CodexAdapterTests(unittest.TestCase):
                     self.adapter.send("Sample", "0" * 32 if old else generation)
                 self.assertFalse({"turn/steer", "turn/start", "thread/queue/add"} & set(self.methods()))
 
+    def test_only_a_named_start_can_override_the_turn_in_the_reply(self):
+        self.socket.settings["activeTurnId"] = "first"
+        generation = self.adapter.snapshot()["generation"]
+        self.socket.settings["activeTurnId"] = "next"
+        active = {"method": "thread/status/changed", "params": {"threadId": THREAD, "status": {"type": "active"}}}
+        for notices, expected in (([active], "next"), ([started("new"), active], "new")):
+            with self.subTest(expected):
+                self.socket.next_read_events = notices
+                self.assertEqual(self.adapter.send("Sample", generation), "turn")
+                self.assertEqual(self.socket.writes[-1]["params"]["expectedTurnId"], expected)
+
     def test_stop_is_bound_to_the_displayed_turn(self):
         self.adapter.allow_controls = True
         self.socket.turns = [{"id": "first", "status": "inProgress"}]

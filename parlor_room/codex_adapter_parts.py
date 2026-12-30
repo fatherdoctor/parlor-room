@@ -366,10 +366,12 @@ def _event(self, message):
                     self._turn_id = None
                 if not self._turn_id and self._live_status == "active":
                     self._live_status = None  # That word was for the turn that ended now.
-            elif isinstance(turn.get("id"), str) and turn["id"] and turn["id"] != self._turn_id:
+            elif isinstance(turn.get("id"), str) and turn["id"]:
                 self._live_status = "active"
-                self._pending.clear()
-                self._changes.clear()
+                self._started_during_read = turn["id"]
+                if turn["id"] != self._turn_id:
+                    self._pending.clear()
+                    self._changes.clear()
                 self._turn_id = turn["id"]
     elif method in {"item/started", "item/completed"}:
         item = params.get("item")
@@ -397,6 +399,7 @@ def _status(self, deadline=None):
         self._received.clear()
         self._diffs.clear()
     self._live_status = None
+    self._started_during_read = None
     self._context = {}
     response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False}, deadline=deadline)
     thread = response.get("thread")
@@ -418,7 +421,8 @@ def _status(self, deadline=None):
         current = active.get("id")
     if not current and isinstance(status, dict):
         current = status.get("turnId") or status.get("activeTurnId")
-    if self._live_status == "active" and self._turn_id:
+    # A status notification alone cannot confirm a cached ID over a different ID in the reply.
+    if self._live_status == "active" and self._turn_id and self._turn_id == self._started_during_read:
         current = self._turn_id
     if current and current == self._ended:
         # The reply is from before the end of this turn. Only a later event can say that another one runs.
