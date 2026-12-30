@@ -15,6 +15,7 @@ async function main() {
   let refuse = false;
   let answers = true;
   let held = null; // While a list, it keeps the answers of the chat list that were asked for.
+  let heldSaves = null; // While a list, it keeps the saves that came in; each one is stored and answered when it is called.
   const device = async colorScheme => {
     const context = await browser.newContext({ viewport: { width: 412, height: 892 }, colorScheme });
     const page = await context.newPage();
@@ -31,8 +32,11 @@ async function main() {
         if (refuse) return route.fulfill({ status: 503, json: { error: "no" } });
         const value = route.request().postDataJSON().color;
         saves.push(value);
-        color = value ?? undefined;
-        return route.fulfill({ json: { color: value } });
+        const store = () => {
+          color = value ?? undefined;
+          return route.fulfill({ json: { color: value } });
+        };
+        return heldSaves ? void heldSaves.push(store) : store();
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
       return serveApp(route, pathname);
@@ -163,6 +167,39 @@ async function main() {
     await phone.getByRole("button", { name: "Back to the standard" }).click();
     await becomes(phone, "#93c5fd", "the standard after charcoal");
     assert.deepEqual(await extra(), ["", "blue", "#211b34"]);
+    await saved(5);
+    await noCopy();
+
+    // Shades that the person only looks at while the save of a set is on its way are shown and never saved.
+    const copyIs = (page, choice) => page.waitForFunction(
+      wanted => JSON.parse(localStorage.getItem("parlor-room-colors"))?.choice === wanted, choice, { timeout: 15000 });
+    heldSaves = [];
+    await phone.locator(".color-set", { hasText: "Warm" }).click();
+    await saved(6);
+    for (const shade of ["#ffcc00", "#00ff00", "#ffff00"]) {
+      // The picker sends "input" for each shade, and "change" only when the person accepts one.
+      await phone.locator("#own-color").evaluate((node, value) => {
+        node.value = value;
+        node.dispatchEvent(new Event("input", { bubbles: true }));
+      }, shade);
+    }
+    await becomes(phone, "#ffff00", "the preview");
+    const waitingSaves = heldSaves;
+    heldSaves = null;
+    for (const store of waitingSaves) await store();
+    await copyIs(phone, "warm");
+    await copyIs(desktop, "warm");
+    await becomes(desktop, "#9a3f12", "the set on the second device");
+    assert.equal(await main(phone), "#ffff00", "the preview stays while the picker is open");
+    assert.deepEqual(saves.slice(5), ["warm"], "no preview is saved");
+
+    // Only the shade that the person accepts follows the set.
+    await phone.locator("#own-color").fill("#00ffff");
+    await copyIs(phone, "#00ffff");
+    await copyIs(desktop, "#00ffff");
+    await phone.reload();
+    await becomes(phone, "#00ffff", "the accepted shade after a reload");
+    assert.deepEqual(saves.slice(5), ["warm", "#00ffff"]);
     assert.deepEqual([...phone.errors, ...desktop.errors], []);
   } finally {
     await browser.close();
