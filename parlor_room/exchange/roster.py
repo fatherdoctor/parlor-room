@@ -153,6 +153,10 @@ class Roster:
             "SELECT * FROM exchange_members WHERE pair=? AND site=? AND state!=? ORDER BY rowid",
             (self.pair, site, WITHDRAWN))]
 
+    def _stated(self):
+        return self.tx.execute("SELECT 1 FROM exchange_members WHERE pair=? AND site=?",
+                               (self.pair, LOCAL)).fetchone() is not None
+
     def members(self):
         """Project the latest partner decisions onto local proposals for the page and room gates."""
         saved = self.tx.execute("SELECT value FROM room_meta WHERE key=?", (self._decisions,)).fetchone()
@@ -406,7 +410,10 @@ class Roster:
             pairing = self._peek_pairing()
         if pairing and pairing.get("accepted"):
             self._yield_clashes(revised)
-        self._admit(revised)
+        # The inviting site keeps its names. Until it has stated its own members once, nobody else can take one:
+        # `sync_local` admits those who wait.
+        if not pairing or pairing.get("accepted") or self._stated():
+            self._admit(revised)
 
         # Discard speculative confirmations so a future revision cannot start out authorized.
         offered = {(m["id"], _revision(m["rev"])) for m in payload["confirmed"]}

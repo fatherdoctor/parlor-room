@@ -238,6 +238,30 @@ class ExchangeRoster(unittest.TestCase):
         return dict(member_id=member_id, role="agent", handle=handle, name=name, look="teal",
                     kind="runner", provider="claude", model="draft")
 
+    def test_the_inviting_site_keeps_its_name_when_the_other_roster_comes_first(self):
+        north_key, south_key, configs, _ = self._pair_rooms()
+        books = {}
+        for slug, key, other in (("south", south_key, "north"), ("north", north_key, "south")):
+            with store.transaction(slug) as tx:
+                book = roster.Roster(tx, key.record()["pair"])
+                book.hello(dict(HELLO, label=other.title(), site_slug=other))
+                if slug == "north":
+                    book.receive(books["south"], pairing=north_key.record())
+                    self.assertFalse(book.confirmed(books["south"]["members"][0]["id"]))
+                book.sync_local([self._entry(configs[slug], f"{slug}_agent", "rivet", "Rivet")], pairing=key.record())
+                books[slug] = book.statement()
+        self.assertEqual(books["north"]["members"][0]["handle"], "rivet")
+        with store.transaction("south") as tx:
+            book = roster.Roster(tx, south_key.record()["pair"])
+            book.receive(books["north"], pairing=south_key.record())
+            books["south"] = book.statement()
+        self.assertEqual(books["south"]["members"][0]["handle"], "rivet2")
+        with store.transaction("north") as tx:
+            book = roster.Roster(tx, north_key.record()["pair"])
+            book.receive(books["south"], pairing=north_key.record())
+            self.assertTrue(book.confirmed(books["south"]["members"][0]["id"]))
+            self.assertEqual(book.statement()["members"][0]["handle"], "rivet")
+
     def test_simultaneous_clashes_and_added_agent_numbering(self):
         north_key, south_key, configs, _ = self._pair_rooms()
         hello_n = dict(HELLO, label="North", site_slug="north")

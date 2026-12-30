@@ -397,6 +397,7 @@ class HandleTests(MembersCase):
         north = self.start()
         clashes = [outside(1, "review", "Scout"), outside(2, "draft", AGENT["name"].upper())]
         free = outside(3, "notes", "Pebble")
+        self.local(north, {**LOCAL, "member_id": "ledger", "handle": "ledger", "name": "Ledger"})
         self.setting(1)
         self.assertEqual(self.deliver(north, members=[AGENT, *clashes, free, OPERATOR]), "taken")
         for member, blocked in [(AGENT, None), (OPERATOR, None), (free, "no_free_place"),
@@ -418,6 +419,7 @@ class HandleTests(MembersCase):
 
     def test_revisions_admit_the_partner_and_keep_local_acknowledgments_revision_bound(self):
         north = self.start()
+        self.local(north, {**LOCAL, "member_id": "ledger", "handle": "ledger", "name": "Ledger"})
         self.assertEqual(self.deliver(north), "taken")
         self.assertTrue(self.rows()[OUT]["active"])
         self.assertEqual(self.post(north), "taken")
