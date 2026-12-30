@@ -570,9 +570,8 @@ test("the bar of a phone stands after the list, gives each offered field a targe
     const { connectSettings } =
       await import(pathToFileURL(path.join(__dirname, "../parlor_room/web/menu/live-settings.js")).href);
     connectSettings(async () => "sent");
-    const sheets = [];
     const hadSheets = global.CSSStyleSheet;
-    global.CSSStyleSheet = class { replaceSync(text) { sheets.push(text); } };
+    global.CSSStyleSheet = class { replaceSync() {} };
     try {
       const doc = fakePage();
       const footer = doc.createElement("div");
@@ -594,13 +593,9 @@ test("the bar of a phone stands after the list, gives each offered field a targe
       const layer = footer.kids[1];
       assert.equal(layer.className, "phone-context");
       assert.deepEqual(layer.kids.map(node => node.dataset.field), ["model", "permission_mode", "summary"]);
-      assert.equal(layer.dataset.parts, "3");
-      assert.deepEqual(layer.kids.map(node => node.textContent), ["Model: Opus 5.6", "Permissions: Asks first", "high"]);
+      assert.deepEqual(layer.kids.map(node => node.textContent), ["Opus 5.6", "Asks first", "high"]);
+      assert.equal(layer.kids[0].attrs["aria-label"], "Model: Opus 5.6. Change");
       assert.equal(layer.kids[2].attrs["aria-label"], "Session details: high");
-      // The styles the bar adopts keep two or three targets clear of the send button, also with the picture button.
-      const css = sheets.join("\n");
-      assert.match(css, /:has\(\.add-picture\) \.phone-context\[data-parts="2"\] button \{[^}]*\/ 2\)/);
-      assert.match(css, /:has\(\.add-picture\) \.phone-context\[data-parts="3"\] button \{[^}]*\/ 3\)/);
       // A tap gives the menu the field it asked for; without a menu the tap falls back to the entry of the dialog.
       const tapped = [];
       setPhoneOpener((field, id) => tapped.push([field, id]));
@@ -617,12 +612,13 @@ test("the bar of a phone stands after the list, gives each offered field a targe
       doc.activeElement = layer.kids[0];
       state.context.model = "claude-sonnet-4-20260101";
       renderContextChips(list, session, state);
-      assert.equal(layer.kids[0].textContent, "Model: Sonnet 4");
+      assert.equal(layer.kids[0].textContent, "Sonnet 4");
       assert.equal(doc.activeElement, layer.kids[0], "the target under the finger keeps the focus");
       // An offered permission whose value is unknown still gets its own target on the bar.
       delete state.context.permission_mode;
       renderContextChips(list, session, state);
-      assert.equal(layer.kids[1].textContent, "Permissions: Not known");
+      assert.equal(layer.kids[1].textContent, "Permissions");
+      assert.equal(layer.kids[1].attrs["aria-label"], "Permissions: Not known. Change");
     } finally {
       global.CSSStyleSheet = hadSheets;
       setPhoneOpener(null);

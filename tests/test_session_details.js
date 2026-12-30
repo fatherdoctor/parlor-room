@@ -244,12 +244,12 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       const view = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
       // One table. Each row: context patch, what the session offers, the targets, their labels, and the quiet summary.
       for (const [extra, offers, targets, labels, summary] of [
-        [{}, OFFERS, ["model", "permission_mode"], ["Model: example-1", "Permissions: Asks first"], null],
+        [{}, OFFERS, ["model", "permission_mode"], ["example-1", "Asks first"], null],
         [{ context: { model: "example-1" } }, { permission_mode: OFFERS.permission_mode },
-          ["permission_mode", "summary"], ["Permissions: Not known", "example-1"], "example-1"],
-        [{}, { model: OFFERS.model }, ["model"], ["Model: example-1"], null],
+          ["permission_mode", "summary"], ["Permissions", "example-1"], "example-1"],
+        [{}, { model: OFFERS.model }, ["model"], ["example-1"], null],
         [{}, { permission_mode: OFFERS.permission_mode },
-          ["permission_mode", "summary"], ["Permissions: Asks first", "example-1"], "example-1"],
+          ["permission_mode", "summary"], ["Asks first", "example-1"], "example-1"],
         [{ context: {} }, { model: OFFERS.model }, ["model"], null, null],
         [{}, null, ["summary"], ["example-1"], "example-1"],
       ]) {
@@ -360,7 +360,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       for (const own of boxes) assert.ok(own.y + own.height <= form.y + form.height, "the row holds them");
 
       // Three targets: both fields offered, and the branch left for the quiet summary. They stand between the two
-      // buttons too, which is what the three-part rule of the bar is for.
+      // buttons too.
       await emit({ context: { ...context, model: long, branch: "main" }, pictures: true });
       const three = bar.locator("button");
       assert.equal(await three.count(), 3, "the two fields and the summary");

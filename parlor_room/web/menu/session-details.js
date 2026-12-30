@@ -73,8 +73,8 @@ export function phoneLine(chips) {
 // The row of the arrow is inside the form, and each draw of the form removes every node that Preact did not put there.
 // So the bar is a layer of the footer, over the empty left part of that row: the form is the last thing that a phone
 // shows in the footer. The layer inherits the padding of the footer, so its corner is the corner of the form, also
-// while somebody types. The two margins are the border and the padding of the form (composer/composer.css). Each
-// target keeps a share of the room before the send button, and a long label ends in three dots.
+// while somebody types. The two margins are the border and the padding of the form (composer/composer.css). A value
+// that is too long for the room before the send button ends in three dots.
 const PHONE_LINE_CSS = `
 .phone-context { display: none; }
 @media (max-width: 44rem) {
@@ -84,7 +84,6 @@ const PHONE_LINE_CSS = `
     display: block;
     flex: 0 1 auto;
     min-inline-size: 0;
-    max-inline-size: calc(100% - var(--tap) - 1.25rem);
     block-size: var(--tap);
     margin: 0 0 calc(.25rem + 1px) calc(.3rem + 1px);
     padding: 0 .4rem;
@@ -98,22 +97,13 @@ const PHONE_LINE_CSS = `
     white-space: nowrap;
     pointer-events: auto;
   }
-  /* Two or three targets share the room before the send button; each gives up a little more so all of them stay clear
-     of it, also with their margins. */
-  .phone-context[data-parts="2"] button { max-inline-size: calc((100% - var(--tap) - 1.6rem) / 2); }
-  .phone-context[data-parts="3"] button { max-inline-size: calc((100% - var(--tap) - 2.1rem) / 3); }
-  /* The "+" for a picture stands in the same corner; the first target clears it, the others keep their small margin. */
+  /* The targets stay clear of the send button. When the room is short, the quiet summary gives way first. */
+  .phone-context button:last-child { margin-inline-end: calc(var(--tap) + .95rem); }
+  .phone-context button + button { margin-inline-start: 0; }
+  .phone-context button[data-field="summary"] { flex-shrink: 9; }
+  /* The "+" for a picture stands in the same corner. */
   .conversation-footer:has(.add-picture) .phone-context button:first-child {
     margin-inline-start: calc(var(--tap) + .3rem + 1px);
-  }
-  .conversation-footer:has(.add-picture) .phone-context button {
-    max-inline-size: calc(100% - 2 * var(--tap) - 1.5rem);
-  }
-  .conversation-footer:has(.add-picture) .phone-context[data-parts="2"] button {
-    max-inline-size: calc((100% - 2 * var(--tap) - 2.25rem) / 2);
-  }
-  .conversation-footer:has(.add-picture) .phone-context[data-parts="3"] button {
-    max-inline-size: calc((100% - 2 * var(--tap) - 2.75rem) / 3);
   }
 }`;
 const phoneLayers = new WeakMap();
@@ -161,10 +151,12 @@ function phoneButton(list, sessionId, field, words, label) {
 // The bar of a phone: a target for each offered field, then the quiet summary of the rest. The targets are built again
 // when what they say changes, and the finger's place is kept.
 function renderPhoneLine(list, sessionId, chips) {
-  const fields = chips.filter(chip => chip.offered).map(chip => ({
-    key: chip.key,
-    words: `${chip.label}: ${chip.key === "model" ? shortModel(chip.value) : chip.value}`,
-  }));
+  // The bar has room for the value alone, as the line always had. The name of the field is in the label that a screen
+  // reader says, and it stands in the bar when the value is not known.
+  const fields = chips.filter(chip => chip.offered).map(({ key, label, value }) => {
+    const shown = key === "model" ? shortModel(value) : value;
+    return { key, words: value === NOT_KNOWN ? label : shown, label: `${label}: ${shown}. Change` };
+  });
   const summary = phoneLine(chips.filter(chip => !chip.offered));
   if (!phoneLayers.has(list)) {
     if (!fields.length && !summary) return;
@@ -176,10 +168,9 @@ function renderPhoneLine(list, sessionId, chips) {
   const key = JSON.stringify([sessionId, fields.map(part => [part.key, part.words]), summary]);
   if (layer.phoneKey === key) return;
   layer.phoneKey = key;
-  layer.dataset.parts = String(fields.length + (summary ? 1 : 0));
   const doc = list.ownerDocument;
   const held = layer.contains(doc.activeElement) ? doc.activeElement.dataset.field : null;
-  layer.replaceChildren(...fields.map(part => phoneButton(list, sessionId, part.key, part.words, `${part.words}. Change`)),
+  layer.replaceChildren(...fields.map(part => phoneButton(list, sessionId, part.key, part.words, part.label)),
     ...(summary ? [phoneButton(list, sessionId, null, summary, `Session details: ${summary}`)] : []));
   if (held) (layer.querySelector(`[data-field="${held}"]`) ?? layer.querySelector("button"))?.focus();
 }
