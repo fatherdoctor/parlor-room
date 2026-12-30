@@ -557,8 +557,9 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   so this page proposes **2 hours**, in the page and at the terminal. A new one costs one press (section 15,
   point 4).
 - **A second site stays refused.** If a second site answers the same invitation before **Connect**, the pairing
-  enters `refused` and stays there until cut (`refuse_second_origin`, `parlor_room/exchange/api_members.py:194-199`). The page says:
-  "Two sites used this invitation. Cut off and invite again." No button passes over it.
+  enters `refused` and stays there until cut (`refuse_second_origin`, `parlor_room/exchange/api_members.py:194-199`). The page names
+  the cause, "Two sites used this invitation.", above the sentence for a refused pairing (section 2.3). No button
+  passes over it.
 - **Two owners are still needed, twice.** One owner makes the invitation with a touch, the other accepts it with
   a touch; then each compares the number and presses **Connect**, with a touch where the sign-in has a passkey
   (section 5). Before both pressed, a site takes
