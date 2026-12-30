@@ -279,33 +279,35 @@ it builds, and until it does, `permission_card` refuses that entry whole. The Co
 their own: today their entries never reach `permission_card` at all (the bullet above), so adding a name to the list
 is not enough for them; card 2 must say which of the two paths they take.
 
-One thing the shape does not carry today, and card 2 must settle: the answer of the relay is **one** choice id
-(`decide` returns one word), while F2 needs several labels in one answer. Either the joined labels become one choice
-whose label holds them, or the shape grows. That is a question for card 2, not a measurement.
+One thing the shape does not carry today, and card 2 must settle: the producer gets back **one** choice id and
+nothing else. That is enough for one tick, where each label is a choice of its own. It is not enough for several ticks
+(F2), a typed text (F1, F6) or the fields of a form (F7). For those the shape must grow, or the ask stays in the
+terminal; the examples below show the second. That is a question for card 2, not a measurement.
 
 ### One example for each family
 
 Each block is the shape only. No ask of any of these families was seen: every row of section 3 is not tried, and a
 family with no trial has no entry. The texts, ids and labels are invented.
 
-**F1, a question of the agent, one tick.**
+**F1, a question of the agent, one tick.** Each label of the question is one choice. The producer keeps which id
+stands for which label.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
- "context": {"Tool": "claude Question", "Question": "Which of the two notes should come first?",
-             "Answer": "The one about the shed"},
- "choices": [{"id": "answer", "label": "Send the answer"},
+ "context": {"Tool": "claude Question", "Question": "Which of the two notes should come first?"},
+ "choices": [{"id": "option-1", "label": "The one about the shed"},
+             {"id": "option-2", "label": "The one about the gate"},
              {"id": "terminal", "label": "Answer in the terminal", "scope": "The question stays open."}]}
 ```
 
-**F2, the same question with two ticks.** This example illustrates comma-joined labels. C5 would measure the actual separator and order.
+**F2, a question with several ticks.** One choice id cannot say which labels were ticked, so the options are only
+shown. C5 would measure the separator and the order of the joined labels.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
- "context": {"Tool": "claude Question", "Question": "Which notes should come first?",
-             "Answer": "The one about the shed, the one about the gate"},
- "choices": [{"id": "answer", "label": "Send the answer"},
-             {"id": "terminal", "label": "Answer in the terminal", "scope": "The question stays open."}]}
+ "context": {"Tool": "claude Question", "Question": "Which notes should be kept?",
+             "Options": "The one about the shed\nThe one about the gate\nThe one about the pond"},
+ "choices": [{"id": "terminal", "label": "Answer in the terminal", "scope": "The question stays open."}]}
 ```
 
 **F3, a plan.** No choice may let Claude go on without asking again in the mode `default` (C8). The one form that
@@ -337,22 +339,24 @@ today they reach the page as one line, not as parts.
  "choices": [{"id": "accept", "label": "Allow once"}, {"id": "decline", "label": "Deny"}]}
 ```
 
-**F6, a question of a tool.** X9 decides the fields; this is the shape with one question.
+**F6, a question of a tool.** X9 decides the fields; this is the shape with one question that has labels to pick from.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
  "context": {"Tool": "codex Tool question", "Question": "Which folder should the note go in?"},
- "choices": [{"id": "answer", "label": "Send the answer"},
+ "choices": [{"id": "option-1", "label": "The folder of the shed"},
+             {"id": "option-2", "label": "The folder of the gate"},
              {"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
-**F7, an elicitation as a form.** Each field of the form is one part; X10 decides whether the fields may be empty.
+**F7, an elicitation as a form.** The fields are only shown, since a choice id cannot carry their values; X10 decides
+what a field holds and whether it may be empty.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
- "context": {"Tool": "codex Elicitation", "Name of the note": "the shed",
-             "How many lines": "12"},
- "choices": [{"id": "send", "label": "Send the form"}, {"id": "terminal", "label": "Answer in the terminal"}]}
+ "context": {"Tool": "codex Elicitation", "Message": "Describe the new note.",
+             "Fields": "Name of the note\nHow many lines"},
+ "choices": [{"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
 **F8, an elicitation as a link.** A link is not a text to answer, and whether the page may open one is a question of
@@ -374,14 +378,13 @@ itself is shown as text and is never a value that looks like a key.
              {"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
-**F10, the question after a plan.** The same shape as F9, and the same rule as F3: no choice that lets the work go
-on without asking again.
+**F10, the question after a plan.** The same caution as F3: no choice to go on is shown until X13 has shown what Codex
+asks after it.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
  "context": {"Tool": "codex Question", "Question": "The plan is ready. Shall I go on?"},
- "choices": [{"id": "ask-again", "label": "Go on, but ask before each change"},
-             {"id": "terminal", "label": "Answer in the terminal"}]}
+ "choices": [{"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
 One last thing of the shape, for every family: the `scope` line of a choice says what the terminal does when that
