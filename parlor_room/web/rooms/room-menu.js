@@ -419,6 +419,25 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const defaultWindow = () => ({ days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: browserZone() });
 
+// The browser's list of IANA names, or null when it has none: an older browser has no such call, one that refuses the
+// call throws, and one whose list is empty has no names. All three answer null, so the select falls back to its few
+// choices and the text field for another name stays.
+function zoneList() {
+  try {
+    const list = Intl.supportedValuesOf("timeZone");
+    return list.length ? list : null;
+  } catch { return null; }
+}
+
+// The names the select offers: the browser's list when it has one, and always UTC, the device zone and the exact
+// saved and draft names, because a browser may leave out an alias that a room stores. Sorted and distinct, and the
+// select opens on the saved name whatever the list holds: a stored zone is never replaced quietly.
+function zoneChoices(saved, draft, listed) {
+  const keep = new Set(["UTC", browserZone()]);
+  for (const name of [saved, draft]) if (typeof name === "string" && name) keep.add(name);
+  return [...new Set([...(listed ?? []), ...keep])].sort();
+}
+
 // Two windows are the same when both are off, or both are on with the same start, end, zone and days (in any order).
 function sameWindow(a, b) {
   if ((a == null) !== (b == null)) return false;
@@ -442,6 +461,13 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   const { revision, paused, handoffs, window } = snapshot.policy;
   const current = { revision, paused, window, handoffs };
   const { dialog, shown, edit, save, saving, note, setNote } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
+  // The zone select: the browser's list when it has one, and a text field for another IANA name when it lists none.
+  // The field holds the zone when it is none of the few standard choices — UTC, the device zone and the saved name —
+  // and stays empty otherwise, so the field and the select never disagree however the draft changes.
+  const standard = new Set(["UTC", browserZone(), current.window?.zone]);
+  const typed = shown.window && !standard.has(shown.window.zone) ? shown.window.zone : "";
+  const listed = zoneList();
+  const choices = zoneChoices(current.window?.zone, shown.window?.zone, listed);
   const policy = snapshot.policy;
   const wait = policy.reply_wait ?? 180;
   const waitWords = wait % 60 ? `${wait} seconds` : wait === 60 ? "1 minute" : `${wait / 60} minutes`;
@@ -469,8 +495,8 @@ function RoomLimits({ roomId, snapshot, onClose }) {
     save(event);
   }
 
-  // The option that stands also says `selected`, so that the number shows on the first draw whatever order the page puts
-  // the value of the select and its options in.
+  // Each standing option also says `selected`, so that the handoff number and the zone name show on the first draw
+  // whatever order the page puts the value of the select and its options in.
   return html`
     <${RoomsDialog} dialog=${dialog} title="Room limits" onClose=${onClose}>
       <form noValidate onSubmit=${submit}>
@@ -496,10 +522,21 @@ function RoomLimits({ roomId, snapshot, onClose }) {
             </div>
             ${shown.window.start && shown.window.end && shown.window.end <= shown.window.start && html`
               <p class="room-limits-next">Ends on the next day.</p>`}
-            <label class="room-limits-zone">Time zone<input type="text" value=${shown.window.zone} aria-disabled=${String(saving)}
-              onChange=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })} /></label>
+            <div class="room-limits-zone">
+              <label for="room-limits-zone">Time zone</label>
+              <select id="room-limits-zone" value=${shown.window.zone} aria-disabled=${String(saving)}
+                onChange=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })}>
+                ${choices.map(name => html`<option key=${name} value=${name} selected=${name === shown.window.zone}>${name}</option>`)}
+              </select>
+            </div>
             ${shown.window.zone !== browserZone() && html`<button type="button" class="secondary" aria-disabled=${String(saving)}
               onClick=${() => { if (!saving) edit({ window: { ...shown.window, zone: browserZone() } }); }}>Use this device's time zone</button>`}
+            ${!listed && html`
+              <div class="room-limits-zone">
+                <label for="room-limits-zone-other">Another IANA name</label>
+                <input id="room-limits-zone-other" type="text" value=${typed} aria-disabled=${String(saving)}
+                  onInput=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })} />
+              </div>`}
             <p>${hoursLine}</p>
           `}
           <label class="room-limits-pick">Requests between agents

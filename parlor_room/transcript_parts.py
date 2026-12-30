@@ -13,7 +13,8 @@ from uuid import UUID
 from . import pictures as media
 from .masking import mask_text
 from .messages import display_text
-from .snapshot import SHORTENED, file_changes, line_count, session_context, shown_answer, transcript_detail
+from .snapshot import (SHORTENED, diff_counts, file_changes, line_count, session_context, shown_answer,
+                       transcript_detail)
 
 
 # The signs that Claude puts before the text of a prompt with pictures.
@@ -125,6 +126,10 @@ class DisplayRow(NamedTuple):
     diff_unavailable: bool = False
     turn_boundary: bool = False
     mid_turn: bool = False
+    # Only from Codex: the phase of an agent's message, and which copy of a message or step the row is, for
+    # `same_copy`: `(from an item_completed event, item ID, client ID, thread ID, turn ID)`.
+    phase: str | None = None
+    copy: tuple | None = None
 
 
 def claude_typed(value):
@@ -562,6 +567,8 @@ class TranscriptFormat:
     step_key: str | None = None
     # Receipts also accept forms the view does not show as a new prompt (Claude's mid-turn input).
     receipt_text: Callable[[dict], str | None] | None = None
+    # A format whose records carry their own time, turn marks and session fields reads the whole record here: Codex.
+    record: Callable | None = None
 
     def step(self, row, offset):
         if self.step_key:
@@ -628,3 +635,150 @@ def matches_receipt(row, provider, message, sent_at):
     margin = _at("RECEIPT_CLOCK_MARGIN", RECEIPT_CLOCK_MARGIN)
     recorded = _at("recorded_time", recorded_time)(row.get(TRANSCRIPT_FORMATS[provider].timestamp_key))
     return recorded is None or sent_at - margin <= recorded <= time.time() + margin
+
+
+# The rows of a Codex rollout file. `transcript_more.codex_record` reads one record with them. The format is not in
+# TRANSCRIPT_FORMATS: the sessions and the registry take the providers of a terminal from that table.
+COMPACTED = "Context compacted"
+# What Codex writes for the model in the place of the person: the frames of its context and the notes of a folder.
+CODEX_CONTEXT = re.compile(r"\s*(?:<[a-z_]+[ >]|# AGENTS\.md)")
+CODEX_ROLES = {"UserMessage": "user", "AgentMessage": "assistant"}
+CODEX_STEPS = {"CommandExecution": "Command", "McpToolCall": "Tool call", "FileChange": "File change"}
+# The items that show as one quiet line. Their path and the data of a picture are never read.
+CODEX_MARKS = {"ImageView": "Image viewed", "ImageGeneration": "Picture made", "Extension": "File saved",
+               "ContextCompaction": COMPACTED}
+# How many rows wait for their other copy at a time, and for how many cursors they are kept.
+MAX_LOOSE = 32
+
+
+def codex_seconds(value, scale=1):
+    """A whole number of a rollout as seconds, or None."""
+    return value / scale if type(value) is int and 0 <= value <= 2**53 - 1 else None
+
+
+def codex_command(value):
+    """A command as one line: a rollout holds it as a text or as a list of words."""
+    return " ".join(value) if isinstance(value, list) and all(isinstance(part, str) for part in value) else value
+
+
+def codex_context(payload):
+    """The settings of a `turn_context` record. None stands for a value that the page cannot show: it still ends the
+    older value."""
+    def word(value):
+        if isinstance(value, dict):
+            value = next((value[key] for key in ("type", "mode", "id", "name") if isinstance(value.get(key), str)), None)
+        return value if isinstance(value, str) and session_context({"model": value}) else None
+    profile = payload.get("active_permission_profile", payload.get("permission_profile"))
+    return {"model": word(payload.get("model")), "effort": word(payload.get("effort")),
+            "approval": word(payload.get("approval_policy")), "permission_mode": word(profile),
+            "sandbox": word(payload.get("sandbox_policy"))}
+
+
+def codex_ids(item, around):
+    """The item, client, thread and turn ID that a copy names, in the order of `DisplayRow.copy`."""
+    found = [item.get(key, around.get(key)) for key in ("id", "client_id", "thread_id", "turn_id")]
+    return tuple(value if isinstance(value, str) and value else None for value in found)
+
+
+def codex_message(role, content, copy, phase=None):
+    """The rows of a message: its text, and one quiet line for its pictures. Of a `response_item` the text that Codex
+    wrote for the model is left out."""
+    parts = [part for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+    kinds = [str(part.get("type")).lower() for part in parts]
+    texts = [part["text"] for part, kind in zip(parts, kinds)
+             if kind.endswith("text") and isinstance(part.get("text"), str)
+             and (copy[0] or role != "user" or not CODEX_CONTEXT.match(part["text"]))]
+    body = shown_answer("\n".join(texts), _at("MAX_TEXT", MAX_TEXT))
+    phase = phase if phase in ("commentary", "final_answer") else None
+    rows = [DisplayRow("message", role, body, phase=phase, copy=copy)] if body else []
+    if any("image" in kind for kind in kinds):
+        rows.append(DisplayRow("notice", "system", PICTURE_NOTICE, copy=copy))
+    return rows
+
+
+def codex_tool(label, body, copy, status=None, code=None, diff=None):
+    """One step without what it printed: its command, tool or files, masked. The label keeps a status that is no
+    success and an exit code that is not 0."""
+    stopped = status in ("failed", "declined")
+    if stopped:
+        label = f"Tool {status}: {label}"
+    if type(code) is int and code:
+        label = f"{label}, exit code {code}"
+    body = _at("mask_text", mask_text)(transcript_detail(body))
+    return DisplayRow("tool", "system", body or label, label if body else "", call_id=copy[1],
+                      failed=stopped or type(code) is int and code != 0, changes=diff, copy=copy)
+
+
+def codex_step(kind, item, copy):
+    """The step of a finished command, MCP call or file change. The counts of a file change are those of its diffs;
+    with a diff that has none, no count is set."""
+    status, diff = item.get("status"), None
+    if kind == "CommandExecution":
+        body = codex_command(item.get("command"))
+    elif kind == "McpToolCall":
+        body = ".".join(part for part in (item.get("server"), item.get("tool")) if isinstance(part, str))
+    else:
+        changes = item.get("changes") if isinstance(item.get("changes"), dict) else {}
+        body = "\n".join(changes)
+        counts = [diff_counts(change["unified_diff"]) if isinstance(change, dict)
+                  and isinstance(change.get("unified_diff"), str) else None for change in changes.values()]
+        if all(counts) and status in (None, "completed"):
+            diff = file_changes([(path, *count) for path, count in zip(changes, counts)])
+    return codex_tool(CODEX_STEPS[kind], body, copy, status, item.get("exit_code"), diff)
+
+
+def codex_call(payload):
+    """The step of an older `function_call` or `custom_tool_call` record, known by its name and its call ID. Of its
+    arguments only a command is shown."""
+    name, call = payload.get("name"), payload.get("call_id")
+    if not isinstance(name, str) or not isinstance(call, str) or not name or not call:
+        return []
+    copy = (False, call, None, None, None)
+    if name == "view_image":
+        return [DisplayRow("notice", "system", CODEX_MARKS["ImageView"], copy=copy)]
+    inputs = gemini_argument(payload.get("arguments"))
+    command = codex_command(inputs.get("command", inputs.get("cmd"))) if isinstance(inputs, dict) else None
+    return [codex_tool("Command" if command else "Tool call", command or name, copy)]
+
+
+def codex_item(payload):
+    """The rows of an `item_completed` event: a message with its phase, a step, or a quiet line. Every other kind of
+    item has no row. An extension shows only when it saved something."""
+    item = payload.get("item")
+    kind = item.get("type") if isinstance(item, dict) else None
+    if not isinstance(kind, str):
+        return []
+    copy = (True, *codex_ids(item, payload))
+    if kind in CODEX_ROLES:
+        return codex_message(CODEX_ROLES[kind], item.get("content"), copy, item.get("phase"))
+    if kind in CODEX_STEPS:
+        return [codex_step(kind, item, copy)]
+    if kind in CODEX_MARKS and (kind != "Extension" or item.get("saved_path") or item.get("savedPath")):
+        return [DisplayRow("notice", "system", CODEX_MARKS[kind], copy=copy)]
+    return []
+
+
+def same_copy(mine, theirs):
+    """True when two rows of Codex are the two copies of one message or step: one from an `item_completed` event and
+    one from a `response_item`. The thread and the turn agree where both name them. The item or the client ID
+    decides where both name one; without them the kind, the role and the text do."""
+    if mine.copy[0] == theirs.copy[0] or (mine.kind == "message") != (theirs.kind == "message"):
+        return False
+    names = [one == other for one, other in zip(mine.copy[1:3], theirs.copy[1:3]) if one and other]
+    turns = [one == other for one, other in zip(mine.copy[3:], theirs.copy[3:]) if one and other]
+    return all(turns) and (all(names) if names else mine[:3] == theirs[:3])
+
+
+def settle_copy(copies, entry, event):
+    """Whether this row of Codex is shown. `copies` are the rows of the turn that wait for their other copy, each
+    with its event, or with None when a newer page showed it. The other copy of a waiting row is not shown again;
+    the copy from an `item_completed` event gives its content to the event of this pass that shows the other one."""
+    for place, (other, shown) in enumerate(copies):
+        if same_copy(entry, other):
+            del copies[place]
+            if entry.copy[0] and shown is not None:
+                shown.update(event)
+            return False
+    copies.append((entry, event))
+    del copies[:-MAX_LOOSE]
+    return True
