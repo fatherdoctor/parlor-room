@@ -327,6 +327,7 @@ def _reset_history(self):
     self._live_status = None
     self._stopped = None
     self._positions = OrderedDict()
+    self._placed = set()  # The names whose position is a place beside a live-only row, not one of the file.
     self._thread_path = None
     if self._saved:
         self.picture_evidence.clear()
@@ -538,11 +539,13 @@ def _place_live(self, shown):
         return
     place = self._rollout.before.size
     for name in reversed(shown):
-        if name in self._events:
+        # A saved row that left the newest window is still saved: it keeps its own position.
+        if name in self._events or (name in self._positions and name not in self._placed):
             place = self._positions.get(name, place)
         else:
             self._positions[name] = place
             self._positions.move_to_end(name)
+            self._placed.add(name)
 
 
 def _with_live(self, rows, before):
@@ -614,8 +617,9 @@ def _saved_page(self, status, before=None):
     for name, position in positions.items():
         self._positions[name] = position
         self._positions.move_to_end(name)
+    self._placed.difference_update(positions)
     while len(self._positions) > 8192:
-        self._positions.popitem(last=False)
+        self._placed.discard(self._positions.popitem(last=False)[0])
     for name, row in rows.items():
         if name in reader.evidence:
             self.picture_evidence[name] = reader.evidence[name]
@@ -625,7 +629,7 @@ def _saved_page(self, status, before=None):
         if transcript_diff:
             row.update(transcript_diff)
     if before is not None:
-        if before in self._live and before not in self._events:
+        if before in self._placed:
             rows = self._with_live(rows, before)
         from .codex_adapter_parts import display_events
         return {"events": display_events(rows, self._turn_times), "earlier": earlier}

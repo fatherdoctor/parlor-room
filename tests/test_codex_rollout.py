@@ -231,6 +231,18 @@ class SavedHistory(PairedHistory, unittest.TestCase):
         saved = [row[0] for row in self.expected[1] + self.expected[0]]
         self.assertEqual(names, [*saved[:-2], "find", "item-82", "search", "item-83"])
 
+    def test_saved_row_outside_the_window_keeps_its_position(self):
+        adapter = self.connect()
+        self.wire.next_read_events = [
+            dict(method="item/completed", params=dict(threadId=THREAD, turnId="turn-1", item=row))
+            for row in (dict(id="item-3", type="userMessage", content=[dict(type="image")]),
+                        dict(id="item-4", type="commandExecution", command="run"))]
+        first = adapter.snapshot()
+        adapter.earlier_page(first["generation"], first["earlier"])
+        adapter.snapshot()
+        page = adapter.earlier_page(first["generation"], "item-3")
+        self.assertEqual([row["id"] for row in page["events"]], ["item-0", "item-1", "item-2"])
+
     def test_late_reply_does_not_bring_an_ended_turn_back(self):
         for remote in (False, True):
             with self.subTest(remote=remote):
