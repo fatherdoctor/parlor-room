@@ -539,7 +539,9 @@ def _saved_page(self, status, before=None):
         raise ValueError("Invalid history position")
     if self._thread_path is None:
         return None, False, status
-    self._revision += 1
+    # A page publishes no control and no newest row, so it does not discard a refresh, and a refresh not a page.
+    if before is None:
+        self._revision += 1
 
     def identity():
         return self._revision, self._generation, self.thread_id, self._thread_path, self._ws
@@ -557,7 +559,8 @@ def _saved_page(self, status, before=None):
                 result = False
     finally:
         self._lock.acquire()
-    if captured != identity():
+    checked = slice(0 if before is None else 1, None)  # A page leaves the revision out.
+    if captured[checked] != identity()[checked]:
         raise Superseded()
     if result is False:
         self._disconnect()
@@ -571,7 +574,8 @@ def _saved_page(self, status, before=None):
             raise ValueError("Unsupported Codex history")
         return None, True, status
     rows, earlier, positions = result
-    self._rollout = reader
+    if before is None or self._rollout is previous:  # A late page never replaces what a newer refresh read.
+        self._rollout = reader
     self.generated.update(made)
     if before is None:
         for name in self._live.keys() - rows.keys():

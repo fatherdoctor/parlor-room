@@ -121,6 +121,7 @@ MAX_REFERENCE = 64
 class CodexBridgeAdapter(BridgeClient):
     read_unlocked = nullcontext
     revision = 0
+    seen = None  # The generation of the last snapshot.
 
     def submit(self, request):
         self.revision += 1
@@ -132,15 +133,22 @@ class CodexBridgeAdapter(BridgeClient):
 
     def _read(self, method, *args):
         # The client updates capabilities and receipts while decoding. Publish them together.
-        self.revision += 1
+        # A page, the read with arguments, discards no refresh and publishes only what belongs to its rows.
+        page = bool(args)
+        if not page:
+            self.revision += 1
         pending = copy(self)
         try:
             with self.read_unlocked():
                 result = method(pending, *args)
         finally:
-            if pending.revision != self.revision:
+            if (pending.seen != self.seen) if page else (pending.revision != self.revision):
                 raise Superseded()
-        self.__dict__.update(vars(pending))
+        if page:
+            self.picture_evidence, self.generated = pending.picture_evidence, pending.generated
+        else:
+            self.__dict__.update(vars(pending))
+            self.seen = result.get("generation")
         return result
 
     def snapshot(self):

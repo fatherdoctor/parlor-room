@@ -271,6 +271,40 @@ class SavedHistory(PairedHistory, unittest.TestCase):
                     self.assertFalse(json.loads(refresh.result(2)).get("controls"))
                 self.assertFalse(json.loads(self.session.snapshot())["controls"]["stop"])
 
+    def test_a_page_and_a_refresh_keep_each_other(self):
+        for remote, held in ((remote, held) for remote in (False, True) for held in ("page", "refresh")):
+            with self.subTest(remote=remote, held=held), ThreadPoolExecutor(1) as pool:
+                self.connect(remote)
+                first = json.loads(self.session.snapshot())
+
+                def page():
+                    with self.session.lock:
+                        return self.session.adapter.earlier_page(first["generation"], first["earlier"])
+
+                def refresh():
+                    self.session.refreshed = 0
+                    return json.loads(self.session.snapshot())
+
+                reading, release = threading.Event(), threading.Event()
+                history = TranscriptAdapter.history
+
+                def hold(*args, **kwargs):
+                    if not reading.is_set():
+                        reading.set()
+                        release.wait(5)
+                    return history(*args, **kwargs)
+
+                with patch.object(TranscriptAdapter, "history", hold):
+                    pending = pool.submit(page if held == "page" else refresh)
+                    try:
+                        self.assertTrue(reading.wait(2))
+                        other = refresh() if held == "page" else page()
+                    finally:
+                        release.set()
+                    older, newest = (pending.result(5), other) if held == "page" else (other, pending.result(5))
+                self.assertEqual(shown(older), self.expected[1])
+                self.assertEqual((newest["status"], newest["send"]), ("Connected", True))
+
     def test_switch_during_status_blocks_each_write(self):
         for stop in (False, True):
             with self.subTest(stop=stop):
