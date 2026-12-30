@@ -28,16 +28,21 @@ def registered(room, settings):
     if room.id in _sites:
         raise ValueError("Exchange already running")
     site = Running(room, settings)
+    # Before the start: the first lines that it numbers get the check too.
+    outbox.SITES[room.id] = site
     try:
-        site.start()
-    except Refusal as refusal:
-        # The start of the server knows an OSError and a ValueError, and ends with their text.
-        raise ValueError(refusal.error) from refusal
-    _sites[room.id] = site
-    try:
-        yield site
+        try:
+            site.start()
+        except Refusal as refusal:
+            # The start of the server knows an OSError and a ValueError, and ends with their text.
+            raise ValueError(refusal.error) from refusal
+        _sites[room.id] = site
+        try:
+            yield site
+        finally:
+            del _sites[room.id]
     finally:
-        del _sites[room.id]
+        del outbox.SITES[room.id]
 
 
 def _profiles(tx, access, people):
@@ -116,12 +121,18 @@ def seal(row):
     return sign
 
 
+class HelloHeld(Exception):
+    """The `hello` of an interrupted Confirm stays here. The room part rolls back, and the approval is kept."""
+
+
 class Running:
     def __init__(self, room, settings):
         self.room, self.exchange = room.id, room.exchange
         self.settings = settings
         self.refused = None     # the word that the log has about the roster now
-        self.unchecked = None   # why the secret check cannot run, as the page and the log have it now
+        self.hello_refused = None   # and the one about the hello
+        self.unchecked = None   # why the messages wait for the secret check, as the page has it now
+        self.told = None        # why the secret check cannot run, as the log has it now
         self.keys = keys.Keys(self.exchange.pair_file, room.id, self.exchange.site_slug, self.exchange.operator_name)
 
     def __getattr__(self, name):
@@ -164,14 +175,17 @@ class Running:
             return
         if api.start_pass(self) == "cut":
             return
-        with self._writer() as (tx, row):
-            intent = self.keys.intent_record()
-            if intent and intent["revision"] == row["revision"]:
-                api_members.room_part(tx, self)(row, intent)
-            else:
-                self._renew_hello(tx, row)
-                self._maintain(tx, row)
-                return
+        try:
+            with self._writer() as (tx, row):
+                intent = self.keys.intent_record()
+                if intent and intent["revision"] == row["revision"]:
+                    self._room_part(tx, row, intent)
+                else:
+                    self._renew_hello(tx, row)
+                    self._maintain(tx, row)
+                    return
+        except HelloHeld:
+            return      # the next Confirm, or the next start, finishes the approval
         # Only the intent whose room part committed may publish.
         with self._writer() as (tx, row):
             if row["revision"] != intent["revision"] or self.keys.intent_record() != intent:
@@ -185,6 +199,15 @@ class Running:
             self._renew_hello(tx, row)
             self._maintain(tx, row)
 
+    def _room_part(self, tx, row, intent):
+        """The room's part of an interrupted Confirm. A `hello` that has to stay here does not stop the server."""
+        try:
+            api_members.room_part(tx, self)(row, intent)
+        except Refusal:
+            if self._hello_held(tx, row, self._hello(row, True)):
+                raise HelloHeld from None
+            raise
+
     def _hello(self, row, confirmed):
         return dict(label=self.keys.label, site_slug=row["site_slug"], release=version(), confirmed=confirmed,
                     formats=[records.CONTRACT_VERSION], features=sorted(set(outbox.FEATURES.values())))
@@ -192,7 +215,8 @@ class Running:
     def _renew_hello(self, tx, row):
         """After an update of this site the partner reads once what the new release can do."""
         last, hello = _last(tx, row["pair"], "hello"), self._hello(row, row["state"] == "confirmed")
-        if last and any(last[field] != hello[field] for field in ("release", "formats", "features")):
+        if (last and any(last[field] != hello[field] for field in ("release", "formats", "features"))
+                and outbox._may_send(tx, row, "hello") and not self._hello_held(tx, row, hello)):
             outbox.number(tx, row, "hello", hello)
 
     def _access(self):
@@ -202,66 +226,110 @@ class Running:
         except OSError:
             return None
 
-    def _sync(self, tx, row, people, access):
-        """State the people of this site, or keep the last stated list and say why in the log, once for each reason."""
-        refused = None
+    def secret_check(self):
+        """The check of every line that leaves: the access values of now, and the secret files of the room beside them.
+        A runner of the room checks its own files too, before its reply enters the room."""
+        access = self._access()
         if access is None:
-            # Nobody is withdrawn: an account ID that left the list could never come back.
-            refused = "exchange_unavailable"
-        else:
-            try:
-                people.sync_local(_profiles(tx, access, people), pairing=row)
-            except Refusal as refusal:
-                if refusal.error not in ROSTER_REFUSALS:
-                    raise
-                refused = refusal.error
-        if refused and refused != self.refused:
-            audit(records.AUDIT_CARRIER, refused, room_id=self.room)
-        self.refused = refused
+            # Without the access digests a sign-in value could not be seen, so the lines wait.
+            raise outbox.CheckRefusal()
+        digests = (item["digest"] for kind in ("devices", "invitations") for item in access[kind])
+        return outbox.SecretCheck(files=self.exchange.secret_files, digests=digests)
 
-    def _export(self, tx, row, access):
-        """Number the waiting lines, or keep them without a number while the secret check cannot run. The reason goes
-        to the page, and to the log once for each change. Only the refusal of the check is caught."""
-        unchecked = None
-        if access is None:
-            # Without the access digests a sign-in value in a message could not be seen, so the messages wait.
-            unchecked = {"why": records.WAITS_FOR_ACCESS}
-        else:
-            digests = (item["digest"] for kind in ("devices", "invitations") for item in access[kind])
-            try:
-                # The secret files of the room stand beside them. A runner of the room checks its own files too,
-                # before its reply enters the room.
-                outbox.export(tx, row, outbox.SecretCheck(files=self.exchange.secret_files, digests=digests))
-            except outbox.CheckRefusal as refusal:
-                unchecked = refusal.reason
-        if unchecked and unchecked != self.unchecked:
+    def people(self):
+        """The IDs of the accounts that may write here."""
+        access = self._access() or {"accounts": ()}
+        return [account["id"] for account in access["accounts"] if account["role"] in ("owner", "operator")]
+
+    def _tell(self, unchecked):
+        """Say in the log why the check cannot run, once for each change. None: it ran."""
+        if unchecked and unchecked != self.told:
             # `count` is the place of the file in the settings: the log has no path.
             place = {"count": unchecked["file"]} if "file" in unchecked else {}
             audit(records.AUDIT_CARRIER, unchecked["why"], room_id=self.room, **place)
+        self.told = unchecked
+
+    def _word(self, reason):
+        """The word for a line that the check holds, from the answer of `outbox.held`. A check that cannot run has no
+        word for the line: it is told for all lines together."""
+        stays = reason is not None and reason["why"] == outbox.STAYS
+        self._tell(None if stays else reason)
+        return outbox.STAYS if stays else None
+
+    def _log_change(self, before, word):
+        """Say in the log why the roster or the hello stays here, once for each change and without its text."""
+        if word and word != before:
+            audit(records.AUDIT_CARRIER, word, room_id=self.room)
+        return word
+
+    def _hello_held(self, tx, row, hello):
+        reason = outbox.held(tx, row, hello)
+        self.hello_refused = self._log_change(self.hello_refused, self._word(reason))
+        return reason is not None
+
+    def _sync(self, tx, row, people, access):
+        """State the people of this site, or keep the last stated list and return the word that says why. While the
+        check cannot run, the list stays as well."""
+        if access is None:
+            # Nobody is withdrawn: an account ID that left the list could never come back.
+            return "exchange_unavailable"
+        # A list that may not leave is not stored either: its members would lose the partner's yes to the last one.
+        tx.execute("SAVEPOINT stated")
+        try:
+            people.sync_local(_profiles(tx, access, people), pairing=row)
+            reason = outbox.held(tx, row, people.statement())
+            refused = self._word(reason)
+        except Refusal as refusal:
+            if refusal.error not in ROSTER_REFUSALS:
+                raise
+            reason = refused = refusal.error
+        if reason is not None:
+            tx.execute("ROLLBACK TO stated")
+        tx.execute("RELEASE stated")
+        return refused
+
+    def _export(self, tx, row):
+        """Number the waiting lines, or keep them without a number while the secret check cannot run. The reason goes
+        to the page, and to the log once for each change. Only the refusal of the check is caught."""
+        unchecked = None
+        try:
+            outbox.export(tx, row, self.secret_check())
+        except outbox.CheckRefusal as refusal:
+            unchecked = refusal.reason
+        self._tell(unchecked)
         self.unchecked = unchecked
 
     def _maintain(self, tx, row):
         if row["state"] != "confirmed" or not outbox._may_send(tx, row, "roster"):
             self.unchecked = None       # nothing may be sent at all, so the lines do not wait for the check
             return
-        pair, access = row["pair"], self._access()
+        pair = row["pair"]
         people = roster.Roster(tx, pair)
-        self._sync(tx, row, people, access)
+        refused = self._sync(tx, row, people, self._access())
         numbers = api_settings.read(tx)[0]
         statement = people.statement(numbers if numbers["show_limits"] else None)
         previous = _last(tx, pair, "roster")
         if any(field not in previous or previous[field] != value for field, value in statement.items()):
-            outbox.number(tx, row, "roster", statement)
+            reason = outbox.held(tx, row, statement)
+            if reason is None:
+                outbox.number(tx, row, "roster", statement)
+            else:
+                refused = self._word(reason) or refused
+        self.refused = self._log_change(self.refused, refused)
 
-        self._export(tx, row, access)
+        self._export(tx, row)
         _receipts(tx, row)
         # The clean-up has its own time: it rewrites the branch, so it runs once a day also without a daily receipt.
         # The pruning of the partner's text keeps the same time (section 5.4): it runs once a day, whether or not
         # the clean-up dropped an envelope, and before the time of the day is saved.
         name = "exchange_clean_up:" + pair
         if _due(tx, name):
-            if retention.clean_up(tx, pair, site=row["site"], epoch=row["epoch"], seal=seal(row)):
-                if (not outbox.number(tx, row, "hello", self._hello(row, True))
+            hello = self._hello(row, True)
+            # The clean-up drops lines that a new hello and a new roster replace. While one of the two has to stay
+            # here, nothing is dropped, and the next day tries again.
+            may_leave = not self._hello_held(tx, row, hello) and outbox.held(tx, row, statement) is None
+            if may_leave and retention.clean_up(tx, pair, site=row["site"], epoch=row["epoch"], seal=seal(row)):
+                if (not outbox.number(tx, row, "hello", hello)
                         or not outbox.number(tx, row, "roster", statement)):
                     raise ValueError("exchange_unavailable")
             retention.prune_external(tx, pair)
@@ -274,11 +342,17 @@ class Running:
                 first = tx.execute("SELECT type FROM exchange_outbox WHERE pair=? AND epoch=? AND n=1",
                                    (pair, row["epoch"])).fetchone()
                 if first is None:
-                    if outbox.number(tx, row, "hello", self._hello(row, False)) != (row["epoch"], 1):
+                    hello = self._hello(row, False)
+                    if (not self._hello_held(tx, row, hello)
+                            and outbox.number(tx, row, "hello", hello) != (row["epoch"], 1)):
                         raise ValueError("exchange_unavailable")
                 elif first[0] != "hello":
                     raise ValueError("exchange_unavailable")
+                else:
+                    self._renew_hello(tx, row)
             else:
+                # Also in a pass: a hello that waited for the check at the start goes out when the check runs.
+                self._renew_hello(tx, row)
                 self._maintain(tx, row)
 
         streams = inbox.streams(self.room, pair=pair)

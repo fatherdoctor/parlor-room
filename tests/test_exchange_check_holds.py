@@ -1,4 +1,5 @@
-"""Two sites while the secret check of one of them cannot run: its chat lines wait, and nothing else stops."""
+"""Two sites while the secret check of one of them cannot run: its chat lines and its list of people wait, and
+nothing else stops."""
 
 import contextlib
 import io
@@ -119,10 +120,10 @@ class CheckHoldsTests(join.JoinTests):
         self.assertIn(OF_SOUTH, self.bodies("north"))
         self.assertEqual(self.page("south")["exchange"]["outbound"][str(of_south)], {"state": "taken"})
         self.assertNotIn(EARLIER, self.bodies("south"))
-        # So does the list of people. Without the access record its last statement stays, and nobody is withdrawn.
+        # The list of people waits for the check too: its last statement stays, and nobody is withdrawn.
         self.assertEqual([(row["name"], row["active"]) for row in self.members("south")["outside"]
                           if row["role"] == "agent"],
-                         [("Rivet" if missing == "access.json" else "Scout", True)])
+                         [("Rivet" if missing else "Scout", True)])
         # The daily part runs too: the text of the partner that is older than the days North keeps leaves its room.
         self.ahead += records.RECEIPT_DAILY_SECONDS
         self.settle()
@@ -151,6 +152,7 @@ class CheckHoldsTests(join.JoinTests):
             self.settle()
 
         self.assertEqual(self.crossed_lines(), LINES)
+        self.assertEqual([row["name"] for row in self.members("south")["outside"] if row["role"] == "agent"], ["Scout"])
         outbound = self.page("north")["exchange"]["outbound"]
         self.assertEqual([outbound[str(seq)] for seq in waiting], [{"state": "taken"}] * len(LINES))
         # The check that ran late still keeps what it looks for.

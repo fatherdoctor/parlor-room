@@ -27,7 +27,10 @@ stands beside the table and not in it.
 A writer waits while the partner has not confirmed its statement of now. Until the partner confirms the first member
 of this site in a pairing, `export` stops before the first line of such a writer, and the lines keep their order.
 From then on, also when no member is confirmed at its newest statement, such a line is passed over for good with the
-reason `not_confirmed`, and the lines of the others go on. The roster keeps that moment.
+reason `not_confirmed`, and the lines of the others go on. The roster keeps that moment. A member of this site that
+is not on the stated list, for example because the list was refused, is such a writer too.
+
+The text of a `hello` and of a `roster` gets the same check as a message (`held`) before the line gets a number.
 
 The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
 one transaction, so a stop at any point leaves all of them or none.
@@ -45,13 +48,20 @@ import re
 from contextlib import contextmanager
 
 from ..masking import mask_text
-from ..room import store
+from ..room import roster as room_roster, store
 from ..room.pipeline import Refusal
 from . import keys, receipts, records, roster
 
 
-_OPERATOR = records.MEMBER_ROLES[1]
+_AGENT, _OPERATOR = records.MEMBER_ROLES
 account_crossing_id = roster.account_crossing_id
+
+# Room ID -> the running exchange of the room (`running.registered`), from before its start to its end. It gives the
+# access values for the check (`secret_check`) and the accounts that may write (`people`).
+SITES = {}
+# The control types with text that a person or a configuration wrote.
+CHECKED_TYPES = ("hello", "roster")
+STAYS = records.UNSENT_REASONS[0]       # the `why` of a line that the check keeps here
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS exchange_outbox (
@@ -124,11 +134,13 @@ def ensure_schema(tx):
 
 class CheckRefusal(Refusal):
     """The secret check cannot run. `reason` says which check it was, as the page and the log may show it: a file by
-    its place in the settings (1 for the first) and the length of that list, never by its path."""
+    its place in the settings (1 for the first) and the length of that list, never by its path. Without a file it is
+    the access record."""
 
-    def __init__(self, file, of):
+    def __init__(self, file=None, of=None):
         super().__init__(503, "exchange_unavailable")
-        self.reason = {"why": records.WAITS_FOR_FILE, "file": file, "of": of}
+        self.reason = ({"why": records.WAITS_FOR_ACCESS} if file is None else
+                       {"why": records.WAITS_FOR_FILE, "file": file, "of": of})
 
 
 class SecretCheck:
@@ -181,6 +193,32 @@ def _pieces(text):
         for length in MADE_LENGTHS:
             for start in range(len(run) - length + 1):
                 yield run[start:start + length]
+
+
+def _texts(value):
+    """Each text in the fields of a control line. An `id` is made by this program, so it is left out."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for name, part in value.items():
+            if name != "id":
+                yield from _texts(part)
+    elif isinstance(value, (list, tuple)):
+        for part in value:
+            yield from _texts(part)
+
+
+def held(tx, pairing, fields):
+    """Why a control line with these fields stays here, or None when it may leave: `{"why": "secret"}`, or the
+    `reason` of a `CheckRefusal` while the check cannot run. It never holds the text."""
+    site = SITES.get(tx.room.id)
+    try:
+        check = site.secret_check() if site is not None else SecretCheck(
+            files=getattr(getattr(tx.room, "exchange", None), "secret_files", ()))
+        holds_secret = check.load(tx, pairing)
+    except CheckRefusal as refusal:
+        return refusal.reason
+    return {"why": STAYS} if any(holds_secret(text) for text in _texts(fields)) else None
 
 
 # --- The cursor ---
@@ -325,7 +363,8 @@ def start_epoch(tx, pairing, hello):
     """The Confirm of a key change: end the numbers of the old epoch and give the one `hello` the first number of
     the pending one; return its `Position`. `hello` has the fields of the type without `confirmed` and `prev_last`.
     From here on nothing is numbered until the key file has switched. `exported_through` does not move, so the chat
-    that waits gets its numbers in the new epoch. A repeat after a restart changes nothing."""
+    that waits gets its numbers in the new epoch. A repeat after a restart changes nothing. A `hello` that the check
+    holds is refused before anything is written, so the old epoch goes on."""
     _check_room(tx, pairing)
     pending = pairing.get("next")
     if pairing["state"] != "confirmed" or pending is None or pending["epoch"] != pairing["epoch"] + 1:
@@ -336,6 +375,8 @@ def start_epoch(tx, pairing, hello):
         return place
     if epoch != pairing["epoch"]:
         raise ValueError("The key file and the outbox are in different epochs")
+    if held(tx, pairing, hello) is not None:
+        raise Refusal(records.ERRORS["exchange_state"], "exchange_state")
     _write(tx, pairing["pair"], epoch=place.epoch, next_n=place.n)
     return _append(tx, pairing, "hello", {**hello, "confirmed": True})
 
@@ -344,11 +385,13 @@ def start_epoch(tx, pairing, hello):
 
 def number(tx, pairing, kind, fields):
     """Number one envelope of a control type; return its `Position`, or None when nothing may be sent now: after a
-    cut, during a key change, and before both sites confirmed for every type but `hello`. The outbox sets
-    `prev_last` of a `hello`."""
+    cut, during a key change, and before both sites confirmed for every type but `hello`. A `hello` or a `roster`
+    that the check holds is None too, and `held` says why. The outbox sets `prev_last` of a `hello`."""
     if kind not in records.CONTROL_TYPES or kind == "gone":
         raise ValueError("A message is numbered by export, and gone by remove")
-    return _append(tx, pairing, kind, fields) if _may_send(tx, pairing, kind) else None
+    if not _may_send(tx, pairing, kind) or (kind in CHECKED_TYPES and held(tx, pairing, fields) is not None):
+        return None
+    return _append(tx, pairing, kind, fields)
 
 
 def export(tx, pairing, check):
@@ -368,8 +411,8 @@ def export(tx, pairing, check):
         return []
     holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
     formats, features = json.loads(partner["formats"]), json.loads(partner["features"])
-    stated, waiting = _stated(tx, pair)
-    ever_confirmed = roster.Roster(tx, pair).ever_confirmed()
+    stated, waiting = _stated(tx, pairing)
+    ever_confirmed= roster.Roster(tx, pair).ever_confirmed()
     places = []
     for row in rows:
         sender = _crossing_id(tx, pairing, stated, row)
@@ -387,7 +430,7 @@ def export(tx, pairing, check):
         needed = {FEATURES[name] for name in (row["kind"], *fields) if name in FEATURES}
         # The reference and the key of the outcome cross as well, so they are looked at with the body.
         if any(holds_secret(text) for text in (row["body"], row["ref_id"], row["outcome_key"]) if text):
-            why = "secret"
+            why = STAYS
         elif records.CONTRACT_VERSION not in formats or not needed <= set(features):
             why = "unsupported"
         else:
@@ -398,10 +441,11 @@ def export(tx, pairing, check):
     return places
 
 
-def _stated(tx, pair):
-    """The confirmed crossing IDs and the local statements still awaiting confirmation."""
+def _stated(tx, pairing):
+    """The confirmed crossing IDs, and the members of this site still awaiting confirmation: those with a statement,
+    and those that are not on the stated list."""
     agents, operators, waiting = {}, {}, {}
-    for member in roster.Roster(tx, pair).members():
+    for member in roster.Roster(tx, pairing["pair"]).members():
         if member["site"] != roster.LOCAL:
             continue
         if member["state"] == roster.CONFIRMED and member["confirmed_rev"] == member["rev"]:
@@ -409,6 +453,17 @@ def _stated(tx, pair):
             confirmed[member["member_id"]] = member["crossing_id"]
         elif member["state"] in (roster.PROPOSED, roster.CONFIRMED):
             waiting[member["role"], member["member_id"]] = member
+    unstated = [member for member in room_roster.Roster.of(tx.room)
+                if member.member_id not in agents and (_AGENT, member.member_id) not in waiting]
+    profiles = room_roster.Profiles.stored(tx) if unstated else {}
+    for member in unstated:
+        name = room_roster.Profiles.shown(member, profiles)["name"] or member.handle
+        waiting[_AGENT, member.member_id] = {"name": name}
+    site = SITES.get(tx.room.id)
+    for account in site.people() if site is not None else ():
+        if account not in operators and (_OPERATOR, account) not in waiting:
+            waiting[_OPERATOR, account] = {"name": tx.room.exchange.operator_name,
+                                           "crossing_id": account_crossing_id(pairing, account)}
     return (agents, operators), waiting
 
 
@@ -612,13 +667,13 @@ def local_outbound(tx, pair, pairing=None, unchecked=None):
     through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return
-    stated, waiting = _stated(tx, pair)
+    stated, waiting = _stated(tx, pairing)
     if unchecked or waiting and not roster.Roster(tx, pair).ever_confirmed():
         for row in tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
                               " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)):
             member = _waiting_member(tx, pairing, waiting, row)
             if unchecked:
-                # A line of the partner, a note or a line of nobody on the roster never leaves, so it does not wait.
+                # A line of the partner, a note or a line of nobody of this site never leaves, so it does not wait.
                 if member is not None or _crossing_id(tx, pairing, stated, row) is not None:
                     yield {"seq": row["seq"], "state": records.WAITING, **unchecked}
             elif member is not None:

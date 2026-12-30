@@ -11,12 +11,14 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import exchange
 from parlor_room.exchange import api, carrier_socket, envelope, inbox, keys, records, running
 from parlor_room.room import catalog, members, service, store
 from parlor_room.room.pipeline import Message
+from parlor_room.routes import Request
 from parlor_room.sessions import Settings
 from parlor_room.site_config import Profile, RoomConfig, RoomExchange, RoomMember
 from parlor_room.version import version
@@ -32,6 +34,8 @@ def configure(folder, socket_folder=None):
                       (agent,), kind="shared", exchange=block)
     settings.rooms = (room,)
     store.configure(settings.rooms)
+    # A site that serves has an access record. Without one no line of the exchange may leave.
+    settings.access.issue()
     return settings
 
 
@@ -415,6 +419,122 @@ class RunningTests(unittest.TestCase):
             self.assertEqual(self.bodies(), [value])
             with store.transaction(self.room) as tx:
                 self.assertEqual([row[0] for row in tx.execute("SELECT why FROM exchange_unsent")], ["secret"])
+
+    def exchange_block(self, **changes):
+        """Another `exchange` block of the room, as the next start of the server reads it."""
+        room = self.settings.rooms[0]
+        self.settings.rooms = (replace(room, exchange=replace(room.exchange, **changes)),)
+        store.configure(self.settings.rooms)
+
+    def secret_file(self):
+        """One secret file of the room: its path and the value in it."""
+        value, path = secrets.token_hex(16), self.folder / "sign-in.txt"
+        path.write_text(value + "\n")
+        self.exchange_block(secret_files=(str(path),))
+        return path, value
+
+    def call_name(self, name):
+        with store.transaction(self.room) as tx:
+            members.set_profile(tx, "scout", name, None, None)
+
+    def test_a_list_with_a_secret_stays_and_the_last_one_holds_until_the_name_changed(self):
+        _, value = self.secret_file()
+        self.pending()
+        self.hello()
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), self.run_site():
+            site = api.running(self.room)
+            self.confirm_stated()
+            before = self.stated()
+            self.call_name("Scout " + value)
+            self.say("An ordinary line.")
+            site.need()
+            site.need()
+            self.assertEqual(self.stated(), before)
+            # The partner's yes to the last list holds, so the member goes on writing.
+            self.assertEqual(self.bodies(), ["An ordinary line."])
+            self.call_name("Rivet")
+            site.need()
+            self.assertEqual([member["name"] for member in self.stated() if member["role"] == "agent"], ["Rivet"])
+        self.assertEqual([row["result"] for row in map(json.loads, log.getvalue().splitlines())
+                          if row["action"] == records.AUDIT_CARRIER], ["secret"])
+        self.assertNotIn(value, log.getvalue() + json.dumps(self.lines()))
+
+    def test_a_hello_with_a_secret_stays_until_the_name_changed(self):
+        _, value = self.secret_file()
+
+        def interrupted():
+            self.file.cut()
+            self.pending()
+
+        # The first hello of a pairing, and the one of a Confirm that the start of the server finishes.
+        for what, prepare, held, sent in (("the first", self.file.invite, "invited", "invited"),
+                                          ("of a Confirm", interrupted, "accepted", "confirmed")):
+            with self.subTest(what):
+                prepare()
+                for name, state, types in (("Moss " + value, held, []), ("Moss", sent, ["hello"])):
+                    self.exchange_block(operator_name=name)
+                    with self.run_site():
+                        self.assertEqual(api.running(self.room).need()["state"], state)
+                        self.assertEqual([line["type"] for line in self.lines()], types)
+
+    def test_nothing_is_numbered_while_the_check_cannot_run(self):
+        secret_file, _ = self.secret_file()
+        away = self.folder / "away"
+        for path in (secret_file, self.settings.access.path):
+            with self.subTest(path.name, line="hello"):
+                self.file.invite()
+                path.rename(away)
+                with self.run_site():
+                    site = api.running(self.room)
+                    site.need()
+                    self.assertEqual(self.lines(), [])
+                    away.rename(path)
+                    site.need()
+                    self.assertEqual([line["type"] for line in self.lines()], ["hello"])
+                self.file.cut()
+        self.pending()
+        self.hello()
+        with self.run_site():
+            site = api.running(self.room)
+            for name, path in (("Rivet", secret_file), ("Juniper", self.settings.access.path)):
+                with self.subTest(path.name, line="roster"):
+                    before = self.lines()
+                    path.rename(away)
+                    self.call_name(name)
+                    site.need()
+                    self.assertEqual(self.lines(), before)
+                    away.rename(path)
+                    site.need()
+                    self.assertEqual([line["type"] for line in self.lines()[len(before):]], ["roster"])
+                    self.assertIn(name, [member["name"] for member in self.stated()])
+
+    def test_a_line_of_a_member_that_the_list_has_no_place_for_says_so(self):
+        self.pending()
+        self.hello()
+        with self.run_site():
+            self.confirm_stated()
+        room = self.settings.rooms[0]
+        more = [RoomMember(f"scout-{i}", f"scout-{i}", secrets.token_hex(32), profile=Profile(f"Pebble {i}", "blue"))
+                for i in range(2, 10)]
+        self.settings.rooms = (replace(room, members=(*room.members, *more)),)
+        store.configure(self.settings.rooms)
+        self.settings.access.change(lambda record: record["accounts"].append(dict(label="Kite", role="operator")))
+        person = self.settings.access.read()["accounts"][-1]["id"]
+        with self.run_site():
+            with store.transaction(self.room) as tx:
+                ninth = store.append(tx, Message("scout-9", "agent", secrets.token_hex(16), "The ninth."))
+                new = store.append(tx, Message(person, "operator", secrets.token_hex(16), "A new person."))
+            self.say("A stated member.")
+            api.running(self.room).need()
+            answer = api.status(Request(settings=self.settings, query={"room": [self.room]}, body={},
+                                        device=SimpleNamespace(role="viewer")))
+            outbound = answer.data["exchange"]["outbound"]
+        self.assertEqual(self.bodies(), ["A stated member."])
+        for seq, name in ((ninth.seq, "Pebble 9"), (new.seq, "Moss")):
+            with self.subTest(name):
+                self.assertEqual(outbound[str(seq)],
+                                 {"state": records.NOT_SENT, "why": records.NOT_CONFIRMED, "name": name})
 
     def test_a_second_origin_stops_the_recovery_of_an_interrupted_confirmation(self):
         """The recovery at the start reads the second origin again before it publishes. Two sites used one
