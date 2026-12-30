@@ -62,6 +62,10 @@ def add_arguments(commands):
     passkeys.add_argument("switch", choices=("on", "off"))
     passkeys.add_argument("config", type=Path, nargs="?", help=CONFIG_HELP)
     passkeys.add_argument("--account", metavar="ID", help="with on: the owner who makes the first passkey")
+    passkeys.add_argument("--reset-passkeys", action="store_true",
+                          help="with on: confirm removal of the chosen owner's passkeys if their slots are full")
+    passkeys.add_argument("--emergency", action="store_true",
+                          help="with off: allow link sign-in even when no enabled owner has a free passkey slot")
 
 
 def openssl_proves(path):
@@ -203,7 +207,7 @@ def terminal_link(settings, reset, account):
     return access.reset_passkeys(who), "passkey"
 
 
-def turn_on(settings, account):
+def turn_on(settings, account, *, reset_passkeys=False):
     """Prove the four things, in this order, and then make the one link that changes the mode. Returns its line."""
     access, site = settings.access, settings.site
     if access.mode() == "passkey":
@@ -215,7 +219,7 @@ def turn_on(settings, account):
         raise Stopped(f"Passkeys stay off: the program at {site.sign_in.openssl} does not tell a true signature from "
                       "a false one; put OpenSSL 1.1.1 or newer there, as a file of root that no other account can write")
     try:
-        owner = access.try_way_back(account)
+        owner = access.try_way_back(account, reset_passkeys=reset_passkeys)
     except OSError:
         raise Stopped("Passkeys stay off: the access file cannot be written; give its folder to this account "
                       "with mode 0700") from None
@@ -224,18 +228,28 @@ def turn_on(settings, account):
     if not page_answers(settings):
         raise Stopped(f"Passkeys stay off: Parlor Room does not answer at {site.sign_in.origin}; start "
                       "its server (parlor-room serve) at that address and run this again")
-    return f"{site.sign_in.origin}/#passkey={access.mode_change_link(owner)}"
+    if reset_passkeys:
+        _, label, count = access.owner_passkeys(owner)
+        if not agreed(f"This removes all {count} of {label}'s passkeys and ends the sign-ins they made. "
+                      "Go on? [y/N] "):
+            raise Stopped("Nothing was changed.", "cancelled")
+        if not can_print():
+            raise Stopped("Cannot print the link. Nothing was changed.")
+    value = access.mode_change_link(owner, reset_passkeys=reset_passkeys)
+    return f"{site.sign_in.origin}/#passkey={value}"
 
 
-def turn_off(settings, account):
+def turn_off(settings, account, *, emergency=False):
     access = settings.access
     mode = access.mode()
     if mode != "passkey":
         raise Stopped("Passkeys are off already." if mode else RECOVERY)
+    warning = (" If no enabled owner has a free passkey slot, turning passkeys back on will require a reset."
+               if emergency else "")
     if not agreed("This turns passkeys off. A link from this terminal then signs a browser in, and whoever holds a "
-                  "session's cookie does every act of its role with no touch. Go on? [y/N] "):
+                  f"session's cookie does every act of its role with no touch.{warning} Go on? [y/N] "):
         raise Stopped("Nothing was changed.", "cancelled")
-    access.set_link_mode()
+    access.set_link_mode(emergency=emergency)
     return ("Passkeys are off. A link of parlor-room key or enroll-device signs a browser in again, and a session's "
             "cookie alone does every act of its role. The passkeys are kept. Turn them on again: parlor-room passkeys on")
 
@@ -256,7 +270,16 @@ def run(args, settings):
         print("Use the configured enrollment account", file=sys.stderr)
         return 2
     try:
-        line = (turn_on if args.switch == "on" else turn_off)(settings, args.account)
+        emergency = getattr(args, "emergency", False)
+        reset_passkeys = getattr(args, "reset_passkeys", False)
+        if args.switch == "on":
+            if emergency:
+                raise Stopped("--emergency is only for passkeys off")
+            line = turn_on(settings, args.account, reset_passkeys=reset_passkeys)
+        else:
+            if reset_passkeys:
+                raise Stopped("--reset-passkeys is only for passkeys on")
+            line = turn_off(settings, args.account, emergency=emergency)
     except Stopped as exc:
         audit(action, exc.result)
         print(exc, file=sys.stderr)

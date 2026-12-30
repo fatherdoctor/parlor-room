@@ -9,6 +9,8 @@ const {
 
 const silent = () => new Promise(() => {});
 const again = page => page.locator(".receipt .again");
+const menu = page => page.locator("dialog.member-menu[open]");
+const chooseOption = (page, name) => menu(page).getByRole("menuitem", { name, exact: true }).click();
 
 test("a refused upload keeps the question and says why, and a send that did not arrive is tried again", async () => {
   const refused = (status, error) => route => route.fulfill({ status, json: { error } });
@@ -28,7 +30,6 @@ test("a refused upload keeps the question and says why, and a send that did not 
       await add(page, text(handlers.name ?? "notes.txt"));
       await press(page);
       await again(page).waitFor();
-      assert.ok((await again(page).textContent()).includes(words), await again(page).textContent());
       assert.equal(await mine(page).locator(".copy").textContent(), "Look at this");
       assert.equal(await page.locator("#events .file-box").count(), 1);
       const asked = [count("upload"), count("send")];
@@ -36,6 +37,8 @@ test("a refused upload keeps the question and says why, and a send that did not 
       await pause(200);
       assert.deepEqual([count("upload"), count("send")], asked, "nothing goes out by itself");
       await again(page).click();
+      await menu(page).getByText(words).waitFor();
+      await chooseOption(page, "Send again");
       await until(() => count("upload") + count("send") > asked[0] + asked[1], "the second try");
       await again(page).waitFor();
       assert.equal(count("upload"), uploads, words);
@@ -45,7 +48,7 @@ test("a refused upload keeps the question and says why, and a send that did not 
   }
 });
 
-test("a lost answer is uncertain, only two presses send again, and a queued one says so", async () => {
+test("a lost answer is uncertain, Send again repeats it, and a queued one says so", async () => {
   const queued = route => route.fulfill({ json: { ok: true, state: "sent", queued: true } });
   await withChat(async ({ page, emit, count, sent }) => {
     await emit(snapshot());
@@ -58,9 +61,9 @@ test("a lost answer is uncertain, only two presses send again, and a queued one 
     await pause(300);
     assert.equal(count("send"), 1);
     await again(page).click();
-    await pause(200);
-    assert.equal(count("send"), 1, "the first press only asks");
-    await again(page).click();
+    await menu(page).getByText("Look before you send it again.").waitFor();
+    assert.equal(count("send"), 1, "opening the menu sends nothing");
+    await chooseOption(page, "Send again");
     await page.getByText("Queued: Codex reads it after this step").waitFor();
     const second = sent()[1];
     assert.equal(second.again, submission);
@@ -81,8 +84,7 @@ test("a sent file that no transcript shows can be sent once more, and a refusal 
     const { submission } = sent()[0];
     await emit(snapshot({ submissions: [{ id: submission, state: "asked", file_ids: [hexId(1)] }] }));
     await again(page).click();
-    await pause(200);
-    await again(page).click();
+    await chooseOption(page, "Send again");
     await page.getByText("Not sent once more. Look whether the first one arrived.").waitFor();
     assert.deepEqual([sent()[1].again, sent()[1].file, count("upload")], [submission, hexId(1), 1]);
     assert.equal(await page.getByText("Nothing was sent").count(), 0);
@@ -103,21 +105,21 @@ test("a picture or a file whose first send may have arrived says so and offers n
       await field(page).fill("Look at this");
       await prepare(page);
       await press(page);
-      // The first send loses its answer, so the row is unsure, and the two presses send it once more.
+      // The first send loses its answer, so the row is unsure, and the menu offers to send it once more.
       await again(page).waitFor();
       const { submission } = sent()[0];
       await emit(snapshot({ submissions: [{ id: submission, state: "asked", [ids]: [hexId(1)] }] }));
       await again(page).click();
-      await pause(200);
-      assert.equal(count("send"), 1, `${name}: the first press only asks`);
-      await again(page).click();
+      await menu(page).waitFor();
+      assert.equal(count("send"), 1, `${name}: opening the menu sends nothing`);
+      await chooseOption(page, "Send again");
       await page.getByText(LINE).waitFor();
       const row = mine(page).filter({ hasText: LINE });
       assert.equal(await row.count(), 1, `${name}: one row says it`);
       assert.equal(await row.locator(".receipt .again").count(), 0, `${name}: no press on the row`);
-      assert.equal(await page.getByText("Tap to try again").count(), 0, `${name}: no retry`);
+      assert.equal(await row.getByRole("button", { name: /Check options/ }).count(), 0, `${name}: no retry`);
       // The message sent first stays unsure, and only the new row loses its press: the press is on every other row.
-      const first = mine(page).filter({ hasText: "Not sure it arrived. Look before you send it again" });
+      const first = mine(page).filter({ hasText: "Not sure it arrived. Check options" });
       assert.equal(await first.count(), 1, `${name}: the message sent first is still unsure`);
       assert.equal(await first.locator(".receipt .again").count(), 1, `${name}: its row keeps the press`);
       // The saved row keeps the mark, so a reload does not bring the button back.
@@ -165,7 +167,10 @@ test("after a reload the page looks the submission up, and a file that is lost c
     await page.reload();
     await ready("rivet");
     await emit(snapshot());
-    await page.getByText("Not sent. The file is lost. Tap to get the text back").click();
+    await again(page).click();
+    await menu(page).getByText("The file is lost.").waitFor();
+    assert.equal(await menu(page).getByRole("menuitem", { name: "Send again" }).count(), 0);
+    await chooseOption(page, "Edit");
     assert.equal(await field(page).inputValue(), "Look at this");
     await page.getByText("The file is lost. Add it again.").first().waitFor();
     assert.equal(await mine(page).count(), 0);

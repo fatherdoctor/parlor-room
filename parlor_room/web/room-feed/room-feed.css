@@ -104,10 +104,12 @@
 .feed > * { flex: none; }
 .room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
 /* The small gap has no room for the delivery sign, so the last message of a group shows it for those before it. A message
-   that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. */
-.room[data-form="group"] > .feed > .message:has(+ [data-follows]) > .receipt:is([data-word="Sent"], [data-word="Received"]) > .sign {
+   that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. In a shared room each
+   mark says something of its own message alone (data-marked, message.js): it stays, and the next bubble has the normal gap. */
+.room[data-form="group"] > .feed > .message:not([data-marked]):has(+ [data-follows]) > .receipt:is([data-word="Sent"], [data-word="Received"]) > .sign {
   display: none;
 }
+.room[data-form="group"] > .feed > .message[data-marked] + [data-follows] { margin-block-start: 0; }
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }
 .new-line { position: sticky; inset-block-end: 0; align-self: center; }

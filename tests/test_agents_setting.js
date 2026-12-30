@@ -108,8 +108,9 @@ async function main() {
     assert.deepEqual(buttons.filter(button => button.getAttribute("aria-haspopup") === "dialog").map(button => button.textContent),
       index === 2 ? [] : ["Rename", "Trophies"]);
   }
-  // The button of Trophies opens the window of its own agent, and the row of an agent of another host has none.
-  // The window of the trophies looks for one part of itself by class, so a node answers for that here.
+  // The button of Trophies opens the window of its own agent on the list of its trophies, and the row of an agent of
+  // another host has none. The gift form is one press from the list. The window of the trophies looks for one part of
+  // itself by class, so a node answers for that here.
   FakeNode.prototype.querySelector = function (selector) {
     return selector.startsWith(".")
       ? this.all(node => (node.getAttribute("class") ?? "").split(" ").includes(selector.slice(1)))[0] ?? null
@@ -121,8 +122,16 @@ async function main() {
   trophies(rows()[0]).focus(); trophies(rows()[0]).fire("click"); await settle();
   const trophyWindow = doc.body.all(node => node.localName === "dialog"
     && (node.getAttribute("class") ?? "").split(" ").includes("trophy-window"))[0];
+  const gift = text => trophyWindow.all(node => node.localName === "button" && node.textContent === text)[0];
   assert(trophyWindow.textContent.includes("Trophies of Friendly one"), "the window is of the agent of the row");
-  assert(trophyWindow.textContent.includes("Give Friendly one a trophy"));
+  assert(trophyWindow.textContent.includes("Friendly one has no trophy now"), "the window opens on the list");
+  // The gift button stands below the list, and not above it: it is the last part of the window, after the line that
+  // says the agent has none.
+  const stood = trophyWindow.all(() => true);
+  const line = stood.find(node => (node.getAttribute("class") ?? "").split(" ").includes("hint"));
+  assert(line && stood.indexOf(gift("Give a trophy")) > stood.indexOf(line), "the gift button stands below the list");
+  gift("Give a trophy").fire("click"); await settle();
+  assert(trophyWindow.textContent.includes("Give Friendly one a trophy"), "one press reaches the gift form");
   delete FakeNode.prototype.querySelector;
   assert.deepEqual(rows().map(row => actions(row).slice(2).map(button => button.textContent)),
     [["Trophies", "Remove access"], ["Trophies", "Remove access"], [], ["Trophies"]]);
