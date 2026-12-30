@@ -21,6 +21,7 @@ from parlor_room import pictures
 from parlor_room.claude_terminal import SHOW_TAIL
 from parlor_room.main import main
 from parlor_room.pictures import Owner
+from parlor_room.room.members import Identity
 from parlor_room.sessions import Session
 from parlor_room.terminal_owner import process_identity
 from parlor_room.transcript import GateUnreachable, MAX_RECORD
@@ -256,6 +257,23 @@ class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
         with patch("parlor_room.claude_terminal.time", clock):
             reply, _ = self.ask()
         self.assertEqual(reply, {"accepted": False, "reason": NOT_YET})
+
+    def test_the_gate_checks_the_owner_and_the_process_again_after_the_wait(self):
+        for name, place, check in (("the owner", self.gate, "owner_current"), ("the process", Identity, "descends")):
+            with self.subTest(case=name):
+                self.write({"type": "user", "message": {"role": "user", "content": "Show the shelf"}})
+                clock, answer = Mock(), Mock(return_value=True)
+                clock.monotonic.return_value = 0
+
+                def wake(_seconds):
+                    answer.return_value = False
+                    self.write(self.show_call())
+
+                clock.sleep.side_effect = wake
+                with patch("parlor_room.claude_terminal.time", clock), patch.object(place, check, answer):
+                    reply, looks = self.ask()
+                self.assertEqual(reply, {"accepted": False, "reason": "Run it alone"})
+                self.assertEqual(len(looks), 2)
 
     def test_the_gate_reads_only_the_end_of_a_long_transcript(self):
         """One table of like cases: `(name, records, accepted, reason)`. Every look reads no more than the end, and
