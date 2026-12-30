@@ -199,6 +199,7 @@ class CodexAdapter:
         self.allow_approvals = allow_approvals
         self.allow_controls = allow_controls and allow_send
         self._targets = {}
+        self._queued = OrderedDict()  # The ID that Codex gave a queued send, by its (edit reference, generation).
         self._listed = {}  # The choices by field.
         self._listed_after = {}  # Kept across reconnects, so that a list that hangs does not hang again at once.
         self._cwd = None
@@ -258,6 +259,7 @@ class CodexAdapter:
             self._ws = self._open()
             if not reopen or self._generation is None:
                 self._generation = secrets.token_hex(16)
+                self._queued.clear()
             self._call("initialize", {
                 "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": client_version()},
                 "capabilities": {"experimentalApi": True},
@@ -298,7 +300,9 @@ class CodexAdapter:
                     self._event(message)
                 elif type(message.get("id")) is int and message["id"] == request_id:
                     if "error" in message:
-                        raise CodexRejected(f"Codex rejected {method}")
+                        refusal = CodexRejected(f"Codex rejected {method}")
+                        refusal.error = message["error"]
+                        raise refusal
                     if not isinstance(message.get("result"), dict):
                         raise ConnectionError("Invalid result from app-server")
                     _time_left(wait)
@@ -322,7 +326,8 @@ class CodexAdapter:
         _keep_view, _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
         _turn_rows, _remember_turn_time, _pages, _history, earlier_page, _active_turn, _current_turn,
     )
-    from .codex_adapter_third import (_offer, _read_choices, _steer, control, put_file)
+    from .codex_adapter_third import (_change_queued, _handle, _offer, _queue_add, _read_choices, _steer, control,
+                                      edit_queued, put_file, queued_handle, remove_queued)
 
     def _token(self, action, target):
         if not target:
@@ -648,8 +653,11 @@ class CodexAdapter:
 
         return pictures.attempt(submission, records, submit)
 
-    def send(self, text, generation, message_id=None):
+    def send(self, text, generation, message_id=None, edit_reference=None):
         """Send one message: "turn" when a turn reads it now, "queue" when it waits for the next turn.
+
+        `edit_reference` is a name from the server for this one send. While the send waits, `edit_queued` and
+        `remove_queued` find it by that name.
 
         The queue gets the text only when Codex certainly did not take it for the running turn. A ValueError means that
         nothing was sent: every read and check before the first input ends in one. A RuntimeError that is not
@@ -671,6 +679,7 @@ class CodexAdapter:
                 raise ValueError("Codex input is unavailable") from exc
             if status not in {"active", "idle"} or generation != self._generation:
                 raise ValueError("Codex input is unavailable")
+            self._queued.pop((edit_reference, generation), None)  # The name now belongs to this send.
             # From here an input goes out, so a lost answer is a RuntimeError.
             if turn_id:
                 word = self._steer(turn_id, text)
@@ -678,13 +687,7 @@ class CodexAdapter:
                     return "turn"
                 if word != "refused":
                     raise RuntimeError("Could not confirm delivery to the current turn")
-            self._call("thread/queue/add", {
-                "threadId": self.thread_id,
-                "clientUserMessageId": str(uuid.uuid4()),
-                "input": [{"type": "text", "text": text, "text_elements": []}],
-            })
-            # In an idle thread the queue starts a turn at once, so nothing waits there.
-            return "turn" if status == "idle" else "queue"
+            return self._queue_add(text, status, edit_reference)
 
     def decide(self, approval_id, decision):
         if not isinstance(approval_id, str) or decision not in ("accept", "decline"):
