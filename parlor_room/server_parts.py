@@ -80,21 +80,34 @@ def stream_closed(connection, timeout):
     that drops an old EventSource then gives the place of its stream back at once, and not at the next heartbeat.
     True: gone. A socket with no file number, such as the stand-in of a test, has nothing to look at: the wait is a
     plain sleep and the answer is False."""
-    if getattr(connection, "fileno", None) is None:
+    fileno = getattr(connection, "fileno", None)
+    if not callable(fileno):
         time.sleep(timeout)
         return False
     try:
+        fd = fileno()
+    except (AttributeError, OSError, ValueError):
+        time.sleep(timeout)
+        return False
+    if not isinstance(fd, int) or isinstance(fd, bool):
+        time.sleep(timeout)
+        return False
+    if fd < 0:
+        return True
+    try:
+        if not select.select([connection], [], [], timeout)[0]:
+            return False
         if isinstance(connection, ssl.SSLSocket):
-            # No MSG_PEEK on a TLS socket: it would take the byte out of the stream and leave a hole in it. The one
-            # byte comes with a zero timeout instead, and the timeout the socket had comes back.
+            # SSLSocket.recv rejects MSG_PEEK; use a zero timeout with recv(1) and restore the prior timeout.
             waiting = connection.gettimeout()
             try:
                 connection.settimeout(0)
                 return connection.recv(1) == b""
             finally:
-                connection.settimeout(waiting)
-        if not select.select([connection], [], [], timeout)[0]:
-            return False
+                try:
+                    connection.settimeout(waiting)
+                except OSError:
+                    pass
         return connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
     except (TimeoutError, BlockingIOError, ssl.SSLWantReadError):
         # Nothing came within the look: the client is still there.

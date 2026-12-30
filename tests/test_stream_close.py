@@ -163,6 +163,13 @@ class StreamSocketTests(unittest.TestCase):
         self.assertFalse(stream_closed(stand_in, 0.05))
         self.assertGreaterEqual(time.monotonic() - started, 0.04)
 
+    def test_a_closed_socket_is_already_gone(self):
+        """A socket whose descriptor is already closed (-1) returns True without raising ValueError."""
+        raw, peer = socket.socketpair()
+        peer.close()
+        raw.close()
+        self.assertTrue(stream_closed(raw, 0.5))
+
 
 class TlsStreamCloseTests(unittest.TestCase):
     """Six rapid cycles over TLS. The look at an `ssl.SSLSocket` cannot peek, so it takes one byte with a zero
@@ -224,7 +231,9 @@ class TlsStreamCloseTests(unittest.TestCase):
         for number in range(6):
             with self.subTest(cycle=number):
                 server_side, client_side = self.pair()
+                started = time.monotonic()
                 self.assertFalse(stream_closed(server_side, 0.05), "an open TLS stream is not closed")
+                self.assertGreaterEqual(time.monotonic() - started, 0.04, "an open TLS look did not wait")
                 # The client goes away the way a browser that drops an EventSource does, without waiting for an
                 # answer. The short timeout keeps a TLS shutdown from waiting for one the stream never reads.
                 client_side.settimeout(1)
