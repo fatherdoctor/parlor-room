@@ -1,5 +1,6 @@
 """Invented Codex history and live input over the same direct and owner connections."""
 
+import base64
 import json
 import os
 import tempfile
@@ -18,7 +19,7 @@ from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
 from parlor_room.transcript import TranscriptAdapter
 from test_codex_adapter import ScriptedWebSocket
-from test_transcript_codex import THREAD, encode, event, item, meta, told
+from test_transcript_codex import THREAD, encode, event, item, meta, said, told
 
 
 def paired(now):
@@ -195,6 +196,30 @@ class SavedHistory(PairedHistory, unittest.TestCase):
         combined = shown(third) + [row for page in (second, first) for row in shown(page)
                                   if row[0].startswith("item-")]
         self.assertEqual(combined, self.expected[1] + self.expected[0])
+
+    def test_live_only_row_and_other_copy_keep_their_place(self):
+        with self.path.open("ab") as stream:
+            stream.write(encode(said("Same", "user", 0)) + encode(told("Same", "user", hours=0)))
+        adapter = self.connect()
+        self.wire.next_read_events = [
+            dict(method="item/completed", params=dict(threadId=THREAD, turnId="turn-27", item=row))
+            for row in (dict(id="search", type="webSearch", query="find"),
+                        dict(id="item-83", type="agentMessage", text="answer 27"))]
+        first = adapter.snapshot()
+        self.assertEqual([row["id"] for row in first["events"]][-3:], ["search", "item-83", "item-Same"])
+        page = adapter.earlier_page(first["generation"], "item-Same")
+        self.assertNotIn("Same", [row["text"] for row in page["events"]])
+
+    def test_generated_picture_keeps_its_preview(self):
+        from picture_delivery_rig import PNG
+        from parlor_room import pictures
+
+        self.enterContext(patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.home / "owner")}))
+        with self.path.open("ab") as stream:
+            stream.write(encode(item("ImageGeneration", 0, id="Pebble", result=base64.b64encode(PNG).decode())))
+        self.connect(True)
+        self.session.picture_store = pictures.Pictures(self.home)
+        self.assertEqual(self.session.read()["events"][-1]["kind"], "picture")
 
     def test_active_id_must_be_live_after_reconnect(self):
         adapter = self.connect()

@@ -1,6 +1,7 @@
 """The parts of the Codex adapter kept in their own file so that each file stays under 600 working lines:
 reading the setting lists, controlling the running turn, keeping the bytes of one file, and changing one queued send."""
 
+import base64
 import json
 import math
 import os
@@ -390,6 +391,8 @@ class Rollout(transcript.TranscriptAdapter):
         self.thread = thread
         self.identities = {}
         self.evidence = {}
+        self.made = set()  # The places of the pictures that Codex made.
+        self.images = {}
 
     def parsed(self, line, offset, info=None):
         try:
@@ -422,10 +425,13 @@ class Rollout(transcript.TranscriptAdapter):
                                         and "image" in str(part.get("type")).lower()])
                 if names:
                     self.evidence[item] = dict(names=names, hash=pictures.digest(text), time=stamp, turn=turn)
+        made = row["payload"].get("item")
+        if item and isinstance(made, dict) and made.get("type") == "ImageGeneration":
+            self.made.add(offset)
         self.identities[offset] = (item, turn)
         return stamp, offset, entries, context, None
 
-    def read(self, root, owner, previous, cursor):
+    def read(self, root, owner, previous, cursor, known=()):
         with open_rollout(root, self.path, owner) as (source, info):
             head = source.readline(transcript.MAX_TAIL + 1)
             if not head.endswith(b"\n"):
@@ -447,8 +453,22 @@ class Rollout(transcript.TranscriptAdapter):
                 self.before.loose = old.loose.copy()
                 self.identities = previous.identities.copy()
                 self.evidence = previous.evidence.copy()
+                self.made = previous.made.copy()
+            if type(cursor) is int:
+                # The other copy of the row at this place can be older. It is no second message.
+                source.seek(cursor)
+                row = self.parsed(transcript.without_pictures(source.readline(transcript.MAX_RECORD + 1)), cursor)
+                if isinstance(row, tuple) and isinstance(row[2], list):
+                    self.before.loose.setdefault((cursor, None), [(entry, None) for entry in row[2]])
             end, index = transcript.cursor_place(cursor)[:2] if cursor is not None else (info.st_size, None)
             found = self.history(source, info, end, paging=cursor is not None, before=index)
+            for event in found[0]:
+                offset = int(event["id"].split(":")[1])
+                if offset in self.made and (name := self.identities[offset][0]) not in known:
+                    # The scan drops the bytes of a picture, so its record is read again.
+                    source.seek(offset)
+                    made = json.loads(source.readline(transcript.MAX_RECORD + 1))
+                    self.images[name] = made["payload"]["item"].get("result")
             # A replacement during the scan can leave the first descriptor readable.
             with open_rollout(root, self.path, owner) as (check, now):
                 if ((now.st_dev, now.st_ino) != key or now.st_size < info.st_size
@@ -483,6 +503,34 @@ class Rollout(transcript.TranscriptAdapter):
         return rows, earlier, positions
 
 
+def _keep_made(self, images):
+    """Keep pictures that Codex made for the owner-checked preview. The caller holds no lock."""
+    kept = {}
+    for name, encoded in images.items():
+        try:
+            clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES, "image/png")[1]
+            kept[name] = (self.save_generated(name, clean) and None if self.save_generated is not None
+                          else pictures.issue(clean, "", self.thread_id, name))
+        except (TypeError, ValueError, OSError, pictures.Refusal):
+            continue
+    return kept
+
+
+def _shown_rows(self):
+    """Saved rows in file order. A live-only row stands before the next live row that is also saved."""
+    if not self._saved:
+        return {**self._events, **self._live}
+    rows, waiting = {}, list(self._live)
+    for name, row in self._events.items():
+        if name in waiting:
+            place = waiting.index(name)
+            rows.update((key, self._live[key]) for key in waiting[:place] if key not in self._events)
+            del waiting[:place + 1]
+        rows[name] = self._live.get(name, row)
+    rows.update((key, self._live[key]) for key in waiting if key not in self._events)
+    return rows
+
+
 def _saved_page(self, status, before=None):
     if status not in ("idle", "active"):
         self._disconnect()
@@ -498,13 +546,14 @@ def _saved_page(self, status, before=None):
 
     captured = identity()
     reader = Rollout(self._thread_path, self.thread_id)
-    previous, cursor = self._rollout, self._positions.get(before)
+    previous, cursor, known = self._rollout, self._positions.get(before), set(self.generated)
     self._lock.release()
     try:
         with self.read_unlocked():
             try:
-                result = reader.read(self._root, self._file_owner, previous, cursor)
-            except (OSError, ValueError, RecursionError, TypeError):
+                result = reader.read(self._root, self._file_owner, previous, cursor, known)
+                made = self._keep_made(reader.images)
+            except (OSError, ValueError, RecursionError, TypeError, KeyError):
                 result = False
     finally:
         self._lock.acquire()
@@ -523,6 +572,7 @@ def _saved_page(self, status, before=None):
         return None, True, status
     rows, earlier, positions = result
     self._rollout = reader
+    self.generated.update(made)
     if before is None:
         for name in self._live.keys() - rows.keys():
             positions[name] = reader.before.size

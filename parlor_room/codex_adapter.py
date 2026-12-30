@@ -338,6 +338,7 @@ class CodexAdapter:
         _turn_rows, _remember_turn_time, _pages, _history, earlier_page, _active_turn, _current_turn,
     )
     from .codex_adapter_third import (_init_history, _reset_history, _saved_page, _select_history, change_setting,
+                                      _keep_made, _shown_rows,
                                       _change_queued, _handle, _offer, _queue_add, _read_choices, _steer, control,
                                       edit_queued, put_file, queued_handle, remove_queued)
 
@@ -529,14 +530,14 @@ class CodexAdapter:
                 status = "unavailable"
                 self._pending.clear()
             turn = None
-            events = {**self._events, **self._live}
+            events = self._shown_rows()
             if too_long:
                 self._kept = self._generation, events, dict(self._turn_times)
             if status == "active" and not too_long:
                 generation = self._generation
                 try:
                     turn = self._active_turn(budget)
-                    events = {**self._events, **self._live}
+                    events = self._shown_rows()
                 except (ValueError, RuntimeError):
                     self._keep_view(generation, events)
             result: Snapshot = {
