@@ -17,9 +17,9 @@ import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../
 import { buildOtherBoxes, buildOwnBoxes, failure, isHere, joinNames, kindColor, listOf, near, passkeyName, stateWords } from "./devices_parts.js";
 import { ANSWER_MS, LinkOnce } from "./link-once.js";
 import { LostList, LostReport, refusal } from "./lost-device.js";
+import { loadAccounts, ownerAccounts } from "./people.js";
 import { qrCells } from "./qr.js";
 
-const LIST_FAILED = "Could not load the devices of the other people. Open Settings again to try again.";
 const PASSKEYS_OFF = {
   name_needed: "Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or parlor.localhost).",
   openssl_needed: "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at /usr/bin/openssl.",
@@ -358,9 +358,8 @@ export function DevicesSetting() {
   // Counts what ends a link that is on the screen.
   const [ends, setEnds] = useState(0);
   const owner = useStore(state => can("administer", state));
-  const [opened, setOpened] = useState(0);
-  const [others, setOthers] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const opened = useRef(false);
+  const { list: others, failed } = useStore(ownerAccounts);
   // An id is never used again, so an answer from before a sign-out cannot bring a session back.
   const [gone, setGone] = useState(() => new Set());
   // The lists of lost passkeys that are open, by ID: the passkey is gone from the person, and its box stays for the list.
@@ -392,9 +391,11 @@ export function DevicesSetting() {
   // The dialog is drawn once, when the page starts, and an old list is of no use. So each opening asks again.
   useLayoutEffect(() => {
     const look = () => {
-      setOpened(count => count + 1);
+      opened.current = true;
       setEnded(false);
       setSaid("");
+      // Asked in the event itself, so that People, which looks right after it, shares this one request.
+      if (listOf(me(getState()).devices).length) void loadAccounts({ opening: true });
       // Another device can have made or removed a passkey since the page was loaded.
       if (me(getState()).mode === "passkey") void refreshMe();
     };
@@ -413,14 +414,9 @@ export function DevicesSetting() {
     if (!hasChats) setEnds(count => count + 1);
   }, [hasChats]);
   useEffect(() => {
-    if (!opened || !owner || !known) return undefined;
-    let current = true;
-    setFailed(false);
-    answered(request("/api/accounts"), ANSWER_MS).then(
-      answer => { if (current) setOthers(answer); },
-      () => { if (current) setFailed(true); });
-    return () => { current = false; };
-  }, [opened, owner, known, person.account]);
+    // The person can become known, or another one, after the opening.
+    if (opened.current && owner && known) void loadAccounts({ reusePending: true });
+  }, [owner, known, person.account]);
 
   // With no box left to go to, the heading takes the focus.
   useLayoutEffect(() => {
@@ -533,6 +529,10 @@ export function DevicesSetting() {
         </ul>
       </div>
     `)}
-    <p class="dialog-note" role="status">${said || (ended ? "The device is signed out." : owner && failed ? LIST_FAILED : "")}</p>
+    ${owner && failed ? html`
+      <p class="dialog-note" role="status">${others ? "The other devices list is out of date." : "Could not load the devices of the other people."}</p>
+      <button type="button" class="secondary" onClick=${() => loadAccounts({ reusePending: true })}>Try again</button>
+    ` : null}
+    <p class="dialog-note" role="status">${said || (ended ? "The device is signed out." : "")}</p>
   `;
 }

@@ -16,6 +16,10 @@ const people = () => ({
     { id: MOSS, label: "Moss", role: "viewer", enabled: true, mail: ["box-1"], revision: 4, devices: 2 },
     { id: "account-kite", label: MARKUP, role: "viewer", enabled: false, mail: [], revision: 1, devices: 0 },
   ],
+  devices: [
+    { id: "moss-phone", account: MOSS, name: "Android phone", kind: "phone" },
+    { id: "moss-computer", account: MOSS, name: "Linux computer", kind: "computer" },
+  ],
   mail: [{ id: "box-1", label: "Garden" }, { id: "box-2", label: "Workshop" }],
   can_add: false,
 });
@@ -32,12 +36,12 @@ async function withPeople(run, { site = people(), answer = () => undefined, list
       Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copiedText = text; } } });
     });
     const sends = [];
-    const owner = { account: RIVET, label: "Rivet", role: "owner", capabilities: ["read", "write", "administer"], mail: [], devices: [], mode };
+    const owner = { account: RIVET, label: "Rivet", role: "owner", capabilities: ["read", "write", "administer"], mail: [], devices: [{ id: "rivet-device", this_device: true }], mode };
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: [] } });
       if (pathname === "/api/me") return route.fulfill({ json: owner });
-      if (pathname === "/api/accounts" && route.request().method() === "GET") return route.fulfill(list() ?? { json: site });
+      if (pathname === "/api/accounts" && route.request().method() === "GET") return route.fulfill(await list(site) ?? { json: site });
       if (pathname.startsWith("/api/accounts")) {
         const body = route.request().postDataJSON();
         sends.push([pathname, body]);
@@ -46,7 +50,8 @@ async function withPeople(run, { site = people(), answer = () => undefined, list
         const { account, revision, ...change } = body;
         const found = site.accounts.find(item => item.id === account);
         if (found.revision !== revision) return route.fulfill({ status: 409, json: { error: "stale" } });
-        Object.assign(found, change, { revision: revision + 1 });
+        Object.assign(found, change, { revision: revision + 1, devices: 0 });
+        site.devices = site.devices.filter(device => device.account !== account);
         return route.fulfill({ json: { ok: true } });
       }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
@@ -58,7 +63,10 @@ async function withPeople(run, { site = people(), answer = () => undefined, list
     const dialog = page.locator("#settings-dialog");
     const row = id => dialog.locator(`[data-account="${id}"]`);
     const listed = page.waitForResponse(`${origin}/api/accounts`);
-    await page.evaluate(() => document.getElementById("settings-dialog").showModal());
+    await page.evaluate(() => {
+      document.getElementById("settings-dialog").showModal();
+      document.dispatchEvent(new Event("settings-open"));
+    });
     const response = await listed;
     if (width >= 705 && response.status() !== 503) await dialog.getByRole("button", { name: "People", exact: true }).click();
     await run({
@@ -110,31 +118,81 @@ test("the owner's words name people, mailboxes, devices and settings, and the ol
   });
 });
 
-test("a change is asked about, sent once with the revision, and shown only after the answer", async () => {
+test("an access change refreshes the count and sign-ins together in the same Settings dialog", async () => {
   const cases = [
-    ["Operator", { role: "operator" }, "Operator"],
-    ["Workshop", { mail: ["box-1", "box-2"] }, "Workshop"],
-    ["May sign in", { enabled: false }, "Off"],
+    ["Operator", { role: "operator" }, "Operator", false],
+    ["Workshop", { mail: ["box-1", "box-2"] }, "Workshop", true],
+    ["May sign in", { enabled: false }, "Off", false],
   ];
-  for (const [name, change, fact] of cases) {
+  for (const [name, change, fact, failRefresh] of cases) {
     let release;
     const held = new Promise(resolve => { release = resolve; });
-    await withPeople(async ({ sends, open, row, choice, save, says }) => {
+    let failed = false;
+    await withPeople(async ({ page, sends, dialog, open, row, choice, save, says }) => {
+      const section = name => dialog.getByRole("button", { name, exact: true }).click();
+      const signOut = dialog.getByRole("list", { name: "Moss", exact: true }).getByRole("button", { name: "Sign out" });
+      await section("Devices");
+      await signOut.nth(1).waitFor();
+      assert.equal(await signOut.count(), 2);
+      await section("People");
       await open(MOSS);
       const facts = row(MOSS).locator("summary");
       const before = await facts.textContent();
+      assert.match(before, /2 devices/);
       await choice(MOSS, name).click();
-      await row(MOSS).getByText("This ends all sign-ins of Moss").waitFor();
+      const description = await save(MOSS).getAttribute("aria-describedby");
+      assert.match(await dialog.locator(`[id="${description}"]`).textContent(), /ends.*sign-ins.*Moss/i);
       assert.deepEqual(sends, [], "the choice alone sends nothing");
+      const posted = page.waitForRequest(`${origin}/api/accounts/update`);
       await save(MOSS).dblclick();
-      await row(MOSS).getByText("Saving").waitFor();
-      assert.equal(await facts.textContent(), before, "the answer is not there yet");
+      await posted;
+      assert.equal(await facts.textContent(), before);
       release();
-      await facts.filter({ hasText: fact }).waitFor();
-      await says(MOSS, /\S/);
+
+      const retry = dialog.getByRole("button", { name: "Try again", exact: true });
+      if (failRefresh) {
+        await retry.waitFor();
+        assert.equal(await facts.textContent(), before);
+        await section("Devices");
+        await retry.waitFor();
+        assert.equal(await signOut.count(), 2);
+        await retry.click();
+      } else {
+        await says(MOSS, /\S/);
+      }
+      await section("People");
+      await facts.filter({ hasText: fact }).filter({ hasText: /0 devices/ }).waitFor();
+      assert.equal(await retry.count(), 0);
+      await section("Devices");
+      await signOut.first().waitFor({ state: "detached" });
+      assert.equal(await retry.count(), 0);
       assert.deepEqual(sends, [["/api/accounts/update", { account: MOSS, revision: 4, ...change }]], name);
-    }, { answer: async () => { await held; } });
+    }, {
+      answer: async () => { await held; },
+      list: site => {
+        if (!failRefresh || failed || site.accounts[1].revision === 4) return undefined;
+        failed = true;
+        return { status: 500, json: { error: "broken" } };
+      },
+    });
   }
+});
+
+test("an older reply that arrives after a newer one is discarded", async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  await withPeople(async ({ page, site, row }) => {
+    await row(MOSS).waitFor();
+    const asked = page.waitForRequest(`${origin}/api/accounts`);
+    await page.evaluate(async () => { window.older = (await import("/access/people.js")).loadAccounts(); });
+    await asked;
+    site.accounts[1].enabled = false;
+    await page.evaluate(async () => (await import("/access/people.js")).loadAccounts());
+    release();
+    await page.evaluate(() => window.older);
+    assert.match(await row(MOSS).locator("summary").textContent(), / Off /);
+  }, { list: () => ++calls === 2 ? held.then(() => ({ json: people() })) : undefined });
 });
 
 test("a second change of a row goes with the new revision", async () => {
