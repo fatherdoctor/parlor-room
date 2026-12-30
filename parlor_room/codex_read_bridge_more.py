@@ -1,16 +1,19 @@
 """The client of the owner's read bridge: the adapter that the sessions, the read link and the Windows link hold to
-read the owner's thread over the owner's socket, to send and to stop, and to carry pictures and files to it. It was
-split out of `codex_read_bridge.py` so that each file stays at most 600 working lines; every name of this file still
-imports from `parlor_room.codex_read_bridge` as well."""
+read the owner's thread over the owner's socket, to send and to stop, to carry pictures and files to it, and to
+change one queued send by its name. It was split out of `codex_read_bridge.py` so that each file stays at most 600
+working lines; every name of this file still imports from `parlor_room.codex_read_bridge` as well."""
 
 import json
 import socket
 import uuid
+from collections import OrderedDict
 
 from . import files, pictures
 from .codex_read_bridge_parts import check_endpoint, checked_events, wire_json
 from .messages import validate_message
 from .snapshot import Snapshot, session_context
+
+MAX_HANDLES = 64  # Retained handle answers per generation; the oldest drops first.
 
 
 class CodexBridgeAdapter:
@@ -20,6 +23,13 @@ class CodexBridgeAdapter:
     # Whether this link can carry pictures and files to the owner's account.
     carries_files = True
     supports_settings = False
+    # Whether the last snapshot offered the change of a queued send, and the generation that offer stands for.
+    # Class defaults: neither the base __init__ nor the pipe subclass sets them, so a change or a question before
+    # the first snapshot stays refused instead of raising.
+    edits = False
+    _edit_generation = None
+    _handles = None
+    _no_handles = None
 
     def __init__(self, path, owner_uid):
         check_endpoint(path, owner_uid)
@@ -70,6 +80,13 @@ class CodexBridgeAdapter:
         self.files = data.get("files") is True and result["send"] and self.carries_files
         if self.files:
             result["files"] = files.capability("codex")
+        # A bridge from before offers no change of a queued send; its offer stands for its generation alone.
+        previous = self._edit_generation
+        self.edits = data.get("edits") is True and result["send"] and bool(result["generation"])
+        self._edit_generation = result["generation"] if self.edits else None
+        if not self.edits or self._edit_generation != previous:
+            self._handles = None
+            self._no_handles = None
         self.read_pictures(data)
         if isinstance(data.get("earlier"), str):
             result["earlier"] = data["earlier"]
@@ -147,11 +164,97 @@ class CodexBridgeAdapter:
             raise ValueError("The file was not kept")
         return reply["path"]
 
-    def send(self, message, generation, message_id=None):
-        """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
+    def send(self, message, generation, message_id=None, edit_reference=None):
+        """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn".
+
+        With `edit_reference`, on a bridge whose last snapshot offered the change for this same generation, the
+        packet carries that name and the client retains whether the adapter registered a handle for that
+        generation; the words stay "queue" and "turn", and the packet to an older helper stays the existing one."""
         validate_message(message, multiline=self.multiline)
-        data = self.submit({"type": "send", "text": message, "generation": generation})
+        request = {"type": "send", "text": message, "generation": generation}
+        negotiated = edit_reference is not None and self._offered(generation)
+        if negotiated:
+            request[codex_read_bridge.EDIT_KEY] = edit_reference
+        try:
+            data = self.submit(request)
+        except RuntimeError:
+            if negotiated:
+                self._record_handle(edit_reference, generation, None)
+            raise
+        if negotiated:
+            self._record_handle(edit_reference, generation, data.get("handle") is True)
         return "queue" if data.get("queued") is True else "turn"
+
+    def _offered(self, generation):
+        """True while the last snapshot offered the change of a queued send for this generation."""
+        return self.edits is True and bool(generation) and self._edit_generation == generation
+
+    def _record_handle(self, reference, generation, kept):
+        """Retain whether `reference` has a handle for `generation`: True, False, or None to forget it."""
+        if not self._offered(generation) or not codex_read_bridge.is_reference(reference):
+            return
+        if self._handles is None:
+            self._handles = OrderedDict()
+        if self._no_handles is None:
+            self._no_handles = OrderedDict()
+        target, other = (self._handles, self._no_handles) if kept is True else (self._no_handles, self._handles)
+        other.pop(reference, None)
+        if kept is None:
+            target.pop(reference, None)
+            return
+        target[reference] = kept
+        target.move_to_end(reference)
+        while len(target) > MAX_HANDLES:
+            target.popitem(last=False)
+
+    # The three methods below are the bridge's own packets for the internal methods of the Codex adapter in
+    # `codex_adapter_third.py`: the same question of a handle and the same change of the one row, over the socket.
+    # Source: https://github.com/fatherdoctor/ha_codex, codex-cli-worker/server.py
+    # Revision: c2d381147c03
+    # License: MIT, its full text is in NOTICE.
+    # Copyright (c) 2026 Yoav Mor
+    # Copyright (c) 2026 The Backshop
+    # Changed: the wire code is Parlor's; a bridge from before answers no such packet, and a refusal writes
+    # nothing here, also not for a second request.
+
+    def queued_handle(self, reference, generation):
+        """True while the send with this reference has an ID to change it by. False when this generation holds no
+        offered change, as with a helper from before; a bridge that refuses the question answers with a ValueError."""
+        if not self._offered(generation) or not codex_read_bridge.is_reference(reference):
+            return False
+        if self._handles is not None and reference in self._handles:
+            return True
+        if self._no_handles is not None and reference in self._no_handles:
+            return False
+        kept = self.submit({"type": "queued_handle", "reference": reference,
+                            "generation": generation}).get("handle") is True
+        self._record_handle(reference, generation, kept)
+        return kept
+
+    def edit_queued(self, reference, generation, text):
+        """Give a queued send another text: "edited", or a word of the bridge's answer. A text that no send takes
+        is a MessageError; a bridge that refuses the change answers with a ValueError, and nothing is written."""
+        validate_message(text, multiline=self.multiline)
+        return self._change("edit_queued", reference, generation, text=text)
+
+    def remove_queued(self, reference, generation):
+        """Take a queued send out of the queue: "removed", or a word of the bridge's answer."""
+        return self._change("remove_queued", reference, generation)
+
+    def _change(self, kind, reference, generation, **more):
+        if not self._offered(generation):
+            raise ValueError("This bridge cannot change a queued send")
+        try:
+            word = self.submit({"type": kind, "reference": reference, "generation": generation, **more}).get("result")
+        except (OSError, RuntimeError):
+            word = "uncertain"
+        if word not in ("edited" if kind == "edit_queued" else "removed", "gone", "refused"):
+            word = "uncertain"
+        if word in ("removed", "gone"):
+            self._record_handle(reference, generation, False)
+        elif word == "uncertain":
+            self._record_handle(reference, generation, None)
+        return word
 
     def control(self, action, token, generation, message=None):
         if action != "stop" or message is not None:

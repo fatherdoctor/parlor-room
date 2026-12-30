@@ -16,12 +16,12 @@ from unittest.mock import Mock, call, patch
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import windows_codex
 from parlor_room.codex_adapter import UnixWebSocket
-from parlor_room.codex_read_bridge import WAKE_LINE, CodexBridgeAdapter, CodexWake, SnapshotRequest
+from parlor_room.codex_read_bridge import (WAKE_LINE, CodexBridgeAdapter, CodexWake, SnapshotRequest)
 from parlor_room.messages import validate_message
 from parlor_room.onboard import ask_server, attend, member_files
 from parlor_room.room import endpoint, wake_paste
 from test_codex_adapter import ScriptedWebSocket, THREAD
-from test_codex_read_bridge import NOW, READS, WAKE_ID, wake_line
+from test_codex_read_bridge import NOW, READS, WAKE_ID, QueueBridgeSocket, wake_line
 from test_onboard_attend import NO, YES, Tap, allowed
 
 
@@ -652,3 +652,67 @@ class HelperBridgeTests(unittest.TestCase):
                 self.assertEqual(member_files.read_private(path), {**before, "owner_process": expected})
         # The helper stays, also while its agent is away.
         self.assertFalse(self.helper.ended.is_set())
+
+
+@unittest.skipUnless(os.geteuid(), "requires an unprivileged socket peer")
+class QueueBridgeOfferTests(QueueBridgeSocket, unittest.TestCase):
+    """The offer of the change of one queued send over the real bridge socket: the generation the offer stands for,
+    and the snapshot that cannot send. The helper is the mutation tests' Codex adapter over their fake app-server."""
+
+    def setUp(self):
+        super().setUp()
+        self.start()
+
+    def test_a_generation_without_the_offer_refuses_the_change_without_a_packet(self):
+        generation = self.negotiate()
+        self.client.send("Sample", generation, edit_reference="send-1")
+        # A generation that holds no offered change: the client refuses before any packet, and nothing is written.
+        with self.assertRaises(ValueError):
+            self.client.edit_queued("send-1", "b" * 32, "New text")
+        with self.assertRaises(ValueError):
+            self.client.remove_queued("send-1", "b" * 32)
+        self.assertEqual(self.client.queued_handle("send-1", "b" * 32), False)
+        self.assertEqual(self.provider.waiting(), ["Sample"])
+
+    def test_a_snapshot_without_send_offers_no_change(self):
+        # The helper offers the change only with `send`: with the switch off the snapshot holds no offer, also not
+        # from a helper that would answer with one anyway; the client keeps the offer behind `send` as well.
+        self.server.enable_file.unlink()
+        self.assertNotIn("edits", self.client.exchange(bridge.REQUEST, bridge.MAX_SNAPSHOT))
+        with patch.object(self.client, "exchange",
+                         return_value={"events": [], "status": "Connected", "send": False, "edits": True}):
+            self.client.snapshot()
+        self.assertFalse(self.client.edits)
+
+    def test_a_queued_send_change_before_the_first_snapshot_is_refused(self):
+        # The class defaults stand in: neither __init__ sets them, so a change or a question before the first
+        # snapshot stays refused instead of raising AttributeError.
+        with self.assertRaises(ValueError):
+            self.client.remove_queued("send-1", "a" * 32)
+        self.assertFalse(self.client.queued_handle("send-1", "a" * 32))
+
+    def test_the_enable_file_is_checked_again_before_a_negotiated_write(self):
+        generation = self.negotiate()
+        self.send(generation)
+        for change in (lambda: self.send(generation), lambda: self.client.remove_queued("send-1", generation)):
+            with patch.object(bridge, "input_enabled", side_effect=[True, False]):
+                with self.assertRaises(ValueError):
+                    change()
+        self.assertEqual((self.changes(), self.provider.waiting()), ([], ["Sample"]))
+
+    def test_a_lost_mutation_reply_and_a_stale_offer_do_not_retry(self):
+        generation = self.negotiate()
+        self.send(generation)
+        mutate = SnapshotRequest.mutate
+
+        def close_after_change(handler, request):
+            mutate(handler, request)
+            handler.request.shutdown(socket.SHUT_WR)
+            return {}
+
+        with patch.object(SnapshotRequest, "mutate", close_after_change):
+            self.assertEqual(self.client.remove_queued("send-1", generation), "uncertain")
+        self.server.adapter.edit_queued = None
+        with self.assertRaises(ValueError):
+            self.send(generation)
+        self.assertEqual((len(self.changes()), self.provider.waiting()), (1, []))
