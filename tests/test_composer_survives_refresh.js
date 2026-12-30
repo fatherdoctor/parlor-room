@@ -502,13 +502,14 @@ for (const width of [390, 1280]) {
       assert.equal(await page.locator("#stop-turn").isVisible(), false);
       assert.equal(await page.locator("#queue").count(), 0);
       await submit("#send", "/api/send", 503, "Second draft");
-      // Nobody knows whether it arrived, so the first press only asks.
+      // Opening the options leaves the uncertain message as it is.
       const line = page.locator(".receipt .again");
-      assert.equal(await line.textContent(), "Not sure it arrived. Look before you send it again");
+      assert.equal(await line.textContent(), "Not sure it arrived. Check options");
       await press(".receipt .again");
-      assert.equal(await line.textContent(), "Tap again to send it once more");
+      const menu = page.getByRole("dialog", { name: "Not sure it arrived" });
+      await menu.waitFor();
       assert.equal(sends.length, 2);
-      await press(".receipt .again");
+      await menu.getByRole("menuitem", { name: "Send again" }).click();
       await waitForSends(sends, 3);
       assert.equal(sends[2].body.text, "Second draft");
       await sends[2].route.fulfill({ status: 204 });

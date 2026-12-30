@@ -210,7 +210,7 @@ if (require.main === module) {
   runTest("a not_unsure refusal says the first send may have arrived, for a picture and for a file", () => {
     const env = {};
     vm.runInNewContext(outboxSource + declarations(["attachedSendFailed"]), env);
-    const one = { clientId: "client-1", id: "00000000000000000000000000000001", at: 1, file: null };
+    const one = { clientId: "client-1", id: hexId(1), at: 1, file: null };
     const withPictures = repeats => ({ text: "Look", pictures: [{ ...one, width: 1, height: 1 }], file: null,
       repeats, delivery: "sent", stage: "queued", line: "" });
     const withFile = repeats => ({ text: "Look", pictures: [], file: { ...one, name: "notes.txt", kind: "txt", size: 5,
@@ -225,10 +225,10 @@ if (require.main === module) {
     // Every other refusal stays as it is.
     const other = withPictures(null);
     env.attachedSendFailed(other, { status: 409, error: "rate_limited" });
-    assert.equal(other.line, "The picture did not reach the agent. Nothing was sent. Tap to try again");
+    assert.equal(other.line, "The picture did not reach the agent. Nothing was sent.");
     const worded = withPictures(null);
     env.attachedSendFailed(worded, { status: 422, error: "The agent has ended." });
-    assert.equal(worded.line, "Not sent. The agent has ended. Tap to try again");
+    assert.equal(worded.line, "The agent has ended.");
     const unknown = withPictures(null);
     env.attachedSendFailed(unknown, { status: 503 });
     assert.deepEqual([unknown.delivery, unknown.line], ["unsure", "Not sure it arrived. Look before you send it again"]);
@@ -249,11 +249,52 @@ if (require.main === module) {
     assert.equal(typeof rows[0].again, "function", "a row that never left is pressed again");
     assert.equal(rows[1].again, undefined, "the row of a first send that may have arrived has no press");
     assert.equal(rows[1].line, MAY_HAVE_ARRIVED);
-    assert.equal(typeof rows[2].again, "function", "an unsure row takes a press, then a second one");
+    assert.equal(typeof rows[2].again, "function", "an unsure row offers options");
     assert.equal(rows[3].again, undefined, "a row on its way has no press");
-    rows[0].again();
-    rows[2].again();
+    rows[0].again("send");
+    rows[2].again("send");
     assert.deepEqual(presses, ["sent-1", "sent-3"], "each press goes to the row it stands on");
+  });
+
+  test("Edit and Remove handle the local row and draft without sending", async () => {
+    const { fixture, withRoom } = require("./test_room_feed.js");
+    const refusal = route => route.fulfill({ status: 409, json: { error: "other" } });
+    const cases = async (page, box, submit, sends) => {
+      const failed = "Check this text";
+      const options = page.getByRole("button", { name: /Check options/ });
+      const menu = page.locator("dialog.member-menu[open]");
+      for (const [action, draft, next, kept] of [
+        ["Edit", "Another draft", "Another draft", true],
+        ["Edit", "", failed, false],
+        ["Remove", "Another draft", "Another draft", false],
+      ]) {
+        if (!await options.count()) {
+          await box.fill(failed);
+          await submit();
+        }
+        await options.waitFor();
+        const before = sends();
+        await box.fill(draft);
+        await options.click();
+        await menu.getByRole("menuitem", { name: action, exact: true }).click();
+        if (kept) await menu.getByRole("status").filter({ hasText: /draft/ }).waitFor();
+        else await options.waitFor({ state: "detached" });
+        assert.equal(await options.count(), Number(kept));
+        assert.equal(await box.inputValue(), next);
+        assert.equal(sends(), before);
+        if (kept) await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "detached" });
+      }
+    };
+    await withChat(async ({ page, emit, count }) => {
+      await emit(snapshot());
+      await cases(page, field(page), () => press(page), () => count("send"));
+    }, { send: refusal });
+    await withRoom(async ({ page, emit, sends }) => {
+      await emit(fixture);
+      const box = page.locator(".room .composer textarea");
+      await cases(page, box, () => box.press("Enter"), () => sends.length);
+    }, { send: refusal });
   });
 
   for (const [at, size] of SIZES) {

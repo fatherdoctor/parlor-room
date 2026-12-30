@@ -295,7 +295,7 @@ test("a large photo goes out turned, small and without its place", async () => {
 
 // --- What became of the message ---
 
-test("a message that was not sent says why, and one press sends it again", async () => {
+test("a message that was not sent says why, and the menu can send it again", async () => {
   const unsent = more => route => route.fulfill({ json: { ok: true, state: "unsent", ...more } });
   const refused = (status, error) => route => route.fulfill({ status, json: { error } });
   for (const [name, handlers, words, uploads] of [
@@ -317,14 +317,15 @@ test("a message that was not sent says why, and one press sends it again", async
       await field(page).fill("Look at this");
       await press(page);
       await again(page).waitFor();
-      const line = await again(page).textContent();
-      for (const part of words) assert.ok(line.includes(part), `${name}: ${line}`);
       assert.equal(await mine(page).locator("canvas").count(), 1, `${name}: the picture stays in the row`);
       const asked = [count("upload"), count("send")];
       await emit(snapshot({ status: "Working" }));
       await pause(200);
       assert.deepEqual([count("upload"), count("send")], asked, `${name}: nothing goes out by itself`);
       await again(page).click();
+      const menu = page.getByRole("dialog", { name: "Not sent" });
+      for (const part of words) await menu.getByText(part, { exact: false }).waitFor();
+      await menu.getByRole("menuitem", { name: "Send again" }).click();
       await until(() => count("upload") + count("send") > asked[0] + asked[1], `${name}: the second try`);
       await again(page).waitFor();
       assert.equal(count("upload"), uploads, name);
@@ -343,7 +344,7 @@ test("a draft that was put aside for a message that arrived is named under the c
   }, { send: route => route.fulfill({ json: { ok: true, state: "delivered", aside: true } }) });
 });
 
-test("a lost answer is uncertain, and only two presses send the message once more", async () => {
+test("a lost answer is uncertain, and Send again sends the message once more", async () => {
   await withChat(async ({ page, emit, count, sent }) => {
     await emit(snapshot());
     await add(page, 1);
@@ -356,9 +357,10 @@ test("a lost answer is uncertain, and only two presses send the message once mor
     await pause(300);
     assert.equal(count("send"), 1, "no second request by itself");
     await again(page).click();
-    await pause(200);
-    assert.equal(count("send"), 1, "the first press only asks");
-    await again(page).click();
+    const menu = page.getByRole("dialog", { name: "Not sure it arrived" });
+    await menu.waitFor();
+    assert.equal(count("send"), 1, "opening the menu sends nothing");
+    await menu.getByRole("menuitem", { name: "Send again" }).click();
     await until(() => count("send") === 2, "the second send");
     await word(page, "Received").waitFor({ state: "attached" });
     const second = sent()[1];
@@ -425,6 +427,7 @@ test("a reload during the upload keeps the text, and a press brings it back into
     await ready("rivet");
     await emit(snapshot());
     await again(page).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     assert.equal(await field(page).inputValue(), "Look at this");
     assert.equal(await mine(page).count(), 0);
     assert.equal(count("send"), 0);

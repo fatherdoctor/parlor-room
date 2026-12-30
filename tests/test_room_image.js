@@ -273,9 +273,10 @@ test("a second try keeps the client_msg_id and the upload; the next message has 
     await field(page).press("Enter");
     await until(() => count("send") === 1, "the send");
     await again(page).waitFor();
-    assert.equal(await again(page).textContent(), "Not sent. Tap to try again");
+    assert.equal(await again(page).textContent(), "Not sent. Check options");
     const first = calls.at(-1)[1];
     await again(page).click();
+    await page.getByRole("menuitem", { name: "Send again" }).click();
     await until(() => count("send") === 2, "the second try");
     assert.deepEqual(calls.at(-1)[1], first);
     assert.equal(count("upload"), 1);
@@ -303,7 +304,10 @@ test("a reload during a send keeps the text and says that the picture is lost", 
     await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
     await emit(fixture);
     await again(page).waitFor();
-    assert.equal(await again(page).textContent(), "Not sure it arrived. Tap to try again. The picture is lost");
+    await again(page).click();
+    const menu = page.getByRole("dialog", { name: "Not sent" });
+    await menu.getByText("The picture is lost.").waitFor();
+    assert.equal(await menu.getByRole("menuitem", { name: "Send again" }).count(), 0);
     assert.equal(await page.locator('.message[data-role="operator"]').last().locator(".copy").textContent(), "Look at this");
     assert.equal(await field(page).inputValue(), "");
   }, { send: () => new Promise(() => {}) });

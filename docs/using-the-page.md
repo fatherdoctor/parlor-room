@@ -230,9 +230,12 @@ next step of the agent.
 
 When a message did not arrive, the mark is a "!" with one line below:
 
-- "Not sent. Tap to try again": the message was refused before anything was typed. One press sends it again.
-- "Not sure it arrived. Look before you send it again": nobody knows, so look at the conversation or the terminal first. The
-  first press asks once more, and the second one sends the text again. The page never does that by itself.
+- **Not sent. Check options** opens a menu with the reason and the actions **Send again**, **Edit**, and **Remove**.
+- **Not sure it arrived. Check options** opens the same menu. Look at the conversation or the terminal before choosing
+  **Send again**. Opening the menu leaves the message as it is.
+
+**Edit** moves the text back to an empty message box. **Remove** takes the row off this page. Both actions leave any
+earlier delivery as it was. If an attachment is lost, choose **Edit** to recover the text and add the attachment again.
 
 A message that arrives late still gets its filled mark.
 
@@ -251,8 +254,8 @@ The page makes each picture small before it leaves the device: at most 2,000 pix
 place data and nothing else that the camera wrote into the photo. A moving GIF becomes a still. For a file that the browser
 does not know, the page says "This picture cannot be opened here."
 
-Send uploads the pictures first and then sends the message. The marks are those of every message, and the line below one that
-was not sent gives the reason:
+Send uploads the pictures first and then sends the message. The **Check options** menu gives the reason when a picture
+message does not arrive:
 
 - "The picture did not reach the agent. Nothing was sent."
 - "A picture is still in the box of the terminal. Remove it there."
@@ -260,7 +263,7 @@ was not sent gives the reason:
 - "Codex takes no picture in this step. Send it again in a moment."
 
 When it says "Your draft is put aside there. Ctrl+S brings it back.", the text that stood in the terminal is safe, and that
-key in the terminal shows it again. When nobody knows whether the message arrived, sending it once more takes two presses, as
+key in the terminal shows it again. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
 for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
 pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
 whose pictures had yet to reach the server gives only its text back.
@@ -304,15 +307,12 @@ without a file**; until then your question does not go.
 | "It is not plain text." | A text, Markdown or CSV file is UTF-8 with no control characters |
 | "It cannot be read here." | The browser could not read the file |
 
-The server checks the whole file again at the send. It can then say under the message "Not sent." with a reason from the
-table, or "Its content does not fit its name, or it is protected.": a PDF or office file is not what its name says, or an
-office file has a password or macros. "The file did not reach the agent. Nothing was sent." covers the other failures, for example too many uploads in
-a short time or no room for the file; one press tries again. "Not sent. The file is lost. Tap to get the text back" means
-that a reload came before the server had the file: add it again.
+The server checks the whole file again at the send. The **Check options** menu shows why a file did not arrive. For
+example, a PDF or office file may have content that does not fit its name, a password, or macros. If a reload came before
+the server had the file, choose **Edit** to recover the text and add the file again.
 
-The marks are those of every message, and an uncertain send is as with pictures: sending it once more takes two presses,
-it uses the file already uploaded, and if both arrive, each has its own bubble. "Not sent once more. Look whether the
-first one arrived." means that the server knows by now what became of the first one. A file that is never sent leaves the
+For an uncertain send, **Send again** uses the file already uploaded. If both sends arrive, each has its own bubble.
+"Not sent once more. Look whether the first one arrived." means that the server knows by now what became of the first one. A file that is never sent leaves the
 server after an hour. A sent one leaves after 30 days at the latest: the name stays, and its box says "File removed".
 
 ### Steps between messages
@@ -367,7 +367,8 @@ with the author's face and name, and the time stands in that line. A later messa
 and its time stands in the first line of the text. A screen reader can read the author and time of each message. The space
 between two groups is clearly larger than the space inside a group.
 In a group of your own messages the last one shows the delivery mark for those before it. A message that did not arrive
-always shows its own mark.
+always shows its own mark. **Check options** opens the same menu as in a one-on-one chat. If the room asks you to
+wait before sending again, the menu shows the wait.
 A quiet row under the message box shows the number of agents, what wakes them and the open hours, when the room gives them.
 
 The faces of the members stand in the head. A small sign on a face says that the agent's session works now, and a gray

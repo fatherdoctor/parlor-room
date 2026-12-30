@@ -2,14 +2,14 @@
 // the look and the keys of the menu of a face (room-feed/member-menu.js): a modal dialog, so the browser keeps the focus in it,
 // closes it on Escape and gives the focus back to the button that had it.
 import { anchorDialog } from "../lib/anchored-dialog.js";
-import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const FAILED = "This did not work. Try again.";
 
 // `opener` is the button that was pressed; it has the focus when the menu opens. Each of `entries` is { words, act, then }:
 // `act` does the work, and a line that it answers with, or that its promise gives, is a refusal and stays in the menu. Without
 // one the menu closes, and `then` runs after that, when the page can take the focus again.
-export function NotSentMenu({ reason, entries, opener, onClose }) {
+export function NotSentMenu({ reason, entries, opener, onClose, title = "Not sent" }) {
   const dialog = useRef(null);
   const busy = useRef(false);
   const [note, setNote] = useState("");
@@ -33,7 +33,7 @@ export function NotSentMenu({ reason, entries, opener, onClose }) {
     }
     busy.current = false;
     if (refusal) return setNote(refusal);
-    dialog.current?.close();
+    if (dialog.current?.open) dialog.current.close();
     then?.();
   }
 
@@ -46,11 +46,11 @@ export function NotSentMenu({ reason, entries, opener, onClose }) {
   }
 
   return html`
-    <dialog class="member-menu desktop-panel" ref=${dialog} aria-label="Not sent" aria-describedby="not-sent-reason"
+    <dialog class="member-menu desktop-panel" ref=${dialog} aria-label=${title} aria-describedby="not-sent-reason"
       onClose=${onClose} onKeyDown=${press}>
       <div class="menu-body">
-        <div class="menu-why"><strong>Not sent</strong><span id="not-sent-reason">${reason}</span></div>
-        ${entries.length > 0 && html`<div class="menu-items" role="menu" aria-label="Not sent">
+        <div class="menu-why"><strong>${title}</strong><span id="not-sent-reason">${reason}</span></div>
+        ${entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${title}>
           ${entries.map(entry => html`<button type="button" class="quiet" role="menuitem" key=${entry.words}
             onClick=${() => run(entry)}>${entry.words}</button>`)}
         </div>`}
@@ -58,4 +58,23 @@ export function NotSentMenu({ reason, entries, opener, onClose }) {
       </div>
     </dialog>
   `;
+}
+
+// The chat and room lists can replace a row while its options are open.
+export function openNotSentMenu(opener, reason, entries, title) {
+  opener.focus({ preventScroll: true });
+  const row = opener.closest(".message");
+  const host = document.createElement("div");
+  host.style.display = "contents";
+  row.append(host);
+  const observer = new MutationObserver(() => {
+    if (!opener.isConnected) close();
+  });
+  function close() {
+    observer.disconnect();
+    render(null, host);
+    host.remove();
+  }
+  observer.observe(document.body, { childList: true, subtree: true });
+  render(html`<${NotSentMenu} reason=${reason} title=${title} entries=${entries} opener=${opener} onClose=${close} />`, host);
 }

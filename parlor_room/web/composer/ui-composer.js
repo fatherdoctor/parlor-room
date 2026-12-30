@@ -11,7 +11,7 @@ import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
   QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
-  picturesLost, pressedAgain, reconcileOutbox, saveOutbox, sendOnceMore, settle,
+  picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -373,7 +373,7 @@ async function put(session, state, copy) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
-    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "",
+    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? error.message : "",
       refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
   }
@@ -391,7 +391,7 @@ function backToBox(session, state, copy, sentence) {
   state.draft = copy.text;
   state.draftGeneration = copy.generation ?? state.generation ?? state.lastGeneration;
   if (shown) message.value = copy.text;
-  state.feedback = { text: sentence, error: true };
+  state.feedback = sentence ? { text: sentence, error: true } : null;
   return true;
 }
 
@@ -411,35 +411,32 @@ function takeUnreadBack(state) {
   message.focus({ preventScroll: true });
 }
 
-function sendAgain(state, copy) {
-  if (attached(copy).length && picturesLost(copy)) return bringTextBack(state, copy);
-  // The draft in the box plays no part, so the reason is asked for the text of the message, or for its pictures alone.
-  const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation, draftPictures: [],
-    draftFile: null, fileRefusal: null }, copy.text.trim() ? copy.text : "Pictures")
-    || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "")
-    || (copy.file && !state.files ? "This session takes no files now." : "");
-  const status = state.submissions?.find(row => row?.id === copy.mark);
-  if (reason) setNotice(reason, true);
-  else if (copy.repeats && copy.delivery === "unsure" && status && (status.picture_ids ?? status.file_ids)?.length !== attached(copy).length) {
-    setNotice("Waiting for the state of this submission.", false);
-  } else if (pressedAgain(copy)) {
+function sendAgain(state, copy, action = "send") {
+  if (states.get(active?.id) !== state || !state.outbox?.includes(copy)
+    || !["unsent", "unsure"].includes(copy.delivery) || copy.line === NOT_REPEATED) return;
+  if (action === "edit") {
+    const lost = picturesLost(copy) ? `The ${copy.file ? "file" : "picture"} is lost.${copy.text.trim() ? " Add it again." : ""}` : "";
+    if (message.value || !backToBox(active, state, copy, lost)) return "Send or clear your draft first.";
+  } else if (action === "remove") {
+    state.outbox = state.outbox.filter(item => item !== copy);
+  } else {
+    if (picturesLost(copy)) return copy.line;
+    const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation, draftPictures: [],
+      draftFile: null, fileRefusal: null }, copy.text.trim() ? copy.text : "Pictures")
+      || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "")
+      || (copy.file && !state.files ? "This session takes no files now." : "");
+    if (reason) return reason;
+    const status = state.submissions?.find(row => row?.id === copy.mark);
+    if (copy.repeats && copy.delivery === "unsure" && status && (status.picture_ids ?? status.file_ids)?.length !== attached(copy).length) {
+      return "Waiting for the state of this submission.";
+    }
     sendOnceMore(state, copy, state.generation);
     showOwnMessage(state);
     return void emptyOutbox(active, state);
   }
-  renderEvents(state);
-}
-
-// Neither the page nor the server has the pictures or the file of this message, so only its text can go on.
-function bringTextBack(state, copy) {
-  const lost = copy.file ? "file" : "picture";
-  if (!backToBox(active, state, copy, `The ${lost} is lost.${copy.text.trim() ? " Add it again." : ""}`)) {
-    return setNotice("Send or clear the box first. Then this one comes back to it.", true);
-  }
   saveOutbox(state);
   renderEvents(state);
   renderFooter();
-  message.focus({ preventScroll: true });
 }
 
 // After each edit of the field: typing, a paste, or the dictation of the keyboard.
