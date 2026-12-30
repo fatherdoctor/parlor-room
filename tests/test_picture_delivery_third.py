@@ -34,6 +34,33 @@ class SleepClock:
         self.now += seconds
 
 
+class LatePicture(Box):
+    def __init__(self, gate, clock, delay):
+        super().__init__(gate, mode="never")
+        self.clock, self.delay = clock, delay
+        self.sign_at = None
+
+    def call(self, command, *args, **kwargs):
+        paths = len(self.paths)
+        result = super().call(command, *args, **kwargs)
+        if len(self.paths) > paths:
+            self.sent.pop()
+            if self.delay is not None:
+                self.sign_at = self.clock.monotonic() + self.delay
+        if command == "if-shell" and result == b"cleared":
+            self.sent = []
+        if command == "if-shell" and result == b"sent" and self.entered[-1] == "Moss":
+            self.record("Moss")
+        return result
+
+    def values(self):
+        if self.sign_at is not None and self.clock.monotonic() >= self.sign_at:
+            self.sign_at = None
+            self.draft += f"[Image #{self.counted}]"
+            self.sent.append(self.paths[-1])
+        return super().values()
+
+
 class RedrawingBox(Box):
     def __init__(self, gate, draft, looks, timeout, dialog, clock):
         super().__init__(gate, draft=draft)
@@ -121,7 +148,6 @@ class BoxAndReceiptDelivery(DeliveryRig):
                 ("aside", "", 1, "", "", "unsent", ""),
                 ("stuck", draft, 1, "", "save", "unsent", draft),
                 ("delay", "", 1, "", "path enter", "delivered", ""),
-                ("never", draft, 1, "", "save path save", "unsent", draft),
                 ("double", "", 1, "", "path", "unsent", sign + "[Image #2]"),
                 # Claude Code numbers the pictures of its whole session, so a number that this message did not reach
                 # is still the sign of its picture, and the box holds nothing else.
@@ -228,11 +254,78 @@ class BoxAndReceiptDelivery(DeliveryRig):
                                  ({"state": "unsent"}, [], ""))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_a_sign_that_appears_after_the_wait_is_removed(self):
-        gate, box = self.gate(draft="Kite")
-        with patch("parlor_room.claude_terminal_parts.SIGN_WAIT", 0):
-            self.assertEqual(self.send(gate, batch())["state"], "unsent")
-        self.assertEqual((box.entered, box.draft, box.aside), ([], "Kite", ""))
+    def test_a_slow_picture(self):
+        folded = "[Pasted text #47]"
+        cases = (
+            (3, "", None, "", "delivered", "", ["[Image #48]"], ""),
+            (6, "", None, "", "unsent", "", [], ""),
+            (9, "", "text", "", "unsent", "attached", ["Moss"], ""),
+            (9, folded, "picture", "", "unsent", "attached", ["[Image #49]"], folded),
+            (9, "", "text", "[Image #48]x", "unsent", "attached", [], "[Image #48]x"),
+            (9, "", "picture", "[Image #48][Image #49]", "unsent", "attached", [], "[Image #48][Image #49]"),
+            (9, folded, "picture", "[Image #46]", "unsent", "attached", [], "[Image #46]"),
+            (None, folded, None, "", "unsent", "attached", [], ""),
+        )
+        for delay, initial, next_send, draft, state, reason, entered, end in cases:
+            with self.subTest(delay=delay, next_send=next_send, draft=draft):
+                gate, _ = self.gate()
+                clock = SleepClock()
+                box = LatePicture(gate, clock, delay)
+                box.counted, box.draft = 47, initial
+                gate.call = box.call
+                with (patch("parlor_room.claude_terminal_parts.time", clock),
+                      patch("parlor_room.claude_terminal.time", clock),
+                      patch("parlor_room.terminal_gate.time", clock)):
+                    answer = self.send(gate, batch(), "")
+                    self.assertEqual((answer["state"], answer.get("reason", "")), (state, reason))
+                    if next_send:
+                        self.assertEqual((box.draft, box.entered), ("", []))
+                        clock.sleep(1.1)
+                        box.values()
+                        self.assertEqual(box.draft, "[Image #48]")
+                        if draft:
+                            box.draft = draft
+                        box.delay = 0
+                        before = list(box.keys)
+                        if next_send == "picture":
+                            arrived = self.send(gate, batch(), "")["state"] == "delivered"
+                        else:
+                            info = gate.transcript.stat()
+                            arrived = gate.send({"type": "send", "text": "Moss",
+                                                 "owner_generation": gate.generation,
+                                                 "transcript": f"{info.st_dev}:{info.st_ino}"}, gate.caller_uid)
+                        self.assertEqual(arrived, not draft)
+                        if draft:
+                            self.assertEqual(box.keys, before)
+                    if delay is None:
+                        self.assertEqual(box.aside, initial)
+                    self.assertEqual((box.entered, box.draft, box.off), (entered, end, False))
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_later_picture_is_left_as_a_draft(self):
+        for delay in (0, 11):
+            with self.subTest(delay=delay):
+                gate, _ = self.gate()
+                clock = SleepClock()
+                box = LatePicture(gate, clock, None)
+                gate.call = box.call
+                with (patch("parlor_room.claude_terminal_parts.time", clock),
+                      patch("parlor_room.claude_terminal.time", clock),
+                      patch("parlor_room.terminal_gate.time", clock)):
+                    self.assertEqual(self.send(gate, batch(), "").get("reason"), "attached")
+                    clock.sleep(delay)
+                    if delay:
+                        # The composer is empty, and the next message is cancelled before Enter.
+                        box.mode = "cancel"
+                        box.delay = 0
+                        self.assertEqual(self.send(gate, batch(), "")["state"], "unsent")
+                    else:
+                        box.delay = 0
+                        self.assertEqual(self.send(gate, batch(), "")["state"], "delivered")
+                    box.draft = f"[Image #{box.counted + 1}]"
+                    before = box.draft, list(box.keys)
+                    self.assertEqual(self.send(gate, batch(), "")["state"], "unsent")
+                    self.assertEqual((box.draft, box.keys), before)
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_picture_composer_redraw(self):
