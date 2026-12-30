@@ -291,7 +291,9 @@ def members(request):
         listed = {where: [shown(book, site, row, blocked.get(row["crossing_id"]) if where == OUTSIDE else None)
                           for row in rows if row["site"] == where]
                   for where in records.MEMBER_SITES}
-    return Response(200, {"pair": site.pair, **listed, "takes": partner["takes"] if partner else None})
+        roster_refusal = site.refused if site.state == "confirmed" else None
+    return Response(200, {"pair": site.pair, **listed, "takes": partner["takes"] if partner else None,
+                          "roster_refusal": roster_refusal})
 
 
 def row_of(book, site, where, name, value):
