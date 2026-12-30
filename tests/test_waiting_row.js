@@ -8,7 +8,13 @@ const SAID = "Water the peas";
 const OTHER = "Count the beans";
 const NEW = "Water the peas twice";
 const reference = count => `ab${String(count).padStart(30, "0")}`;
-const queued = (route, count) => route.fulfill({ json: { ok: true, delivery: "confirmed", queued: true, edit: reference(count) } });
+const WITHOUT_REFERENCE = "Check the soil";
+const UNCONFIRMED = "Bring the spade";
+const queued = (route, count) => {
+  const { text } = route.request().postDataJSON();
+  return route.fulfill({ json: { ok: true, queued: true, delivery: text === UNCONFIRMED ? "unconfirmed" : "confirmed",
+    ...(text === WITHOUT_REFERENCE ? {} : { edit: reference(count) }) } });
+};
 // The turn runs in every case.
 const live = (extra = {}) => snapshot({ status: "Working", controls: { active: true, stop: "one" }, ...extra });
 const now = () => Math.floor(Date.now() / 1000);
@@ -18,6 +24,13 @@ const CASES = [
   ["the actions follow the receipt, the right to write, the generation and a reload", async ({ page, emit, ready, actions }) => {
     const shown = async (count, words) => until(async () => await actions().count() === count, words);
     await shown(4, "two rows with Edit and Remove");
+    for (const [text, receipt] of [[WITHOUT_REFERENCE, "Received"], [UNCONFIRMED, "Sent"]]) {
+      await field(page).fill(text);
+      await press(page);
+      const row = mine(page).filter({ hasText: text });
+      await row.locator(`.receipt[data-word="${receipt}"] .says`).waitFor();
+      assert.equal(await row.locator(".waiting-change").count(), 0);
+    }
     await emit(live({ send: false }));
     await shown(0, "no actions while the chat cannot write");
     await emit(live());
@@ -28,7 +41,7 @@ const CASES = [
     await shown(4, "the reference outlives a reload");
     await emit(live({ generation: "gen-2" }));
     await shown(0, "no actions in another generation");
-  }, [SAID, OTHER]],
+  }, [SAID, OTHER, WITHOUT_REFERENCE, UNCONFIRMED]],
 
   ["the keyboard edits, cancels, saves once and removes", async ({ page, emit, act, texts, replies, asked, focused }) => {
     await act("open").focus();
@@ -95,12 +108,14 @@ const CASES = [
     await until(async () => await field(page).inputValue() === SAID, "the person takes the text back");
   }, [OTHER]],
 
-  ["a lost reply keeps the text, and either text of the edit can arrive", async ({ page, emit, act, texts, replies, actions }) => {
+  ["a lost reply keeps the text, and either text of the edit can arrive", async ({ page, emit, act, texts, replies, actions, sent }) => {
     replies.push([503, { error: "uncertain" }]);
     await act("open").click();
     await act("text").fill(NEW);
     await act("save").click();
     await mine(page).nth(0).locator(".receipt .again").waitFor();
+    await emit(live({ delivery: "confirmed", delivery_id: sent()[0].id }));
+    assert.equal(await mine(page).nth(0).locator(".receipt .again").count(), 1, "the send receipt leaves the change uncertain");
     assert.deepEqual([await texts(), await actions().count()], [[SAID, OTHER], 2], "no second change is offered");
     await emit(live({ events: [first, event("u1", "user", NEW, { timestamp: now() })] }));
     await until(async () => (await texts())[0] === NEW, "the entry takes the place of the row");
@@ -113,6 +128,21 @@ const CASES = [
     await act("save").click();
     await mine(page).nth(0).getByRole("status").filter({ hasText: "Not changed" }).waitFor();
     assert.equal(await act("text").inputValue(), NEW);
+  }, [SAID, OTHER]],
+
+  ["a reply for a departed chat is not used", async ({ page, emit, open, act, replies, asked }) => {
+    let answer;
+    replies.push(new Promise(resolve => { answer = resolve; }));
+    await act("remove").click();
+    await until(() => asked.length === 1, "the request");
+    await open("kite");
+    await emit(live());
+    const response = page.waitForResponse("**/api/control");
+    answer([200, { ok: true, result: "removed" }]);
+    await response;
+    await open("moss");
+    await emit(live());
+    await mine(page).nth(0).locator(".receipt .again").waitFor();
   }, [SAID, OTHER]],
 
   ["a reply for an earlier generation is not used", async ({ emit, act, replies, asked }) => {
@@ -129,7 +159,7 @@ const CASES = [
 for (const [at, size] of SIZES) {
   for (const [name, run, left] of CASES) {
     test(`${name}: ${at}`, async () => {
-      await withChat(async ({ page, emit, ready }) => {
+      await withChat(async ({ page, emit, ready, open, sent }) => {
         // The answers of the server to the changes, in their order, and what the page asked for.
         const replies = [];
         const asked = [];
@@ -159,7 +189,7 @@ for (const [at, size] of SIZES) {
         await act("cancel").click();
 
         await run({
-          page, emit, ready, act, texts, actions, replies, asked,
+          page, emit, ready, open, sent, act, texts, actions, replies, asked,
           focused: () => page.evaluate(() => document.activeElement.dataset.action),
           menu: async words => {
             await mine(page).nth(0).locator(".receipt .again").click();

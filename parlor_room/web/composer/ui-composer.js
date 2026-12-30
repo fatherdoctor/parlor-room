@@ -21,7 +21,9 @@ import { SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waiting
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
 let states;
+let chatSelection = 0;
 followSessions((entry, chats) => {
+  if (active?.id !== entry?.id) chatSelection++;
   active = entry;
   states = chats;
   // With no agent there is no box: the empty view stands alone. A page test can run without the element.
@@ -500,6 +502,7 @@ async function changeWaiting(state, copy, { edit, generation }, action, text = "
   // Before the request, so that a reload knows that a change was asked for.
   saveOutbox(state);
   drawChat(state);
+  const selection = chatSelection;
   let refusal = null;
   try {
     const answer = await answered(request("/api/control", { session: session.id, action, edit, generation,
@@ -511,9 +514,8 @@ async function changeWaiting(state, copy, { edit, generation }, action, text = "
     refusal = refusedChange(action, error);
   }
   if (states.get(session.id) !== state) return;
-  if (!state.outbox?.includes(copy) || state.generation !== generation) {
-    // The answer is late: the transcript has the message, or the view has another generation. What it says is not used, and
-    // a copy that is still held must not stay locked.
+  if (selection !== chatSelection || !state.outbox?.includes(copy) || state.generation !== generation) {
+    // The reply belongs to an earlier view. A copy that is still held must not stay locked.
     doubtChange(copy, CHANGE_DOUBT[action]);
     saveOutbox(state);
     return drawChat(state);

@@ -338,7 +338,8 @@ export function reconcileOutbox(state) {
   const named = state?.deliveryId && state.outbox?.find(copy => copy.mark === state.deliveryId
     && (copy.stage === "answered" || copy.delivery === "unsure"));
   const now = { confirmed: "delivered", unconfirmed: "unsure" }[state?.delivery];
-  if (named && now && !state.takenBack?.includes(named.mark) && ["sent", "unsure"].includes(named.delivery) && named.delivery !== now) {
+  if (named && now && !named.doubt && !state.takenBack?.includes(named.mark)
+    && ["sent", "unsure"].includes(named.delivery) && named.delivery !== now) {
     // What the answer said about the queue stays true.
     settle(named, now, now === "delivered" && named.line === QUEUED ? QUEUED : "", named.stage);
     changed = true;
