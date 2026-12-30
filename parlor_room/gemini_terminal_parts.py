@@ -82,7 +82,7 @@ def row_notice_text(row):
 
 
 # The sign of attached pictures: the one row directly over the rule line of the box.
-ATTACHED_ROW = re.compile(r"\s*(\d{1,3}) media attached(?: \(.*)?")
+ATTACHED_ROW = re.compile(r"[ \t]*(?:▸[ \t]+📎[ \t]+)?([1-9]\d{0,2}) media attached(?:[ \t]+\([^()\n]+\)){0,2}[ \t]*")
 # Stands for one attached picture in what `GeminiPictureSend` compares. A terminal row never holds this character.
 SIGN = "\x01"
 # Beside `.system_generated/logs/` of the conversation. Read in reports of other people and not in a document of the
@@ -136,7 +136,8 @@ class GeminiPictureSend(PictureSend):
     - The box is empty when the gate's own check says so; its gray hint is no text.
     - The number of attached pictures stands over the box. `look` puts one `SIGN` for each before the text, so every
       comparison of the steps compares the number too.
-    - Ctrl+U empties the box. Whether it also takes the pictures away is not tried, so `cleanup` looks after it.
+    - Ctrl+U takes away the text only; in `agy` 1.5.30 the pictures stay attached, so `cleanup` looks after it and
+      leaves the reason `"attached"` when they stay.
     - A draft cannot be put aside, so a box with anything in it is refused.
 
     The record of a message does not name our pictures. A send that has no receipt is therefore kept on the disk before
@@ -568,7 +569,10 @@ class GeminiGate(RegisteredGate):
 
         def submit(attempt):
             message = typed_text(request.get("text"))
-            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider], pictures=True)
+            if not isinstance(message, str) or not message.strip():
+                attempt.reason = "Text is needed to send pictures."
+                return
+            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider])
             try:
                 held = self.lock()
             except BlockingIOError:

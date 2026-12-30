@@ -12,8 +12,15 @@ import test_gemini_terminal as gemini_terminal
 import test_owner_gate as scratch
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
 from parlor_room import pictures
-from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
+from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, attached_pictures
 from parlor_room.sessions import Session
+
+
+def attached_row(count):
+    """The row that Antigravity CLI 1.5.30 draws over the box when pictures are attached."""
+    if count == 1:
+        return "  ▸ 📎 1 media attached (file, 72 B, image/png)  (ctrl+o to expand)"
+    return f"  ▸ 📎 {count} media attached  (ctrl+o to expand)"
 
 
 class MediaBox(terminal.FakeTerminal):
@@ -31,7 +38,7 @@ class MediaBox(terminal.FakeTerminal):
 
     def above(self):
         return ["Scout ready", *(["  1 image(s) (Kite.png)"] if self.mode == "old" else []),
-                *([f"  {self.count} media attached (Kite.png)"] if self.count else [])]
+                *([attached_row(self.count)] if self.count else [])]
 
     def values(self):
         rows = self.draft.split("\n")
@@ -107,7 +114,9 @@ MEDIA_AGENT = r'''import os, sys, tty
 START, END = b"\x1b[200~", b"\x1b[201~"
 count, box, held = 0, "", b""
 def draw():
-    rows = ["Agent ready"] + ([str(count) + " media attached"] if count else [])
+    attached = ("  ▸ 📎 1 media attached (file, 72 B, image/png)  (ctrl+o to expand)" if count == 1
+                else f"  ▸ 📎 {count} media attached  (ctrl+o to expand)")
+    rows = ["Agent ready"] + ([attached] if count else [])
     rows += ["────", "> " + box, "────", "? for shortcuts"]
     place = "\x1b[%d;%dH" % (len(rows) - 2, 3 + len(box))
     os.write(1, ("\x1b[2J\x1b[H" + "\r\n".join(rows) + place).encode("utf-8"))
@@ -130,8 +139,10 @@ while True:
     else:
         with open(sys.argv[1] + ".keys", "ab") as out:
             out.write(held)
-        if held in (b"\r", b"\x15"):
+        if held == b"\r":
             count, box = 0, ""
+        elif held == b"\x15":
+            box = ""
         else:
             box += held.decode("latin-1")
     held = b""
@@ -158,12 +169,34 @@ class GeminiDelivery(DeliveryRig):
         return Session({"id": "rivet", "label": "Rivet", "provider": "gemini", "transcript": str(gate.transcript),
                         "send": True, "input_uid": os.geteuid(), "input_socket": str(endpoint)}, self.store)
 
+    def test_attached_row_recognizes_real_and_old_forms_and_rejects_text(self):
+        for name, row, expected in (
+                ("real one picture", attached_row(1), 1),
+                ("real two pictures", attached_row(2), 2),
+                ("old form with name", "  1 media attached (Kite.png)", 1),
+                ("old form bare", "2 media attached", 2),
+                ("person text before sign", "Moss wrote: 1 media attached", None),
+                ("person text quoting real row", f"Rivet saw {attached_row(1).strip()}", None),
+                ("person text after sign", "  1 media attached in the box", None),
+                ("person text after real row", f"{attached_row(2)} and more", None),
+                ("sent image row", "  1 image(s) (Kite.png)", 0)):
+            with self.subTest(name):
+                self.assertEqual(attached_pictures([row, "────", "> ", "────", "? for shortcuts"], 2), expected)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_refuses_pictures_without_text_before_attaching(self):
+        for label, text in (("empty", ""), ("spaces only", "   \n\t  ")):
+            with self.subTest(label):
+                gate, box = self.gemini()
+                answer = self.send(gate, batch(), text)
+                self.assertEqual((answer["state"], box.keys, box.count, box.entered), ("unsent", [], 0, []))
+                self.assertIn("text", answer.get("reason", "").casefold())
+
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_box(self):
         for mode, draft, attached, count, text, keys, state, reason, left in (
                 ("one", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("four", "", 0, 4, "Moss\nKite", "path path path path text enter", "delivered", None, 0),
-                ("only", "", 0, 1, "", "path enter", "delivered", None, 0),
                 ("turn", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("old", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("one line", "Pebble", 0, 1, "Moss", "", "unsent", "draft", 0),
@@ -312,11 +345,12 @@ class GeminiDelivery(DeliveryRig):
                        if [item["id"] for item in event.get("pictures", [])] == [picture_id]]
             self.assertEqual((row["state"], bubbles), ("delivered", [row["message_id"]]))
 
-        for text in ("Moss", ""):
-            with self.subTest(text):
-                picture_id, submission, answer = send(text)
-                self.assertEqual(answer, {"state": "delivered"})
-                check(picture_id, submission)
+        picture_id, submission, answer = send("Moss")
+        self.assertEqual(answer, {"state": "delivered"})
+        check(picture_id, submission)
+        keys = list(box.keys)
+        self.assertEqual(send("")[2], {"state": "unsent"})
+        self.assertEqual(box.keys, keys)
         box.mode, gate.picture_seconds = "silent", 1.5
         picture_id, submission, answer = send("Pebble")
         self.assertEqual(answer, {"state": "unsure"})
@@ -344,10 +378,10 @@ class GeminiDelivery(DeliveryRig):
                 server.gate, other = self.gemini()
                 session = self.gemini_session(gate, gate.endpoint)
                 session.read()
-            answer = session.send_pictures(self.store, "kite", "", snap["generation"], submission, [record["id"]])
+            answer = session.send_pictures(self.store, "kite", "Moss", snap["generation"], submission, [record["id"]])
             self.assertEqual(answer["state"], "unsure")
-        answer = self.send(server.gate, [(record, PNG)], "", submission)
-        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "enter"], []))
+        answer = self.send(server.gate, [(record, PNG)], "Moss", submission)
+        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "text", "enter"], []))
 
     @unittest.skipUnless(os.path.exists("/usr/bin/tmux") and os.getuid(), "requires non-root tmux")
     def test_gemini_edit_in_the_terminal_before_enter(self):
@@ -380,4 +414,4 @@ class GeminiDelivery(DeliveryRig):
         self.assertEqual(pane.bytes_received(), b"K")
         shown = pane.tmux("capture-pane", "-p", "-t", pane.pane).splitlines()
         self.assertIn("> MossK", shown)
-        self.assertIn("1 media attached", shown)
+        self.assertIn(attached_row(1), shown)
