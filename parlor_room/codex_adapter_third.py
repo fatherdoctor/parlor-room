@@ -404,8 +404,7 @@ class Rollout(transcript.TranscriptAdapter):
             return transcript.UNSUPPORTED
         if not isinstance(row, dict):
             return transcript.UNSUPPORTED
-        if offset and row.get("type") == "session_meta":
-            raise ValueError("Another Codex session record")
+        # Only the first record names the thread, and `read` checks it. A forked thread holds its parent's record too.
         found = self.format.record(row, self.thread)
         if found is transcript.UNSUPPORTED:
             return found

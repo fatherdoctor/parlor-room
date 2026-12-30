@@ -118,6 +118,16 @@ class SavedHistory(PairedHistory, unittest.TestCase):
             with self.subTest(remote=remote):
                 self.assertEqual(self.pages(remote), self.expected)
 
+    def test_a_forked_thread_keeps_its_pages(self):
+        first, rest = self.data.split(b"\n", 1)
+        parent = encode(meta(id=str(UUID(int=9))))
+        for place, data in (("old", first + b"\n" + parent + rest), ("new", self.data + parent)):
+            for remote in (False, True):
+                with self.subTest(place=place, remote=remote):
+                    self.path.write_bytes(data)
+                    self.assertEqual(self.pages(remote), self.expected)
+                    self.assertTrue(self.session.adapter.snapshot()["send"])
+
     def test_failed_checks_never_use_rpc_history(self):
         outside = self.home / "outside"
         outside.write_bytes(self.data)
