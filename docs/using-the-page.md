@@ -448,7 +448,7 @@ In each line and each question below, the name is the label of the other site, a
 three digits, and the line under it says "Compare this number with the other owner, by phone or in person. If it
 differs, do not confirm." Tick "We both see this number" to wake **Confirm**; the button says "Confirming…" while it
 goes, the window answers "Confirmed at this site.", and then "You confirmed. The change is complete when the other site
-confirmed too." A key change asks the same way under "Confirm the key change", with one more line: "Confirm closes the
+confirmed too." A key change asks the same way under "Confirm the key change". When the old key is distrusted, one more line says: "Confirm closes the
 old key at once. Messages under it that did not arrive here yet are not taken." While the other site has not answered
 yet, the window says "Waiting for the other site. The number to compare stands here when it has answered.", and
 **Look again** reads it once more. A room that no invitation has started says "This room is not paired yet. An owner
@@ -463,7 +463,7 @@ your account, within your limits." A press answers "Asks are on." or "Asks are o
 the line says "Asks from South: on" or "Asks from South: off".
 
 **The bar above the room.** A link that works draws no bar. While something is wrong with it, one bar stands above the
-messages and says each of the following; an owner has the three buttons of the paragraph below beside them.
+messages and can show the following lines; the repair buttons appear for an owner only when the relevant fault is present.
 
 | The line says | What it is about |
 | --- | --- |
@@ -479,8 +479,9 @@ messages and says each of the following; an owner has the three buttons of the p
 | "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent. The link goes on when the message that looks like a secret is removed from the room." | A message of this site looked like a secret. |
 | "Held: a message from South exceeded the size limit", "Held: a message from South failed its check", "Held: South sent two different messages with one number", "Held: South uses a newer format; update this site", or "Held: a message from South could not be taken" | Why that message waits. |
 
-An owner has three buttons there: **Fetch again** takes the held message once more, **Skip** lets that one number go and
-is not there for a newer format, and **Clear the stop** lets the carrier go on after the owner has looked at the branch.
+For a held message, an owner has **Fetch again** to try it once more and **Skip** to let that one number go; **Skip**
+is not there for a newer format. For an unexpected commit or numbers that jumped back, **Clear the stop** lets the
+carrier go on after the owner has looked at the branch.
 
 **The mark of a message from the other site.** A globe of lines stands after its name, and a screen reader reads
 "External, South". Selecting its name opens a few lines: the label of the other site, "Information only",
