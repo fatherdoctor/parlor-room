@@ -1,12 +1,12 @@
 # Answer Gemini's permission menu from the page: design
 
-Design of 2026-12-27, for `release/v0.5`. The owner said yes on 2026-12-27 to a small version: the page reads the
-permission menu of `agy` from the terminal screen and answers it by the number of one row. It replaces the plan of a
-native relay, which [the matrix](permission-prompt-relays.md) did not find. Claude Code keeps its hook. No code is in
-this card.
+The page reads the permission menu of `agy` from the terminal screen and answers it by the number of one row. It does
+this because [the comparison of the ways](permission-prompt-relays.md) found no native relay. Claude Code keeps its
+hook. The reader is `parlor_room/gemini_menu.py`, and the answer is `MenuAnswers` in `parlor_room/gemini_terminal.py`.
+"Today" and "New" in the tables below compare with the code before this feature.
 
-Marks: **[code]** read in this repository at the `release/v0.5` snapshot; **[measured]** by hand on 2026-12-27 with
-`agy` 1.5.30 (the files `01` to `06` named below); **[open]** not measured, with what follows from it until it is.
+Marks: **[code]** read in this repository before this feature; **[measured]** by hand with `agy` 1.5.30;
+**[open]** not measured, with what follows from it until it is. `01` to `06` and A1 to A8 are the captures of section 6.
 
 **Not in it:** the choices with "always" or "Persist", Windows terminals, the text field "Amend", every other
 question of Gemini, `gemini` (the separate CLI), every version of `agy` without captures.
@@ -43,7 +43,7 @@ The entry that the producer opens has the shape that the relay takes today: `con
 "Command": TEXT}` (or `agy Create file`, `agy Pending edit`, `agy File access`, each with one main part),
 and `choices` is Allow once and Deny, Deny with its `scope` line. `Snapshot.pending` and `/api/decision` keep their
 shape. **Two additions to a shape:** a row of `Snapshot.answered` can have the word `terminal`, and an optional
-`by`. This snapshot has no `docs/interfaces/`.
+`by`.
 
 ## 3. Where the gate reads the screen today
 
@@ -92,12 +92,12 @@ reads row by row. A command in which a token may go on in the next row gives not
 always, a new file from row 29 [measured, `02`]. These stay "Answer in the terminal". The record of the
 conversation has `CommandLine` in `tool_calls` [code, `gemini_calls`], but whether that row is on the disk while
 the menu waits is [open]; for Claude it is not always. **0.5 accepts the cut.** If capture A4 shows the row in
-time, a later card can show the whole command from the record, when its start is equal to the rows on the screen.
+time, a later version can show the whole command from the record, when its start is equal to the rows on the screen.
 
 **Limit 2, wrapped rows.** `agy` wraps a long command itself, so tmux cannot join it, and a row break of the
 screen can be a line break or a wrap [open, A6]. The page keeps each row break of the screen and wraps a row that is
 wider than its box, as for Claude Code, so nothing scrolls sideways on a phone. It does not say how wide the terminal
-is: the owner of the page took that line away on 2026-12-28.
+is.
 
 **Limit 2, a long line in a file.** File menus can wrap long lines onto further rows. A row that reaches the edge
 of the pane may be cut, so it gives no buttons, even without a cut sign. A further row without a numbered row above it,
@@ -106,7 +106,10 @@ a token that may go on in the next row, and every form that is not in the captur
 **Limit 9, the version.** Once for each owner process: the command of the registered process
 (`terminal_owner.process_command`), asked with `--version` in a clean environment as `probes/screen_check.py` does.
 No answer, a program file newer than the process, or a version with no list = no buttons. The list is
-`probes/screens/agy-VERSION-menus.json` (section 7), beside the file that the screen check reads.
+`probes/screens/agy-VERSION-menus.json`, beside the file that the screen check reads. It holds for each menu the
+header, the question, the rows in order with the Allow and the Deny row named, the footer and the least columns, and
+for the version the signs of a cut. An installed package has no `probes/` beside it, so it finds no list and offers no
+buttons.
 
 ## 5. How the limits 4 to 6 hold
 
@@ -154,17 +157,17 @@ Before a card comes, the gate asks tmux once whether this condition holds, with 
 
 **What capture A5 showed.** A number 9 ms before a menu appears answers that menu; 41 and 49 ms before, it lands in
 the message box [measured, A5]. Look and number together take 20 to 57 ms on this host, median 27 [measured, A5]. So
-the ceiling of 25 ms between look and number, which stood here, does not hold and is gone. The look of step 1 stays,
-for the fingerprint.
+a ceiling of 25 ms between look and number would not hold, and there is none. The look of step 1 is there for the
+fingerprint.
 
 **What is left.** The terminal answers menu 1, and a number of the page is sent while menu 1 still stands on the
 screen. The next menu came 50 ms or more after the first one left [one measurement, `05`]; 41 ms was early enough
 [one measurement, A5].
 
-**The result of trial A8b, and the decision.** The trial had one hit, in its fifth sent run: a person answers the first
+**The result of trial A8.** The trial had one hit, in its fifth sent run: a person answers the first
 question in the terminal, the number of the page goes out in the same hundredth of a second, and it lands on the second
-question. The owner heard this on 2026-12-27, with the worst case (an "Allow once" for a command that nobody saw), and
-decided to build the answer. This left-over case is accepted; every other limit of sections 4 and 5 stands.
+question. The worst case is an "Allow once" for a command that nobody saw. This left-over case is accepted; every other
+limit of sections 4 and 5 stands.
 
 **After the number (limit 5).** The gate looks every 15 ms for at most 0.6 s (a menu closes 53 to 67 ms after its
 number [measured, `04`]) and gives the first word that fits. No word sends a second number.
@@ -189,71 +192,29 @@ text goes out as today.
 - When the rows above are equal too: the size and the file of the conversation's record are kept with the open
   request, and a change closes it with no buttons. Whether `agy` writes a row between two questions is [open, A4].
   If it writes none, such a second question keeps the card of the first, with the same text, the same rows above
-  and one number at most; the owner then decides whether 0.5 accepts that.
+  and one number at most.
 
-## 6. What must be captured before the build
+## 6. The captures
 
-On the version that runs here, with invented names, no "always" or "Persist" row pressed. The six files of
-2026-12-27 go to build card 1 as they are: `01-four-menus-widths.json` (four menus at 120, 80 and 44 columns),
-`02-cutoffs.json`, `03-false-menu-inside-cmd.json`, `04-before-after-timing.json`, `05-two-equal-commands.json`,
-`06-early-key-before-menu.json`. Still needed:
+A capture is made with invented names, and no "always" or "Persist" row is pressed. Each version of `agy` needs its
+own; these are for 1.5.30. The folder `probes/screens/agy-1.5.30-menus/` has `01-four-menus-widths.json` (four menus at 120, 80 and 44
+columns), `02-cutoffs.json`, `03-false-menu-inside-cmd.json`, `04-before-after-timing.json`,
+`05-two-equal-commands.json`, `06-early-key-before-menu.json`, and the captures A1, A3, A6 and A7 of this table. It has
+no file for A2, A4, A5 and A8.
 
 | # | Capture | For |
 |---|---|---|
 | A1 | Each menu with the field "Amend" open (Tab), and after Ctrl+G | Limit 1: these screens must not fit |
 | A2 | The mark `>` moved to another row with an arrow, then a number pressed | Limit 3: the number acts whatever row is marked |
 | A3 | A false menu in the content of a new file and in an edit | Limit 8 for the file menus |
-| A4 | The record of the conversation: size and last rows before a menu, while it is open, after Allow, after Deny, between two equal commands | Limit 6; and the whole command of a later card |
-| A5 | Done: look and number together take 20 to 57 ms, median 27; a number 9 ms before a menu answers it, 41 and 49 ms before it does not | Limit 4: section 5, "What capture A5 showed" |
+| A4 | The record of the conversation: size and last rows before a menu, while it is open, after Allow, after Deny, between two equal commands | Limit 6; and the whole command in a later version |
+| A5 | The time of a look and a number: look and number together take 20 to 57 ms, median 27; a number 9 ms before a menu answers it, 41 and 49 ms before it does not | Limit 4: section 5, "What capture A5 showed" |
 | A6 | A one-row command that fills the width, and a command of two rows, at 120 and 80 columns | Limit 2, wrapped rows |
 | A7 | Three looks, 1 s apart, at one open menu | The fingerprint: no row above the menu may move |
-| A8 | Two questions one after the other: the terminal answers the first, and the condition of section 5 sends a number 0 to 80 ms after that key, at least 60 runs over the whole range | Limit 4. Done as A8b: one hit, in the fifth sent run. The owner accepted this case on 2026-12-27 (section 5) |
+| A8 | Two questions one after the other: the terminal answers the first, and the condition of section 5 sends a number 0 to 80 ms after that key, at least 60 runs over the whole range | Limit 4. One hit, in the fifth sent run. This case is accepted (section 5) |
 
-Build card 1 needs `01` to `03`, A1, A3, A6 and A7. Build card 2 also needs A2, A4, A5 and A8.
+The reader rests on `01` to `03`, A1, A3, A6 and A7. The answer also rests on A5 and A8. This page has no result of A2
+and A4.
 
 One change to the copies in `probes/screens/agy-1.5.30-menus/`, made after the capture: in `02-cutoffs.json` the long filler of
 one repeated letter `a` is now the letter `z` at the same length, so that it does not read as a key. No cut-off place or width changed.
-
-## 7. Build cards
-
-Both T-CRIT, pool build, priority 3. One reader of another model family reads the limits alone, against section 4
-and section 5.
-
-**Card 1: the menu reader and the list of menus.** No key, no page.
-
-- Files: `parlor_room/gemini_menu.py` (new: the reader, the fingerprint, the text for the page);
-  `probes/screens/agy-1.5.30-menus.json` (for each menu: header, question, the rows in order with the Allow and
-  the Deny row named, footer, the least columns; and the three signs of a cut);
-  `probes/screens/agy-1.5.30-menus/` (the raw captures); `docs/screen-check.md`. The card says where the installed
-  helper finds the list; a list that is not found = no buttons.
-- Tests, `tests/test_gemini_menu.py`, one table over the raw captures: each of the four menus at 120 and 80
-  columns gives its menu, its text and the right numbers (2 is "No" for a file and "always allow" for a command);
-  44 columns, each sign of a cut, a header above the screen, one changed word, one row more, rows in another
-  order, "Amend" open, a false menu in a command, in a file and in an edit, a menu with the box below it, another
-  version: all give nothing. A control sign in a command comes out written out. Two captures that differ only in a
-  row above the menu have two fingerprints.
-
-**Card 2: the answer.** After card 1 and its captures. It is built in two parts. Part 1 is the gate and the relay:
-`gemini_terminal.py`, `terminal_gate.py`, `permission_relay.py`, the row that may be cut in `gemini_menu.py`, and their
-tests. It switches nothing on: a gate has no `MenuAnswers` until the helper attaches one. Part 2 is the command that
-does so, the server and the page.
-
-- Files: `parlor_room/gemini_terminal.py` (the producer in `status`, the episode, the steps before and after the
-  number); `parlor_room/terminal_gate.py` (the function that presses one digit); `parlor_room/permission_relay.py`
-  (a producer without a socket); `parlor_room/onboard/attend.py`, `parlor_room/onboard/claude_permissions.py` (the
-  command for a Gemini link); `parlor_room/transcript.py`, `parlor_room/approvals_api.py`;
-  `parlor_room/web/approvals/ui-approvals.js`, `answered.js`, `approvals.css`; `docs/linking-agents.md`,
-  `docs/security-model.md`, `docs/using-the-page.md`.
-- Tests, with a tmux of invented screens as the tests of the gate have:
-  `tests/test_gemini_menu_answer.py`, one table for the limits: Allow and Deny send the number of their row and no
-  other key, for each menu; a screen that changed between card and answer, or between look and number, sends nothing;
-  a second answer sends nothing; each row of the two tables of section 5; an "always" row is refused by the
-  function that presses; an unknown version, the switch off and one account give no request.
-  `tests/test_permission_prompt_api.py`: the callers that are refused for Claude are refused for Gemini (view-only,
-  an agent, a room member, a carrier of another site, writing off). `tests/test_permission_prompt_page.js`: the
-  card with the description of Deny, the two closed rows, and a text with markup shown as text.
-  `tests/test_permission_relay.py`: the producer without a socket follows the rules of a hook.
-
-**The end: a trial by hand** with a real `agy` session on this host, written into this page: Allow, Deny, the
-terminal answers first, both at the same moment (ten times, as T4b of the matrix), two equal commands with the
-terminal answering the first, and whether "Gemini stops what it was doing" is true for each Deny row.
