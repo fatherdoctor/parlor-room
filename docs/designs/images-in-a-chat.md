@@ -9,7 +9,7 @@ pictures on Claude Code 2.1.355, the app-server of Codex 0.179.0 and agy 1.5.30.
   text as a small picture with an "x". Text is optional.
 - The sent bubble shows the pictures over the text. No path and no "[Image #1]" is ever shown. A tap makes a picture large.
 - A picture of the agent stands at its place in the conversation, with its caption. A tap makes it large.
-- "+" is there only when the agent's side says that it takes pictures. An older helper, a session that is only read, and for now Gemini have none.
+- "+" is there only when the agent's side says that it takes pictures. An older helper and a session that is only read have none.
 
 ## 2. A fault of today that comes first
 
@@ -53,7 +53,7 @@ request on the owner's socket. The owner's side checks them, and writes them int
 | The file is deleted after the sign | The picture still arrives |
 | A draft was in the box | Ctrl+S puts it aside. After Enter Claude **brings it back by itself**, also with two lines and in a turn |
 | A draft was in the box, and we stop | Ctrl+U empties the box, Ctrl+S brings the draft back, whole |
-| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | **[open]**, none was tried |
+| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | [trial] Ctrl+U presses once and a picture that stays gets no more key; a draft gives `unsent`; the copies decide `delivered` or `unsure` |
 
 A number of signs alone does not say which pictures are sent. So with pictures the gate works **only in a box that it has seen empty**:
 
@@ -74,11 +74,13 @@ A send with pictures has 8 seconds in all; one without keeps its 2.7 seconds and
 in their order, and the time. When the text fits and a name does not, it is `unsure`, never `delivered`.
 
 ### Gemini
-The same steps with its own sign, which stands over the box. agy **copies the file under a name of its own** [trial], so its record
+The same steps with its own sign, which stands over the box. A Gemini chat takes one to four pictures **with a text**; a picture without a text is
+refused, and while Gemini works the page says "Gemini takes no picture in this step. Send it again in a moment." Tried with a real agy 1.5.30: 20 of 20
+pictures arrived, idle and in a turn, also two at once and a JPEG. agy **copies the file under a name of its own** [trial], so its record
 does not name our pictures. The owner's side compares the copies with ours by sha256: it knows the upload folder from the place of its registered
 transcript, and takes only the last part of the name. All fit, in their order: `delivered`. **Else, or when a copy cannot be read, it stays `unsure`,**
-also when text, number and time fit [open]. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
-when the picture stays attached, no more keys, and the next send with pictures is refused. Until the open rows are tried, Gemini has no "+".
+also when text, number and time fit. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
+when the picture stays attached, no more keys, and the next send with pictures is refused.
 
 ### Codex
 - `turn/start` and `turn/steer` say yes to a file that does not exist [trial]. So the file is written and checked before the call.

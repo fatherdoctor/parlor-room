@@ -371,9 +371,11 @@ class GeminiPictureSend(PictureSend):
 
 class GeminiGate(RegisteredGate):
     default_modal_markers = ("upgrade to antigravity cli", "allow?", "allow once?", "do you want to proceed?")
-    # True only after a person has tried the open rows of docs/linking-agents.md, "Send pictures to an agent", with a
-    # real `agy`. Until then the "+" for Gemini only says that it takes none, and the gate refuses such a send.
-    pictures_tried = False
+    # Tried with a real `agy` 1.5.30: 20 of 20 pictures arrived, idle and while it worked, also two at once and a JPEG.
+    # A Gemini chat takes one to four pictures with a text, and a picture without a text is refused; while Gemini works
+    # the page says "Gemini takes no picture in this step. Send it again in a moment." This stays the quick switch: a
+    # person sets it to `False` to turn pictures off again, and the gate then refuses such a send.
+    pictures_tried = True
     # Nobody has tried a file with a real `agy`: whether it reads the file that the line names. Until a person has, the
     # page offers no file for Gemini, and the gate keeps none.
     files_tried = False
@@ -618,7 +620,10 @@ class GeminiGate(RegisteredGate):
 
         def submit(attempt):
             message = typed_text(request.get("text"))
-            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider], pictures=True)
+            if not isinstance(message, str) or not message.strip():
+                attempt.reason = "no_text"  # `agy` takes pictures only with a text.
+                return
+            validate_message(message, multiline=TERMINAL_MULTILINE[self.provider])
             try:
                 held = self.lock()
             except BlockingIOError:

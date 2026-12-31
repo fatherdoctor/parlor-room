@@ -158,7 +158,6 @@ class GeminiDelivery(DeliveryRig):
         gate.transcript.parent.mkdir(parents=True, exist_ok=True)
         gate.transcript.touch()
         (self.root / "kite" / ".user_uploaded").mkdir(exist_ok=True)
-        gate.pictures_tried = True
         box = MediaBox(gate, mode, draft, count)
         gate.call = box.call
         return gate, box
@@ -172,7 +171,7 @@ class GeminiDelivery(DeliveryRig):
         for mode, draft, attached, count, text, keys, state, reason, left in (
                 ("one", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("four", "", 0, 4, "Moss\nKite", "path path path path text enter", "delivered", None, 0),
-                ("only", "", 0, 1, "", "path enter", "delivered", None, 0),
+                ("only", "", 0, 1, "", "", "unsent", "no_text", 0),
                 ("busy words", "", 0, 1, "What does esc to cancel do?\nMoss", "path text enter", "delivered", None, 0),
                 ("rule in the text", "", 0, 1, "Moss\n---\nKite", "path text enter", "delivered", None, 0),
                 ("turn", "", 0, 1, "Moss", "", "unsent", "picture_later", 0),
@@ -299,9 +298,28 @@ class GeminiDelivery(DeliveryRig):
                     self.assertTrue(gate.status()["attached"])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_pictures_as_the_gate_comes(self):
+        # The gate as it comes tells the page that it takes pictures; the switch off takes none;
+        # a picture without a text is refused with its reason.
+        for switch, text, state, reason in (
+                (True, "Moss", "delivered", None),
+                (False, "Moss", "unsent", None),
+                (True, "", "unsent", "no_text")):
+            with self.subTest(switch=switch, text=text):
+                gate, box = self.gemini()
+                if not switch:
+                    gate.pictures_tried = False
+                self.assertIs(gate.status()["pictures"], switch)
+                answer = self.send(gate, batch(1), text)
+                self.assertEqual((answer["state"], answer.get("reason")), (state, reason))
+                self.assertEqual(box.keys, ["path", "text", "enter"] if state == "delivered" else [])
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_takes_no_picture_before_a_person_has_tried_it(self):
+        # The gate as it comes takes pictures; the state in which pictures are not tried is now the switch turned
+        # off by a person: the page is told none, and a send takes none and presses no key.
         gate, box = self.gemini()
-        del gate.pictures_tried
+        gate.pictures_tried = False
         self.assertIs(gate.status()["pictures"], False)
         self.assertEqual((self.send(gate, batch())["state"], box.keys), ("unsent", []))
 
@@ -422,7 +440,7 @@ class GeminiDelivery(DeliveryRig):
                        if [item["id"] for item in event.get("pictures", [])] == [picture_id]]
             self.assertEqual((row["state"], bubbles), ("delivered", [row["message_id"]]))
 
-        for text in ("Moss", ""):
+        for text in ("Moss", "Scout"):
             with self.subTest(text):
                 picture_id, submission, answer = send(text)
                 self.assertEqual(answer, {"state": "delivered"})
@@ -454,10 +472,10 @@ class GeminiDelivery(DeliveryRig):
                 server.gate, other = self.gemini()
                 session = self.gemini_session(gate, gate.endpoint)
                 session.read()
-            answer = session.send_pictures(self.store, "kite", "", snap["generation"], submission, [record["id"]])
+            answer = session.send_pictures(self.store, "kite", "Moss", snap["generation"], submission, [record["id"]])
             self.assertEqual(answer["state"], "unsure")
-        answer = self.send(server.gate, [(record, PNG)], "", submission)
-        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "enter"], []))
+        answer = self.send(server.gate, [(record, PNG)], "Moss", submission)
+        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "text", "enter"], []))
 
     @unittest.skipUnless(os.path.exists("/usr/bin/tmux") and os.getuid(), "requires non-root tmux")
     def test_gemini_edit_in_the_terminal_before_enter(self):
@@ -475,7 +493,6 @@ class GeminiDelivery(DeliveryRig):
             "tmux_socket": str(pane.socket), "gate_socket": str(started.endpoint), "transcript": str(pane.transcript),
             "input_lock": str(started.lock_path), "caller_uid": os.geteuid(), "pane": pane.pane,
             "automatic": started.automatic})
-        gate.pictures_tried = True
         native_call = gate.call
 
         def call(command, *args, **kwargs):
