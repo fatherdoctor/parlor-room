@@ -441,7 +441,8 @@ class WorkingTests(TriggerCase):
         self.call(triggers.expire)
         self.assertEqual(self.state(trigger_id), "expired")
         self.refused(409, "trigger_expired", self.reply, trigger_id)
-        self.assertEqual(self.messages(), 2)
+        # The ask, the acknowledgement and the notice that the time is over.
+        self.assertEqual(self.messages(), 3)
 
     def test_the_life_of_an_acknowledged_trigger_is_the_rooms_setting_from_1_to_12_hours(self):
         cases = ((1 * HOUR, 1 * HOUR), (12 * HOUR, 12 * HOUR), (60, 1 * HOUR), (99 * HOUR, 12 * HOUR),
@@ -480,7 +481,8 @@ class WorkingTests(TriggerCase):
         self.refused(409, "trigger_consumed", self.decline, trigger_id)
         self.assertEqual(self.call(triggers.pending), [])
         self.assertEqual(self.call(triggers.cancel, {"all": True}, "paused"), [])
-        self.assertEqual((self.state(trigger_id), self.messages()), ("expired", 1))
+        # The ask and the notice that its time is over; the refused reply is not stored.
+        self.assertEqual((self.state(trigger_id), self.messages()), ("expired", 2))
 
 
 if __name__ == "__main__":

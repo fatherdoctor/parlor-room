@@ -241,28 +241,24 @@ class Rows:
         """Correct the times that are later than the clock, then end the triggers that are past their life.
 
         After the clock was set back, a trigger lives one life from this read and no longer. Every call of this
-        module starts here, so none of them sees a trigger as open that is past its life. It returns the
-        triggers that it ended, with the state of each one's wake row; the end takes the row away, so this is
-        read before it. The asks it ends are also kept on the transaction, for `expire` of the same transaction
-        to write their notice.
+        module starts here, so none of them sees a trigger as open that is past its life. For the same reason the
+        notice of an ask whose time ended is written here: whichever call ends the ask, the end and the notice are
+        one transaction. Only an ask that a person of this site opened gets one, and none after "Wakes stopped".
+        Its cause is that of `decline` and `in_order.py`, so an ask has one such notice at most.
         """
         # MIN of a time and NULL is NULL, so a trigger without an acknowledgement keeps none.
         tx.execute("UPDATE reply_triggers SET opened_at = MIN(opened_at, :now),"
                    " working_at = MIN(working_at, :now), expires_at = MIN(expires_at, :now + life)"
                    " WHERE state = 'open'"
                    " AND (opened_at > :now OR working_at > :now OR expires_at > :now + life)", {"now": tx.now})
-        late = [dict(row) for row in tx.execute(
-            "SELECT * FROM reply_triggers WHERE state = 'open' AND expires_at <= ? ORDER BY rowid", (tx.now,))]
-        for row in late:
-            row["wake"] = Wake.state(tx, row["trigger_id"])
-        # One pass of the wake controller ends an ask in `pending` and writes the notice in `expire`, in one
-        # transaction, and `pending` runs first. The asks this call ends stay on the transaction, so that
-        # `expire` of the same transaction writes their notice even when `pending` already ended them.
-        if not hasattr(tx, "ended_asks"):
-            tx.ended_asks = []
-        tx.ended_asks.extend(late)
+        late = tx.execute("SELECT trigger_id, member_id, trigger_seq, source FROM reply_triggers"
+                          " WHERE state = 'open' AND expires_at <= ? ORDER BY rowid", (tx.now,)).fetchall()
+        # Read before `close`, which turns every wake row into `cancelled`.
+        untold = [row for row in late if row["source"] == "mention" and Wake.state(tx, row["trigger_id"]) != "stopped"]
         cls.close(tx, [row["trigger_id"] for row in late], "expired")
-        return late
+        for row in untold:
+            Room.notify(tx, f"broke-off:{row['trigger_id']}",
+                        f"@{Room.handle(tx, row['member_id'])} did not answer in time.", row["trigger_seq"])
 
     @staticmethod
     def own(tx, trigger_id, member_id):
@@ -631,21 +627,8 @@ def pending(tx):
 
 def expire(tx):
     """End the open triggers that are past their life: 60 minutes, or the working life from an
-    acknowledgement.
-
-    An ask that a person of this site opened, that no acknowledgement covers and that no stop of its wakes
-    already told of, ends here without an answer: the room writes the one notice of it, in the words of the
-    order and in the cause that `decline` and `in_order.py` use, so an ask has one such notice at most, also
-    after a restart. An ask that was answered, declined or cancelled, and one that another agent or the other
-    site opened, is no ask of this kind and gets none. One pass of the wake controller ends an ask in `pending`
-    and calls this in the same transaction, so the notice is written for every ask whose time ended in this
-    transaction, not only the ones this call's own `settle` ended.
-    """
+    acknowledgement. `Rows.settle` does it and writes the notices."""
     Rows.settle(tx)
-    for row in getattr(tx, "ended_asks", ()):
-        if row["source"] == "mention" and row["working_at"] is None and row["wake"] != "stopped":
-            Room.notify(tx, f"broke-off:{row['trigger_id']}",
-                       f"@{Room.handle(tx, row['member_id'])} did not answer in time.", row["trigger_seq"])
 
 
 def prune(tx, below_seq):

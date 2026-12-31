@@ -8,7 +8,7 @@ All members, rooms and messages are invented.
 import unittest
 from unittest.mock import patch
 
-from parlor_room.room import members, store, triggers
+from parlor_room.room import in_order, members, store, triggers
 from parlor_room.room.pipeline import Refusal
 
 try:
@@ -351,7 +351,7 @@ class ExpiredAskTests(TriggerCase):
         self.now = NOW + 60 * MINUTE
 
     def gone(self):
-        trigger_id = self.ask_planner()
+        self.ask_planner()
         self.active.discard("runner-7")
         self.now = NOW + 60 * MINUTE
 
@@ -388,14 +388,19 @@ class ExpiredAskTests(TriggerCase):
         self.now = NOW + 60 * MINUTE
 
     def an_ask_in_an_order(self):
-        trigger_id = self.ask_planner()
-        self.call(triggers.Steps.begin, trigger_id, 1)  # a step of a turn, as `in_order` asks it
+        """The order passes the silent member over with its notice, and later the time of the same ask ends."""
+        self.settings.update(in_order=True, reply_wait=3 * MINUTE)
+        self.reply(self.ask("@claude-a and @planner-b please look"))
+        self.call(in_order.advance)
+        self.now = NOW + 3 * MINUTE
+        self.call(in_order.advance)
+        self.assertEqual((len(self.notices()), len(self.trigger_ids())), (1, 2))
         self.now = NOW + 60 * MINUTE
 
     def test_the_number_of_notices_after_two_passes_and_a_restart(self):
         cases = (("busy at each look", self.busy_at_each_look, 1),
                  ("gone", self.gone, 1),
-                 ("after 'I work on it'", self.after_i_work_on_it, 0),
+                 ("after 'I work on it'", self.after_i_work_on_it, 1),
                  ("answered", self.answered, 0),
                  ("declined", self.declined, 0),
                  ("stopped by the operator", self.stopped_by_the_operator, 0),
@@ -411,20 +416,27 @@ class ExpiredAskTests(TriggerCase):
                 self.call(triggers.expire)
                 self.call(triggers.expire)
                 self.restart()
+                self.call(triggers.expire)
+                self.assertEqual(self.call(triggers.pending), [])
                 self.assertEqual(len(self.notices()), number)
 
-    def test_a_pass_that_ends_the_ask_before_expire_still_writes_the_notice(self):
-        self.ask_planner()
-        self.now = NOW + 60 * MINUTE
-
-        def one_pass_of_the_controller(tx):
-            # `Pass.clear` of the wake controller runs `pending`, which ends the ask, before `expire`, in one
-            # transaction. The notice must still be written.
-            self.assertEqual(triggers.pending(tx), [])
-            triggers.expire(tx)
-
-        self.call(one_pass_of_the_controller)
-        self.assertEqual(len(self.notices()), 1)
+    def test_whichever_call_ends_the_ask_writes_the_notice(self):
+        calls = (("expire", lambda other: self.call(triggers.expire)),
+                 ("pending", lambda other: self.call(triggers.pending)),
+                 ("cancel", lambda other: self.call(triggers.cancel, {"all": True}, "paused")),
+                 ("a new ask", lambda other: self.ask("@codex-c please look", "codex-c")),
+                 ("a reply to another ask", lambda other: self.reply(other)),
+                 ("a decline of another ask", lambda other: self.decline(other)))
+        for name, end in calls:
+            with self.subTest(name=name):
+                self.doCleanups()
+                self.setUp()
+                late, other = self.ask_planner(), self.ask()
+                self.acknowledge(other)  # it stays open for 4 hours
+                self.now = NOW + 60 * MINUTE
+                end(other)
+                self.assertEqual((self.state(late), [notice["for_seq"] for notice in self.notices()]),
+                                 ("expired", [self.trigger(late)["trigger_seq"]]))
 
 
 class ClockTests(TriggerCase):
