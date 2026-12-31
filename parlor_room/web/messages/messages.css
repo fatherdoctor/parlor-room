@@ -135,8 +135,15 @@
 .menu-why { padding-block: .5rem; font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
 .menu-why > strong { display: block; color: var(--error); }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
-/* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid. row.js sets the ratio and
-   the width from the stored size, so the place is there before the picture is and stays when it does not come. */
+/* The most height that a picture has in a conversation, in a room too (room-feed/image.css). A taller one is cut from its
+   middle and keeps its width; a tap opens it whole. */
+.conversation { --picture-height: 12rem; }
+@media (max-width: 44rem) {
+  .conversation { --picture-height: calc(100vw / 3); }
+}
+/* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid, both up to the limit of
+   the height. row.js sets the ratio and the width from the stored size, so the place is there before the picture is and stays
+   when it does not come. */
 /* A bubble is as wide as what is in it, and a picture lies in its place without a width of its own. So the place has a fixed
    width, and only its limit is a part of the bubble. */
 .pictures { max-inline-size: 100%; }
@@ -149,6 +156,7 @@
   min-height: 44px;
   inline-size: 100%;
   max-inline-size: 100%;
+  max-block-size: var(--picture-height);
   padding: 0;
   overflow: hidden;
   border: 0;

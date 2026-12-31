@@ -141,8 +141,9 @@ test("an image has its words and its place before it loads, and the feed does no
       assert.equal(await image.getAttribute("loading"), "lazy");
       assert.equal(await image.getAttribute("src"), `/api/room/image?room=desk&id=${hexId("5f", index + 6)}`);
       const box = await image.boundingBox();
-      assert.ok(box.width > 20 && Math.abs(box.width / box.height - width / height) < 0.1, `${width}x${height}: ${JSON.stringify(box)}`);
-      assert.ok(box.height <= 22 * 16 + 1 && box.width <= width, "it is not larger than its limit or itself");
+      const words = `${width}x${height}: ${JSON.stringify(box)}`;
+      assert.ok(box.width > 20 && box.width <= Math.min(width, 22 * 16 * width / height) + 1, words);
+      assert.ok(Math.abs(box.height - Math.min(12 * 16, box.width * height / width)) <= 1, words);
     }
     const layout = () => page.locator(".feed").evaluate(node => [node.scrollHeight, node.scrollTop,
       ...Array.from(node.querySelectorAll(".message"), row => row.getBoundingClientRect().top)]);
@@ -165,6 +166,41 @@ test("an image has its words and its place before it loads, and the feed does no
     }
   }, { serve: route => { waiting.push(route); } });
 });
+
+for (const [viewport, limit] of [[{ width: 390, height: 844 }, 130], [{ width: 1280, height: 800 }, 192]]) {
+  test(`an image has a low height and its full width, sent or on its way: ${viewport.width} px`, async () => {
+    const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= 1, `${words}: ${value}, not ${expected}`);
+    // `kept` is the width that the image had before its height got a limit; without it the bubble decides.
+    const table = [
+      { name: "a tall screenshot", size: [390, 844], kept: 22 * 16 * 390 / 844 },
+      { name: "a wide photo", size: [1600, 400] },
+      { name: "a tiny picture", size: [60, 48], kept: 60 },
+    ].flatMap(shape => [{ ...shape, make: own }, { ...shape, make: message }]);
+    await withRoom(async ({ page, emit }) => {
+      await until(() => page.evaluate(() => Boolean(document.documentElement.dataset.look)), "the look");
+      const messages = table.map(({ make }, index) => make(index + 1));
+      await emit(snapshotOf(messages, Object.fromEntries(table.map(({ size }, index) =>
+        [messages[index].id, record(index + 1, ...size)]))));
+      for (const [index, { name, size: [width, height], kept }] of table.entries()) {
+        const words = `${name}, ${messages[index].role}`;
+        const box = await page.locator(`[data-seq="${index + 1}"] .image img`).boundingBox();
+        if (kept) near(box.width, kept, `${words}, the width`);
+        else assert.ok(box.width > viewport.width / 2, `${words}, the width: ${box.width}`);
+        near(box.height, Math.min(limit, box.width * height / width), `${words}, the height`);
+      }
+
+      // The picture of a message that the room does not have yet: a square of 160 pixels.
+      await addImage(page, large);
+      await field(page).fill("Look at this");
+      await field(page).press("Enter");
+      const local = page.locator('.message[data-role="operator"] .image canvas');
+      await local.waitFor();
+      const box = await local.boundingBox();
+      near(box.width, 160, "on its way, the width");
+      near(box.height, Math.min(limit, 160), "on its way, the height");
+    }, { viewport });
+  });
+}
 
 test("an image opens at its full size in the page, and closing it returns to the image", async () => {
   await withRoom(async ({ page, emit }) => {
