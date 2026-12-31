@@ -3,13 +3,12 @@
 import base64
 import json
 import time
-import uuid
 from dataclasses import dataclass
 
 from . import pictures
 from .codex_adapter_more import short_line
 from .masking import mask_text
-from .messages import MAX_TEXT, approval_field, display_text
+from .messages import MAX_TEXT, display_text
 from .snapshot import diff_counts, file_changes, line_count, session_context, shown_answer, transcript_detail
 
 
@@ -286,28 +285,6 @@ def _remember_changes(self, item_id, changes):
             self._changes.popitem(last=False)
 
 
-def _approval_summary(self, method, params):
-    if method == "item/commandExecution/requestApproval":
-        if any(params.get(key) for key in ("additionalPermissions", "networkApprovalContext",
-                                            "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments")):
-            return None
-        allowed = params.get("availableDecisions")
-        if allowed is not None and (not isinstance(allowed, list)
-                                    or "accept" not in allowed or "decline" not in allowed):
-            return None
-        command = approval_field(params.get("command"), 2048)
-        cwd = approval_field(params.get("cwd"), 512)
-        if command and cwd:
-            # A token in the command or in the directory must not reach the browser while the prompt waits.
-            return mask_text(f"Command: {command}\nDirectory: {cwd}")
-        return None
-    if params.get("grantRoot"):
-        return None
-    # The detail holds the path and the diff of the change; a finished tool step shows those same two, so both
-    # are masked the same way.
-    return mask_text(self._changes.get((params["turnId"], params["itemId"])))
-
-
 def _event(self, message):
     method, params = message["method"], message.get("params")
     if not isinstance(method, str) or not isinstance(params, dict) or params.get("threadId") != self.thread_id:
@@ -316,21 +293,9 @@ def _event(self, message):
         self._revision += 1
         self._targets.pop("stop", None)
     if method in APPROVALS:
-        self._asks += 1
-        item_id, turn_id, request_id = params.get("itemId"), params.get("turnId"), message.get("id")
-        if (not self.allow_approvals or not isinstance(item_id, str) or not item_id
-                or not isinstance(turn_id, str) or turn_id != self._turn_id or type(request_id) not in (int, str)
-                or request_id in self._resolved or len(self._pending) >= 32
-                or any(row[0] == request_id for row in self._pending.values())):
-            return
-        summary = self._approval_summary(method, params)
-        if summary is not None and len(summary) <= MAX_TEXT:
-            self._pending[uuid.uuid4().hex] = (request_id, item_id, turn_id, summary)
+        self._ask(message, params)
     elif method == "serverRequest/resolved":
-        request_id = params.get("requestId")
-        if type(request_id) in (int, str):
-            self._resolved.append(request_id)
-            self._pending = {key: row for key, row in self._pending.items() if row[0] != request_id}
+        self._resolve(params.get("requestId"))
     elif method == "thread/settings/updated":
         settings = params.get("threadSettings")
         profile = settings.get("activePermissionProfile") if isinstance(settings, dict) else None
@@ -358,7 +323,7 @@ def _event(self, message):
         if isinstance(turn, dict) and (method == "turn/completed" or turn.get("id") != self._ended):
             self._remember_turn_time(turn, pending=method == "turn/started")
             if method == "turn/completed":
-                self._pending = {key: row for key, row in self._pending.items() if row[2] != turn.get("id")}
+                self._pending = {key: row for key, row in self._pending.items() if row.turn != turn.get("id")}
                 if isinstance(turn.get("id"), str) and turn["id"]:
                     self._ended = turn["id"]
                 if turn.get("id") == self._turn_id:
@@ -370,17 +335,19 @@ def _event(self, message):
                 self._live_status = "active"
                 self._started_during_read = turn["id"]
                 if turn["id"] != self._turn_id:
-                    self._pending.clear()
-                    self._changes.clear()
+                    self._select_requests(turn["id"])
                 self._turn_id = turn["id"]
     elif method in {"item/started", "item/completed"}:
         item = params.get("item")
         self._remember(item, self._live, params.get("turnId"), params)
-        if (method == "item/started" and self._turn_id and params.get("turnId") == self._turn_id
+        if (method == "item/started" and isinstance(params.get("turnId"), str)
+                and self._turn_id in (None, params["turnId"])
                 and isinstance(item, dict) and item.get("type") == "fileChange" and isinstance(item.get("id"), str)):
-            self._remember_changes((self._turn_id, item["id"]), item.get("changes"))
+            self._remember_changes((params["turnId"], item["id"]), item.get("changes"))
         if method == "item/completed" and isinstance(item, dict):
-            self._pending = {key: row for key, row in self._pending.items() if row[1] != item.get("id")}
+            for row in list(self._pending.values()):
+                if (row.turn, row.item) == (params.get("turnId"), item.get("id")):
+                    self._resolve(row.request)
     elif method == "item/agentMessage/delta":
         item_id, delta = params.get("itemId"), params.get("delta")
         if isinstance(item_id, str) and isinstance(delta, str):
@@ -394,6 +361,7 @@ def _event(self, message):
 def _status(self, deadline=None):
     if self.thread_id != self._registered:
         self._disconnect()
+        self._answered.clear()
         self._registered = self.thread_id
         self._ended = None
         self._received.clear()
@@ -401,6 +369,7 @@ def _status(self, deadline=None):
     self._live_status = None
     self._started_during_read = None
     self._context = {}
+    waiting = set(self._pending)
     response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False}, deadline=deadline)
     thread = response.get("thread")
     if not isinstance(thread, dict) or thread.get("id") != self.thread_id:
@@ -437,12 +406,17 @@ def _status(self, deadline=None):
         self._changes.clear()
     else:
         if isinstance(current, str) and current and current != self._turn_id:
-            self._pending.clear()
-            self._changes.clear()
+            self._select_requests(current)
             self._targets.pop("stop", None)
             self._turn_id = current
         if isinstance(active, dict) and active.get("id") == self._turn_id:
             self._remember_turn_time(active, pending=True)
+    if not self._turn_id:
+        # An existing request still blocks a setting until a live event ends it.
+        # Never carry an unconfirmed request into another read.
+        self._pending = {key: row for key, row in self._pending.items() if key in waiting}
+    if self._joined and (not self.allow_approvals or self._joined != (self.thread_id, self._turn_id)):
+        self._unsubscribe(deadline)
     return state
 
 

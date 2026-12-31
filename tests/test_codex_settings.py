@@ -41,13 +41,13 @@ class Socket:
         if method == self.reject:
             self.reply["error"] = {"code": -32601}
             return
-        if method == "thread/read":
+        if method in ("thread/read", "thread/resume"):
             result = {"thread": {"id": "t", "model": self.model, "cwd": "/demo", "status": {"type": self.status}}}
         elif method == "model/list":
             result = self.pages[params.get("cursor")]
         elif method == "permissionProfile/list":
             result = {"data": self.profiles}
-        elif method in ("initialize", "thread/queue/add", "turn/start", UPDATE):
+        elif method in ("initialize", "thread/unsubscribe", "thread/queue/add", "turn/start", UPDATE):
             result = {}
         else:
             raise AssertionError(method)  # Also each read of the turns or the items of the thread.
@@ -449,7 +449,7 @@ class PermissionTests(unittest.TestCase):
                     self.assertFalse([row for row in self.ws.sent if "method" not in row], "an answer")
 
     def test_the_terminal_keeps_its_approval_requests(self):
-        """Parlor Room does not join the thread for this, and a request that reaches it all the same gets no answer."""
+        """Changing a setting never joins or answers. A later snapshot joins only for approvals."""
         for approvals in (False, True):
             for began in ("thread/read", "permissionProfile/list", AFTER_LIST, UPDATE):
                 with self.subTest(approvals=approvals, began=began):
@@ -458,8 +458,9 @@ class PermissionTests(unittest.TestCase):
                     token = self.permissions(adapter)["id"]
                     self.ws.began = began
                     adapter.change_setting("permission_mode", token, WORK, confirmed=True)
+                    self.assertFalse(self.ws.writes("thread/resume"))
                     adapter.snapshot()
                     self.assertIsNone(self.ws.began)
-                    self.assertFalse(self.ws.writes("thread/resume"))
+                    self.assertEqual(len(self.ws.writes("thread/resume")), int(approvals))
                     self.assertFalse([row for row in self.ws.sent if "method" not in row], "an answer")
                     adapter.close()

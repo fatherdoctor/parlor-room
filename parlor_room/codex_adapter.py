@@ -1,9 +1,9 @@
 """Use an existing Codex app-server over a registered Unix socket.
 
-The protocol can queue input after the server has loaded a thread. It has no
-atomic loaded-only subscription. Never use resume as a subscription request:
-the server can reopen an unloaded thread if the owner disconnects in the gap.
-An owner-side connection that forwards live events can supply approval prompts.
+Without approvals we never resume a thread. With approvals we resume only
+for a running turn and unsubscribe when it ends. In five trials with Codex
+CLI 0.180.0 this started no work and the conversation unloaded as it did
+without Parlor. A peer that stays attached keeps the conversation loaded.
 """
 
 import base64
@@ -168,6 +168,7 @@ class CodexAdapter:
     multiline = True
     queued_input = True
     supports_approvals = True
+    names_answer = True
     supports_settings = True
 
     def __init__(self, socket_path, thread_id, allow_send=False, allow_approvals=False, owner_uid=None,
@@ -210,6 +211,9 @@ class CodexAdapter:
         self._diffs = OrderedDict()
         self._changes = OrderedDict()
         self._pending = {}
+        self._joined = None
+        self._answered = []
+        self._offered = set()
         self._asks = 0  # The approval requests that arrived, also those that this adapter does not take.
         self._turn_id = None
         self._context = {}  # The model and the effort of the last `thread/read`, for `Snapshot.context`.
@@ -235,13 +239,20 @@ class CodexAdapter:
         self._turn_id = None
         self._context = {}
         self._resolved.clear()
+        self._joined = None
+        self._offered.clear()
         self._listed = {}
         self._permissions = None
         self._targets.clear()
 
     def close(self):
         with self._lock:
-            self._disconnect()
+            try:
+                self._unsubscribe()
+            except RuntimeError:
+                pass
+            finally:
+                self._disconnect()
 
     def _open(self):
         return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
@@ -272,7 +283,10 @@ class CodexAdapter:
         self._reopen = True
         # A request of the app-server can be answered only on the connection that brought it.
         self._pending.clear()
+        self._changes.clear()
         self._resolved.clear()
+        self._joined = None
+        self._offered.clear()
         self._permissions = None  # The next connection can miss a change.
 
     def _call(self, method, params, *, check_connection=True, deadline=None):
@@ -301,6 +315,10 @@ class CodexAdapter:
                     if not isinstance(message.get("result"), dict):
                         raise ConnectionError("Invalid result from app-server")
                     _time_left(wait)
+                    # A completion can arrive during a send too. Finish its RPC before reading another reply.
+                    if (self._joined and method not in ("thread/read", "thread/resume")
+                            and self._joined != (self.thread_id, self._turn_id)):
+                        self._unsubscribe(deadline)
                     return message["result"]
         except WriteDenied:
             raise
@@ -313,14 +331,15 @@ class CodexAdapter:
                 self._disconnect()
             raise RuntimeError("Could not confirm the Codex response") from exc
         except CodexRejected:
-            if method == "initialize":
+            if method == "initialize" or (method == "thread/read" and self._joined):
                 self._disconnect()
             raise
         finally:
             _rpc_deadline.reset(limit)
 
+    from .codex_approvals import _approval_rows, _ask, _join_turn, _resolve, _select_requests, _unsubscribe, decide
     from .codex_adapter_parts import (
-        _remember_pictures, _remember, _event_time, _remember_changes, _approval_summary, _event, _status,
+        _remember_pictures, _remember, _event_time, _remember_changes, _event, _status,
         _remember_turn_time, earlier_page, _active_turn, _current_turn,
     )
     from .codex_adapter_third import (_init_history, _reset_history, _saved_page, _select_history, change_setting,
@@ -403,6 +422,7 @@ class CodexAdapter:
                         status = self._read_choices(status)
                     finally:
                         _rpc_deadline.reset(limit)
+                status = self._join_turn(status, budget)
                 earlier, unsupported, status = self._saved_page(status)
                 times = self._turn_times
                 for item_id in self._live.keys() & self._events.keys():
@@ -422,14 +442,13 @@ class CodexAdapter:
             turn = self._active_turn() if status == "active" else None
             result: Snapshot = {
                 "events": display_events(events, times),
-                # Only what `decide` can answer: a request of the turn that runs.
-                "pending": [{"id": key, "summary": row[3]} for key, row in self._pending.items()
-                            if row[2] == self._turn_id],
+                "pending": [],
                 "status": {"active": "Working", "idle": "Connected"}.get(status, "Codex unavailable"),
                 "send": self.allow_send and status in {"active", "idle"},
                 "generation": self._generation,
                 "delivery": None,
             }
+            self._approval_rows(result, turn)
             if unsupported:
                 result["status"] = "This Codex version is not supported yet."
             if self.pictures and result["send"]:
@@ -541,20 +560,3 @@ class CodexAdapter:
             if generation != self._generation or not self.allow_send:
                 raise ValueError("Codex input is unavailable")
             return self._queue_add(text, status, edit_reference)
-
-    def decide(self, approval_id, decision):
-        if not isinstance(approval_id, str) or decision not in ("accept", "decline"):
-            raise ValueError("Invalid decision")
-        with self._lock:
-            if not self.allow_approvals or approval_id not in self._pending or self._status() != "active":
-                raise RuntimeError("The approval is no longer available")
-            pending = self._pending.pop(approval_id, None)
-            if pending is None or pending[2] != self._turn_id:
-                raise RuntimeError("The approval is no longer available")
-            self._revision += 1
-            self._resolved.append(pending[0])
-            try:
-                self._ws.send({"id": pending[0], "result": {"decision": decision}})
-            except OSError as exc:
-                self._disconnect()
-                raise RuntimeError("Could not confirm delivery of the decision") from exc
