@@ -28,7 +28,8 @@ class HandleCase(MenuCase):
     def names(self, text):
         """The members that a new message with this text names."""
         self.say(text)
-        return self.snapshot()["messages"][-1]["mentions"]
+        # The notice of an older ask whose time is over can stand behind the new message.
+        return [row for row in self.snapshot()["messages"] if row["text"] == text][-1]["mentions"]
 
     def shown(self, place=0):
         member = self.snapshot()["members"][place]
