@@ -48,10 +48,17 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
       } } });
     }, clipboard);
     const sends = [];
+    let waits = 0;
+    let sessionAsks = 0;
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/me") return route.fulfill({ json: me });
       if (pathname === "/api/sessions") {
+        sessionAsks += 1;
+        // The poll of the summaries asks again after the first answer; an answer that fails leaves the list as it
+        // is, so the page-level followWaiting of connect.js has no second reason to ask, and the count of the
+        // refresh below reads only the refresh of this part.
+        if (sessionAsks > 1) return route.fulfill({ status: 503, json: { error: "none" } });
         return route.fulfill({ json: { site: { name: "Example site" }, sessions: [{ id: "quarry", label: "Quarry", kind: "room", form: "group", room_kind: "local" }] } });
       }
       if (pathname === "/api/devices/link") {
@@ -60,6 +67,7 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
         const given = await answer(touched);
         return route.fulfill(given ?? (touched ? { json: { link: LINK, seconds } } : TOUCH));
       }
+      if (pathname === "/api/connect/waiting") { waits += 1; return route.fulfill({ json: { waiting: [], accounts: [] } }); }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
       return serveApp(route, pathname);
     });
@@ -78,12 +86,18 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
     };
     await openSettings();
     const button = dialog.getByRole("button", { name: "Add a device" });
+    const fold = dialog.locator("details.device-fold");
+    // Opens the fold of "Add a device" only when it is closed, so that the button can be pressed.
+    const openFold = async () => {
+      if (!(await fold.evaluate(node => node.open))) await fold.locator("summary").click();
+    };
     await run({
-      page, dialog, sends, button, openSettings,
+      page, dialog, sends, button, openSettings, fold, openFold, waits: () => waits,
       link: dialog.getByText(LINK, { exact: true }),
       status: dialog.locator(".device-add [role=status]"),
-      // Presses the button and answers the sheet with this number, from 0.
+      // Opens the fold, presses the button and answers the sheet with this number, from 0.
       add: async (number, action) => {
+        await openFold();
         await button.click();
         await page.waitForFunction(count => window.sheets.length > count, number);
         await page.evaluate(([index, name]) => window.sheets[index][name](), [number, action]);
@@ -94,22 +108,27 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
   }
 }
 
-test("each device is one box with its name, state, and buttons, and Add a device stands at the top", async () => {
-  await withDevices(async ({ dialog, button }) => {
+test("each device is one box with its name, state, and buttons, and Add a device is under the fold", async () => {
+  await withDevices(async ({ dialog, fold, openFold, button }) => {
     const rows = dialog.getByRole("list", { name: "Devices", exact: true }).getByRole("listitem");
     const words = await rows.allTextContents();
     assert.equal(words.length, 2);
     assert.match(words[0], /<b>Phone<\/b>.*You are here.*Signed in now/);
     assert.match(words[1], /Garden laptop.*Signed out\. Its passkey still works\. Last used .*2020/);
     assert.equal(await dialog.getByText("Your passkeys").count(), 0);
-    assert.equal(await button.count(), 1);
+    assert.equal(await fold.count(), 1, "one fold");
+    assert.equal(await fold.evaluate(node => node.open), false, "the fold is closed at first");
+    await openFold();
+    assert.equal(await button.count(), 1, "the button is under the fold");
+    assert.ok(await button.evaluate(node => node.closest(".device-fold") !== null), "under the fold");
     await dialog.getByText("The devices that can open Parlor as you.").waitFor();
   });
 });
 
 test("a press and one touch give the link, which is copied or selected", async () => {
   for (const clipboard of [true, false]) {
-    await withDevices(async ({ page, dialog, sends, button, link, add }) => {
+    await withDevices(async ({ page, dialog, sends, button, link, add, openFold }) => {
+      await openFold();
       await button.click();
       assert.equal(await link.count(), 0, "no link before the touch");
       await page.waitForFunction(() => window.sheets.length === 1);
@@ -215,7 +234,8 @@ test("a refusal is words under the button, and a cancelled touch says nothing", 
     ["a failure", refuse(500, "broken")],
     ["no link in the answer", () => ({ json: {} })],
   ]) {
-    await withDevices(async ({ button, link, status, sends }) => {
+    await withDevices(async ({ button, link, status, sends, openFold }) => {
+      await openFold();
       await button.click();
       await status.filter({ hasText: /\S/ }).waitFor();
       assert.equal(await link.count(), 0, name);
@@ -247,4 +267,58 @@ test("at 360 px the boxes and the link fit, and each button has room for a finge
       assert.ok(width >= 44 && height >= 44 && x >= 0 && x + width <= 360, `${x}, ${width} x ${height}`);
     }
   }, { me: person({ mode: "passkey", passkeys }), width: 360 });
+});
+
+test("the card of a new device shows in Devices for an owner and not for another role", async () => {
+  for (const [role, capabilities, shows] of [
+    ["owner", ["read", "write", "administer"], true],
+    ["operator", ["read", "write"], false],
+    ["viewer", ["read"], false],
+  ]) {
+    await withDevices(async ({ dialog }) => {
+      assert.equal(await dialog.locator(".connect-cards").count(), shows ? 1 : 0, role);
+    }, { me: person({ mode: "passkey", passkeys: PASSKEYS, role, capabilities }) });
+  }
+});
+
+test("the waiting list is asked again after 3 seconds while Settings is open on Devices, and not after it closed", async () => {
+  const owner = person({ mode: "passkey", passkeys: PASSKEYS, role: "owner", capabilities: ["read", "write", "administer"] });
+  await withDevices(async ({ page, dialog, waits }) => {
+    const open = waits();
+    await page.waitForTimeout(3300);
+    assert.ok(waits() > open, "asked again after 3 seconds while open");
+    await dialog.getByRole("button", { name: "Close settings" }).click();
+    const closed = waits();
+    await page.waitForTimeout(3300);
+    assert.equal(waits(), closed, "not asked after Settings closed");
+  }, { me: owner });
+});
+
+test("the fold is closed at first, opens by a press and by the keyboard, and stays open with a link", async () => {
+  await withDevices(async ({ page, fold, add, link }) => {
+    assert.equal(await fold.evaluate(node => node.open), false, "closed at first");
+    await fold.locator("summary").click();
+    assert.equal(await fold.evaluate(node => node.open), true, "a press opens it");
+    await fold.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await fold.evaluate(node => node.open), false, "the keyboard closes it");
+    await page.keyboard.press("Enter");
+    assert.equal(await fold.evaluate(node => node.open), true, "the keyboard opens it");
+    await add(0, "press");
+    await link.waitFor();
+    assert.equal(await fold.evaluate(node => node.open), true, "it stays open with a link");
+  });
+});
+
+test("at 360 px the card and the fold fit", async () => {
+  const owner = person({ mode: "passkey", passkeys: PASSKEYS, role: "owner", capabilities: ["read", "write", "administer"] });
+  await withDevices(async ({ dialog, fold, add, link }) => {
+    await add(0, "press");
+    await link.waitFor();
+    assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nothing scrolls sideways");
+    for (const node of [dialog.locator(".connect-cards"), fold]) {
+      const { left, right } = await node.evaluate(el => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right }; });
+      assert.ok(left >= 0 && right <= 360, `${left}, ${right}`);
+    }
+  }, { me: owner, width: 360 });
 });

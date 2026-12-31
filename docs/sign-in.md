@@ -42,9 +42,9 @@ There are three ways. Use the first that works.
   open the site and press **Sign in with a passkey**.
 - **Your phone has the passkey and the computer does not:** press **Sign in with a passkey** on the computer. The
   browser may offer to use a phone. The browser decides this; not every device offers it.
-- **The new device shares nothing:** on a signed-in device open **Settings**, **Devices**, **Add a device**, and touch.
-  On a wide page the link opens in a window. Scan the code if shown, or copy the link and open it on the new
-  device. Press **Make a passkey**, then name the device.
+- **The new device shares nothing:** on a signed-in device open **Settings**, **Devices**, open **Or make a one-time
+  link instead**, press **Add a device**, and touch. On a wide page the link opens in a window. Scan the code if shown,
+  or copy the link and open it on the new device. Press **Make a passkey**, then name the device.
 
 ## A new person
 

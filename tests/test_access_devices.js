@@ -1,7 +1,7 @@
 // Settings, "Devices": one colored box per device, how passkeys and sign-ins combine, and the code to scan above
 // the link of a new device. Signing out and where the focus goes after it, and the phone + desktop browser checks,
 // are in tests/test_access_devices_more.js, so that each of the two files stays at most 600 working lines. Each
-// file runs only its own checks: 9 here and 4 there. Nothing below needs a browser. All people and devices are
+// file runs only its own checks: 11 here and 4 there. Nothing below needs a browser. All people and devices are
 // invented. A check of a day gives the page a clock of its own with `today`, so that its days do not depend on the day
 // of the machine. The check of the words of a day reads the day of the machine, and gives none.
 const assert = require("node:assert/strict");
@@ -44,9 +44,11 @@ function giveClock(at) {
 }
 
 // The section in a document of its own, after the person opened Settings. `answers` holds the status of each sign-out.
-// `more` is added to the person, `link` is the answer to "Add a device", and `today` is the clock of the page.
-async function start(role, { devices = own(), answers = [], list = everybody, more = {}, link, today } = {}) {
-  const doc = fakeDocument([["button", "elsewhere"], ["div", "host"]]);
+// `more` is added to the person, `link` is the answer to "Add a device", `today` is the clock of the page, and
+// `dialog` gives the document a settings dialog of its own, so the part can watch it open and close.
+async function start(role, { devices = own(), answers = [], list = everybody, more = {}, link, today, dialog = false } = {}) {
+  const doc = fakeDocument(dialog ? [["button", "elsewhere"], ["div", "host"], ["dialog", "settings-dialog"]]
+    : [["button", "elsewhere"], ["div", "host"]]);
   doc.createElementNS = (_space, tag) => new FakeNode(tag);
   doc.removeEventListener = (type, callback) => { doc.listeners[type] = doc.listeners[type].filter(item => item !== callback); };
   doc.activeElement = doc.body;
@@ -493,6 +495,71 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
     }
   } finally {
     delete globalThis.window;
+  }
+});
+
+test("the card of a new device stands at the top of the part for an owner in passkey mode, and the fold holds Add a device", async () => {
+  for (const [role, shows] of [["owner", true], ["operator", false], ["viewer", false]]) {
+    const page = await start(role, { more: { mode: "passkey" } });
+    const cards = page.host.all(node => node.getAttribute("class") === "connect-cards");
+    assert.equal(cards.length, shows ? 1 : 0, role);
+    if (shows) {
+      const top = page.host.all(node => node.getAttribute("class") === "dv-top")[0];
+      assert.ok(page.host.childNodes.indexOf(cards[0]) < page.host.childNodes.indexOf(top), "the card stands at the top of the part");
+    }
+    await page.end();
+  }
+  for (const [more, folds] of [[{ mode: "passkey" }, 1], [{}, 0]]) {
+    const page = await start("viewer", { more });
+    const details = page.host.all(node => node.localName === "details" && node.getAttribute("class") === "device-fold");
+    assert.equal(details.length, folds, JSON.stringify(more));
+    if (folds) {
+      const [summary] = details[0].childNodes.filter(node => node.localName === "summary");
+      assert.equal(summary.textContent, "Or make a one-time link instead");
+      // The summary is a control of its own: a phone and a coarse pointer raise it, as people.css does.
+      assert.match(css(), /\.device-fold > summary \{ min-block-size: var\(--tap\); padding-block: \.6rem; \}/);
+      assert.equal(details[0].all(node => node.localName === "button" && node.textContent === "Add a device").length, 1);
+      const top = page.host.all(node => node.getAttribute("class") === "dv-top")[0];
+      assert.ok(page.host.childNodes.indexOf(top) < page.host.childNodes.indexOf(details[0]), "the fold stands below the line");
+    } else {
+      assert.equal(page.host.all(node => node.localName === "button" && node.textContent === "Add a device").length, 0, "link mode has no button");
+    }
+    await page.end();
+  }
+});
+
+test("the waiting list is asked again every 3 seconds while Settings is open on Devices, and the refresh ends when it closes", async () => {
+  // The clocks of the page are kept here, so that the check reads the refresh of 3 seconds and no other clock.
+  const timers = [];
+  const realSet = globalThis.setInterval;
+  const realClear = globalThis.clearInterval;
+  globalThis.setInterval = (callback, ms) => { timers.push({ callback, ms, cleared: false }); return timers.length; };
+  globalThis.clearInterval = timer => { if (timers[timer - 1]) timers[timer - 1].cleared = true; };
+  let page;
+  try {
+    page = await start("owner", { more: { mode: "passkey" }, dialog: true });
+    const asked = () => page.asked.filter(([url]) => url === "/api/connect/waiting").length;
+    assert.equal(asked(), 1, "the list is asked once when Settings opens");
+    const [three] = timers.filter(timer => timer.ms === 3000);
+    assert.ok(three, "the refresh stands at 3 seconds");
+    assert.equal(three.cleared, false, "it stands while Settings is open");
+    three.callback();
+    await settle();
+    assert.equal(asked(), 2, "the clock of the refresh asks again");
+    // Opening again while the refresh stands replaces it, and does not stack a second one on it.
+    page.doc.fire("settings-open");
+    await settle();
+    assert.equal(three.cleared, true, "the first refresh ends when Settings opens again");
+    const standing = timers.filter(timer => timer.ms === 3000 && !timer.cleared);
+    assert.equal(standing.length, 1, "one refresh stands");
+    page.doc.getElementById("settings-dialog").fire("close");
+    await settle();
+    assert.equal(standing[0].cleared, true, "the refresh ends when Settings closes");
+  } finally {
+    // The part ends first, while its clocks are still the kept ones, and the clocks of the machine come back all the same.
+    await page?.end();
+    globalThis.setInterval = realSet;
+    globalThis.clearInterval = realClear;
   }
 });
 }

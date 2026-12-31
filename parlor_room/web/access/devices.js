@@ -14,6 +14,7 @@ import { can, me, refreshMe, setMe, signOut } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
+import { ConnectCards, followWaiting } from "./connect.js";
 import { buildOtherBoxes, buildOwnBoxes, failure, isHere, joinNames, kindColor, listOf, near, passkeyName, stateWords } from "./devices_parts.js";
 import { ANSWER_MS, LinkOnce } from "./link-once.js";
 import { LostList, LostReport, refusal } from "./lost-device.js";
@@ -419,6 +420,22 @@ export function DevicesSetting() {
     // The person can become known, or another one, after the opening.
     if (opened.current && owner && known) void loadAccounts({ reusePending: true });
   }, [owner, known, person.account]);
+  // While Settings is open on this part, the waiting list behind the card is asked again every 3 seconds; when
+  // Settings closes, the refresh ends. Both cards read one state, so an answer in one place leaves the other at once.
+  useEffect(() => {
+    const dialog = document.getElementById("settings-dialog");
+    if (!dialog) return undefined;
+    let stop = null;
+    const open = () => { stop?.(); stop = followWaiting(3000); };
+    const close = () => { stop?.(); stop = null; };
+    document.addEventListener("settings-open", open);
+    dialog.addEventListener("close", close);
+    return () => {
+      close();
+      document.removeEventListener?.("settings-open", open);
+      dialog.removeEventListener?.("close", close);
+    };
+  }, []);
 
   // With no box left to go to, the heading takes the focus.
   useLayoutEffect(() => {
@@ -493,10 +510,16 @@ export function DevicesSetting() {
 
   return html`
     <h3 id="devices-title" tabindex="-1" ref=${title}>Devices</h3>
+    ${owner && passkeys ? html`<${ConnectCards} />` : null}
     <div class="dv-top">
       <p>${passkeys ? "The devices that can open Parlor as you." : "Where you are signed in."}</p>
-      ${passkeys ? html`<${AddDevice} key=${round} />` : null}
     </div>
+    ${passkeys ? html`
+      <details class="device-fold">
+        <summary>Or make a one-time link instead</summary>
+        <${AddDevice} key=${round} />
+      </details>
+    ` : null}
     ${person.mode === "link" ? html`
       <p class="dialog-note device-mode">${PASSKEYS_OFF[person.passkey_status] ?? "Passkeys are off."}</p>
     ` : null}
