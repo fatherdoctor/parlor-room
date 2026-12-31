@@ -13,6 +13,7 @@ import shlex
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import time
@@ -194,7 +195,62 @@ def add_arguments(commands):
                         help="write the frame of this agent's screen to a file, with every letter and digit masked")
 
 
-def ask_port(settings, address):
+def listening_sockets(address, port):
+    """Linux records TCP listeners by address, port and socket inode."""
+    address = ipaddress.ip_address(address)
+    table = "tcp6" if address.version == 6 else "tcp"
+    words = struct.unpack("=" + "I" * (len(address.packed) // 4), address.packed)
+    endpoint = "".join(f"{word:08X}" for word in words) + f":{port:04X}"
+    try:
+        rows = Path("/proc/net", table).read_text().splitlines()[1:]
+    except OSError:
+        return set()
+    return {f"socket:[{fields[9]}]" for row in rows if len(fields := row.split()) > 9
+            and fields[1] == endpoint and fields[3] == "0A" and fields[9] != "0"}
+
+
+def serves_site(process, path):
+    argv = process.argv
+    if len(argv) < 4 or argv[-2] != "serve" or not Path(argv[0]).name.startswith("python"):
+        return False
+    launcher = argv[1:-2]
+    module = launcher[-2:] == ("-m", "parlor_room") and set(launcher[:-2]) <= {"-s", "-P", "-B", "-I", "-u"}
+    if not module and not (len(launcher) == 1 and Path(launcher[0]).name == find.COMMAND):
+        return False
+    config = Path(argv[-1])
+    if not config.is_absolute():
+        folder = find.working_folder("/proc", process.pid)
+        if folder is None:
+            return False
+        config = Path(folder) / config
+    try:
+        return config.samefile(path)
+    except OSError:
+        return False
+
+
+def owns_listener(address, port, path):
+    """Identify the listener locally when the site's network gate prevents an HTTP answer."""
+    sockets = listening_sockets(address, port)
+    if not sockets:
+        return False
+    for process in find.read_processes("/proc").values():
+        if process.uid != os.geteuid() or not serves_site(process, path):
+            continue
+        try:
+            for descriptor in Path("/proc", str(process.pid), "fd").iterdir():
+                try:
+                    sockets.discard(os.readlink(descriptor))
+                except OSError:
+                    continue  # The process can close a descriptor while we look.
+        except OSError:
+            continue
+        if not sockets:
+            return True
+    return False
+
+
+def ask_port(settings, address, *, path=None):
     """Who holds the site's port at one address: FREE, OURS, OTHER or UNVERIFIED. The question carries no token; our
     server refuses it in words of its own."""
     try:
@@ -204,7 +260,8 @@ def ask_port(settings, address):
     try:
         own = ipaddress.ip_address(channel.getsockname()[0])
         if not any(own in network for network in settings.clients):
-            # The answer would not come from a client network, so the listener cannot be asked and stays unverified.
+            if path is not None and owns_listener(address, settings.port, path):
+                return OURS
             return UNVERIFIED
         if settings.certificate:
             # Only who answers is asked and nothing secret is sent, so the certificate needs no check.
@@ -230,7 +287,7 @@ def server_down(site, *, implicit):
 
 
 def port_lines(settings, path, site, *, implicit):
-    answers = {ask_port(settings, address) for address in settings.binds}
+    answers = {ask_port(settings, address, path=path) for address in settings.binds}
     if UNVERIFIED in answers:
         # A listener that was not verified counts as another program's port, and no running room is reported.
         return [Line("port", UNCHECKED_PORT.format(port=settings.port))]

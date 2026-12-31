@@ -386,7 +386,7 @@ class Setup:
     # Question 2, and the server.
 
     def holders(self):
-        return {doctor.ask_port(self.settings, address) for address in self.settings.binds}
+        return {doctor.ask_port(self.settings, address, path=self.path) for address in self.settings.binds}
 
     def has_agents(self):
         """Whether the site can have agents, which then need its member socket."""
