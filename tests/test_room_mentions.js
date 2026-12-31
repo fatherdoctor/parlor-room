@@ -1,6 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The mention picker and the line that says what a message will do. The snapshot is tests/fixtures/room_snapshot.json
-// with invented changes, and no request leaves the test.
+// The mention picker, the line that says what a message will do, and what a held Enter does. The snapshot is
+// tests/fixtures/room_snapshot.json with invented changes, and no request leaves the test.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -74,6 +74,25 @@ async function withRoom(run, { snapshot = three, context = { viewport: { width: 
   } finally {
     await browser.close();
   }
+}
+
+// A key that a person holds: the system sends it again while the key is down, and each of those keydowns says `repeat`.
+// Playwright presses a key once and cannot hold it, so the test sends the repeats of one hold by hand. What comes back
+// says what the box did with each of them (true when the box stopped the key) and what the text is after the hold. The
+// two belong together: a repeat that sent would have taken the text away, and `submit` stops the key too, so the flag
+// alone does not tell a repeat that was stopped from one that was sent.
+function held(field, init = {}, times = 3) {
+  return field.evaluate((node, { init, times }) => {
+    const stopped = [];
+    for (let count = 0; count < times; count += 1) {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      // `repeat` is no part of the dictionary of the constructor in every browser, so it stands on the event itself.
+      Object.defineProperty(event, "repeat", { value: true, configurable: true });
+      node.dispatchEvent(event);
+      stopped.push(event.defaultPrevented);
+    }
+    return { stopped, text: node.value };
+  }, { init, times });
 }
 
 // --- Without a browser ---
@@ -167,6 +186,35 @@ test("the keyboard chooses a member, and only the next Enter sends", async () =>
     await draft("");
     assert.equal(sends.length, 1);
     assert.equal(sends[0].text, "Hello @claude-a go");
+  });
+});
+
+test("a held Enter presses once: the choice in the list takes the first press, and the repeats send nothing", async () => {
+  await withRoom(async ({ page, sends, field, open, closed, draft }) => {
+    await field.focus();
+    await page.keyboard.type("Hello @");
+    await open();
+    await page.keyboard.press("Enter");
+    await draft("Hello @claude-a ");
+    await closed();
+    assert.equal(sends.length, 0, "the first press chose the member");
+    // The key is still down. Each repeat of the hold waits for a fresh press: none of them sends, and the text stays.
+    assert.deepEqual(await held(field), { stopped: [true, true, true], text: "Hello @claude-a " },
+      "the box stops a repeat that would send, and the text is still in the box");
+    // A repeat of a key that makes a line is left to the browser, so the box stops none of it. A key sent by hand has
+    // no default action, so what is shown here is that the box leaves the key alone, and that nothing was sent.
+    assert.deepEqual(await held(field, { shiftKey: true }), { stopped: [false, false, false], text: "Hello @claude-a " },
+      "the box leaves a repeat of Shift+Enter to the browser");
+    // A request that a repeat started would be here before the next press.
+    await page.waitForTimeout(200);
+    assert.deepEqual(sends, [], "the hold sends nothing");
+    // A fresh press after the key is free sends the text once.
+    await field.focus();
+    await page.keyboard.press("Enter");
+    await draft("");
+    for (let round = 0; !sends.length && round < 200; round += 1) await page.waitForTimeout(5);
+    assert.equal(sends.length, 1, "the fresh press sends the text once");
+    assert.equal(sends[0].text, "Hello @claude-a");
   });
 });
 

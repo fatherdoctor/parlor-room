@@ -10,7 +10,8 @@
 // pointer (`(pointer: coarse)`, as in core/stream.js) the keyboard on the screen has no Shift+Enter, so Enter makes a
 // line and the arrow sends. A phone or a tablet with a real keyboard cannot be told apart safely, so Ctrl+Enter and
 // Cmd+Enter send on every device. A key that the mention picker took, and one in the middle of an input method's
-// word, is left alone.
+// word, is left alone. A key that is held down presses once: its repeats send nothing until the key is free and
+// pressed again, and a repeat that adds a line is the browser's.
 //   controls  what the view decides:
 //     disabled, placeholder   the text field
 //     reason                  why Send is blocked, or ""
@@ -271,10 +272,18 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   // The mention picker handles a key first and marks it with preventDefault.
   function press(event) {
     if (event.defaultPrevented || event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
-    if (event.ctrlKey || event.metaKey) return submit(event);
-    // Asked at the press, not at the start of the page.
-    const makesLine = event.shiftKey || (lines && window.matchMedia(FINGER).matches);
-    if (!makesLine) return submit(event);
+    const modifier = event.ctrlKey || event.metaKey;
+    // What the key asks for: a line, unless a modifier asks to send. The pointer is asked at the press, not at the
+    // start of the page.
+    const line = !modifier && (event.shiftKey || (lines && window.matchMedia(FINGER).matches));
+    // A key that is held down presses once. The first press of a hold can be taken by a warning about a changed
+    // conversation or by a choice in the mention list, so the repeats of that hold wait until the key is free and
+    // pressed again. One that would send or be refused adds no line of its own; one that makes a line is the browser's.
+    if (event.repeat) {
+      if (!line || !lines) event.preventDefault();
+      return;
+    }
+    if (!line) return submit(event);
     if (!lines) {
       event.preventDefault();
       controls.onRefusedLine?.();

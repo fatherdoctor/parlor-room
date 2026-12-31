@@ -1,6 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// No typed text is lost when the sign-in ends or when a chat leaves the list. Every route is answered here, and no request
-// leaves the test. Every name and every text is invented.
+// No typed text is lost when the sign-in ends or when a chat leaves the list, and a held sending key presses once. Every
+// route is answered here, and no request leaves the test. Every name and every text is invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium } = require("playwright");
@@ -10,6 +10,8 @@ const origin = "http://localhost";
 const POST = "parlor-room:room-post:desk";
 const chat = label => ({ id: label.toLowerCase(), label, provider: "codex", kind: "session", send: true, approvals: true });
 const [rivet, moss, kite] = ["Rivet", "Moss", "Kite"].map(chat);
+// A chat whose provider takes one line: no key adds a line in it (composer/box.js, controls.multiline).
+const pebble = { ...chat("Pebble"), multiline: false };
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const first = { id: "e1", kind: "message", role: "assistant", text: "Hello, I am here.", timestamp: 1797724800 };
 const snapshot = (extra = {}) => ({ status: "Connected", send: true, generation: "gen-1", events: [first], pending: [], ...extra });
@@ -23,10 +25,15 @@ async function withPage(run) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 740 } });
-    const server = { signedIn: true, acceptSend: false, sessions: [rivet, moss, kite, desk] };
+    const server = { signedIn: true, acceptSend: false, sessions: [rivet, moss, kite, desk], sends: [] };
     await context.addInitScript(() => {
       // The page asks only when the test says so.
       window.setInterval = () => 0;
+      // Every route here is answered by the test, and no request leaves it. The page still reads the browser's network
+      // state before every send (put in composer/ui-composer.js, putAttached in composer/ui-composer-parts.js): on a
+      // machine without a network the state can be "offline", and the page would then never send at all. The state of
+      // the machine must not decide what this file tests (tests/test_chat_files.js does the same).
+      Object.defineProperty(navigator, "onLine", { get: () => true });
       window.EventSource = class extends EventTarget {
         constructor(address) {
           super();
@@ -46,8 +53,14 @@ async function withPage(run) {
       if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: server.sessions } });
       if (pathname === "/api/room/summary" && server.deleted) return route.fulfill({ status: 410, json: { error: "room_deleted" } });
-      if (pathname === "/api/send") return route.fulfill(server.acceptSend ? { json: { ok: true, delivery: "confirmed" } } : { status: 409, json: { error: "refused" } });
-      if (pathname === "/api/room/send") return route.fulfill(server.acceptSend ? { json: { ok: true } } : { status: 422, json: { error: "invalid_message" } });
+      if (pathname === "/api/send") {
+        server.sends.push(route.request().postDataJSON());
+        return route.fulfill(server.acceptSend ? { json: { ok: true, delivery: "confirmed" } } : { status: 409, json: { error: "refused" } });
+      }
+      if (pathname === "/api/room/send") {
+        server.sends.push(route.request().postDataJSON());
+        return route.fulfill(server.acceptSend ? { json: { ok: true } } : { status: 422, json: { error: "invalid_message" } });
+      }
       return route.fulfill({ status: 404, json: { error: "none" } });
     });
     const open = async id => {
@@ -265,4 +278,92 @@ test("opening without a valid sign-in removes all saved drafts and keeps device 
     assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft"))), []);
     assert.equal(await page.evaluate(() => localStorage.getItem("parlor-room-text-size")), "large");
   });
+});
+
+// A key that a person holds: the system sends it again while the key is down, and each of those keydowns says `repeat`.
+// Playwright presses a key once and cannot hold it, so the test sends the repeats of one hold by hand. What comes back
+// says what the box did with each of them (true when the box stopped the key) and what the text is after the hold. The
+// two belong together: a repeat that sent would have taken the text away, and `submit` stops the key too, so the flag
+// alone does not tell a repeat that was stopped from one that was sent.
+function held(field, init = {}, times = 3) {
+  return field.evaluate((node, { init, times }) => {
+    const stopped = [];
+    for (let count = 0; count < times; count += 1) {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init });
+      // `repeat` is no part of the dictionary of the constructor in every browser, so it stands on the event itself.
+      Object.defineProperty(event, "repeat", { value: true, configurable: true });
+      node.dispatchEvent(event);
+      stopped.push(event.defaultPrevented);
+    }
+    return { stopped, text: node.value };
+  }, { init, times });
+}
+
+// The main pointer is what the test says. The page is told before it loads, so the box keeps the list of the query and
+// hears a change of it, as when a tablet gets a mouse: `press` asks `(pointer: coarse)` at every keydown, and the label
+// of the Enter key on the screen follows the same list (composer/box.js).
+function fakePointer(context) {
+  return context.addInitScript(() => {
+    const real = window.matchMedia.bind(window);
+    const lists = new Set();
+    let finger = false;
+    window.matchMedia = query => {
+      if (query !== "(pointer: coarse)") return real(query);
+      const list = new EventTarget();
+      Object.defineProperties(list, { matches: { get: () => finger }, media: { value: query } });
+      lists.add(list);
+      return list;
+    };
+    window.setPointer = value => {
+      finger = value;
+      for (const list of lists) list.dispatchEvent(new Event("change"));
+    };
+  });
+}
+
+test("a held sending key presses once: the warning of a changed conversation takes the first press", async () => {
+  // The sending key of each device, the key that adds a line on the same device, and a chat that takes one line.
+  // `stopped` says what the box does with a repeat of that key: false when the key is the browser's, and true when the
+  // box stops it, which it does in a chat of one line, where no key adds a line. `hint` is what the Enter key of the
+  // screen is called: it says "enter" where Enter makes a line.
+  const cases = [
+    ["a mouse", "Enter", {}, { shiftKey: true }, false, false, "send", rivet],
+    ["a touch device", "Control+Enter", { ctrlKey: true }, {}, true, false, "enter", rivet],
+    ["a finger and Cmd", "Meta+Enter", { metaKey: true }, {}, true, false, "enter", rivet],
+    ["a chat of one line", "Enter", {}, { shiftKey: true }, false, true, "send", pebble],
+  ];
+  for (const [name, key, extras, other, finger, stopped, hint, entry] of cases) {
+    await withPage(async ({ server, open, context }) => {
+      await fakePointer(context);
+      if (entry !== rivet) server.sessions = [entry, rivet, moss, kite, desk];
+      const tab = await open(entry.id);
+      const { page, field } = tab;
+      await page.evaluate(value => window.setPointer(value), finger);
+      // The label of the Enter key of the screen follows the pointer, as it does when a tablet gets a mouse.
+      const label = () => field.getAttribute("enterkeyhint");
+      for (let round = 0; (await label()) !== hint && round < 200; round += 1) await page.waitForTimeout(5);
+      assert.equal(await label(), hint, name);
+      await field.fill("Words of before");
+      // The conversation changes while the text is in the box, so the first press of the sending key keeps the draft.
+      await tab.emit(snapshot({ generation: "gen-2", events: [] }));
+      assert.match(await page.locator("#notice").textContent(), /The session changed after you typed this/, name);
+      await field.focus();
+      await page.keyboard.press(key);
+      assert.match(await page.locator("#notice").textContent(), /Draft kept for the conversation shown now/, name);
+      // The key is still down. Each repeat of the hold waits for a fresh press: none of them sends, and the text stays.
+      assert.deepEqual(await held(field, extras), { stopped: [true, true, true], text: "Words of before" }, name);
+      // A request that a repeat started would be here before the next press.
+      await page.waitForTimeout(200);
+      assert.deepEqual(server.sends, [], `${name}: the hold sends nothing`);
+      // The key that adds a line is left to the browser where the box takes lines, and stopped where it takes none.
+      assert.deepEqual(await held(field, other), { stopped: [stopped, stopped, stopped], text: "Words of before" },
+        `${name}: a repeat of the other key`);
+      // A fresh press after the key is free sends the text once.
+      await field.focus();
+      await page.keyboard.press(key);
+      for (let round = 0; !server.sends.length && round < 200; round += 1) await page.waitForTimeout(5);
+      assert.equal(server.sends.length, 1, name);
+      assert.equal(server.sends[0].text, "Words of before", name);
+    });
+  }
 });
