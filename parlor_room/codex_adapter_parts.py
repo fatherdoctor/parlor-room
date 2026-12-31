@@ -26,6 +26,10 @@ class FrameTooLarge(ConnectionError):
 
 
 APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
+USER_INPUT = "item/tool/requestUserInput"
+ELICITATION = "mcpServer/elicitation/request"
+# Each request that the terminal asks the person about. The last one never has a card: it grants more than one action.
+REQUESTS = APPROVALS | {USER_INPUT, ELICITATION, "item/permissions/requestApproval"}
 TOOLS = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
          "dynamicToolCall": "Tool call", "webSearch": "Web search"}
 
@@ -292,7 +296,7 @@ def _event(self, message):
     if method in ("thread/closed", "turn/started", "turn/completed", "thread/status/changed"):
         self._revision += 1
         self._targets.pop("stop", None)
-    if method in APPROVALS:
+    if method in REQUESTS:
         self._ask(message, params)
     elif method == "serverRequest/resolved":
         self._resolve(params.get("requestId"))

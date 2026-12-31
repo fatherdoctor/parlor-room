@@ -7,7 +7,9 @@ beside the fields, and never together:
 - `link`: an address that the page can show, with no text to answer and so with no values at all.
 
 The choices are the buttons, and they are fixed by the kind: `answer` and `deny` for a question, `allow` and `deny`
-for a plan, and the `deny` alone of a plan that is cut. A question is shown whole or not at all, so it is never cut.
+for a plan, and the `deny` alone of a plan that is cut. A question whose protocol has no refusal has fields and the
+`answer` alone; a link that the page only shows, and never opens, has the `deny` alone. A question is shown whole or
+not at all, so it is never cut.
 
 The limits are the ones of the last line on the way. `MAX_LINE` of `parlor_room/permission_relay.py` is 20 KiB and a
 letter outside ASCII takes six bytes in the text that `json.dumps` writes, so the values of one answer are held to
@@ -40,6 +42,8 @@ MAX_VALUES = 16 * 1024
 
 # The buttons of each kind. A plan that is cut has the `deny` alone, as what is not all there can only be declined.
 QUESTION_CHOICES = [{"id": "answer", "label": "Send answer"}, {"id": "deny", "label": "Decline"}]
+ANSWER_CHOICES = [QUESTION_CHOICES[0]]  # Fields whose protocol has no refusal.
+DECLINE_CHOICES = [QUESTION_CHOICES[1]]  # A link that is shown and not opened.
 PLAN_CHOICES = [{"id": "allow", "label": "Approve plan"}, {"id": "deny", "label": "Keep planning"}]
 CUT_PLAN_CHOICES = [PLAN_CHOICES[1]]
 
@@ -111,10 +115,13 @@ def _named(field):
 
 
 def _offered_choices(entry):
-    """The buttons of an entry: the two of its kind, or the `deny` alone of a plan that is cut."""
+    """The sets of buttons that an entry can have: the two of its kind, the `deny` alone of a plan that is cut, and for
+    a question also the `answer` alone beside fields or the `deny` alone beside a link."""
     if entry.get("kind") == "plan":
-        return CUT_PLAN_CHOICES if entry.get("cut") is True else PLAN_CHOICES
-    return QUESTION_CHOICES
+        return (CUT_PLAN_CHOICES,) if entry.get("cut") is True else (PLAN_CHOICES,)
+    if "fields" in entry:
+        return QUESTION_CHOICES, ANSWER_CHOICES
+    return (QUESTION_CHOICES, DECLINE_CHOICES) if "link" in entry else (QUESTION_CHOICES,)
 
 
 def entry_problem(entry):
@@ -134,7 +141,7 @@ def entry_problem(entry):
         # A question is shown whole or not at all, so no cut stands beside it.
         if kind == "question" and "cut" in entry:
             return "cuts a question, which is shown whole or not at all"
-        if entry.get("choices") != _offered_choices(entry):
+        if entry.get("choices") not in _offered_choices(entry):
             return "has choices that this kind does not offer"
     elif "choices" in entry and not isinstance(entry["choices"], list):
         return "has choices that are no list"

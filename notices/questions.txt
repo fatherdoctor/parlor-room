@@ -41,6 +41,24 @@ Changes made for Parlor Room:
 - The helpers `_is_text`, `_text_problem`, `_range_problem`, `_choice_problem`, `_named`, `_offered_choices` and
   `entry_problem` are written for this repository; they hold the limits above and are not from this source.
 
+Codex requests: parlor_room/codex_approvals.py
+
+Upstream: https://github.com/fatherdoctor/ha_codex, branch release/0.8, MIT. The line numbers are those of the copy of
+that branch that was read for this change. The commits are the newest ones of each file on it on 2026-12-31; the copy
+itself names no commit.
+Upstream file: codex-cli-worker/approvals.py, commit 0232b43b2ff0
+Ranges: lines 285-309 (the conditions of _hold_question).
+Upstream file: codex-cli-worker/approvals_parts.py, commit c6d70edfde63
+Ranges: lines 44 and 49 (the two patterns), 84-87 (_is_tool_question), 120-126 (_looks_like_codex_form),
+  152-165 (_question_options), 167-195 (_question_field), 197-209 (_question_fields), 211-219 (_question_link).
+
+The patterns, _is_tool_question and _looks_like_codex_form are copied without their type marks. Changes to the rest:
+- The conditions give no card in place of a refusal: Parlor sends nothing, and the terminal keeps the request.
+- A form is read into the field shape of parlor_room/questions.py, whose entry_problem checks texts, counts, limits and
+  defaults. A text with a minimum or maximum length is not taken, since that shape has no such limit.
+- A link is shown and can only be declined. A form with no fields is not taken.
+- A direction mark or another invisible character in any text, or a text that mask_text changes, gives no card.
+
 Browser adaptation: parlor_room/web/approvals/questions.js
 
 Upstream file: codex-cli-worker/web/assets/chat-thread.js

@@ -129,6 +129,30 @@ for (const [name, { entry, values }] of Object.entries(fixtures)) {
   });
 }
 
+for (const [name, { entry, values }, kept] of [
+  ["fields without a refusal", fixtures["question-two-choice"], "answer"],
+  ["a link that is only shown", fixtures.link, "deny"],
+]) {
+  test(`one choice: ${name}`, async t => {
+    const { page, context, emit, card, pick, sent, reply } = await open(t);
+    const only = id => ({ ...entry, choices: entry.choices.filter(choice => choice.id === id) });
+    await emit(only(kept === "answer" ? "deny" : "answer"));
+    assert.equal(await card.count(), 0, "the other choice alone is no question of this shape");
+    assert.match(await page.locator("#notice").textContent(), /in the terminal/i);
+    await emit(only(kept));
+    assert.equal(await card.locator("[data-decision]").count(), 1);
+    assert.equal(await card.locator("a").count(), 0);
+    if (entry.link) assert.ok((await card.textContent()).includes(entry.link.address));
+    else await fill(card, entry, values);
+    await settled(page);
+    await pick(kept).click();
+    assert.deepEqual(await sent(1), { session: "demo", id: entry.id, decision: kept, ...(values && { values }) });
+    assert.equal(context.pages().length, 1);
+    await reply(0, 200, { ok: true });
+    await card.waitFor({ state: "detached" });
+  });
+}
+
 test("a draft survives redraw, switching chats, a lost connection and a rejection", async t => {
   const { page, emit, card, pick, sent, reply, decisions } = await open(t);
   const source = fixtures["question-one-choice"].entry;

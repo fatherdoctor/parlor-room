@@ -46,9 +46,11 @@ function terminalQuestion({ summary, choices, parts, cut, kind, fields, link }) 
   if (cut && choices.some(choice => choice.id === "allow")) return null;
   if (kind !== undefined && kind !== "question" && kind !== "plan") return null;
   if (kind === "question") {
+    // Some fields have no refusal, and some links are only shown: such a question has one choice.
+    const offered = choices.map(choice => choice.id).join(" ");
     if (cut || (fields === undefined) === (link === undefined)
       || (fields !== undefined && !knownFields(fields)) || (link !== undefined && !knownLink(link))
-      || choices.length !== 2 || choices[0].id !== "answer" || choices[1].id !== "deny") return null;
+      || (offered !== "answer deny" && offered !== (link ? "deny" : "answer"))) return null;
   } else {
     if (fields !== undefined || link !== undefined) return null;
     if (kind === "plan" && (!parts || choices.length !== (cut ? 1 : 2)
