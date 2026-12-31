@@ -61,7 +61,9 @@ def run(args):
                 connector.enroll(store, url, pin, host, code, local, args.session)
             print('Connector enrolled.')
         elif args.connector_action == 'run':
-            connector.run(args.folder, args.root)
+            # A change of failure reason is reported once, on standard error, with its action and delay.
+            connector.run(args.folder, args.root,
+                          notice=lambda text: print(text, file=sys.stderr))
         else:
             with Store(args.folder) as store:
                 state = store.read()
