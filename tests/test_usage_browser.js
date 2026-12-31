@@ -204,6 +204,50 @@ test("the words of a reset and of an age",async () => {
 });
 
 
+test("a limit that has started again takes no color from the ring, and the ring says it is old", async () => {
+  const over = now - 3600;
+  const ahead = now + 3 * 86400;
+  const hours = (used, resets_at) => ({ label: "5 hours", window: "5h", used, resets_at });
+  const started = "Started again since this number was read";
+  for (const [what, meters, level, mark, label] of [
+    ["the week resets ahead", [week(96, { resets_at: ahead }), hours(30, null)], "full", null, "Limits: 96% of the week used"],
+    ["the week has started again", [week(96, { resets_at: over }), hours(30, null)], "calm", "true",
+      `Limits: 96% of the week used. ${started}`],
+    ["the 5 hours reset ahead", [week(81), hours(96, ahead)], "full", null, "Limits: 81% of the week used. 5 hours: 96% used"],
+    ["the 5 hours has started again", [week(81), hours(96, over)], "high", "true",
+      `Limits: 81% of the week used. 5 hours: 96% used. ${started}`],
+    ["the week has started again and the 5 hours are full", [week(96, { resets_at: over }), hours(96, ahead)], "full",
+      "true", `Limits: 96% of the week used. 5 hours: 96% used. ${started}`],
+    ["no limit of the week and the 5 hours has started again", [hours(96, over)], "calm", "true",
+      `Limits: 5 hours: 96% used. ${started}`],
+    // Two limits that have started again say it once.
+    ["both limits have started again", [week(96, { resets_at: over }), hours(30, over)], "calm", "true",
+      `Limits: 96% of the week used. ${started}`],
+  ]) {
+    await withPage(async ({ ring }) => {
+      await ring.waitFor();
+      assert.equal(await ring.getAttribute("data-level"), level, what);
+      assert.equal(await ring.getAttribute("data-old"), mark, what);
+      assert.equal(await ring.getAttribute("aria-label"), label, what);
+    }, { claude: family(meters) });
+  }
+  // The mark stands on an old number alone, and the words of the ring say its age.
+  await withPage(async ({ ring }) => {
+    await ring.waitFor();
+    assert.equal(await ring.getAttribute("data-level"), "calm");
+    assert.equal(await ring.getAttribute("data-old"), "true");
+    assert.equal(await ring.getAttribute("aria-label"), "Limits: 30% of the week used. Read 3 hours ago");
+  }, { claude: family([week(30)], now - 3 * 3600) });
+  // A limit whose reset has come but that the words never name leaves the ring as it is: its number is not the one in
+  // the ring, so the ring is not old and says nothing of it.
+  await withPage(async ({ ring }) => {
+    await ring.waitFor();
+    assert.equal(await ring.getAttribute("data-level"), "calm");
+    assert.equal(await ring.getAttribute("data-old"), null);
+    assert.equal(await ring.getAttribute("aria-label"), "Limits: 30% of the week used");
+  }, { claude: family([week(30), hours(12, over)]) });
+});
+
 test("wide usage panel flips above the ring and stays clamped after resize", async () => {
   await withPage(async ({ page, ring, sheet }) => {
     await ring.click();
