@@ -19,6 +19,7 @@ from parlor_room.access import COOKIE, Access
 from parlor_room.main import remote_listeners
 from parlor_room.remote import connector, connector_cli, pins, protocol
 from parlor_room.remote.connector_file import Store
+from parlor_room.remote.hosts import Conflict
 from parlor_room.remote.local_chats import LocalChats
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
@@ -337,3 +338,147 @@ class RemoteFlowTests(unittest.TestCase):
                     self.assertEqual(connector_cli.run(command), retry)
                 with Store(folder) as store:
                     self.assertEqual(set(store.bindings()), {"chat-b"})
+
+    def test_a_removed_computer_returns_through_a_fresh_folder(self):
+        """The guide of a computer that comes back after removal: stop its connector, keep its folder,
+        make a fresh private folder, register the chat there, and use that folder for enrollment and
+        startup. The new host then shows the chat, the removed ID stays removed, and another host
+        keeps its chats. The like cases stand together in one table: the folder of the removed
+        computer refuses the enrollment again, and only a fresh folder carries the computer back.
+        The guide's own text is checked first, so the walk proves the steps the guide names."""
+
+        # The deliverable is the guide's text. The old guide named no fresh folder and no kept old
+        # folder, so every phrase below is one it does not hold: this fails against it and passes
+        # against the revised steps, which the walk below then runs for real.
+        guide = (Path(__file__).resolve().parent.parent / "docs" / "remote-hosts.md").read_text(encoding="utf-8")
+        for named in ("### Connect the computer again", "#connect-the-computer-again",
+                      "Stop the old connector", "Keep the old folder", "Make a fresh private folder",
+                      "Register each chat in the fresh folder",
+                      "enroll and start the connector with the fresh folder"):
+            self.assertTrue(named in guide, f"The guide does not name the step: {named}")
+
+        cases = (
+            # (name, the folder the return enrolls in, the chat set the console then shows)
+            ("the folder of the removed computer", "old", {"chat-other"}),
+            ("a fresh folder", "fresh", {"chat-new", "chat-other"}),
+        )
+        for name, place, shown in cases:
+            with (self.subTest(case=name), tempfile.TemporaryDirectory(prefix="remote-return-") as temp,
+                  contextlib.ExitStack() as stack, contextlib.redirect_stderr(io.StringIO()) as audit):
+                root = Path(temp)
+                trust = root / "remote"
+                trust.mkdir(mode=0o700)
+                cert, key = make_cert(trust)
+                access = Access(str(root / "access.json"))
+                owner = access.redeem(access.issue())
+                settings = site(root, (cert, key))
+                viewer = account(settings.access, "viewer")
+                service = stack.enter_context(remote_listeners(settings))
+                browser = Browser(stack.enter_context(serve(settings)))
+                url = f"https://{LOOPBACK}:{service.addresses[0][1]}"
+                certificate = pins.pem_pin(cert)
+                exposed, problems = [], []
+
+                # One computer that will be removed and one other computer that keeps its chat.
+                status, made = browser.call("POST", "/api/hosts", owner,
+                                            {"label": "Bench One", "providers": ["claude"]})
+                self.assertEqual(status, 201)
+                gone_id = made["id"]
+                old_folder = root / "connector-one"
+                new_registration(old_folder, "Synthetic answer from bench one")
+                code = service.hosts.issue_code(gone_id, "claude", chat="chat-old")
+                exposed.append(code)
+                with Store(old_folder) as store:
+                    connector.enroll(store, url, certificate, gone_id, code,
+                                     LocalChats(old_folder, [old_folder]), "sample")
+                    exposed.append(store.read()["key"])
+                status, made = browser.call("POST", "/api/hosts", owner,
+                                            {"label": "Bench Two", "providers": ["claude"]})
+                self.assertEqual(status, 201)
+                kept_folder = root / "connector-two"
+                new_registration(kept_folder, "Synthetic answer from bench two")
+                code = service.hosts.issue_code(made["id"], "claude", chat="chat-other")
+                exposed.append(code)
+                with Store(kept_folder) as store:
+                    connector.enroll(store, url, certificate, made["id"], code,
+                                     LocalChats(kept_folder, [kept_folder]), "sample")
+                    exposed.append(store.read()["key"])
+
+                end_old = running_connector(old_folder, problems)
+                stack.callback(end_old)
+                stack.callback(running_connector(kept_folder, problems))
+                self.wait_for_chats(browser, viewer, {"chat-old", "chat-other"})
+
+                # The owner removes the first computer. The second host keeps its chat.
+                self.assertEqual(browser.call("POST", "/api/hosts/remove", owner,
+                                              {"id": gone_id, "revision": 1}), (200, {"ok": True}))
+                self.wait_for_chats(browser, viewer, {"chat-other"})
+                self.assertEqual(browser.call("GET", "/api/events?session=chat-old", viewer)[0], 404)
+
+                # Step one of the return: stop the old connector. Its folder stays as it is.
+                end_old()
+
+                # A new grant, which has a new ID, and a link for it.
+                status, made = browser.call("POST", "/api/hosts", owner,
+                                            {"label": "Bench One again", "providers": ["claude"]})
+                self.assertEqual(status, 201)
+                back_id = made["id"]
+                self.assertNotEqual(back_id, gone_id)
+                code = service.hosts.issue_code(back_id, "claude", chat="chat-new")
+                exposed.append(code)
+
+                if place == "old":
+                    # The fault the guide prevents: the old folder still holds the identity of the
+                    # removed computer, so the identity check of `enroll` refuses it and nothing in
+                    # the folder changes. The message is asserted because the next check of `enroll`
+                    # — the same local id already has a binding — raises the same ValueError and
+                    # would hide which check did the refusing.
+                    with self.assertRaisesRegex(ValueError, "does not match this connector"):
+                        with Store(old_folder) as store:
+                            connector.enroll(store, url, certificate, back_id, code,
+                                             LocalChats(old_folder, [old_folder]), "sample")
+                else:
+                    # The guide's steps: a fresh private folder, the chat registered in it, and that
+                    # same folder for the enrollment and for the startup.
+                    fresh = root / "connector-one-again"
+                    new_registration(fresh, "Synthetic answer from bench one again")
+                    self.check_private(fresh, 0o700)
+                    with Store(fresh) as store:
+                        chat = connector.enroll(store, url, certificate, back_id, code,
+                                                LocalChats(fresh, [fresh]), "sample")
+                        exposed.append(store.read()["key"])
+                    self.assertEqual(chat, "chat-new")
+                    self.check_private(fresh / "connector.json", 0o600)
+                    stack.callback(running_connector(fresh, problems))
+                    with patch("parlor_room.server.STREAM_POLL_SECONDS", 0.05):
+                        self.wait_for_chats(browser, viewer, shown)
+                        with browser.open("GET", f"/api/events?session={chat}", viewer) as stream:
+                            snapshot = self.snapshot(stream, "Synthetic answer from bench one again")
+                    self.assertIn("Synthetic answer from bench one again",
+                                  [event.get("text") for event in snapshot["events"]])
+
+                # The removed ID stays removed, the other host keeps its chat, and the old folder is
+                # preserved with the identity of the removed computer.
+                self.wait_for_chats(browser, viewer, shown)
+                self.assertEqual(browser.call("GET", "/api/events?session=chat-old", viewer)[0], 404)
+                with self.assertRaises(Conflict) as caught:
+                    service.hosts.issue_code(gone_id, "claude")
+                self.assertIn("stays removed", str(caught.exception))
+                # The guide's chat-ID claim: the removed chat is refused too, even under the new grant,
+                # so `host code --id` with the old chat ID never issues a code.
+                with self.assertRaises(Conflict) as caught:
+                    service.hosts.issue_code(back_id, "claude", chat="chat-old")
+                self.assertIn("already used", str(caught.exception))
+                status, listed = browser.call("GET", "/api/hosts", owner)
+                self.assertEqual(status, 200)
+                self.assertIn(gone_id, {host["id"] for host in listed["hosts"]
+                                        if host.get("trust") == "removed"})
+                self.assertTrue(old_folder.is_dir())
+                with Store(old_folder) as store:
+                    self.assertEqual(store.read()["host"], gone_id)
+                    self.assertEqual(set(store.bindings()), {"chat-old"})
+                self.check_private(old_folder / "connector.json", 0o600)
+                self.assertTrue(set(problems) <= {"remote_auth_refused"})
+                owner_data = json.dumps(listed)
+                self.assertFalse(any(value in audit.getvalue() or value in owner_data for value in exposed),
+                                 "A fixture credential escaped through a public surface")
