@@ -4,7 +4,6 @@ import base64
 import json
 import time
 import uuid
-from collections import OrderedDict
 from dataclasses import dataclass
 
 from . import pictures
@@ -15,20 +14,10 @@ from .snapshot import diff_counts, file_changes, line_count, session_context, sh
 
 
 MAX_FRAME = 4 * 1024 * 1024
-# Only the cursor recovery for a single item can read this much. Allow room for a base64 picture and its envelope.
-MAX_ITEM_REPLY = 16 * 1024 * 1024
 MAX_EVENTS = 80
-# The page size of a history read and the smaller pages to ask for when one page does not fit a frame.
-PAGE_LIMITS = (40, 10, 1)
-# One deadline for the whole history walk, in seconds of the monotonic clock: several slow pages together are a
-# timeout of the walk too. The snapshot also caps the walk by its own budget, so that status, history and the
-# second status together stay below the ten seconds after which the bridge client gives up.
-HISTORY_SECONDS = 4
 # The longest wait to open one connection, from the connect to the end of the upgrade.
 OPEN_SECONDS = 4
-# One item that no page can carry, as a short line at its place in the history. The line has the ID of the item when
-# the app-server tells it (`TOO_LARGE_TYPE`, a type of this module only), else one that starts with `TOO_LARGE_ID`.
-TOO_LARGE_TYPE = "tooLargeToShow"
+# The short line for a picture that is too large to show, which the trim of a snapshot line still knows by its ID.
 TOO_LARGE_ID = "picture-too-large"
 TOO_LARGE_TEXT = "A picture that is too large to show here"
 
@@ -37,8 +26,6 @@ class FrameTooLarge(ConnectionError):
     """The app-server sent one frame of more than `MAX_FRAME` bytes."""
 
 
-# One place of a history page that no frame can carry. It is not a row of the app-server.
-TOO_LARGE = object()
 APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
 TOOLS = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
          "dynamicToolCall": "Tool call", "webSearch": "Web search"}
@@ -82,8 +69,8 @@ def reply_item(raw):
             and isinstance(raw.get("text"), str) and bool(display_text(raw["text"])))
 
 
-def display_events(events, times, newer_replies=()):
-    seen = set(newer_replies)
+def display_events(events, times):
+    seen = set()
     result = []
     for row in reversed(list(events.values())):
         event = row.copy()
@@ -156,26 +143,8 @@ def keep_diff(event, other):
         event["diff_unavailable"] = True
 
 
-def large_row(row):
-    """The history row of an item that is too large to show: its place and its turn, without its content."""
-    item = row.get("item") if isinstance(row, dict) else None
-    if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-        return TOO_LARGE
-    return {"turnId": row.get("turnId"), "item": {"id": item["id"], "type": TOO_LARGE_TYPE}}
-
-
 class CodexRejected(RuntimeError):
     """The server explicitly rejected a known request."""
-
-
-def _keep_view(self, generation, events):
-    """After a failed read of the history: when it closed the connection, the next connect still belongs to this
-        conversation, and `events` stay to be shown. A new generation would make the text in the message box an old
-        draft at each failed read."""
-    if self._ws is None and generation is not None:
-        self._generation = generation
-        self._events = OrderedDict(events)
-        self._reopen = True
 
 
 def _remember_pictures(self, raw, notice, turn_id, text, names):
@@ -230,8 +199,6 @@ def _remember(self, raw, events, turn_id=None, notice=None):
                     self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
             except (ValueError, OSError, pictures.Refusal):
                 pass
-    elif item_type == TOO_LARGE_TYPE:
-        kind, text = "notice", TOO_LARGE_TEXT
     elif item_type == "agentMessage":
         role, kind, text = "assistant", "message", raw.get("text")
     elif item_type in TOOLS:
@@ -264,7 +231,7 @@ def _remember(self, raw, events, turn_id=None, notice=None):
             event["failed"] = True
         if role == "assistant":
             event["_reply"] = reply_item(raw)
-            if self._saved and raw.get("phase") in ("commentary", "final_answer"):
+            if raw.get("phase") in ("commentary", "final_answer"):
                 event["phase"] = raw["phase"]
         event.update(self._event_time(item_id, turn_id, events))
         if isinstance(turn_id, str):
@@ -399,10 +366,12 @@ def _event(self, message):
                     self._turn_id = None
                 if not self._turn_id and self._live_status == "active":
                     self._live_status = None  # That word was for the turn that ended now.
-            elif isinstance(turn.get("id"), str) and turn["id"] and turn["id"] != self._turn_id:
+            elif isinstance(turn.get("id"), str) and turn["id"]:
                 self._live_status = "active"
-                self._pending.clear()
-                self._changes.clear()
+                self._started_during_read = turn["id"]
+                if turn["id"] != self._turn_id:
+                    self._pending.clear()
+                    self._changes.clear()
                 self._turn_id = turn["id"]
     elif method in {"item/started", "item/completed"}:
         item = params.get("item")
@@ -427,10 +396,10 @@ def _status(self, deadline=None):
         self._disconnect()
         self._registered = self.thread_id
         self._ended = None
-        self._too_long = self._kept = None
         self._received.clear()
         self._diffs.clear()
     self._live_status = None
+    self._started_during_read = None
     self._context = {}
     response = self._call("thread/read", {"threadId": self.thread_id, "includeTurns": False}, deadline=deadline)
     thread = response.get("thread")
@@ -443,42 +412,38 @@ def _status(self, deadline=None):
     self._select_history(thread)
     status = thread.get("status")
     state = status.get("type") if isinstance(status, dict) else None
-    if self._saved:
-        # Only the owner or a notification on this connection can identify a running turn.
-        if self._live_status is not None:
-            state = self._live_status
-        active = thread.get("activeTurn")
-        current = thread.get("activeTurnId")
-        if isinstance(active, dict):
-            current = active.get("id")
-        if not current and isinstance(status, dict):
-            current = status.get("turnId") or status.get("activeTurnId")
-        if self._live_status == "active" and self._turn_id:
-            current = self._turn_id
-        if current and current == self._ended:
-            # The reply is from before the end of this turn. Only a later event can say that another one runs.
-            current = None
-            if state == "active" and self._live_status is None and not self._turn_id:
-                state = "idle"
-        if state != "active":
-            self._targets.pop("stop", None)
-            self._turn_id = self._stopped = None
+    # Only the owner or a notification on this connection can identify a running turn.
+    if self._live_status is not None:
+        state = self._live_status
+    active = thread.get("activeTurn")
+    current = thread.get("activeTurnId")
+    if isinstance(active, dict):
+        current = active.get("id")
+    if not current and isinstance(status, dict):
+        current = status.get("turnId") or status.get("activeTurnId")
+    # A status notification alone cannot confirm a cached ID over a different ID in the reply.
+    if self._live_status == "active" and self._turn_id and self._turn_id == self._started_during_read:
+        current = self._turn_id
+    if current and current == self._ended:
+        # The reply is from before the end of this turn. Only a later event can say that another one runs.
+        current = None
+        if state == "active" and self._live_status is None and not self._turn_id:
+            state = "idle"
+    if state != "active":
+        self._targets.pop("stop", None)
+        self._turn_id = self._stopped = None
+        if state != "idle":  # Only a live event ends a request that waits: until then a setting stays as it is.
+            self._pending.clear()
+        self._changes.clear()
+    else:
+        if isinstance(current, str) and current and current != self._turn_id:
             self._pending.clear()
             self._changes.clear()
-        else:
-            if isinstance(current, str) and current and current != self._turn_id:
-                self._pending.clear()
-                self._changes.clear()
-                self._targets.pop("stop", None)
-                self._turn_id = current
-            if isinstance(active, dict) and active.get("id") == self._turn_id:
-                self._remember_turn_time(active, pending=True)
+            self._targets.pop("stop", None)
+            self._turn_id = current
+        if isinstance(active, dict) and active.get("id") == self._turn_id:
+            self._remember_turn_time(active, pending=True)
     return state
-
-
-def _turn_rows(self, limit, deadline=None):
-    return self._call("thread/turns/list", {"threadId": self.thread_id, "sortDirection": "desc", "limit": limit,
-                                           "itemsView": "notLoaded"}, deadline=deadline).get("data")
 
 
 def _remember_turn_time(self, row, *, pending=False):
@@ -492,141 +457,6 @@ def _remember_turn_time(self, row, *, pending=False):
             self._turn_times.pop(next(iter(self._turn_times)))
 
 
-def _pages(self, method, deadline=None, **options):
-    params = {"threadId": self.thread_id, "sortDirection": "desc", **options}
-    seen = set()
-    while True:
-        for limit in PAGE_LIMITS:
-            try:
-                result = self._call(method, dict(params, limit=limit), deadline=deadline)
-                break
-            except RuntimeError as exc:
-                if not isinstance(exc.__cause__, FrameTooLarge):
-                    raise
-        else:
-            if method != "thread/items/list":
-                return
-            # Recover the real item ID and continuation cursor from the single-item reply.
-            try:
-                result = self._call(method, dict(params, limit=1), recover_item=True, deadline=deadline)
-            except RuntimeError as exc:
-                if not isinstance(exc.__cause__, FrameTooLarge):
-                    raise
-                # Above the ceiling (`MAX_ITEM_REPLY`) the cursor to the older items cannot be read, so the
-                # history ends here on purpose, with the short line as its oldest row.
-                yield [TOO_LARGE]
-                return
-        rows = result.get("data")
-        if not isinstance(rows, list):
-            raise RuntimeError("App-server returned an invalid history page")
-        yield rows
-        cursor = result.get("nextCursor")
-        if not cursor:
-            return
-        if not isinstance(cursor, str) or cursor in seen:
-            raise RuntimeError("App-server returned an invalid history cursor")
-        seen.add(cursor)
-        params["cursor"] = cursor
-
-
-def _history(self, before=None, budget=None):
-    # One deadline for the whole walk: an ask that begins past it is a timeout of the walk, with the timeout as
-    # its cause, and several slow pages together count as that timeout too. `budget` caps the walk from the start
-    # of the snapshot, so status, history and the second status together stay below the bridge client's ten seconds.
-    deadline = time.monotonic() + HISTORY_SECONDS
-    if budget is not None:
-        deadline = min(deadline, budget)
-    now = time.time()
-    week = now - 7 * 86400
-    cutoff = now - 7200
-    looking_for = before
-    earlier = None
-    toos = set()
-    times = dict(self._turn_times)
-    checked = {turn_id for turn_id, timing in times.items() if not timing.pending}
-    newer_replies = set()
-    turns = self._pages("thread/turns/list", deadline=deadline, itemsView="notLoaded")
-    events = OrderedDict()
-    for page in self._pages("thread/items/list", deadline=deadline):
-        missing = {row["turnId"] for row in page
-                   if isinstance(row, dict) and isinstance(row.get("turnId"), str)} - checked
-        while missing:
-            try:
-                rows = next(turns, None)
-            except CodexRejected:
-                rows = None
-            if rows is None:
-                for turn_id in missing:
-                    times.setdefault(turn_id, TurnTiming())
-                checked.update(missing)
-                break
-            for turn in rows:
-                if isinstance(turn, dict) and isinstance(turn.get("id"), str):
-                    turn_id = turn["id"]
-                    if turn_id not in checked:
-                        times[turn_id] = turn_timing(turn)
-                        checked.add(turn_id)
-            missing.difference_update(checked)
-        for row in page:
-            if row is TOO_LARGE:
-                # One item that no frame can carry: a short line at its place, and the rest of the page still
-                # reads. While a `before` read has not reached its position, the line is not part of it.
-                if looking_for is None and len(events) < MAX_EVENTS:
-                    # The page drops a row whose ID it already has, so each history page has IDs of its own.
-                    item_id = TOO_LARGE_ID if before is None else f"{TOO_LARGE_ID}-{before}"
-                    if toos:
-                        item_id += f"-{len(toos)}"
-                    toos.add(item_id)
-                    events[item_id] = {"id": item_id, "kind": "notice", "role": "system",
-                                       "text": TOO_LARGE_TEXT}
-                continue
-            if not isinstance(row, dict):
-                continue
-            turn_id = row.get("turnId")
-            item = row.get("item")
-            timing = times.get(turn_id, TurnTiming()) if isinstance(turn_id, str) else TurnTiming()
-            stamp = timing.started_at
-            if before is not None:
-                if stamp is not None and stamp < week:
-                    break
-                if looking_for is not None:
-                    if isinstance(turn_id, str) and reply_item(item):
-                        newer_replies.add(turn_id)
-                    if isinstance(item, dict) and item.get("id") == looking_for:
-                        looking_for = None
-                    continue
-                if stamp is None:
-                    continue
-            if len(events) >= MAX_EVENTS:
-                if stamp is None:
-                    continue
-                if before is not None or stamp < cutoff:
-                    places = [item_id for item_id in events if item_id not in toos]
-                    if stamp >= week and places:
-                        # A line without a place is no position to read on from. The lines after the oldest
-                        # real row go to the next page, which starts just past that row.
-                        earlier = places[-1]
-                        while next(reversed(events)) != earlier:
-                            events.popitem()
-                    break
-            if isinstance(turn_id, str):
-                if self._turn_times.get(turn_id, TurnTiming()).duration_seconds is None:
-                    self._turn_times[turn_id] = timing
-            self._remember(item, events, turn_id)
-        else:
-            continue
-        break
-    while len(self._turn_times) > 2 * MAX_EVENTS:
-        self._turn_times.pop(next(iter(self._turn_times)))
-    if looking_for is not None:
-        raise ValueError("The history position is no longer available")
-    times.update((turn_id, timing) for turn_id, timing in self._turn_times.items()
-                 if timing.duration_seconds is not None)
-    for item_id, event in events.items():
-        keep_diff(event, self._diffs.get((event.get("turn_id"), item_id), {}))
-    return OrderedDict(reversed(events.items())), earlier, times, newer_replies
-
-
 def earlier_page(self, generation, before):
     if not isinstance(before, str) or not 0 < len(before) <= 256:
         raise ValueError("Invalid history position")
@@ -634,32 +464,15 @@ def earlier_page(self, generation, before):
         if (not generation or generation != self._generation or (status := self._status()) not in {"active", "idle"}
                 or generation != self._generation):
             raise ValueError("The conversation changed")
-        if self._saved:
-            return self._saved_page(status, before)
-        known = {**self._events, **self._live}
-        try:
-            events, earlier, times, newer_replies = self._history(before)
-        except RuntimeError:
-            self._keep_view(generation, known)
-            raise
-        if generation != self._generation:
-            raise ValueError("The conversation changed")
-        return {"events": display_events(events, times, newer_replies), "earlier": earlier}
+        return self._saved_page(status, before)
 
 
-def _active_turn(self, deadline=None):
-    if self._saved:
-        if not self._turn_id or self._turn_id == self._stopped:
-            return None
-        timing = self._turn_times.get(self._turn_id, TurnTiming())
-        return {"id": self._turn_id, "startedAt": timing.started_at}
-    rows = self._turn_rows(1, deadline)
-    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-        row = rows[0]
-        if row.get("status") == "inProgress" and isinstance(row.get("id"), str):
-            self._remember_turn_time(row)
-            return row
-    return None
+def _active_turn(self):
+    """The turn that a reply or a notification of this connection named, and that no Stop has ended."""
+    if not self._turn_id or self._turn_id == self._stopped:
+        return None
+    timing = self._turn_times.get(self._turn_id, TurnTiming())
+    return {"id": self._turn_id, "startedAt": timing.started_at}
 
 
 def _current_turn(self):

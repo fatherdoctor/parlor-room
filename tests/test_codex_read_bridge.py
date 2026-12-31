@@ -16,22 +16,20 @@ from unittest.mock import MagicMock, Mock, patch
 
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import sessions_api
-from parlor_room.codex_adapter import (CodexAdapter, MAX_FRAME, TOO_LARGE_TEXT, TOO_LONG_BYTES, TOO_LONG_SECONDS,
-                                       TOO_LONG_STATUS)
+from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME
 from parlor_room.codex_read_bridge import (CodexBridgeAdapter, CodexWake, HealthCodexAdapter,
                                            SnapshotRequest, snapshot_bytes, wire_json)
 from parlor_room.masking import MASKED
 from parlor_room.onboard import member_files
 from parlor_room.sessions import Session
-from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_codex_adapter import ScriptedWebSocket, THREAD, completed
 from test_codex_queue_mutation import QueueServer
 from test_codex_rollout import PairedHistory
-from test_codex_too_long import MESSAGE, ROWS, SHORT, SlowHistory, make_sparse, rollout_clock
 
 
 NOW = 1797724800.0
 WAKE_ID = "a1" * 16
-READS = {"initialize", "initialized", "thread/read", "thread/items/list", "thread/turns/list"}
+READS = {"initialize", "initialized", "thread/read"}
 
 
 class SnapshotSizeTests(unittest.TestCase):
@@ -220,36 +218,26 @@ class CodexBridgeTests(unittest.TestCase):
                 with self.subTest(name, entry=entry), patch.object(session.adapter, "exchange", return_value=reply):
                     self.assertEqual(read()["events"], [good])
 
-    def test_a_history_with_large_pictures_stays_live_through_the_bridge(self):
+    def test_a_live_picture_over_the_frame_limit_keeps_the_thread_live_through_the_bridge(self):
         self.server.enable_file.write_text("enabled\n")
         self.server.enable_file.chmod(0o600)
         provider = ScriptedWebSocket("/unused")
-        provider.opaque = True
-        provider.turns = [{"id": "turn-1", "startedAt": int(time.time())}]
-        # The picture is made at run time: over the frame limit on its own.
-        huge = "x" * (MAX_FRAME + 1_000_000)
-        provider.history = [
-            {"turnId": "turn-1", "item": {"id": "before", "type": "agentMessage", "text": "Newer line"}},
-            {"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
-            {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}},
-        ]
+        provider.next_read_events = [completed({"id": "before", "type": "agentMessage", "text": "Newer line"})]
         adapter = CodexAdapter("/unused", THREAD, allow_send=True)
         self.addCleanup(adapter.close)
         self.server.adapter = adapter
         with patch("parlor_room.codex_adapter.UnixWebSocket", return_value=provider):
+            before = self.client.snapshot()
+            self.assertEqual([(row["id"], row["text"]) for row in before["events"]], [("before", "Newer line")])
+            # The picture is made at run time: one notification over the frame limit.
+            provider.next_read_events = [completed({"id": "huge", "type": "imageGeneration",
+                                                    "result": "x" * (MAX_FRAME + 1)})]
+            # The frame ends its own connection, and never turns the live thread into an unavailable one.
             result = self.client.snapshot()
             self.assertEqual(result["status"], "Working")
             self.assertTrue(result["send"])
-            self.assertEqual([(row["id"], row["text"]) for row in result["events"]],
-                             [("after", "Older line"), ("huge", TOO_LARGE_TEXT), ("before", "Newer line")])
-            page = self.client.earlier_page(result["generation"], "huge")
-            self.assertEqual(page["events"], result["events"][:1])
-            # A failed history never turns the live thread into "Codex unavailable" through the bridge.
-            provider.outcomes["thread/items/list"] = "lost"
-            before, result = result, self.client.snapshot()
-            self.assertEqual(result["status"], "Working")
-            self.assertTrue(result["send"])
             self.assertEqual((result["generation"], result["events"]), (before["generation"], before["events"]))
+            self.assertLessEqual({row.get("method") for row in provider.writes}, READS)
 
     def test_wrong_client_or_extra_command_cannot_read(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
@@ -574,86 +562,29 @@ class QueueBridgeTests(QueueBridgeSocket, unittest.TestCase):
         self.assertEqual((self.changes(), self.provider.waiting()), ([], ["Sample"]))
 
 
-@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid(), "requires an unprivileged socket peer")
-class TooLongBridgeTests(unittest.TestCase):
-    """The too-long sentence crosses the bridge: the helper runs under the agent account and does the size check,
-    and the client passes the status on. The rollout file is sparse: its size holds zero disk blocks."""
+class NoSavedFileTests(PairedHistory, unittest.TestCase):
+    """The recorded rows of the comparison with the history calls are in `paired()`, and test_codex_rollout.py,
+    test_codex_too_long.py and test_windows_codex.py hold the saved file to them. Here the thread names no file."""
 
-    def setUp(self):
-        QueueBridgeSocket.setUp(self)
-        self.folder = Path(self.path).parent
-        QueueBridgeSocket.switch_on(self)
-
-    def serve(self, **options):
-        fake = SlowHistory("/unused")
-        vars(fake).update(options)
-        adapter = HealthCodexAdapter("/unused", THREAD, allow_send=True, allow_controls=True, legacy_history=True)
-        self.addCleanup(adapter.close)
-        self.server.adapter = adapter
-        self.enterContext(patch("parlor_room.codex_adapter.UnixWebSocket", return_value=fake))
-        return adapter, fake
-
-    @staticmethod
-    def asks(fake, method):
-        return sum(1 for row in fake.writes if row.get("method") == method)
-
-    def test_history_timeouts_and_recovery_cross_the_bridge(self):
-        for name, options, expected in ROWS:
-            if expected != "sentence":
-                continue
-            with self.subTest(name):
-                rollout = make_sparse(self.folder, "rollout.jsonl", options["rollout"])
-                provider = {key: value for key, value in options.items() if key not in {"rollout", "seconds"}}
-                _, fake = self.serve(settings={"path": rollout}, **provider)
-                with patch("parlor_room.codex_adapter_parts.HISTORY_SECONDS", options.get("seconds", SHORT)):
-                    first = self.client.snapshot()
-                    self.assertEqual(first["status"], TOO_LONG_STATUS)
-                    self.assertIs(first["send"], False)
-                    self.assertEqual(first["events"], [])
-                    self.assertIsInstance(first["generation"], str)
-                    items = self.asks(fake, "thread/items/list")
-                    self.assertGreaterEqual(items, 2 if options.get("delay") else 1)
-                    again = self.client.snapshot()
-                    self.assertEqual(again["status"], first["status"])
-                    self.assertEqual(again["generation"], first["generation"])
-                    self.assertEqual(self.asks(fake, "thread/items/list"), items)
-                    fake_time, clock, offset = rollout_clock()
-                    with (patch("parlor_room.codex_adapter.time", fake_time),
-                          patch("parlor_room.codex_adapter_parts.time", fake_time),
-                          patch.object(SlowHistory, "clock", staticmethod(clock))):
-                        offset[0] = TOO_LONG_SECONDS + 1
-                        fake.hang, fake.delay, fake.history = False, 0, [MESSAGE]
-                        view = self.client.snapshot()
-                    self.assertEqual(view["status"], "Working")
-                    self.assertIs(view["send"], True)
-                    self.assertEqual([row["id"] for row in view["events"]], ["one"])
-                    self.assertGreater(self.asks(fake, "thread/items/list"), items)
-
-
-class LegacyComparison(PairedHistory, unittest.TestCase):
-    """Remove this RPC comparison after both platforms pass the saved fixtures independently."""
-
-    def test_saved_and_rpc_pages_agree(self):
-        for bridge in (False, True):
-            with self.subTest(bridge=bridge):
-                expected = self.pages(bridge, legacy=True)
-                self.assertEqual(self.pages(bridge), expected)
-                self.assertEqual(expected, self.expected)
-
-
-    def test_windows_without_a_path_uses_the_read_only_rpc_fallback(self):
+    def test_a_thread_without_a_file_has_no_rows_and_asks_codex_for_none(self):
         from parlor_room.windows_codex import WindowsCodexAdapter, answer
-        from test_codex_rollout import THREAD as registered, shown
-        wire = ScriptedWebSocket(None)
-        wire.return_thread, wire.history, wire.turns = registered, self.items, self.turns
-        with contextlib.closing(WindowsCodexAdapter(self.address, registered)) as owner:
-            owner._open = lambda: wire
-            first = json.loads(answer(owner, b"snapshot\n"))
-            request = dict(type="history", generation=first["generation"], before=first["earlier"])
-            second = json.loads(answer(owner, wire_json(request) + b"\n"))
-            self.assertFalse(first["send"])
-            self.assertIsNone(second["earlier"])
-            self.assertEqual([shown(first), shown(second)], self.expected)
+        from test_codex_rollout import THREAD as registered
+        for way in ("direct", "bridge", "windows"):
+            with self.subTest(way):
+                if way == "windows":
+                    wire = ScriptedWebSocket(None)
+                    wire.return_thread, wire.status = registered, "idle"
+                    with contextlib.closing(WindowsCodexAdapter(self.address, registered)) as owner:
+                        owner._open = lambda: wire
+                        view = json.loads(answer(owner, b"snapshot\n"))
+                else:
+                    adapter = self.connect(way == "bridge")
+                    del self.wire.settings["path"]
+                    wire, view = self.wire, adapter.snapshot()
+                self.assertEqual((view["events"], view.get("earlier")), ([], None))
+                self.assertEqual(view["send"], way != "windows")
+                self.assertFalse({"thread/items/list", "thread/turns/list"}
+                                 & {row.get("method") for row in wire.writes})
 
 
 class BridgeFileTests(unittest.TestCase):

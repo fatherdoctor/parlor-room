@@ -23,30 +23,26 @@ from test_transcript_codex import THREAD, encode, event, item, meta, said, told
 
 
 def paired(now):
-    """Return the rollout, matching RPC items and turns, and expected pages in display order."""
-    records, items, turns, rows = [meta()], [], [], []
+    """Return the rollout, two unused values, and the expected pages in display order. The pages are the rows that
+    the comparison with the history calls of Codex recorded; no reader of those calls is left."""
+    records, rows = [meta()], []
     for n in range(28):
         start = now - (30 - n) * 600
         turn = f"turn-{n}"
-        turns.append(dict(id=turn, startedAt=start, completedAt=start + 5, status="completed"))
         records.append(event("task_started", started_at=start))
-        for kind, rpc, saved, role, text, duration in (
-            ("message", dict(type="userMessage", content=[dict(type="image")]),
-             item("UserMessage", content=[dict(type="image")]), "user", "Image not shown", None),
-            ("tool", dict(type="commandExecution", command="run"),
-             item("CommandExecution", command=["run"]), "system", "run", None),
-            ("message", dict(type="agentMessage", text=f"answer {n}"),
-             told(f"answer {n}"), "assistant", f"answer {n}", 5),
+        for kind, saved, role, text, duration in (
+            ("message", item("UserMessage", content=[dict(type="image")]), "user", "Image not shown", None),
+            ("tool", item("CommandExecution", command=["run"]), "system", "run", None),
+            ("message", told(f"answer {n}"), "assistant", f"answer {n}", 5),
         ):
             name = f"item-{len(rows)}"
-            items.append({"turnId": turn, "item": dict(rpc, id=name)})
             saved["timestamp"] = datetime.fromtimestamp(start, timezone.utc).isoformat()
             saved["payload"]["turn_id"] = turn
             saved["payload"]["item"]["id"] = name
             records.append(saved)
             rows.append((name, kind, role, text, start, duration))
         records.append(event("task_complete", started_at=start, completed_at=start + 5))
-    return b"".join(map(encode, records)), items[::-1], turns[::-1], [rows[-80:], rows[:-80]]
+    return b"".join(map(encode, records)), None, None, [rows[-80:], rows[:-80]]
 
 
 def shown(page):
@@ -61,19 +57,17 @@ class PairedHistory:
         self.root = self.home / "sessions"
         self.root.mkdir()
         self.path = self.root / "rollout.jsonl"
-        self.data, self.items, self.turns, self.expected = paired(int(time.time()))
+        self.data, _, _, self.expected = paired(int(time.time()))
         self.path.write_bytes(self.data)
         self.address = self.home / "app.sock"
         self.serial = 0
 
-    def connect(self, remote=False, legacy=False):
+    def connect(self, remote=False):
         wire = self.wire = ScriptedWebSocket(None)
         wire.return_thread = THREAD
         wire.settings = {"path": str(self.path)}
         wire.status = "idle"
         wire.outcomes["turn/start"] = {"turn": {"id": "next"}}
-        if legacy:
-            wire.history, wire.turns = self.items, self.turns
         config = dict(id="rivet", provider="codex", label="Rivet", send=True)
         if remote:
             self.serial += 1
@@ -82,8 +76,7 @@ class PairedHistory:
             self.addCleanup(server.server_close)
             server.caller_uid = os.geteuid()
             server.send_switch = lambda: True
-            server.adapter = bridge.HealthCodexAdapter(self.address, THREAD, allow_send=True,
-                                                       allow_controls=True, legacy_history=legacy)
+            server.adapter = bridge.HealthCodexAdapter(self.address, THREAD, allow_send=True, allow_controls=True)
             self.owner = server.adapter
             worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
             worker.start()
@@ -94,18 +87,16 @@ class PairedHistory:
             self.session = Session(dict(config, socket=str(self.address), thread=THREAD))
             self.owner = self.session.adapter
             self.owner.allow_controls = True
-            self.owner._legacy = legacy
         self.owner._open = lambda: wire
         self.addCleanup(self.owner.close)
         return self.session.adapter
 
-    def pages(self, remote, legacy=False):
-        adapter = self.connect(remote, legacy)
+    def pages(self, remote):
+        adapter = self.connect(remote)
         first = adapter.snapshot()
         second = adapter.earlier_page(first["generation"], first["earlier"])
         self.assertIsNone(second["earlier"])
-        if not legacy:
-            self.assertFalse({"thread/items/list", "thread/turns/list"} & set(self.methods()))
+        self.assertFalse({"thread/items/list", "thread/turns/list"} & set(self.methods()))
         return [shown(first), shown(second)]
 
     def methods(self):

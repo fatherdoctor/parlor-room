@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from parlor_room.codex_adapter import CodexAdapter, MAX_FRAME
 from parlor_room.onboard import attend, member_files
-from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_codex_adapter import ScriptedWebSocket, THREAD, completed
 
 
 # The stand-in for an app-server: it listens at the path until it is ended.
@@ -67,22 +67,19 @@ class ReconnectTest(unittest.TestCase):
         self.assertEqual(sent, ["turn/steer"])
 
     def test_a_frame_over_the_limit_reconnects_and_keeps_the_thread(self):
-        huge = "x" * (MAX_FRAME + 1_000_000)
-        history = [{"turnId": "turn-1", "item": {"id": "huge", "type": "imageGeneration", "result": huge}},
-                   {"turnId": "turn-1", "item": {"id": "after", "type": "agentMessage", "text": "Older line"}}]
-        self.first.history = self.second.history = history
-        fakes = []
-        for _ in range(3):
-            fake = ScriptedWebSocket("/fixture")
-            fake.history, fake.turns = history, [{"id": "turn-1", "status": "inProgress"}]
-            fakes.append(fake)
-        with patch("parlor_room.codex_adapter.UnixWebSocket", side_effect=fakes):
-            view = self.adapter.snapshot()
-        self.assertEqual([any(row.get("method") == "initialize" for row in fake.writes) for fake in fakes],
-                         [True] * 3, "each smaller page and the cursor recovery use a fresh connection")
+        # The rows come as live notifications: no call lists the items of the thread.
+        self.first.next_read_events = [completed({"id": "after", "type": "agentMessage", "text": "Older line"})]
+        self.assertEqual([row["id"] for row in self.adapter.snapshot()["events"]], ["after"])
+        huge = {"id": "huge", "type": "imageGeneration", "result": "x" * (MAX_FRAME + 1_000_000)}
+        self.first.next_read_events = [completed(huge)]
+        view = self.adapter.snapshot()
+        self.assertTrue(self.first.closed)
+        self.assertEqual({row["method"] for row in self.second.writes if "method" in row},
+                         {"initialize", "initialized", "thread/read"}, "one fresh connection, and no history call")
         self.assertEqual(view["generation"], self.old, "a recovery from a frame limit is not a new conversation")
-        self.assertEqual([(row["id"], row["kind"]) for row in view["events"]],
-                         [("after", "message"), ("huge", "notice")])
+        self.assertTrue(view["send"])
+        self.assertEqual([(row["id"], row["kind"]) for row in view["events"]], [("after", "message")])
+        self.assertEqual(self.adapter.send("once", self.old), "turn")
 
     def test_read_and_send_before_and_after_restart_stay_on_existing_thread(self):
         # Before restart: read and send on the registered thread.
