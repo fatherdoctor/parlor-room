@@ -169,6 +169,8 @@ test("a place in a quote, in code or in a span is not prose, and a word in code 
     ["look at @plan\n- see", 8, true, "a paragraph before a list item"],
     ["- see\n\nlook at @plan", 15, true, "a paragraph after a list item"],
     ["# Head\r\n\r\nlook at @plan", 18, true, "the same text written with \r\n"],
+    ["# Head\r\n\r\n@", 10, true, "a bare mention after \r\n"],
+    ["a\r\nb\r\nc\r\n` @` y", 11, false, "a code span after \r\n lines"],
     ["", 0, false, "an empty text"],
   ];
   for (const [text, at, prose, why] of places) {

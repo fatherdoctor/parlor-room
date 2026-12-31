@@ -18,13 +18,14 @@ const QUOTE = /^[ \t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)*>/;
 // A heading or a list item: a block of one line.
 const ONE_LINE = /^(?: {0,3}#{1,6}\s| *(?:[-+*]|[0-9]+[.)])\s+\S)/;
 
-// The lines of the text, each with the place where it begins. The places count in the text without its "\r".
+// The lines of the text, each with the place where it begins in `text`.
 function linesOf(text) {
   const lines = [];
   let start = 0;
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
-    lines.push({ line, start });
-    start += line.length + 1;
+  for (const match of text.matchAll(/([^\r\n]*)(\r\n?|\n|$)/g)) {
+    lines.push({ line: match[1], start });
+    start += match[0].length;
+    if (!match[2]) break;
   }
   return lines;
 }
@@ -36,7 +37,11 @@ function blocksOf(text) {
   let paragraph = [];
   let fence = null;
   const end = () => {
-    if (paragraph.length) blocks.push({ text: paragraph.map(({ line }) => line).join("\n"), start: paragraph[0].start });
+    if (paragraph.length) {
+      const first = paragraph[0].start;
+      const last = paragraph[paragraph.length - 1];
+      blocks.push({ text: text.slice(first, last.start + last.line.length), start: first });
+    }
     paragraph = [];
   };
   for (const { line, start } of linesOf(text)) {
