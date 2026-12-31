@@ -453,14 +453,14 @@ test("bubbles with one, three and a removed picture, and a picture of the agent 
   const step = id => ({ id, kind: "tool", role: "system", text: "Read a file", summary: "Read", timestamp: 1797724800 });
   await withChat(async ({ page, emit }) => {
     await emit(snapshot({ events: [first,
-      event("e2", "user", "One", { pictures: [shown(1, 1600, 800)] }),
+      event("e2", "user", "One", { pictures: [shown(1, 1600, 640)] }),
       event("e3", "user", "Three", { pictures: [shown(2), shown(3), shown(4)] }),
       event("e4", "user", "Gone", { pictures: [{ ...shown(5), removed: true }] }),
       step("s1"), step("s2"),
       { id: "p1", kind: "picture", role: "system", text: caption, timestamp: 1797724800, pictures: [shown(6, 400, 300)] },
       step("s3")] }));
     const wide = await page.locator('[data-message-id="e2"] .picture-open').boundingBox();
-    assert.ok(Math.abs(wide.width / wide.height - 2) < 0.05, "one picture has its own shape");
+    assert.ok(Math.abs(wide.width / wide.height - 2.5) < 0.05, "one picture below the limit has its own shape");
     assert.equal(await page.locator('[data-message-id="e3"] .picture-open').count(), 3);
     const gone = page.locator('[data-message-id="e4"]');
     assert.equal(await gone.locator(".picture-gone").textContent(), "Picture removed");
@@ -476,6 +476,50 @@ test("bubbles with one, three and a removed picture, and a picture of the agent 
     assert.equal(await page.getByText("[Image #").count(), 0);
   });
 });
+
+// `width` is the one that the picture had before its height got a limit; without it the bubble decides.
+const SHAPES = [
+  { name: "a tall screenshot", size: [390, 844], width: 22 * 16 * 390 / 844 },
+  { name: "a wide photo", size: [1600, 400] },
+  { name: "a tiny picture", size: [60, 48], width: 60 },
+];
+
+for (const [viewport, limit] of [[{ width: 390, height: 844 }, 130], [{ width: 1280, height: 800 }, 192]]) {
+  test(`a picture has a low height and its full width, and a tap opens it whole: ${viewport.width} px`, async () => {
+    const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= 1, `${words}: ${value}, not ${expected}`);
+    await withChat(async ({ page, emit }) => {
+      const four = [0, 1, 2, 3].map(index => shown(index + 10, ...SHAPES[index % 3].size));
+      const events = ["user", "assistant"].flatMap(role => [
+        ...SHAPES.map(({ size }, index) => event(`${role}-${index}`, role, "One", { pictures: [shown(index + 10, ...size)] })),
+        event(`${role}-four`, role, "Four", { pictures: four })]);
+      await emit(snapshot({ events: [first, ...events] }));
+      const places = id => page.locator(`[data-message-id="${id}"] .picture-open`);
+      for (const role of ["user", "assistant"]) {
+        for (const [index, { name, size: [width, height], width: kept }] of SHAPES.entries()) {
+          const box = await places(`${role}-${index}`).boundingBox();
+          const words = `${name}, ${role}`;
+          if (kept) near(box.width, kept, `${words}, the width`);
+          else assert.ok(box.width > viewport.width / 4 && box.width <= 26 * 16 + 1, `${words}, the width: ${box.width}`);
+          near(box.height, Math.min(limit, box.width * height / width), `${words}, the height`);
+        }
+        const grid = await places(`${role}-four`).evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+        assert.equal(grid.length, 4);
+        for (const box of grid) near(box.height, Math.min(limit, box.width), `four, ${role}, the height`);
+        assert.ok(grid[0].top === grid[1].top && grid[2].top > grid[0].top && grid[3].left === grid[1].left, "two columns");
+      }
+      const tall = places("assistant-0");
+      assert.equal(await tall.locator("img").evaluate(node => getComputedStyle(node).objectFit), "cover", "it is cut, not pressed");
+      await tall.click();
+      const whole = page.locator("dialog.image-view[open] img");
+      await until(() => whole.evaluate(node => node.naturalWidth > 0).catch(() => false), "the whole picture");
+      const box = await whole.boundingBox();
+      assert.deepEqual([box.width, box.height], SHAPES[0].size);
+    }, { viewport, picture: (route, query) => {
+      const [width, height] = SHAPES[(Number(query.get("id").slice(2)) - 10) % 3].size;
+      return route.fulfill({ contentType: "image/png", body: png(width, height, COLORS[0]) });
+    } });
+  });
+}
 
 test("a picture that is refused says so in its place, and nothing else changes", async () => {
   let refuse = false;

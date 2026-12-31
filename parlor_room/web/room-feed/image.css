@@ -1,7 +1,8 @@
 /* The image of a message and of a draft. */
 
 /* The width comes from the stored size and the height from the ratio, so the place is there before the image is.
-   image.js sets --image-ratio (width / height); with it the limit of the height is a limit of the width. */
+   image.js sets --image-ratio (width / height), and a tall image gets a smaller width from it. The height ends at
+   --picture-height, the limit of every conversation (messages/messages.css), and the width does not shrink with it. */
 .room .image {
   --image-limit: min(100%, calc(22rem * var(--image-ratio, 1)));
   margin: .5rem 0 0;
@@ -20,9 +21,14 @@
   display: block;
   max-width: var(--image-limit);
   height: auto;
+  max-height: var(--picture-height);
   aspect-ratio: var(--image-ratio, auto);
-  object-fit: contain;
+  object-fit: cover;
 }
+/* The image of a message that is on its way. A canvas with no width of its own would shrink with its height, so image.js
+   gives the width. */
+.image-preview { display: contents; }
+.room .image .image-preview > canvas { width: var(--preview-width, auto); max-height: var(--picture-height); object-fit: cover; }
 
 .room-dialog.image-view { width: fit-content; max-width: calc(100% - var(--gaps)); }
 .room-dialog.image-view[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }

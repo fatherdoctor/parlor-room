@@ -67,8 +67,12 @@ const PREVIEW_SIDE = 160;
 
 export function Preview({ file }) {
   const [size, setSize] = useState(null);
+  // The width of the drawing, for image.css: in a message only the height has a limit.
+  const width = size && Math.max(1, Math.round(size.width * Math.min(1, PREVIEW_SIDE / Math.max(size.width, size.height))));
   return html`
-    <${PictureCanvas} file=${file} side=${PREVIEW_SIDE} label="Preview of the image" onSize=${setSize} />
+    <span class="image-preview" style=${width ? { "--preview-width": `${width}px` } : undefined}>
+      <${PictureCanvas} file=${file} side=${PREVIEW_SIDE} label="Preview of the image" onSize=${setSize} />
+    </span>
     <span class="draft-size">${size && `${size.width} × ${size.height}, `}${sizeWords(file.size)}</span>
   `;
 }
