@@ -308,20 +308,21 @@ function readTests() {
         // page itself and the page is read once more: then the first read of the page is the one that fails. The fault is
         // "slow" while the answer takes longer than the eight seconds the page waits for it, and "broken" when the
         // connection breaks.
-        await page.addInitScript(() => {
-          window.readFault = "slow";
+        await page.addInitScript(initial => {
+          window.readFault = initial;
           const send = window.fetch.bind(window);
           window.fetch = (url, options) => {
             if (!String(url).endsWith("/api/agents") || !window.readFault) return send(url, options);
             if (window.readFault !== "slow") return Promise.reject(new TypeError("Failed to fetch"));
             return new Promise(done => setTimeout(() => done(send(url, options)), 9000));
           };
-        });
+        }, slow ? "slow" : "broken");
         const fault = value => page.evaluate(word => { window.readFault = word; }, value);
         await page.reload();
         await page.waitForFunction(() => document.documentElement.dataset.look);
-        const line = page.locator(".agents-line").first();
-        const card = cardIn(empty ? page.locator("#events") : list, "Rivet");
+        const place = empty ? page.locator("#events") : list;
+        const line = place.locator(".agents-line");
+        const card = cardIn(place, "Rivet");
         // The first read fails: the page says that it cannot read the requests, and not that there are none.
         await line.waitFor({ timeout: 20000 });
         assert.match(await line.textContent(), /tries again/, name);
@@ -331,7 +332,7 @@ function readTests() {
         await fault(null);
         await refresh();
         await card.waitFor({ timeout: 20000 });
-        assert.equal(await line.count(), 0, name);
+        assert.equal(await page.locator(".agents-line").count(), 0, name);
         // The next read fails again, and what the person typed stays and comes back with the good read after it. This
         // fault is the broken one: the slow one would hold this check for eight seconds again.
         await card.getByLabel("@ name").fill(TYPED);
@@ -343,7 +344,7 @@ function readTests() {
         await refresh();
         await card.waitFor({ timeout: 20000 });
         assert.equal(await card.getByLabel("@ name").inputValue(), TYPED, name);
-        assert.equal(await line.count(), 0, name);
+        assert.equal(await page.locator(".agents-line").count(), 0, name);
       }, { agents: [agentOf("Rivet")], chats: empty ? [] : undefined });
     }
   });
