@@ -3,13 +3,20 @@
 // sign-in link: these checks moved whole and unchanged from tests/test_onboard_page.js, so that each of the two
 // files stays at most 600 working lines. This file takes its helpers (withPage, the invented agents and until)
 // from that file, which starts no test of its own when this file is started, so no check runs twice. Every name is
-// invented. The count of tests did not change with the move: 19 test declarations in the two files together, 12
-// here (12 tests, no loop of its own around one) and 7 in tests/test_onboard_page.js (9 tests), so 21 run in all.
+// invented. The move did not change the count: the 12 declarations here were 12 tests, and the 13 declarations in
+// tests/test_onboard_page.js are 15 tests, so 27 ran after it. The read of the agents that gives no answer is new here,
+// two declarations and two tests, one of them on objects of its own: 14 here, and 29 run in all.
 const assert = require("node:assert/strict");
+const path = require("node:path");
 const { test } = require("node:test");
+const { pathToFileURL } = require("node:url");
 // The checks look for this name in a test file to know that it needs a browser.
 require("playwright");
 const { agentOf, allowedOf, until, withPage } = require("./test_onboard_page.js");
+const { web } = require("./web_source.js");
+
+// One module of the page as a node script, for the check of a read that gives no answer, which needs no browser.
+const load = name => import(pathToFileURL(path.join(web, name)).href);
 
 function laterTests() {
   test("each state has its places: the list, Add another agent and the details", async () => {
@@ -281,6 +288,153 @@ function passkeyTests() {
   });
 }
 
+// The first read of the agents list gives no answer at all: one that takes longer than the page waits for it, and one
+// whose connection breaks. The page must not say then that there are no agents — the terminal of the agent tells its
+// owner to press Allow — but the line of an answer that cannot be read, with the words that it tries again. What the
+// person typed stays, and a later good read brings the request without a reload of the page.
+function readTests() {
+  const TYPED = "pebble";
+  // One table of like cases: the answer that takes too long or the connection that breaks, with no chats and with one.
+  const cases = [
+    { name: "no answer in time, and no chats", slow: true, empty: true },
+    { name: "no answer in time, and chats", slow: true, empty: false },
+    { name: "a broken connection, and no chats", slow: false, empty: true },
+    { name: "a broken connection, and chats", slow: false, empty: false },
+  ];
+  test("a read that gives no answer says so, tries again, and keeps what was typed", async () => {
+    for (const { name, slow, empty } of cases) {
+      await withPage(async ({ page, list, cardIn, refresh }) => {
+        // The fake of tests/test_onboard_page.js asks for the agents while its page starts, so the fault goes into the
+        // page itself and the page is read once more: then the first read of the page is the one that fails. The fault is
+        // "slow" while the answer takes longer than the eight seconds the page waits for it, and "broken" when the
+        // connection breaks.
+        await page.addInitScript(() => {
+          window.readFault = "slow";
+          const send = window.fetch.bind(window);
+          window.fetch = (url, options) => {
+            if (!String(url).endsWith("/api/agents") || !window.readFault) return send(url, options);
+            if (window.readFault !== "slow") return Promise.reject(new TypeError("Failed to fetch"));
+            return new Promise(done => setTimeout(() => done(send(url, options)), 9000));
+          };
+        });
+        const fault = value => page.evaluate(word => { window.readFault = word; }, value);
+        await page.reload();
+        await page.waitForFunction(() => document.documentElement.dataset.look);
+        const line = page.locator(".agents-line").first();
+        const card = cardIn(empty ? page.locator("#events") : list, "Rivet");
+        // The first read fails: the page says that it cannot read the requests, and not that there are none.
+        await line.waitFor({ timeout: 20000 });
+        assert.match(await line.textContent(), /tries again/, name);
+        assert.equal(await page.getByText("No agents yet.").count(), 0, name);
+        assert.equal(await card.count(), 0, name);
+        // A later good read brings the request, and the line goes with it. Nothing was reloaded.
+        await fault(null);
+        await refresh();
+        await card.waitFor({ timeout: 20000 });
+        assert.equal(await line.count(), 0, name);
+        // The next read fails again, and what the person typed stays and comes back with the good read after it. This
+        // fault is the broken one: the slow one would hold this check for eight seconds again.
+        await card.getByLabel("@ name").fill(TYPED);
+        await fault("broken");
+        await refresh();
+        await line.waitFor({ timeout: 20000 });
+        assert.equal(await card.count(), 0, name);
+        await fault(null);
+        await refresh();
+        await card.waitFor({ timeout: 20000 });
+        assert.equal(await card.getByLabel("@ name").inputValue(), TYPED, name);
+        assert.equal(await line.count(), 0, name);
+      }, { agents: [agentOf("Rivet")], chats: empty ? [] : undefined });
+    }
+  });
+
+  // The same promise on objects of its own, with no browser, so the words stand in one place a test can read. One read
+  // takes longer than the page waits for it, one gives no answer at all because its connection breaks, and one answers
+  // with a plain 500 that says nothing about who asks. The page says then that it cannot read the requests and that it
+  // tries again; it keeps what it knew and what the person typed, and the next good read clears the line.
+  const NO_ANSWER = "The requests to join cannot be read now. The page tries again.";
+  async function noAnswerOnObjects() {
+    const { FakeNode, fakeDocument, memoryStorage } = require("./test_device_prefs.js");
+    const rivet = agentOf("Rivet");
+    // "slow": the read never answers. false: its connection breaks. "refused": an answer that says nothing about the
+    // requests. true: it gives its answer.
+    let read = true;
+    // The timer of node, before the stand-in below cuts the long waits of this check.
+    const wait = globalThis.setTimeout;
+    // Every stand-in goes back afterwards, whatever the answer, so the check cannot reach another one of the file.
+    const kept = { document: globalThis.document, localStorage: globalThis.localStorage, window: globalThis.window,
+      fetch: globalThis.fetch, setTimeout: wait, requestAnimationFrame: globalThis.requestAnimationFrame,
+      cancelAnimationFrame: globalThis.cancelAnimationFrame, MutationObserver: globalThis.MutationObserver };
+    Object.assign(globalThis, {
+      document: fakeDocument([]),
+      localStorage: memoryStorage(),
+      window: Object.assign(new FakeNode("window"), { matchMedia: () => ({ matches: false }) }),
+      requestAnimationFrame: callback => setTimeout(callback, 0),
+      cancelAnimationFrame: clearTimeout,
+      MutationObserver: class { observe() {} disconnect() {} },
+      // The eight seconds the page waits for a read are the timer of node here, so a wait of that length is cut to
+      // nothing and the check does not spend eight seconds on it. No other wait of this check is that long.
+      setTimeout: (callback, ms, ...rest) => wait(callback, ms >= 5000 ? 0 : ms, ...rest),
+      fetch: async () => {
+        if (read === "slow") return new Promise(() => {});
+        if (read === false) throw new TypeError("Failed to fetch");
+        if (read === "refused") return { ok: false, status: 500, json: async () => ({ error: "server" }) };
+        return { ok: true, status: 200, json: async () => ({ agents: [structuredClone(rivet)] }) };
+      },
+    });
+    try {
+      const { agentsState, JoinCard, loadAgents } = await load("onboard/join-card.js");
+      const { html, render } = await load("vendor/preact-htm.js");
+      await loadAgents();
+      assert.equal(agentsState().state, "ready");
+      // The card of Rivet, and what the person types in its @ name.
+      const host = new FakeNode("div");
+      render(html`<${JoinCard} agent=${rivet} />`, host);
+      const field = host.all(node => node.localName === "input" && node.id.endsWith("-handle"))[0];
+      assert.ok(field, "the card has its @ name field");
+      // Preact names the event of a prop like onInput after the node: the stand-in of tests/test_device_prefs.js has no
+      // "oninput", so the card holds "Input" (tests/test_onboard_page.js, the check of the late chat).
+      field.value = TYPED;
+      const typed = { type: "Input", detail: 1, target: field, currentTarget: field, preventDefault() {} };
+      for (const callback of field.listeners.Input ?? []) callback.call(field, typed);
+      assert.equal(agentsState().drafts["claude-rivet"].handle, TYPED, "the card keeps what the person typed");
+      const known = agentsState();
+      // A read that takes longer than the page waits for it: it never answers.
+      read = "slow";
+      await loadAgents();
+      assert.equal(agentsState().state, "off", "the page says that the requests cannot be read");
+      assert.equal(agentsState().line, NO_ANSWER, "a read that takes too long");
+      assert.deepEqual(agentsState().agents, known.agents, "what the page knew stays");
+      assert.equal(agentsState().drafts, known.drafts, "what the person typed stays");
+      // A read whose connection breaks: no answer, and no status with it.
+      read = false;
+      await loadAgents();
+      assert.equal(agentsState().state, "off");
+      assert.equal(agentsState().line, NO_ANSWER, "a read whose connection breaks");
+      assert.deepEqual(agentsState().agents, known.agents);
+      assert.equal(agentsState().drafts, known.drafts);
+      // An answer of its own, a plain 500: it says nothing about who asks, so the page says the same and tries again.
+      read = "refused";
+      await loadAgents();
+      assert.equal(agentsState().state, "off");
+      assert.equal(agentsState().line, NO_ANSWER, "an answer that says nothing about the requests");
+      assert.deepEqual(agentsState().agents, known.agents);
+      assert.equal(agentsState().drafts, known.drafts);
+      read = true;
+      await loadAgents();
+      assert.equal(agentsState().state, "ready");
+      assert.equal(agentsState().line, "", "the good read clears the line");
+      assert.deepEqual(agentsState().drafts["claude-rivet"], { handle: TYPED }, "the card comes back with its @ name");
+      // The card draws again after each write. It must have done so before the stand-ins go back.
+      await new Promise(resolve => setTimeout(resolve, 5));
+    } finally {
+      Object.assign(globalThis, kept);
+    }
+  }
+
+  test("a read that gives no answer about the requests says so on objects of its own", noAnswerOnObjects);
+}
+
 function signInTests() {
   const field = "key";
   const link = `#${new URLSearchParams([[field, "value"]])}`;
@@ -309,6 +463,7 @@ function signInTests() {
 if (require.main === module) {
   laterTests();
   askingTests();
+  readTests();
   signInTests();
   passkeyTests();
 }
