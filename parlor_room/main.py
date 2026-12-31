@@ -243,7 +243,8 @@ def main(argv=None):
         settings = validated(config, sessions.Settings)
     except (OSError, ConfigError) as exc:
         # OSError too: an address typed alone lands in the place of the configuration.
-        parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {args.config}\n")
+        # The hint is a command for a shell to paste, so a path with a space or an apostrophe stays one word.
+        parser.exit(1, f"parlor-room: Refused: {exc}. Run: parlor-room check {shlex.quote(str(args.config))}\n")
     if args.command == "host":
         from .remote import cli
         status = cli.run(args, settings)

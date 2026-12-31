@@ -95,7 +95,8 @@ def run_setup(args, settings_type, *, make_config=new_config):
     except FileNotFoundError:
         current = None
     except ConfigError as exc:
-        raise ConfigError(f"Refused: {exc}. Run: parlor-room check {args.config}") from exc
+        # The hint is a command for a shell to paste, so a path with a space or an apostrophe stays one word.
+        raise ConfigError(f"Refused: {exc}. Run: parlor-room check {shlex.quote(str(args.config))}") from exc
     if current is not None and (args.port is not None or args.access_file is not None):
         raise ConfigError("--port and --access-file apply only to a new configuration; edit the file to change them")
     if current is None:
@@ -180,7 +181,8 @@ def run_check(args, settings_type):
         config = read_served_config(args.config)
         settings = validated(config, settings_type)
     except (OSError, ConfigError) as exc:
-        hint = (f" A last good copy exists: parlor-room check {args.config} --restore"
+        # The hint is a command for a shell to paste, so a path with a space or an apostrophe stays one word.
+        hint = (f" A last good copy exists: parlor-room check {shlex.quote(str(args.config))} --restore"
                 if last_good_path(args.config).exists() else "")
         raise ConfigError(f"Refused: {exc}.{hint}") from exc
     report(settings, config, "Valid")

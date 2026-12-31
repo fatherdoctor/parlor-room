@@ -331,6 +331,58 @@ class FirstSetupTests(unittest.TestCase):
         self.assertIn('"eighty"', config_store.failed_path(self.path).read_text())
         self.assertEqual(run("check", self.path)[0], 0)
 
+    def test_a_recovery_hint_for_a_path_with_a_space_or_an_apostrophe_runs_as_shown(self):
+        """One table of like cases: each hint names the site path for a shell. Split the command the hint shows
+        as a shell splits a line, run it, and the original site comes back."""
+        table = (("a space", "my configs"), ("an apostrophe", "agent's configs"))
+        for name, folder in table:
+            with self.subTest(name):
+                path = self.root / folder / "config.json"
+                path.parent.mkdir(mode=0o700)
+                access = path.parent / "keep"
+                access.mkdir(mode=0o700)
+                original = {"schema": 1, "site": {"name": "Workshop", "time_zone": "UTC"}, "binds": ["127.0.0.1"],
+                            "port": 8450, "clients": ["127.0.0.1/32"], "hosts": ["127.0.0.1:8450"],
+                            "access_file": str(access / "access.json"), "sessions": []}
+                path.write_text(json.dumps(original))
+                # A save keeps the valid file above as the recovery copy; then a bad edit breaks the file.
+                self.assertEqual(run("setup", path, "--name", "Good edit")[0], 0)
+                path.write_text("{ broken")
+
+                def suggested(text, marker):
+                    """The command a hint shows, split as a shell splits the line that holds it."""
+                    line = next(line for line in text.splitlines() if marker in line)
+                    words = shlex.split(line.split(marker, 1)[1])
+                    self.assertEqual(words[0], "parlor-room", text)
+                    return words
+
+                # `serve` refuses the broken file and names the check that can look at it.
+                code, _, err = run("serve", path)
+                self.assertEqual(code, 1)
+                check = suggested(err, "Run: ")
+                self.assertEqual(check, ["parlor-room", "check", str(path)], err)
+                code, _, err = run(*check[1:])
+                self.assertEqual(code, 1)
+                restore = suggested(err, "A last good copy exists: ")
+                self.assertEqual(restore, ["parlor-room", "check", str(path), "--restore"], err)
+                code, out, err = run(*restore[1:])
+                self.assertEqual(code, 0, err)
+                self.assertIn('site "Workshop"', out)
+                self.assertEqual(json.loads(path.read_text()), original)
+                # A refused setup names the same check, and the same way back to the original site.
+                path.write_text("{ broken")
+                code, _, err = run("setup", path, "--name", "Fresh")
+                self.assertEqual(code, 1)
+                check = suggested(err, "Run: ")
+                self.assertEqual(check, ["parlor-room", "check", str(path)], err)
+                code, _, err = run(*check[1:])
+                self.assertEqual(code, 1)
+                restore = suggested(err, "A last good copy exists: ")
+                self.assertEqual(restore, ["parlor-room", "check", str(path), "--restore"], err)
+                code, _, err = run(*restore[1:])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(json.loads(path.read_text()), original)
+
     def test_restore_without_a_valid_copy_changes_nothing(self):
         self.path.write_text("[]")
         self.backup.write_text("{ broken")
