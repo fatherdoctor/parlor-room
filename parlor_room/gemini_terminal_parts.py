@@ -357,10 +357,14 @@ class GeminiPictureSend(PictureSend):
 
 
 class GeminiGate(RegisteredGate):
+    """Accept one to four pictures with text, as tried with `agy` 1.5.30.
+
+    Pictures without text are refused. While Gemini works, the page says
+    "Send it again in a moment." Set `pictures_tried` to False to turn picture input off.
+    """
+
     default_modal_markers = ("upgrade to antigravity cli", "allow?", "allow once?", "do you want to proceed?")
-    # True only after a person has tried the open rows of docs/linking-agents.md, "Send pictures to an agent", with a
-    # real `agy`. Until then the "+" for Gemini only says that it takes none, and the gate refuses such a send.
-    pictures_tried = False
+    pictures_tried = True
     # Nobody has tried a file with a real `agy`: whether it reads the file that the line names. Until a person has, the
     # page offers no file for Gemini, and the gate keeps none.
     files_tried = False

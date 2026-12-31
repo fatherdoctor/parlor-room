@@ -505,9 +505,9 @@ the real `agy`, so make one wake by hand and see that it arrives before you rely
 
 ## Send pictures to an agent
 
-Update the helper and the server together. A writable Claude Code session or Codex bridge advertises picture input
+Update the helper and the server together. A writable Claude Code, Codex, or Gemini session advertises picture input
 in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers
-cannot take pictures. For Gemini the way is built and switched off, see below. Text sends still work as before.
+cannot take pictures.
 
 A send can include one to four uploaded pictures, each at most 1 MiB, with or without text; Gemini needs a text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
@@ -525,9 +525,11 @@ Neither the server nor the helper tries again on its own.
 
 ### Gemini (Antigravity CLI)
 
-`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page takes no pictures for Gemini and
-the gate refuses them until a full hand trial with a real `agy` passes in a scratch folder and a tmux server of its own.
-What the trial with `agy` 1.5.30 showed:
+A Gemini chat takes one to four pictures with text. Pictures without text are refused. While Gemini works, the page
+says "Send it again in a moment." Picture delivery was tried with `agy` 1.5.30. To turn it off, set
+`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal_parts.py` to `False`.
+
+The trial with `agy` 1.5.30 also covered these cases.
 
 | Try | Seen in `agy` 1.5.30 | What the gate does |
 | --- | --- | --- |
@@ -538,8 +540,7 @@ What the trial with `agy` 1.5.30 showed:
 
 The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
 picture. The gate never presses Escape. When a picture stays in the box, the page says "A picture is still in the box
-of the terminal. Remove it there.", and the next send with pictures is refused. A send of text alone does not look
-at the box, so it takes along what stands there, as it does with a draft.
+of the terminal. Remove it there.", and sends are refused until the picture is removed.
 
 `delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
 an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came

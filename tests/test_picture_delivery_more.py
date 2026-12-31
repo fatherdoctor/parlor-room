@@ -259,7 +259,6 @@ class GeminiDelivery(DeliveryRig):
         gate.transcript.parent.mkdir(parents=True, exist_ok=True)
         gate.transcript.touch()
         (self.root / "kite" / ".user_uploaded").mkdir(exist_ok=True)
-        gate.pictures_tried = True
         box = MediaBox(gate, mode, draft, count)
         gate.call = box.call
         return gate, box
@@ -398,7 +397,8 @@ class GeminiDelivery(DeliveryRig):
             with self.subTest(name, with_picture=with_picture):
                 gate, box = self.gemini(mode, draft, count)
                 # A text looks at the box also while the pictures are off.
-                gate.pictures_tried = with_picture
+                if not with_picture:
+                    gate.pictures_tried = False
                 gate.send_seconds = 0.5
                 self.serve(gate.endpoint, GeminiHandler, gate=gate)
                 session = self.gemini_session(gate, gate.endpoint)
@@ -428,11 +428,17 @@ class GeminiDelivery(DeliveryRig):
                 self.assertEqual(box.entered, [(int(with_picture), "Moss")])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_gemini_takes_no_picture_before_a_person_has_tried_it(self):
-        gate, box = self.gemini()
-        del gate.pictures_tried
-        self.assertIs(gate.status()["pictures"], False)
-        self.assertEqual((self.send(gate, batch())["state"], box.keys), ("unsent", []))
+    def test_gemini_picture_capability(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                gate, box = self.gemini()
+                if not enabled:
+                    gate.pictures_tried = False
+                self.serve(gate.endpoint, GeminiHandler, gate=gate)
+                session = self.gemini_session(gate, gate.endpoint)
+                self.assertEqual(bool(session.read().get("pictures")), enabled)
+                if not enabled:
+                    self.assertEqual((self.send(gate, batch())["state"], box.keys), ("unsent", []))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_receipt_needs_the_same_bytes_in_their_order(self):
@@ -605,7 +611,6 @@ class GeminiDelivery(DeliveryRig):
             "tmux_socket": str(pane.socket), "gate_socket": str(started.endpoint), "transcript": str(pane.transcript),
             "input_lock": str(started.lock_path), "caller_uid": os.geteuid(), "pane": pane.pane,
             "automatic": started.automatic})
-        gate.pictures_tried = True
         native_call = gate.call
 
         def call(command, *args, **kwargs):
