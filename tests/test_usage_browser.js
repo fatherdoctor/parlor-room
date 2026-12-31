@@ -12,6 +12,8 @@ const week = (used, extra = {}) => ({ label: "All models", window: "week", used,
 const family = (meters, read_at = now) => ({ read_at, meters });
 const sessions = [{ id: "moss", label: "Moss", provider: "claude", kind: "session", send: true },
   { id: "rivet", label: "Rivet", provider: "codex", kind: "session", send: true },
+  { id: "pebble", label: "Pebble", provider: "claude", kind: "session", send: false,
+    host: { id: "h1", label: "Bench", state: "connected" } },
   { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" }];
 
 // `me` is the answer of /api/me. Without it the server has no such route, and the page is an owner's.
@@ -94,7 +96,7 @@ test("without a limit of the week the ring has the first meter and names it, and
   }
 });
 
-test("no file, no such family, no meters, a refusal and a room give no ring, and the dot stays", async () => {
+test("no file, no such family, no meters, a refusal, a room and a remote chat give no ring, and the dot stays", async () => {
   for (const [families, options] of [[{}], [{ gemini: family([week(5)]) }], [{ claude: family([]) }], [{ claude: family([week(5)]) }, { status: 500 }]]) {
     await withPage(async ({ page, ring }) => {
       await page.waitForTimeout(100);
@@ -108,6 +110,17 @@ test("no file, no such family, no meters, a refusal and a room give no ring, and
     await page.evaluate(() => { location.hash = "#s=rivet"; });
     await page.getByRole("button", { name: "Limits: 12% of the week used" }).waitFor();
   }, { claude: family([week(5)]), codex: family([week(12)]) }, { hash: "#s=desk" });
+  // The remote chat and the local one have the same family. The ring of the local chat shows that the numbers are here.
+  await withPage(async ({ page, ring }) => {
+    const local = page.getByRole("button", { name: "Limits: 5% of the week used" });
+    await local.waitFor();
+    await page.evaluate(() => { location.hash = "#s=pebble"; });
+    await page.locator("#session-title", { hasText: "Pebble" }).waitFor();
+    await page.waitForTimeout(100);
+    assert.equal(await ring.count(), 0, "a chat from another computer");
+    await page.evaluate(() => { location.hash = "#s=moss"; });
+    await local.waitFor();
+  }, { claude: family([week(5)]) });
 });
 
 test("the page asks for the numbers at the start and every 5 minutes only for a user who may write", async () => {

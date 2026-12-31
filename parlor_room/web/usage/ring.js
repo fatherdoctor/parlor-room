@@ -19,10 +19,11 @@ export async function loadUsage() {
   }
 }
 
-// The family of the open one-on-one chat, or null.
+// The family of the open one-on-one chat, or null. The numbers are those of this computer's accounts, so a chat from
+// another computer has none.
 function openFamily({ sessions = [], activeId, "ui.usage": { families } }) {
   const entry = sessions.find(({ id }) => id === activeId);
-  if (!entry || entry.kind === "room" || !Object.hasOwn(families, entry.provider ?? "")) return null;
+  if (!entry || entry.host || entry.kind === "room" || !Object.hasOwn(families, entry.provider ?? "")) return null;
   return families[entry.provider];
 }
 

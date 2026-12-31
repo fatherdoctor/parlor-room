@@ -184,7 +184,8 @@ agent's family has used: in the main color, amber above 80 %, red above 95 %. It
 last 5 hours is nearly used up. When the family has no limit of the week, the ring shows its first limit instead, and
 its label names that limit. Select it for **Limits**, with one row for each limit and the time of its reset.
 Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these
-numbers ([Configuration](configuration.md#usage)).
+numbers ([Configuration](configuration.md#usage)). The numbers are those of this computer's accounts, so a chat from
+another computer has no ring.
 
 ## This device
 
