@@ -281,8 +281,8 @@ class ClaudeGate(RegisteredGate):
 
     def turn_in(self, line):
         """What one row says about the latest turn, for `LatestTurn`."""
-        if b'"user"' not in line:
-            return None  # Prompts and interruptions are user records. Most other rows need no parsing.
+        if b'"user"' not in line and b"\\u" not in line:
+            return None  # A JSON Unicode escape can hide the user role.
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):

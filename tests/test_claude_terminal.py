@@ -536,6 +536,19 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
 
+    def test_stop_refuses_after_an_interruption_with_escaped_user_fields(self):
+        turn = self.start_turn()
+        self.gate.last_escape -= 5
+        self.assertEqual(self.gate.status()["turn"], turn)
+        row = {"type": "user", "message": {"role": "user", "content": INTERRUPT}}
+        with self.transcript.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(row).replace('"user"', r'"\u0075ser"') + "\n")
+        self.assertIsNone(self.gate.status()["turn"])
+        with redirect_stderr(StringIO()):
+            answer = self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                     "owner_generation": self.gate.generation}, os.geteuid())
+        self.assertEqual((answer["accepted"], self.terminal.keys), (False, []))
+
     def test_stop_in_a_turn_with_many_tool_results(self):
         def press(turn):
             with redirect_stderr(StringIO()):
