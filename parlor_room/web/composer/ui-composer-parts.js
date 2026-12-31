@@ -130,6 +130,8 @@ function dropFile(state) {
 
 // The limits of parlor_room/files.py. The server checks the whole file again.
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_NAME_CHARS = 120;
+const MAX_NAME_BYTES = 200;
 const HEAD_BYTES = 64 * 1024;
 const TEXT_KINDS = ["txt", "md", "csv"];
 const PREVIEW_CHARS = 4000;
@@ -142,8 +144,17 @@ const CONTROLS = /[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]/;
 // Why the file cannot be added, as far as its name and size say, or "". The name rules are those of `checked_name`.
 function fileProblem({ name, size }, kinds) {
   // As Python's `isprintable`: of the separators only the plain space passes.
-  if (/(?! )[\p{C}\p{Z}]|[/\\"]/u.test(name) || /^[.\- ]| $/.test(name)
-    || [...name].length > 120 || new TextEncoder().encode(name).length > 200) return BAD_NAME;
+  if (/(?! )[\p{C}\p{Z}]|[/\\"]/u.test(name) || /^[.\- ]| $/.test(name)) return BAD_NAME;
+  // Both lengths are of the whole name, with the extension.
+  const characters = [...name].length;
+  if (characters > MAX_NAME_CHARS) {
+    return `Its name has ${characters} characters, with the extension. It can have ${MAX_NAME_CHARS} at most. Shorten the name.`;
+  }
+  const bytes = new TextEncoder().encode(name).length;
+  if (bytes > MAX_NAME_BYTES) {
+    return `Its name takes ${bytes} bytes, with the extension. It can take ${MAX_NAME_BYTES} at most, and a letter with an `
+      + "accent, a symbol or a letter of another script takes more than one. Shorten the name.";
+  }
   if (!kinds.includes(extension(name))) return BAD_KIND;
   // Rounded up, so that a file just over the limit does not read as one at it.
   if (size > MAX_FILE_BYTES) return `It is ${Math.ceil(size / 1024 / 102.4) / 10} MB. A file can be 20 MB at most.`;
