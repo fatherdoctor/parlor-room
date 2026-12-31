@@ -1,4 +1,4 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// Run with playwright and Chromium: the checks on GitHub look for the first word. Set CHROMIUM_PATH to use a system browser.
 // The menu of a face stays on top while new messages come. The page is in room_menu_page.js.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");

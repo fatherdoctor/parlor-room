@@ -1,4 +1,4 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// Run with playwright and Chromium: the checks on GitHub look for the first word. Set CHROMIUM_PATH to use a system browser.
 // The menu of a face, and adding an agent again on an older server (tests/test_rooms_page.js has the rest). The test plays the four routes, and no request leaves it. At the end: the
 // faces in the head after a touch, and the edges of a one-to-one chat and the drawer on a phone.
 const assert = require("node:assert/strict");
