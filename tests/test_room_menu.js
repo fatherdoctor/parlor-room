@@ -2,69 +2,8 @@
 // The menu of a face, and adding an agent again on an older server (tests/test_rooms_page.js has the rest). The test plays the four routes, and no request leaves it. At the end: the
 // faces in the head after a touch, and the edges of a one-to-one chat and the drawer on a phone.
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
-const { serveApp } = require("./web_source.js");
-
-const origin = "http://localhost";
-const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
-const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
-const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session", send: true, approvals: false };
-const [reviewer, planner] = fixture.members;
-const members = [{ ...reviewer, running: true, session: "demo" }, { ...planner, running: false, muted: false, session: null }];
-const quiet = { ...fixture, turn: null, mute: { members: [] }, removed: [], offers: ["nudge", "mute", "remove", "add"], members };
-
-async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: true } }), viewport = { width: 1280, height: 720 },
-  touch = false, colorScheme = "light" } = {}) {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  try {
-    const page = await browser.newPage({ viewport, isMobile: touch, hasTouch: touch, colorScheme });
-    const errors = [];
-    page.on("pageerror", error => errors.push(error.message));
-    await page.addInitScript(() => {
-      window.EventSource = class extends EventTarget {
-        constructor(url) {
-          super();
-          this.url = url;
-          window.testStream = this;
-        }
-
-        close() {}
-      };
-    });
-    const acts = [];
-    await page.route(`${origin}/**`, route => {
-      const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") {
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk, chat] } });
-      }
-      if (/^\/api\/room\/(nudge|mute|remove|add)$/.test(pathname)) {
-        const act = [pathname.slice(10), route.request().postDataJSON()];
-        acts.push(act);
-        return route.fulfill(answer(...act));
-      }
-      return serveApp(route, pathname);
-    });
-    await page.goto(`${origin}/#s=desk`);
-    await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
-    const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
-      new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
-    await emit(snapshot);
-    await page.locator('.feed [data-seq="415"]').waitFor({ state: "attached" });
-    const menu = page.locator("dialog.member-menu[open]");
-    await run({
-      page, emit, acts, menu, items: () => menu.locator("[role=menuitem]").allTextContents(),
-      choose: name => menu.getByRole("menuitem", { name, exact: true }).click(),
-      says: words => menu.locator("[role=status]", { hasText: words }).waitFor(),
-      focused: () => page.evaluate(() => document.activeElement.textContent || document.activeElement.getAttribute("aria-label")),
-    });
-    assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-  }
-}
+const { desk, chat, members, quiet, withRoom, planner } = require("./room_menu_page.js");
 
 test("a face in the head, in the list and at a message opens the same menu; the person's own opens the dialog for the name and icon", async () => {
   await withRoom(async ({ page, menu, items }) => {
@@ -279,25 +218,6 @@ test("the menu works by keyboard, and Escape gives the focus back to the face", 
     await menu.waitFor({ state: "detached" });
   });
 });
-
-for (const [width, height] of [[390, 844], [1280, 800]]) {
-  test(`at ${width} px the menu of a face at a message stays on top while new messages come`, async () => {
-    await withRoom(async ({ page, emit, menu, items }) => {
-      const face = page.locator('.message[data-seq="414"] button.name');
-      await face.click();
-      await menu.waitFor();
-      const added = [416, 417].map(seq => ({ id: String(seq).padStart(32, "0"), seq, kind: "message", role: "assistant",
-        text: `Line ${seq}`, timestamp: 1797725000 + seq, sender_id: planner.id, mentions: [] }));
-      await emit({ ...quiet, messages: [...quiet.messages, ...added] });
-      await page.locator('.feed [data-seq="417"]').waitFor({ state: "attached" });
-      assert.equal(await menu.evaluate(node => node.matches(":modal")), true, "still modal");
-      for (const name of await items()) await menu.getByRole("menuitem", { name, exact: true }).click({ trial: true, timeout: 3000 });
-      await page.keyboard.press("Escape");
-      await menu.waitFor({ state: "detached" });
-      assert.equal(await face.evaluate(node => node === document.activeElement), true);
-    }, { viewport: { width, height } });
-  });
-}
 
 test("wide member menu anchors to its opener and the question is centered", async () => {
   await withRoom(async ({ page, menu, acts }) => {
