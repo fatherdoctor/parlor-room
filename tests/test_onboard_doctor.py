@@ -250,7 +250,7 @@ class DoctorTests(unittest.TestCase):
                 # On this computer every loopback connection answers from 127.0.0.1, so the two binds cannot each
                 # reach their own answer of `ask_port` over real sockets: the answers stand in for them.
                 told = {"127.0.0.1": answers[0], "127.0.0.2": answers[1]}
-                with patch.object(doctor, "ask_port", side_effect=lambda _settings, address: told[str(address)]):
+                with patch.object(doctor, "ask_port", side_effect=lambda _settings, address, **_: told[str(address)]):
                     lines = doctor.port_lines(settings, Path("/none"), "", implicit=True)
                 self.assertEqual([(line.check, line.sentence, line.fault) for line in lines],
                                  [("port", sentence, True)])

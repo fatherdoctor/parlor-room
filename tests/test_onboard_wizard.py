@@ -365,6 +365,28 @@ class SetupTests(unittest.TestCase):
         self.assertIn(doctor.UNCHECKED_PORT.format(port=port), text)
         self.assertNotIn("Parlor Room runs at", text)
 
+    def test_setup_and_doctor_recognize_the_site_outside_its_client_networks(self):
+        for service in (False, True):
+            with self.subTest(service=service):
+                self.new_home()
+                if service:
+                    base.put_program(self.bin / "systemctl", SYSTEMCTL)
+                self.folder.mkdir(mode=0o700, parents=True)
+                (self.folder / "access").mkdir(mode=0o700)
+                with socket.socket() as free:
+                    free.bind(("127.0.0.1", 0))
+                    config = new_config(self.site, free.getsockname()[1], None)
+                del config["sign_in"]
+                config["clients"] = ["10.0.0.0/8"]
+                self.site.write_text(json.dumps(config))
+
+                code, output = self.script("--yes")
+                self.assertEqual(code, 0, output)
+                Access(config["access_file"]).redeem(Access(config["access_file"]).issue())
+                result = subprocess.run(base.command("doctor", self.site), cwd=self.home, capture_output=True,
+                                        text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_a_mixed_set_of_holders_is_not_a_running_room(self):
         """Setup takes a set that holds a verified and an unverified bind, or a free and an unverified one, as a held
         port: it explains how to check the port and reports no running room."""
