@@ -1,11 +1,16 @@
 """State cadence and recovery using synthetic connector replies."""
 
+import contextlib
+import io
+import itertools
+import re
 import secrets
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from parlor_room.remote import connector, protocol
+from parlor_room.remote import connector, connector_cli, protocol
 from parlor_room.remote.connector_file import Store
 
 
@@ -115,3 +120,125 @@ class ConnectorTests(unittest.TestCase):
             # And the served second one still retires the first over a null next, as before.
             self.assertEqual(hello(third, None), [third])
             self.assertEqual(store.read()["pins"], [third])
+
+    def test_a_changed_failure_reason_is_reported_once_with_its_action_and_delay(self):
+        class FakeStop:
+            """Records every wait instead of taking it, so the loop runs without real waits, and stops after
+            a fixed count of waits."""
+            def __init__(self, waits):
+                self.waits = waits
+                self.delays = []
+
+            def is_set(self):
+                return len(self.delays) >= self.waits
+
+            def wait(self, delay):
+                self.delays.append(delay)
+
+        def scripted(script):
+            """One reply per attempt of the loop: `ok` answers a hello, a pair raises its RemoteError."""
+            queue = list(script)
+
+            def post(_state, route, body, *, key):
+                step = queue.pop(0)
+                if step == "ok":
+                    return {"protocol": 1, "revision": 1, "chats": [], "rekey": False}
+                raise connector.RemoteError(step[0], step[1])
+            return post
+
+        # (name, the scripted attempts, the waits the loop takes, one (word, action, delay) per report, and
+        # one (low, high) pair per recorded delay). A report delay is the exact text it must carry, or None
+        # for the jittered backoff, which is checked by its range.
+        cases = (
+            ("repeated outages report once", [("unreachable", None)] * 3, 3,
+             [("unreachable", "check that the console is reachable", None)],
+             [(1, 1.2), (2, 2.4), (4, 4.8)]),
+            ("an upgrade response reports once", [("upgrade_required", None)] * 2, 2,
+             [("upgrade_required", "update the incompatible installation", "3600 seconds.")],
+             [(3600, 3600), (3600, 3600)]),
+            ("a changed reason reports again", [("unreachable", None), ("upgrade_required", None)], 2,
+             [("unreachable", "check that the console is reachable", None),
+              ("upgrade_required", "update the incompatible installation", "3600 seconds.")],
+             [(1, 1.2), (3600, 3600)]),
+            ("recovery forgets the reason", [("unreachable", None), "ok", ("unreachable", None)], 3,
+             [("unreachable", "check that the console is reachable", None),
+              ("unreachable", "check that the console is reachable", None)], [(1, 1.2), (1, 1.2), (1, 1.2)]),
+            ("a refusal gives its own delay", [("rate_limited", 7)] * 2, 2,
+             [("rate_limited", None, "7 seconds.")], [(7, 7), (7, 7)]),
+        )
+        for name, script, waits, reports, delays in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:
+                store.initialize("https://127.0.0.1:1", [secrets.token_hex(32)])
+                state = store.read()
+                state.update(host="h000000000001", revision=1, key=secrets.token_hex(32))
+                store.write(state)
+                shown = []
+                stop = FakeStop(waits)
+                # The clock steps past the hello window, so every attempt after a recovery says hello again.
+                clock = itertools.count(0, connector.HELLO_SECONDS + 5)
+                connector.Connector(store, None, request=scripted(script), mono=lambda: next(clock),
+                                    notice=shown.append).run(stop)
+                self.assertEqual(len(shown), len(reports))
+                for text, (word, action, delay) in zip(shown, reports):
+                    self.assertIn(word, text)
+                    if action is not None:
+                        self.assertIn(action, text)
+                    # Every report carries the retry delay; a jittered backoff is checked by its range.
+                    found = re.search(r"next attempt in ([0-9.]+) seconds\.", text)
+                    self.assertIsNotNone(found, text)
+                    if delay is None:
+                        self.assertGreaterEqual(float(found.group(1)), 1)
+                        self.assertLessEqual(float(found.group(1)), 1.2)
+                    else:
+                        self.assertEqual(found.group(1) + " seconds.", delay)
+                    self.assertNotIn("https://", text)  # the report omits the connection details
+                self.assertEqual(len(stop.delays), len(delays))
+                for got, (low, high) in zip(stop.delays, delays):
+                    self.assertGreaterEqual(got, low - 1e-9)
+                    self.assertLessEqual(got, high + 1e-9)
+        # The module-level run carries the notice into the loop: a real run over the closed loopback port
+        # reports the unreachable reason once, with no connection detail and no real wait.
+        with self.subTest(case="the module run carries the notice"):
+            with tempfile.TemporaryDirectory() as tmp:
+                with Store(tmp) as store:
+                    store.initialize("https://127.0.0.1:1", [secrets.token_hex(32)])
+                    state = store.read()
+                    value = secrets.token_hex(32)
+                    state.update(host="h000000000001", revision=1, key=value)
+                    store.write(state)
+                shown = []
+                stop = FakeStop(1)
+                connector.run(tmp, [tmp], stop=stop, notice=shown.append)
+                self.assertEqual(len(shown), 1)
+                self.assertIn("unreachable", shown[0])
+                self.assertIn("check that the console is reachable", shown[0])
+                self.assertNotIn("https://", shown[0])
+                self.assertNotIn("127.0.0.1", shown[0])
+                self.assertNotIn(value, shown[0])
+                found = re.search(r"next attempt in ([0-9.]+) seconds\.", shown[0])
+                self.assertIsNotNone(found, shown[0])
+                self.assertGreaterEqual(float(found.group(1)), 1)
+                self.assertLessEqual(float(found.group(1)), 1.2)
+                self.assertEqual(len(stop.delays), 1)
+                self.assertGreaterEqual(stop.delays[0], 1 - 1e-9)
+                self.assertLessEqual(stop.delays[0], 1.2 + 1e-9)
+        # With no notice, the library default: the loop retries in silence and never crashes on it.
+        with self.subTest(case="no notice stays silent"):
+            with tempfile.TemporaryDirectory() as tmp, Store(tmp) as store:
+                store.initialize("https://127.0.0.1:1", [secrets.token_hex(32)])
+                state = store.read()
+                state.update(host="h000000000001", revision=1, key=secrets.token_hex(32))
+                store.write(state)
+                stop = FakeStop(2)
+                connector.Connector(store, None, request=scripted([("unreachable", None)] * 2)).run(stop)
+                self.assertEqual(len(stop.delays), 2)  # both failures retried, no report asked of None
+        # The command line shows the report on standard error.
+        with self.subTest(case="the command line shows the report"):
+            def fake_run(folder, roots, stop=None, notice=None):
+                notice(connector.retry_notice("unreachable", 1))
+            command = SimpleNamespace(connector_action="run", folder=None, root=None)
+            with patch.object(connector_cli.connector, "run", fake_run), \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(connector_cli.run(command), 0)
+            self.assertIn("check that the console is reachable", err.getvalue())
+            self.assertIn("next attempt in 1 seconds.", err.getvalue())

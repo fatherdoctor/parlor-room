@@ -26,6 +26,20 @@ class RemoteError(RuntimeError):
         self.delay = delay
 
 
+# The action a reported failure reason asks of the user. A reason without a row here is reported by its word
+# alone. A report never carries a connection detail.
+REASON_ACTIONS = {"unreachable": "check that the console is reachable",
+                  "upgrade_required": "update the incompatible installation"}
+
+
+def retry_notice(word, delay):
+    """The one line the run loop shows when a failure reason changes: the reason, the action it asks of the
+    user, and the seconds until the next attempt."""
+    action = REASON_ACTIONS.get(word)
+    action = f"; {action}" if action else ""
+    return f"parlor-room connector: {word}{action}; next attempt in {delay:g} seconds."
+
+
 def encoded(body):
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
@@ -140,15 +154,17 @@ def enroll(store, url, certificate, host, code, local, identifier, *, request=po
 
 
 class Connector:
-    def __init__(self, store, local, *, request=post, mono=time.monotonic):
+    def __init__(self, store, local, *, request=post, mono=time.monotonic, notice=None):
         self.store = store
         self.local = local
         self.request = request
         self.mono = mono
+        self.notice = notice
         self.epoch = secrets.token_hex(16)
         self.hello_at = None
         self.number = {}
         self.sent = {}
+        self.reason = None
 
     def _rotate(self, state):
         pending = state["rekey"]
@@ -235,6 +251,8 @@ class Connector:
             try:
                 self.step()
                 delay = backoff = 1
+                # Recovered: a later failure is a new reason even when its word repeats.
+                self.reason = None
             except RemoteError as error:
                 if error.word in ("remote_auth_refused", "unexpected_pin"):
                     raise
@@ -243,9 +261,14 @@ class Connector:
                 if delay is None:
                     delay = backoff + random.uniform(0, backoff * .2)
                     backoff = min(2 * backoff, 60)
+                if error.word != self.reason:
+                    # One report per change of reason: a repeat of the same word stays quiet.
+                    self.reason = error.word
+                    if self.notice is not None:
+                        self.notice(retry_notice(error.word, delay))
             stop.wait(delay)
 
 
-def run(folder, roots, stop=None):
+def run(folder, roots, stop=None, notice=None):
     with Store(folder) as store:
-        Connector(store, LocalChats(folder, roots)).run(stop)
+        Connector(store, LocalChats(folder, roots), notice=notice).run(stop)
