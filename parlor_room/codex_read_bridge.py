@@ -162,6 +162,7 @@ class CodexBridgeAdapter(BridgeClient):
 
 class HealthCodexAdapter(CodexAdapter):
     supports_settings = False
+    _answer_switch = None  # The approvals switch, only while `answer` runs.
 
     def __init__(self, socket_path, thread_id, *args, allow_wake=False, **kwargs):
         super().__init__(socket_path, thread_id, *args, **kwargs)
@@ -171,8 +172,6 @@ class HealthCodexAdapter(CodexAdapter):
 
         # Decisions hold the generation check across the adapter's own locking decide call.
         self._lock = threading.RLock()
-
-        self._answer_switch = None
 
     def _status(self, deadline=None):
         status = super()._status(deadline)
