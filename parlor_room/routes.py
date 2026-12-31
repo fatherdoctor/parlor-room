@@ -159,7 +159,7 @@ PERMISSIONS = {
     ("POST", "/api/exchange/settings"): "owner",
 }
 
-# What the exchange room fixes about a touch (docs/designs/v05-exchange-room.md, section 3.12 and C4.2). A table
+# What the exchange room fixes about a touch (docs/designs/v05-exchange-room.md, section 3.12). A table
 # that differs does not start (`check_permissions`), so no later edit of a row or of a route changes it unseen:
 #   "always"  the row names `touch`, and the route has no rule of its own that could let a request pass without;
 #   "rule"    the row names `touch`, and the rule of the route says when: only when the switch is turned on;

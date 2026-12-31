@@ -4,9 +4,9 @@ What this module owns, as the table of section 3.14 says: removal from the room,
 `purge-external` removal of local copies, the pruning of external text, and the 14-day confirmed
 checkpoints; with the table `exchange_deleted`. The words are those of section 5.4: "Removed from the room"
 and never "erased". A removal here is a request across sites: the partner keeps what it has, and the room
-says it was asked (F36).
+says it was asked.
 
-What this module cannot own until the modules beside it are built, its callers give it:
+Callers supply:
 
 - the seal of `keys.py`: a callable `seal(epoch, line)` that answers the check value of one line of this
   site under the send value of the pairing, as 64 lowercase hex digits (`records.MAC`);
@@ -15,18 +15,17 @@ What this module cannot own until the modules beside it are built, its callers g
 
 The tables `exchange_outbox` and `exchange_cursor` (owned by `outbox.py`), `exchange_seen` and
 `exchange_streams` (owned by `inbox.py`) and `exchange_settings` (owned by `border.py`) are read and written
-here as sections 5.4 and 3.10 require; each is created by its owner once it is built. The bytes of an
-envelope are written here in the order section 3.2 gives; `envelope.py` owns them once it is built. The
-numbers of this module's envelopes come from the rows of the epoch itself, because after a key change the
-pair-wide `next_n` cursor can still hold a number of the previous epoch (section 3.2 forbids a gap inside an
-epoch). The cursor moves past each number in the same transaction (section 5.1, W2), so no number is given twice.
+here as sections 5.4 and 3.10 require. Each table is created by its owner. The bytes of an envelope are
+written here in the order section 3.2 gives. Envelope numbers come from the rows of the epoch itself,
+because after a key change the pair-wide `next_n` cursor can still hold a number of the previous epoch
+(section 3.2 forbids a gap inside an epoch). The cursor moves past each number in the same transaction (section 5.1), so no number is given twice.
 
-A notice of the room (`checkpoint`, F34) is written the way the room writes its other notices: `store.append`
+A notice of the room (`checkpoint`) is written the way the room writes its other notices: `store.append`
 and then `fanout.stage`, so that every member's feed gets it.
 
-A call that finds a state it cannot act on raises a `ValueError`; the routes map it to an error code (task
-22). Nothing here reads the state of the pairing: `purge_external` works before a cut and after one, and
-after pairing again (C4.4).
+A call that finds a state it cannot act on raises a `ValueError`; the routes map it to an error
+code. Nothing here reads the state of the pairing: `purge_external` works before a cut and after one, and
+after pairing again.
 """
 
 import json
@@ -162,7 +161,7 @@ def tombstone(tx, pair, origin, target, *, label):
 
 def purge_external(tx):
     """Replace the local copies of the external messages with `REMOVED` and write a row of `purge` for each
-    (section 5.4, C4.4). This sends nothing: no outbox row, no tombstone and no rewrite. It is allowed
+    (section 5.4). This sends nothing: no outbox row, no tombstone and no rewrite. It is allowed
     before a cut, after one, and after pairing again, and it reads no state: a message that crossed under an
     earlier pairing keeps its provenance under that earlier pair (section 3.4), and its row of `purge`
     records the message under the pair it crossed under. A message a tombstone or an earlier purge already
@@ -238,11 +237,11 @@ def clean_up(tx, pair, *, site, epoch, seal):
 
     When eligible envelopes exist, number a `checkpoint` at the next free number of `epoch` naming the
     oldest remaining row, set the `oldest` cursor and raise `rewrite`; the carrier rebuilds the branch from
-    it, and the partner's site shows the notice when it takes the checkpoint (F34). Section 3.10 numbers a
-    new `hello` and `roster` there too; their content belongs to `roster.py`, which is not built, so this
-    module numbers only the `checkpoint` and the caller numbers the other two with it. A number a clean-up
-    dropped below a kept row is never given back. Returns the number of envelopes dropped; 0 when none is
-    eligible, and then nothing is numbered and no cursor moves."""
+    it, and the partner's site shows the notice when it takes the checkpoint. Section 3.10 numbers a
+    new `hello` and `roster` there too. This function numbers the `checkpoint`, and the caller numbers
+    the other two in the same transaction. A number a clean-up dropped below a kept row is never given
+    back. Returns the number of envelopes dropped. If none is eligible, returns 0 and leaves the numbering
+    and cursors alone."""
     tx.execute("DELETE FROM exchange_local_removals WHERE seq NOT IN (SELECT seq FROM messages)")
     cutoff = tx.now - records.CLEANUP_DAYS * 86400
     number = _next_number(tx, pair, epoch)    # before the drop: the highest row still stands here
@@ -296,12 +295,12 @@ def _newest_published(rows):
 
 
 def checkpoint(tx, pair, origin, oldest, *, label):
-    """One received `checkpoint` (F34): the partner's branch dropped its older confirmed envelopes below
+    """One received `checkpoint` (section 5.3): the partner's branch dropped its older confirmed envelopes below
     `oldest`. Write one notice of how many older messages of the partner this site took are no longer on
     their branch: only the envelopes this site took count, not the ones the border refused (section 3.6),
     for this site never had them.
 
-    A checkpoint never skips a missing number (F34): this module moves no `need`. The numbers between the
+    A checkpoint never skips a missing number: this module moves no `need`. The numbers between the
     stream's `need` and `oldest` stay missing, and the inbox shows the gap when the carrier offers the next
     number; a verdict that moves `need` is final, and only the inbox gives one (section 3.6). Returns the
     number the notice names; 0 writes no notice (nothing of the partner was taken below `oldest`)."""
@@ -350,7 +349,7 @@ def _set_cursor(tx, pair, key, value):
 
 
 def _move_next(tx, pair, epoch, number):
-    """The numbering cursor moves past `number` with its row (section 5.1, W2): the next envelope that
+    """The numbering cursor moves past `number` with its row (section 5.1): the next envelope that
     `outbox.py` numbers does not get a number that this module gave."""
     _set_cursor(tx, pair, CURSOR_EPOCH, epoch)
     _set_cursor(tx, pair, CURSOR_NEXT, number + 1)

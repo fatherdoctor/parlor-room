@@ -1,5 +1,5 @@
 // The link status, the limits, the habit stop and the cut of the exchange room in the page
-// (docs/designs/v05-exchange-room.md, section 7, task 26). The shared names come from parlor_room/exchange/records.py
+// (docs/designs/v05-exchange-room.md, sections 3.11 and 3.12). The shared names come from parlor_room/exchange/records.py
 // and parlor_room/exchange/retention.py; the data is the contract fixture that tests/exchange_fakes.py reads. Every site,
 // name and text is invented, every request stays inside the test, and no test connects to a remote host.
 const assert = require("node:assert/strict");
@@ -156,7 +156,7 @@ test("the page module holds the shared words of records.py, word for word", asyn
 test("the page module reads no members: the table and the meta key stay on the server side", async () => {
   // Members are read only through Roster.members(), active() and confirmed() (roster.py): the partner's
   // confirmation of our members stands in room_meta, and the table alone shows each of our members as not
-  // confirmed, so a reader of the table would refuse every local sender. This card's module reads no members at
+  // confirmed, so a reader of the table would refuse every local sender. The page module reads no members at
   // all — it draws the link, the hold and the cut — and names neither the table nor the meta key.
   // The guard turns red if a later edit gives the page a member read of its own instead of the API.
   const source = fs.readFileSync(path.join(web, "exchange/status.js"), "utf8");
@@ -189,7 +189,7 @@ test("every link word and every link_reason has its line", async () => {
   for (const reason of shared.link_reasons) {
     assert.equal(reasonNotice(reason, PARTNER_LABEL), notices[reason], reason);
   }
-  // The promise of the task inside the reasons: the pack limit, the longer stay, the stop, the secret.
+  // What each reason must tell: the pack limit, the longer stay, the stop, the secret.
   assert.match(notices.too_large, /32 MiB/);
   assert.match(notices.force_refused, /old messages stay longer/);
   assert.match(notices.habit_broken, /^Stopped:/);
@@ -271,7 +271,7 @@ test("the held banner names the reason, offers Fetch again and Skip, and skips n
 });
 
 test("the habit stop shows its banner and Clear the stop; a blocked push shows its notice only", async () => {
-  // habit_broken (F33): the stop banner, and the owner's clearing of it (3.10, resume_habit).
+  // habit_broken: the stop banner, and the owner's clearing of it (3.10, resume_habit).
   const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
   const page = await start(owner, answers({ snapshot: stopped }), stopped);
   assert.ok(page.host.textContent.includes("The link to South is stopped."));
@@ -284,8 +284,8 @@ test("the habit stop shows its banner and Clear the stop; a blocked push shows i
     [{ room: ROOM, pair: fixture.pair, held_n: null, action: "resume_habit", revision: 3 }]);
   await page.end();
 
-  // secret_blocked (F39): the notice says the carrier blocked a push that looked like a secret and that nothing
-  // was sent; no button is offered, and the text of a matched secret is never named (C5.5). An owner and a reader both
+  // secret_blocked: the notice says the carrier blocked a push that looked like a secret and that nothing
+  // was sent; no button is offered, and the text of a matched secret is never named. An owner and a reader both
   // read the step that frees the link, which tests/test_exchange_blocked_push.py proves.
   const blocked = { ...fixture.snapshot, link: "stopped", link_reason: "secret_blocked" };
   for (const person of [owner, viewer]) {
@@ -317,9 +317,9 @@ test("the cut asks once, says that the link is cut off, and keeps the removal af
   confirm.fire("click");
   await settle();
   assert.deepEqual(bodies(page.asked, "/api/exchange/cut"), [{ room: ROOM, revision: 3 }]);
-  // The answer shows the cut (F11, F28) as a line of its own, and the question and its buttons are gone.
+  // The answer shows the cut as a line of its own, and the question and its buttons are gone.
   assert.ok(plainLines(page.host).includes(CUT_LINE));
-  // The removal alone stays after the cut (C4.4) and works (5.4), with the revision the cut raised.
+  // The removal alone stays after the cut and works (5.4), with the revision the cut raised.
   assert.deepEqual(page.host.all(node => node.localName === "button").map(node => node.textContent), [REMOVE]);
   await press(page.host, REMOVE);
   assert.deepEqual(bodies(page.asked, "/api/exchange/purge-external"), [{ room: ROOM, revision: 4 }]);

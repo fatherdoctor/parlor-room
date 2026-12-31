@@ -1,5 +1,5 @@
 // The exchange room of the page: the bar above a shared room, the held banner, the habit stop, and the cut and the
-// removal at the end of the Exchange window (docs/designs/v05-exchange-room.md, section 7, task 26). The mark of a
+// removal at the end of the Exchange window (docs/designs/v05-exchange-room.md, sections 3.11 and 3.12). The mark of a
 // message is drawn with its row (room-feed/message.js). The words below are the shared words of parlor_room/exchange/records.py; tests/test_exchange_status.js reads the real tuples from
 // that file, the removal words from parlor_room/exchange/api.py and the contract fixture from
 // tests/exchange_fakes.py, and compares them with the mirrors here, so a word added on one side alone turns
@@ -24,7 +24,7 @@ export const NOT_TAKEN_REASONS = ["shape", "unknown_type", "unknown_kind", "unkn
 export const HELD_REASONS = ["too_large", "bad_mac", "fork", "newer_format"];
 export const HOLD_ACTIONS = ["again", "skip", "resume_habit"];
 export const UNSKIPPABLE = ["newer_format"];
-// The fetch pack limit of records.py (FETCH_PACK_BYTES), in MiB, for the `too_large` notice (F38).
+// The fetch pack limit of records.py (FETCH_PACK_BYTES), in MiB, for the `too_large` notice.
 export const FETCH_PACK_MIB = 32;
 // The words of a removal (design 5.4, as api.py REMOVED_WORDS): "removed from the room" and never "erased".
 export const REMOVED_WORDS = "Removed from the room";
@@ -32,7 +32,7 @@ export const REMOVED_WORDS = "Removed from the room";
 // The other site while it has no label yet.
 export const PARTNER = "the other site";
 
-// The sentence of the link above the room and in the Exchange window (F6, F15): every word of LINK_WORDS but `current`,
+// The sentence of the link above the room and in the Exchange window: every word of LINK_WORDS but `current`,
 // because a link that works is not worth a line. A word the contract does not have draws no line either.
 const LINK_LINES = {
   slow: partner => `The link to ${partner} is slow.`,
@@ -47,7 +47,7 @@ export function linkLine(link, partner = PARTNER) {
   return typeof link === "string" && Object.hasOwn(LINK_LINES, link) ? LINK_LINES[link](partner) : null;
 }
 
-// The notice of one `link_reason` (F33, F37, F38, F39): the page shows the exact cause. `habit_broken` stops the carrier
+// The notice of one `link_reason` (design 5.3): the page shows the exact cause. `habit_broken` stops the carrier
 // until the owner inspects and clears or cuts (3.10). `secret_blocked` comes back on each pass until the message is
 // removed (tests/test_exchange_blocked_push.py). An owner and a reader get the same sentence, so it names no button.
 export function reasonNotice(reason, partner = PARTNER) {
@@ -67,7 +67,7 @@ export function reasonNotice(reason, partner = PARTNER) {
   }
 }
 
-// The held banner (F17, F19, F31): `held` is the snapshot's `held` value {origin, epoch, n, why}, the reasons of
+// The held banner: `held` is the snapshot's `held` value {origin, epoch, n, why}, the reasons of
 // HELD_REASONS. A reason this release does not name is still held, and the banner says so in plain words.
 const HELD_WORDS = {
   too_large: partner => `Held: a message from ${partner} exceeded the size limit`,
@@ -87,12 +87,12 @@ export function heldSkippable(why) {
   return typeof why === "string" && !UNSKIPPABLE.includes(why);
 }
 
-// The cut (3.11, F28): one question before the one write. The partner is sent nothing about it.
+// The cut (3.11): one question before the one write. The partner is sent nothing about it.
 export function cutQuestion(partner = PARTNER) {
   return `Cut off ${partner}? Nothing is sent about it, and the room stays here.`;
 }
 
-// The result of the removal of this site's local copies of external messages (5.4, C4.4): the words of a removal,
+// The result of the removal of this site's local copies of external messages (5.4): the words of a removal,
 // the count, and that nothing was sent. It is allowed after a cut and sends nothing either way.
 export function purgeLine(count, partner = PARTNER) {
   const howMany = Number.isSafeInteger(count) && count > 0 ? count : 0;
@@ -278,7 +278,7 @@ function openSharedId({ sessions = [], activeId = null, rooms = {} }) {
   return kind === "shared" ? entry.id : null;
 }
 
-// The part of the banner slot (task 25's slot "banner"): the bar of the open shared room. It shows what the person may
+// The part of the page's slot "banner": the bar of the open shared room. It shows what the person may
 // read and offers what they may write. index.js draws it in the part of that slot once the room's snapshot carries its
 // `exchange` key.
 export function ExchangeStatusBanner() {

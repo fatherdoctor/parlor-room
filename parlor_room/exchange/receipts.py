@@ -5,8 +5,8 @@ Design: docs/designs/v05-exchange-room.md, sections 3.10 and 3.12. Every word, n
 
 A receipt is made from the rows of `exchange_seen` that a site holds and from the record of the last receipt
 that it stored (`reported`). No function of this module keeps memory of a call, so the start pass after a
-restart (F10) writes the same receipt from the same stored rows. The rows are plain dictionaries with the
-columns of `records.TABLES`: the store of a later task hands them in and takes them back.
+restart writes the same receipt from the same stored rows. The rows are plain dictionaries with the
+columns of `records.TABLES`: the caller hands them in and stores what changed.
 """
 
 from typing import NamedTuple
@@ -17,11 +17,11 @@ from . import records
 # The two envelope types whose settling says something about a message of the partner (section 3.10). `records`
 # gives no name of its own to this pair, so it is named here once.
 TRIGGERS = ("message", "tombstone")
-# The two carrier results that stop the carrier and say so on the page (F33, F39). The others of
+# The two carrier results that stop the carrier and say so on the page. The others of
 # `records.LINK_REASONS` leave the word of the link to its times.
 STOPPED = ("habit_broken", "secret_blocked")
 
-# The stored record of the last receipt that one site made. It is a row of the store, never memory (F10).
+# The stored record of the last receipt that one site made. It is a row of the store, never memory.
 REPORTED_FIELDS = ("through", "listed_from", "at", "through_by_epoch")
 # The two states of an own row that a receipt never moves again, of the five of `records.OUTBOX_STATES`.
 SETTLED_STATES = ("taken", "not_taken")
@@ -136,7 +136,7 @@ def receipt(seen, record, now, daily=False):
 
 
 def start_pass(seen, record, now, daily=False):
-    """The start pass of section 5.1 F10: the newest verdict that this site holds of the partner, beside the
+    """The start pass of section 5.1: the newest verdict that this site holds of the partner, beside the
     record that is stored, and one receipt when that verdict is above it. Nothing is kept between calls, so a
     restart writes the same receipt from the same rows: a receipt is made from stored state and never from
     memory."""
@@ -148,7 +148,7 @@ def start_pass(seen, record, now, daily=False):
 
 def published(rows, through, now):
     """The carrier's `published` verb in the words of section 3.10: every own row up to `through` that the push
-    accepted moves from `queued` to `published`. Safe to say twice (F4), and a row that a receipt already
+    accepted moves from `queued` to `published`. Safe to say twice, and a row that a receipt already
     settled does not move back."""
     bound = tuple(through)
     moved = []
@@ -162,7 +162,7 @@ def published(rows, through, now):
 def unconfirmed(rows, now):
     """Every own row that has been published for `records.UNCONFIRMED_SECONDS` and that no receipt has answered
     moves to `unconfirmed`. Nothing is sent because of it: the envelope is in the shared repository and a later
-    receipt moves the row on (section 3.10, F15)."""
+    receipt moves the row on (section 3.10)."""
     moved = []
     for row in rows:
         if (row["state"] == "published" and row["published_at"] is not None
@@ -202,7 +202,7 @@ def apply(rows, fields):
 
 def crossed(seen_place, rows, at):
     """How many envelopes of this site were above `seen_place` when the partner wrote its message and had not
-    taken them: the row then says "Written before your last N messages arrived there" (F23).
+    taken them: the row then says "Written before your last N messages arrived there".
 
     Only an envelope that this site published at or before the arrival counts: one that was still queued had
     not arrived there at all.
@@ -272,7 +272,7 @@ def _last(reports, name):
 
 def _external(seen, rows, crossings):
     """The `external` key: what the page shows of each message of the partner that this site took, and how many
-    of this site's own messages the partner had not taken when it wrote each one (F23)."""
+    of this site's own messages the partner had not taken when it wrote each one."""
     found = {}
     for row in sorted(seen, key=place):
         if row["seq"] is None:

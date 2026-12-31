@@ -1,4 +1,4 @@
-"""Receipts and the state of an own message (docs/designs/v05-exchange-room.md, section 7, task 11).
+"""Receipts and the state of an own message (docs/designs/v05-exchange-room.md, sections 3.10 and 3.12).
 
 One table per promise, with the like cases together. Every site, member and text is invented, every pairing
 value is made at run time, and every folder is a temporary one. Nothing here reaches a host.
@@ -34,7 +34,7 @@ class StateTests(unittest.TestCase):
         north = self.north
         made = [north.outbox.add("message") for _ in range(3)]
         self.assertEqual(states(made), ["queued"] * 3)
-        # The carrier's push was accepted, and saying it twice changes nothing (F4).
+        # The carrier's push was accepted, and saying it twice changes nothing.
         receipts.published(north.outbox.rows, records.Position(1, 2), north.now)
         self.assertEqual(states(made), ["published", "published", "queued"])
         receipts.published(north.outbox.rows, records.Position(1, 3), north.now)
@@ -104,7 +104,7 @@ class StateTests(unittest.TestCase):
         self.assertIsNone(receipts.receipt(north.seen.values(), None, north.now))
 
     def test_a_settled_row_does_not_move_back(self):
-        """F4: `published` may be said twice, and a row that a receipt settled does not move back."""
+        """`published` may be said twice, and a row that a receipt settled does not move back."""
         north = self.north
         made = [north.outbox.add("message") for _ in range(2)]
         receipts.published(north.outbox.rows, records.Position(1, 1), north.now)
@@ -153,7 +153,7 @@ class ReceiptOutTests(unittest.TestCase):
         self.assertEqual(made["not_taken"], [])
 
     def test_the_start_pass_writes_from_stored_state(self):
-        """F10: the start pass compares the settled cursor with the record that is stored and writes one."""
+        """The start pass compares the settled cursor with the record that is stored and writes one."""
         north, south = self.north, self.south
         for _ in range(2):
             south.outbox.add("message")
@@ -184,7 +184,7 @@ class ReceiptOutTests(unittest.TestCase):
         self.assertEqual(daily.fields["through"], {"epoch": 1, "n": 3})
 
     def test_a_lost_and_a_repeated_receipt(self):
-        """F5: a receipt is cumulative, so it may be lost or repeated."""
+        """A receipt is cumulative, so it may be lost or repeated."""
         north, south = self.north, self.south
         for _ in range(3):
             south.outbox.add("message")
@@ -271,7 +271,7 @@ class ReceiptOutTests(unittest.TestCase):
 
 
 class CrossedTests(unittest.TestCase):
-    """F23: two messages cross, and the page marks where the two orders differ."""
+    """Two messages cross, and the page marks where the two orders differ."""
 
     def test_crossed_from_seen(self):
         north, _ = fakes.two_sites()
