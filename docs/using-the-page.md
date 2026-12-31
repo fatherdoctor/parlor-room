@@ -533,6 +533,6 @@ that is already open displays the change.
 
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
-to open **Connection details**, which lists every value in full; the **⋮** menu in the header opens it too. There the
-value in the **Model** row opens the same choices below it, and gives the same lines. After the change it says "Now: "
+to open **Connection details**, which names the chat and lists every value in full. You can also open it from the
+**⋮** menu in the header. The value in the **Model** row opens the same choices below it and gives the same lines. After the change it says "Now: "
 with the new model.

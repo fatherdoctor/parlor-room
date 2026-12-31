@@ -38,7 +38,6 @@ export function contextChips(session, state) {
 export function detailRows(session, state, status) {
   return [
     ["Chat", session.label],
-    ["Provider", session.provider ?? "Unknown"],
     ["Status", status],
     ["Messages", session.send ? "From this page" : "From the terminal only"],
     ["Approvals", session.approvals ? "On this page" : "In the terminal"],
