@@ -257,7 +257,7 @@ export async function putAttached(session, state, copy) {
     }
   } catch (error) {
     if ([409, 410].includes(error.status)) uploadAfresh(copy);
-    const why = copy.file && refusedUpload(copy.file, error);
+    const why = uploadLimit(error) || (copy.file && refusedUpload(copy.file, error));
     settle(copy, "unsent", picturesLost(copy) ? lostLine(copy) : why ? why : unsentLine(copy));
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
     return;
@@ -284,6 +284,16 @@ export async function putAttached(session, state, copy) {
   }
   // A snapshot can have brought the message, or its state, before this answer.
   reconcileOutbox(state);
+}
+
+// What the person can do when the server takes no more uploads now, of pictures or of a file, or "" for every other failure.
+function uploadLimit({ status, retry_after: wait }) {
+  if (status === 507) return "The storage for uploads is full. Nothing was sent. Contact the operator.";
+  if (status !== 429) return "";
+  // A proxy can refuse too, and then no wait is known.
+  if (!Number.isFinite(wait) || wait <= 0) return "Too many uploads. Nothing was sent. Try again later.";
+  const [count, unit] = wait < 120 ? [Math.ceil(wait), "second"] : [Math.ceil(wait / 60), "minute"];
+  return `Too many uploads. Nothing was sent. Try again after ${count} ${unit}${count === 1 ? "" : "s"}.`;
 }
 
 // What an upload refusal says about the file, or "" for every other failure.
