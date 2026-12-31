@@ -438,7 +438,7 @@ def permission_requests(self, gate):
         reply = self.exchange({"type": "permission_list"}, timeout=0.7)
     except (OSError, RuntimeError, ValueError, RecursionError):
         return []
-    entries, closed = reply.get("permissions"), reply.get("closed")
+    entries, closed, seconds = (reply.get(key) for key in ("permissions", "closed", "closed_at"))
     if (reply.get("accepted") is not True or reply.get("owner_generation") != self.owner_generation
             or not isinstance(entries, list) or not isinstance(closed, dict)):
         return []
@@ -452,10 +452,11 @@ def permission_requests(self, gate):
             self.offered[card["id"]] = self.asked[card["id"]] = card, short
     for identifier in [identifier for identifier in self.asked if identifier not in self.offered]:
         card, short = self.asked.pop(identifier)
-        if closed.get(identifier) == "expired":
-            self.keep_answer(card, short, "expired")
-        elif self.provider == "gemini" and closed.get(identifier) == "gone":
-            self.keep_answer(card, short, "terminal")
+        word = "terminal" if self.provider == "gemini" and closed.get(identifier) == "gone" else "expired"
+        if word == "terminal" or closed.get(identifier) == "expired":
+            # The line stands at the end of the request. An older helper gives no second: then the time of this read.
+            at = seconds.get(identifier) if isinstance(seconds, dict) else None
+            self.keep_answer(card, short, word, at=at if type(at) is int and 0 < at <= time.time() else None)
     for identifier, (line, confirmed_word) in list(self.answered.items()):
         if line["word"] == "unsure" and closed.get(identifier) == "applied":
             line["word"] = confirmed_word
