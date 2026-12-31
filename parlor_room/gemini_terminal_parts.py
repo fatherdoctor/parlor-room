@@ -117,8 +117,9 @@ def media_attached(rows, cursor_y):
 
 
 def upload_digest(transcript, name, uid):
-    """The sha256 of one copy in the upload folder of this conversation, or None. No step to the file is a link, and the
-    file is a plain one of this account with one name and at most the size of a picture from the page."""
+    """The sha256 of one image in the upload folder of this conversation, or None. No step to the file is a link, and the
+    file is a plain one of this account with one name and a whole image. The program can save a picture anew, so its
+    size may be over that of a picture from the page."""
     logs = Path(transcript).parent
     if not logs.is_absolute() or logs.parts[-2:] != (".system_generated", "logs"):
         return None
@@ -134,12 +135,15 @@ def upload_digest(transcript, name, uid):
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
                 return None
-            data = source.read(pictures.PAGE_BYTES + 1)
+            data = source.read(pictures.SHOW_BYTES + 1)
+        if len(data) > pictures.SHOW_BYTES:
+            return None
+        pictures.image_check.inspect(data)  # A ValueError says that this is no whole image.
     except (OSError, ValueError):
         return None
     finally:
         os.close(folder)
-    return hashlib.sha256(data).hexdigest() if len(data) <= pictures.PAGE_BYTES else None
+    return hashlib.sha256(data).hexdigest()
 
 
 class GeminiPictureSend(PictureSend):
@@ -152,8 +156,10 @@ class GeminiPictureSend(PictureSend):
       leaves the reason `"attached"` when they stay. Nobody knows a key that takes out a picture, so none is pressed.
     - A draft cannot be put aside, so a box with anything in it is refused.
 
-    The record of a message does not name our pictures. A send that has no receipt is therefore kept on the disk before
-    Enter, for each conversation: a later record with the same text and the same bytes can be the one of either send."""
+    The record of a message does not name our pictures, and `agy` 1.5.30 can save a large PNG as a smaller JPEG, so the
+    bytes prove nothing. The gate pasted the pictures itself and looked at the box before Enter: a later record with the
+    text and the same number of images is enough. A send that has no receipt is kept on the disk before Enter, for each
+    conversation: such a record can be the one of any open send with this text and this number of pictures."""
 
     def __init__(self, gate, state, deadline, attempt, request):
         super().__init__(gate, state, deadline, attempt)
@@ -214,6 +220,12 @@ class GeminiPictureSend(PictureSend):
 
     # The sends without a receipt.
 
+    @staticmethod
+    def group_of(row):
+        """The hash of the text and the number of pictures. Sends that share both cannot be told apart by a record. A row
+        keeps the digests of its pictures, as in earlier versions; only their number counts."""
+        return row["text"], len(row["pictures"])
+
     def kept(self):
         raw = self.place.read(self.file, pictures.MIB)
         if raw is None:
@@ -236,7 +248,7 @@ class GeminiPictureSend(PictureSend):
             return False
         size = size or 0
         # A record from before this Enter belongs to an earlier send. What comes behind `size` can be of this one.
-        self.settle(self.content, size)
+        self.settle(self.group_of(self.content), size)
         if self.request["transcript"] == NEW and self.generation != NEW:
             return False
         current = {"id": self.request["submission"], "start": size, "time": time.time(),
@@ -250,17 +262,13 @@ class GeminiPictureSend(PictureSend):
 
     def settle_all(self):
         """`settle` for every open send of this conversation."""
-        contents = []
-        for row in self.kept():
-            content = {key: row[key] for key in ("text", "pictures")}
-            if "message_id" not in row and content not in contents:
-                contents.append(content)
-        for content in contents:
-            self.settle(content)
+        for wanted in dict.fromkeys(self.group_of(row) for row in self.kept() if "message_id" not in row):
+            self.settle(wanted)
 
-    def settle(self, content, end=None):
-        """Give the records up to `end` to the open sends with this text and these pictures: the message of each send
-        that is proven now. With fewer records than open sends nobody can say whose they are, and nothing changes."""
+    def settle(self, wanted, end=None):
+        """Give the records up to `end` to the open sends of the group `wanted`, the oldest to the oldest: the message of
+        each send that is proven now. A record from before the Enter of a send is not for it. With fewer records than open
+        sends nobody can say whose they are, and nothing changes."""
         if self.size() is None:
             return {}
         rows = self.kept()
@@ -271,13 +279,16 @@ class GeminiPictureSend(PictureSend):
                 row["generation"] = self.generation
             self.keep(rows)
         spent = {row["message_id"] for row in current if "message_id" in row}
-        group = [row for row in current if "message_id" not in row
-                 and all(row[key] == value for key, value in content.items())]
-        found = self.records(content, group[0]["start"], end, spent) if group else []
-        if len(found) != len(group) or any(offset < row["start"] or stamp < row["time"] - RECEIPT_CLOCK_MARGIN
-                                           for row, (_, stamp, offset) in zip(group, found)):
-            return {}
-        proven = {row["id"]: message for row, (message, _, _) in zip(group, found)}
+        group = [row for row in current if "message_id" not in row and self.group_of(row) == wanted]
+        # One iterator for all sends: each goes on behind the record that the send before it took.
+        found = iter(self.records(wanted, group[0]["start"], end, spent) if group else ())
+        proven = {}
+        for row in group:
+            message = next((message for message, stamp, offset in found
+                            if offset >= row["start"] and stamp >= row["time"] - RECEIPT_CLOCK_MARGIN), None)
+            if message is None:
+                return {}
+            proven[row["id"]] = message
         for submission, message in proven.items():
             pictures.journal(self.owner, submission, {"state": "delivered", "message_id": message})
         if proven:
@@ -311,9 +322,10 @@ class GeminiPictureSend(PictureSend):
         with source:
             return os.fstat(source.fileno()).st_size
 
-    def records(self, content, start, end, spent):
-        """`(message ID, time, offset)` of each message from `start` on whose record proves this text and these pictures, oldest
-        first. A step that is written twice is one message."""
+    def records(self, wanted, start, end, spent):
+        """`(message ID, time, offset)` of each message from `start` on whose record has the text and the number of pictures
+        of the group `wanted`, oldest first. A step that is written twice is one message."""
+        text, count = wanted
         source = self.transcript()
         if source is None:
             return []
@@ -330,24 +342,24 @@ class GeminiPictureSend(PictureSend):
                 except (ValueError, RecursionError):
                     continue
                 message = gemini_message_id(self.gate.transcript, row, info)
-                if message is None or message in spent or pictures.digest(line_feeds(gemini_user_text(row))) != content["text"]:
+                if message is None or message in spent or pictures.digest(line_feeds(gemini_user_text(row))) != text:
                     continue
                 stamp = recorded_time(row.get("created_at"))
                 if (stamp is not None and stamp <= time.time() + RECEIPT_CLOCK_MARGIN
-                        and self.same_pictures(row, content["pictures"])):
+                        and self.has_pictures(row, count)):
                     found.pop(message, None)
                     found[message] = stamp, offset
         return [(message, stamp, offset) for message, (stamp, offset) in reversed(found.items())]
 
-    def same_pictures(self, row, wanted):
+    def has_pictures(self, row, count):
+        """Whether the record names this number of pictures, and each is an image in the upload folder."""
         names = gemini_media_names(row)
-        return (names is not None and len(names) == len(wanted)
-                and all(upload_digest(self.gate.transcript, name, self.gate.uid) == digest
-                        for name, digest in zip(names, wanted)))
+        return (names is not None and len(names) == count
+                and all(upload_digest(self.gate.transcript, name, self.gate.uid) is not None for name in names))
 
     def receipt(self):
         while time.monotonic() < self.deadline:
-            message = self.settle(self.content).get(self.request["submission"])
+            message = self.settle(self.group_of(self.content)).get(self.request["submission"])
             if message is not None:
                 self.attempt.state, self.attempt.message = "delivered", message
                 return

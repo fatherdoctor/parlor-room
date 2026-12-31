@@ -1,0 +1,78 @@
+"""Which send of a Gemini chat gets which record, when Antigravity CLI saves the pictures anew."""
+
+import json
+import os
+import time
+import unittest
+
+import test_picture_delivery_more as more
+from picture_delivery_rig import DeliveryRig, picture, shades, value
+from parlor_room import pictures
+
+
+@unittest.skipUnless(os.getuid(), "unprivileged gate")
+class SavedAnew(DeliveryRig):
+    def chat(self):
+        """A gate and a box that write no record by themselves; each record names JPEG copies."""
+        gate, box = more.GeminiDelivery.gemini(self, "silent")
+        gate.picture_seconds = 1.5
+        box.change = more.saved_anew
+        return gate, box
+
+    def record(self, box, shade=1):
+        path = self.root / "Pebble.png"
+        path.write_bytes(picture(shade))
+        box.write_record([path], "Moss")
+
+    def receipts(self, gate, *submissions):
+        info = gate.transcript.stat()
+        found = gate.picture_receipts({"transcript": f"{info.st_dev}:{info.st_ino}", "submissions": list(submissions)})
+        return {submission: message.rsplit(":", 1)[-1] for submission, message in found.items()}
+
+    def test_sends_with_one_text_and_different_pictures_get_their_records_in_order(self):
+        gate, box = self.chat()
+        first, second = value(), value()
+        for submission, shade in ((first, 1), (second, 2)):
+            self.assertEqual(self.send(gate, shades(shade), "Moss", submission)["state"], "unsure")
+        for shade, expected in (
+                (1, {}),
+                (2, {first: "step-1", second: "step-2"}),
+                (3, {first: "step-1", second: "step-2"})):
+            self.record(box, shade)
+            self.assertEqual(self.receipts(gate, first, second), expected)
+
+    def test_a_surplus_record_does_not_hold_up_the_oldest_send(self):
+        gate, box = self.chat()
+        submission = value()
+        self.assertEqual(self.send(gate, shades(1), "Moss", submission)["state"], "unsure")
+        self.record(box)
+        self.record(box)
+        self.assertEqual(self.receipts(gate, submission), {submission: "step-1"})
+
+    def test_a_record_from_before_the_enter_proves_nothing(self):
+        gate, box = self.chat()
+        submission = value()
+        self.record(box)
+        self.assertEqual(self.send(gate, shades(1), "Moss", submission)["state"], "unsure")
+        self.record(box)
+        early, late = map(json.loads, gate.transcript.read_text().splitlines())
+        # The second record stands behind the place of the Enter, but its time is long before it.
+        written = late["created_at"]
+        late["created_at"] = "2020-01-01T00:00:00+00:00"
+        gate.transcript.write_text(f"{json.dumps(early)}\n{json.dumps(late)}\n")
+        self.assertEqual(self.receipts(gate, submission), {})
+        late["created_at"] = written
+        gate.transcript.write_text(f"{json.dumps(early)}\n{json.dumps(late)}\n")
+        self.assertEqual(self.receipts(gate, submission), {submission: "step-2"})
+
+    def test_a_kept_row_of_beta_5_loads(self):
+        gate, box = self.chat()
+        submission = value()
+        self.assertEqual(self.send(gate, shades(1), "Moss", submission)["state"], "unsure")
+        info = gate.transcript.stat()
+        [kept] = (self.owner / "gemini").iterdir()
+        kept.write_text(json.dumps([{
+            "id": submission, "start": 0, "time": time.time(), "generation": f"{info.st_dev}:{info.st_ino}",
+            "text": pictures.digest("Moss"), "pictures": [pictures.hashlib.sha256(picture(1)).hexdigest()]}]))
+        self.record(box)
+        self.assertEqual(self.receipts(gate, submission), {submission: "step-1"})
