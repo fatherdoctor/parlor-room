@@ -363,6 +363,12 @@ console.log("The active entry's kind picks a session's or a room's stream.");
     ["a row that gave way below one that stays", [{ id: "0" }], { events: [{ id: "a" }, { id: "c" }], earlier: "low" },
       ["a", "c"], ["0"], "top"],
     ["rows that left at the top", [{ id: "0" }], { events: [{ id: "c" }], earlier: "low" }, ["c"], ["0", "a", "b"], "top"],
+    // Below loaded rows, a read with no row of the page can leave a hole: "Load earlier" starts again from it.
+    ["no shared row, more to read", [{ id: "0" }], { events: [{ id: "x" }], earlier: "low" }, ["x"], [], "low"],
+    ["one shared row", [{ id: "0" }], { events: [{ id: "c" }, { id: "x" }], earlier: "low" }, ["c", "x"],
+      ["0", "a", "b"], "top"],
+    ["no shared row, nothing to read", [{ id: "0" }], { events: [{ id: "x" }], earlier: null }, ["x"],
+      ["0", "a", "b", "c"], "top"],
   ]) {
     const state = { draft: "", events: [], pending: [], resolved: new Set() };
     vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "suspendConnection", "connectSession"])
