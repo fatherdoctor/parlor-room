@@ -406,7 +406,7 @@ class BoxAndReceiptDelivery(DeliveryRig):
                     self.assertEqual((box.draft, box.aside), ("Kite", ""))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_readable_composer_with_changing_history_is_refused(self):
+    def test_picture_without_text_is_sent_after_history_settles(self):
         class ChangingHistory(Box):
             history = 0
 
@@ -422,7 +422,7 @@ class BoxAndReceiptDelivery(DeliveryRig):
         box = ChangingHistory(gate)
         gate.call = box.call
         answer = self.send(gate, batch(), "")
-        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("unsent", [], "", False))
+        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("delivered", ["[Image #1]"], "", False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_cursor_on_an_old_row_or_moving_inside_a_look(self):

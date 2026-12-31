@@ -1,5 +1,6 @@
 """The Antigravity CLI tests of test_picture_delivery.py, split so that each file stays under 1,000 lines."""
 
+import contextlib
 import json
 import os
 import threading
@@ -13,8 +14,10 @@ from unittest.mock import patch
 import test_claude_terminal as terminal
 import test_gemini_terminal as gemini_terminal
 import test_owner_gate as scratch
+import test_picture_delivery as claude_delivery
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
 from test_codex_adapter import ScriptedWebSocket, THREAD
+from test_picture_delivery_third import SleepClock
 from parlor_room import pictures
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, attached_pictures
@@ -264,6 +267,63 @@ class GeminiDelivery(DeliveryRig):
     def gemini_session(self, gate, endpoint):
         return Session({"id": "rivet", "label": "Rivet", "provider": "gemini", "transcript": str(gate.transcript),
                         "send": True, "input_uid": os.geteuid(), "input_socket": str(endpoint)}, self.store)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_picture_send_during_redraw(self):
+        for provider, make_gate, entered in (
+                ("claude", lambda: claude_delivery.Delivery.gate(self), ["[Image #1]Moss"]),
+                ("gemini", self.gemini, [(1, "Moss")])):
+            for phase, keys, sent in (
+                    ("after picture", "path text enter", True),
+                    ("after text", "path text enter", True),
+                    ("keeps moving", "path text", False),
+                    ("foreign text", "path text", False),
+                    ("before paste", "", False),
+                    ("before Enter", "path text", False)):
+                with self.subTest(provider=provider, phase=phase):
+                    gate, box = make_gate()
+                    clock = SleepClock()
+                    history = 0
+                    text_looks = 0
+                    loading = False
+                    values = box.values
+                    box.values = lambda: dict(values(), history_size=history)
+
+                    def call(command, *args, **kwargs):
+                        nonlocal history, text_looks, loading
+                        result = box.call(command, *args, **kwargs)
+                        if command == "load-buffer":
+                            loading = True
+                        if command == "capture-pane":
+                            if box.keys == ["path", "text"]:
+                                text_looks += 1
+                            if ((phase == "before paste" and loading)
+                                    or (phase == "after picture" and box.keys == ["path"] and clock.now < 0.037)
+                                    or (phase == "after text" and text_looks and clock.now < 0.037)
+                                    or (phase == "before Enter" and text_looks >= 2)
+                                    or (phase == "keeps moving" and text_looks)):
+                                history += 1
+                            loading = False
+                        if phase == "foreign text" and command == "if-shell" and result == b"pasted":
+                            if box.keys == ["path", "text"]:
+                                box.draft += "Pebble"
+                        return result
+
+                    gate.call = call
+                    with contextlib.ExitStack() as stack:
+                        for module in ("claude_terminal_parts", "claude_terminal", "gemini_terminal_parts",
+                                       "terminal_gate"):
+                            stack.enter_context(patch(f"parlor_room.{module}.time", clock))
+                        answer = self.send(gate, batch())
+                    self.assertEqual((answer["state"], box.keys, box.entered),
+                                     ("delivered" if sent else "unsent", keys.split(), entered if sent else []))
+                    if phase == "keeps moving":
+                        self.assertAlmostEqual(clock.now, 1.5 if provider == "claude" else 3)
+                    if phase == "before Enter":
+                        self.assertAlmostEqual(clock.now, 0 if provider == "claude" else 1.5)
+                    if phase == "foreign text":
+                        self.assertEqual(clock.now, 0)
+                        self.assertTrue(box.draft.endswith("Pebble"))
 
     def test_attached_row_recognizes_real_and_old_forms_and_rejects_text(self):
         for name, row, expected in (
