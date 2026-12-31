@@ -1015,6 +1015,8 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
 
 ## 15. Open points
 
+The changes in points 1, 2 and 4 require the project owner's approval.
+
 1. **The invitation in the page.** The approved second screen shows it. It ends the rule that no route shows a
    secret (section 6.1). **Recommendation:** yes. The two owners, the touches and the number stay.
 2. **One commit on `main` in an empty repository** (section 8). **Recommendation:** yes. Without it the first side's message branch becomes the default branch of the shared
