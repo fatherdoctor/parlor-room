@@ -2,7 +2,7 @@
 // at 360 px and 1280 px. These four checks are apart from tests/test_access_devices.js so that each of the two files
 // stays at most 600 working lines. This file takes its helpers (start, device, passkey, person, everybody) from that
 // file, which starts no test of its own when this file is started. That file does not load this one, so that
-// no check runs twice: start both files to run all thirteen. The browser check needs Playwright and Chromium
+// no check runs twice: start both files to run all fifteen. The browser check needs Playwright and Chromium
 // (CHROMIUM_PATH for a system browser) and is skipped without them; the other three need no browser. All people and
 // devices are invented.
 const assert = require("node:assert/strict");
@@ -266,6 +266,10 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
         assert.ok(signOut.height >= 44 && remove.height >= 44, "at least 2.75rem high");
       }
 
+      // The fold of "Add a device" is closed at first; open it so that the button is there to measure and to hover.
+      const deviceFold = dialog.locator("details.device-fold");
+      if (!(await deviceFold.evaluate(node => node.open))) await deviceFold.locator("summary").click();
+
       // Check real rendered contrast (>= 4.5:1) on box text, pills, and buttons in both schemes.
       const ratios = await dialog.evaluate(() => {
         const parse = value => {
@@ -287,7 +291,7 @@ test("at 360 px and 1280 px the colored boxes fit, buttons have room, and contra
         };
         const panel = parse(getComputedStyle(document.getElementById("settings-dialog")).backgroundColor);
         const out = [];
-        const addBtn = document.querySelector("#settings-dialog .dv-top > .device-add > button:first-child");
+        const addBtn = document.querySelector("#settings-dialog .device-fold .device-add > button:first-child");
         if (addBtn) {
           const style = getComputedStyle(addBtn);
           const rawBg = parse(style.backgroundColor);
