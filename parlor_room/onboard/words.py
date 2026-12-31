@@ -89,6 +89,8 @@ SENTENCES = {
     "tagged": "Your tmux server got the option @parlor_room_owner, by which the helper knows it. "
               "parlor-room leave takes it back.",
     "left": "{name} is not linked any more. Its session goes on. To bring it back, run: parlor-room join",
+    "link_unread": "The link of {name} was not taken away: {path} cannot be read ({reason}). "
+                   "Check that file and its folder, then run: parlor-room leave {short}",
     "rule_stays": "The rule for the member command in {path} could not be taken away: the file cannot be read or written.",
     "not_linked": "No agent with the name {name} is linked here.",
     "nobody_linked": "No agent is linked here.",

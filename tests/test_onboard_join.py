@@ -5,7 +5,7 @@ A person runs a command in this process, or in a pane of its own when the comman
 its child. Every name is invented, and only processes with the home folder of the test are looked at.
 
 This file is also the program of the helper (`--helper ID`) and of a command outside this process (`--run ...`).
-`ChosenWordTests` and `TakeBackRuleTests` stand in `test_onboard_join_more.py`.
+`ChosenWordTests`, `TakeBackRuleTests` and `LeaveAgainTests` stand in `test_onboard_join_more.py`.
 """
 
 import contextlib
