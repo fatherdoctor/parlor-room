@@ -88,6 +88,22 @@ class SavedAnew(DeliveryRig):
         gate.transcript.write_text(f"{json.dumps(early)}\n{json.dumps(late)}\n")
         self.assertEqual(self.receipts(gate, submission), {submission: "step-2"})
 
+    def test_a_record_time_in_whole_seconds_covers_the_second_of_the_enter(self):
+        gate, box = self.chat()
+        submission = value()
+        self.assertEqual(self.send(gate, shades(1), "Moss", submission)["state"], "unsure")
+        self.record(box)
+        [kept] = (self.owner / "gemini").iterdir()
+        [pending] = json.loads(kept.read_text())
+        second = int(pending["time"])
+        # An Enter late in its second: the program cuts the fraction off, so its record seems to be earlier.
+        kept.write_text(json.dumps([{**pending, "time": second + 0.75}]))
+        row = json.loads(gate.transcript.read_text())
+        for at, expected in ((second - 1, {}), (second, {submission: "step-1"})):
+            row["created_at"] = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            gate.transcript.write_text(json.dumps(row) + "\n")
+            self.assertEqual(self.receipts(gate, submission), expected)
+
     def test_a_kept_row_of_beta_5_loads(self):
         gate, box = self.chat()
         submission = value()

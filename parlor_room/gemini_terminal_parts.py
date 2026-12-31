@@ -230,8 +230,14 @@ class GeminiPictureSend(PictureSend):
         keeps the digests of its pictures, as in earlier versions; only their number counts."""
         return row["text"], len(row["pictures"])
 
+    @staticmethod
+    def not_before(stamp, sent):
+        """Whether a record's time can be at or after `sent`. The program writes whole seconds, cut off: such a time stands
+        for its whole second. A time with a fraction is exact."""
+        return stamp >= (int(sent) if stamp == int(stamp) else sent)
+
     def kept(self):
-        raw = self.place.read(self.file, pictures.MIB)
+        raw =self.place.read(self.file, pictures.MIB)
         if raw is None:
             if os.path.lexists(self.place.path / self.file):
                 raise ValueError("The list of open sends cannot be read")
@@ -297,7 +303,7 @@ class GeminiPictureSend(PictureSend):
         proven = {}
         for row in group:
             message = next((message for message, stamp, offset in found
-                            if offset >= row["start"] and stamp >= row["time"]), None)
+                            if offset >= row["start"] and self.not_before(stamp, row["time"])), None)
             if message is None:
                 return {}
             proven[row["id"]] = message
