@@ -174,6 +174,31 @@ class FirstSetupTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("'port'", err)
 
+    def test_serve_names_a_busy_port_and_closes_what_it_opened(self):
+        binds = ["127.0.0.1", "127.0.0.2"]
+        for name, busy, other in (("the first bind", *binds), ("the second bind", *reversed(binds))):
+            with self.subTest(name), socket.socket() as holder:
+                holder.bind((busy, 0))
+                holder.listen()
+                port = holder.getsockname()[1]
+                # The space proves that the command can be pasted into a shell.
+                path = self.root / name / "config.json"
+                path.parent.mkdir(mode=0o700)
+                code, _, err = run("setup", path, "--port", port)
+                self.assertEqual(code, 0, err)
+                path.write_text(json.dumps({**json.loads(path.read_text()), "binds": binds}))
+                served = []
+                with patch.object(Server, "serve_forever", lambda server, *_: served.append(server)):
+                    code, _, err = run("serve", path)
+                self.assertNotIn(code, (0, None))
+                self.assertEqual(served, [])
+                command = f"parlor-room doctor {shlex.quote(str(path))}"
+                lines = [line for line in err.splitlines() if command in line]
+                self.assertEqual(len(lines), 1, err)
+                self.assertIn(str(port), lines[0].replace(command, ""))
+                with socket.socket() as again:
+                    again.bind((other, port))  # Fails while a listener of the refused start is still open.
+
     def test_check_reports_a_valid_file_and_each_session(self):
         self.existing()
         code, out, _ = run("check", self.path)
