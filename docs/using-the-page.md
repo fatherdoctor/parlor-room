@@ -239,6 +239,9 @@ When a message did not arrive, the mark is a "!" with one line below:
 - **Not sure it arrived. Check options** opens the same menu. Look at the conversation or the terminal before choosing
   **Send again**. Opening the menu leaves the message as it is.
 
+The message keeps its place: new messages come below it, and it scrolls up with the conversation, also after a reload.
+**Send again** sends it as a new message at the end.
+
 **Edit** moves the text back to an empty message box. **Remove** takes the row off this page. Both actions leave any
 earlier delivery as it was. If an attachment is lost, choose **Edit** to recover the text and add the attachment again.
 
