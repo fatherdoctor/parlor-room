@@ -48,6 +48,7 @@ account, this session and the account's revision. No time counts as "fresh".
 | **Allow** of agents; a power switch turned on | Yes |
 | A new person, a role change, a mail grant, access turned on, a sign-in link, **Add a device** | Yes |
 | Removing a passkey, reporting one as lost, removing what it allowed, signing out another person's device | Yes |
+| A computer connected by its number | Yes |
 | Reading, messages, **Stop**, answers to prompts, rooms, taking away (a switch off, access off, own sign-out) | No |
 
 **How many challenges wait.** A challenge waits in memory for its answer, for at most two minutes. The server counts
@@ -61,8 +62,25 @@ two groups apart, and each has a limit of 4 for one address and 64 for the site:
 So pages that are not signed in take no place of a link or a touch. A page whose sign-in challenge gave way needs one
 more press. The address is the one of the connection: users behind one proxy share the 4 places.
 
+**The limits of the number way.** They are their own tables, in one process and in memory only.
+
+| Limit | At the limit |
+|---|---|
+| Waiting requests: 4 at one address and 16 at the site | A new request is refused with `429` |
+| Starts in an hour: 10 at one address and 30 at the site | A new request is refused with `429` |
+| Wrong numbers in an hour: 3, and approvals in an hour: 6, for the account that touches. A pending approval holds one of the six until it ends | The approval is refused with `429`, and the request still waits |
+| 180 seconds for a waiting request, 60 seconds for an approval to be polled, 30 seconds for a denial to be read | The request ends and the computer starts again |
+
+None of these closes the one-time link, a sign-in or `parlor-room key`: each of those keeps its own limits.
+
+**What stays of a request.** No record and no refusal holds the number, the poll word or the link value: a record has
+the ID of the request and its reason, and a refusal answers with a reason alone. The table keeps the poll word only as
+its digest. The link value leaves once, in the one approved poll: between the approval and that poll the server holds
+one link value in memory, for at most 60 seconds.
+
 **What a stolen cookie can still do** until its session ends: everything of its role that needs no touch. It can read,
-send messages, stop a turn and answer prompts. It can make no passkey, no link and no new right.
+send messages, stop a turn and answer prompts. It can make no passkey, no link and no new right. **Not me** needs no
+touch, so a stolen cookie of an owner can dismiss a waiting request; it cannot approve one, and it cannot try a number.
 
 **A lost device.** "This device is lost" ends the passkey, its sessions and streams, and the links and challenges that
 it made, and lists what it authorized with a touch in the last 30 days: links that were used with the passkeys made by
@@ -77,6 +95,13 @@ falls out. Whoever holds a lost device can fill that person's history, so gifts 
 the device is reported and its list cleaned; taking away and reporting still work. It keeps 16 reports of each
 account: at that limit the oldest one of the account falls out.
 
+**A wrong approval.** An approval gives one link to one device: the device whose screen showed the number. When that
+screen was not yours, the account that the card named has a new passkey on a device you do not know. Four things
+follow. The new passkey stands in **Settings** > **Devices** at once, with the name its own browser gave it.
+**Remove** ends its sessions and its streams at once. **I lost it: remove, and show what it did** lists what it did
+with a touch in the last 30 days, within the limits above. And nothing of the server tells you what it did among your
+agents: look at them by hand.
+
 **The name of a device.** When a browser makes a passkey or signs in, the server reads its `User-Agent` and keeps
 one word from a list of seven: Windows PC, Mac, Linux computer, Android phone, Android tablet, iPhone, iPad. The
 access file holds that word and nothing else of the text: no model, no version, no browser. The text itself is not
@@ -86,7 +111,9 @@ and identifies a known browser and exactly one known platform. The name helps te
 do not use it. A sign-in also names the passkey that made it by the short public ID. Only the person, and an owner
 in the list of accounts, are shown these. For an older sign-in or a link sign-in, the device list gives a null
 passkey ID. An access file of 0.4.0 or of the first beta of 0.5 loads as it is, and its entries have no name.
-Those earlier versions cannot read a file with the new device metadata.
+Those earlier versions cannot read a file with the new device metadata. The word and the kind on a card of the number
+way come the same way: they are what the other browser said about itself, a hint to tell devices apart and no proof.
+A browser that the server does not know gets no word, and the card says **New device**.
 
 **Streams.** When a session loses a right (a removed passkey or device, a role, access off, `key`), its open streams
 close within a moment, not at its next request.
@@ -107,7 +134,7 @@ with a route that has no row there.
 
 "A touch" says when the route asks for a passkey in `passkey` mode. In `link` mode no route asks for one.
 
-**Without a session.** These four are the way in. They check the Host and the Origin, and limit the tries.
+**Without a session.** These seven are the way in. They check the Host and the Origin, and limit the tries.
 
 | Route | Role | A touch | What it does |
 |---|---|---|---|
@@ -318,7 +345,21 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, `host_id` (the ID of another computer), `session_id` (the ID of a linked session), `passkey` (the short ID of a passkey, never its credential ID or key), and `permissions` (the name of a Codex permission profile).
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, for the five actions that connect a computer by number, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, `host_id` (the ID of another computer), `session_id` (the ID of a linked session), `passkey` (the short ID of a passkey, never its credential ID or key), and `permissions` (the name of a Codex permission profile).
+
+Each of the five writes a record for its answer. It carries the ID of the request when the body names one, and a
+`code` when the answer has a reason. A start that a limit refuses carries no ID, because no request was made. One
+answer writes no record at all: a poll that finds the request waiting, and a poll that finds it answered with no.
+
+| Action | Its `result` words |
+|---|---|
+| `connect_start` | `accepted`, `refused`, `throttled`, `unconfirmed` |
+| `connect_poll` | `accepted` with `claimed` when the computer takes its link; `refused` for a body the server cannot read; `throttled` when a limit of the sign-in refuses the poll; `unauthorized` for a word that is not its own |
+| `connect_cancel` | `accepted`; `refused` for a body the server cannot read; `unauthorized` for a word that is not its own; `throttled` |
+| `connect_approve` | `accepted`, and it names the account, the device and the passkey of the touch; `refused`; `throttled`; `unauthorized` for a touch that is asked or that was refused |
+| `connect_deny` | `accepted`; `refused` |
+
+A refused Host or Origin check writes `origin_refused` before any of these handlers runs, as for every write.
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 
