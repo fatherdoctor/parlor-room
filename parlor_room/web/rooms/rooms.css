@@ -131,9 +131,7 @@ label.agent-row, .erase { cursor: pointer; }
 
 .room > .no-agents { padding-inline: var(--room-edge); }
 
-@media (max-width: 44rem) {
-  /* The name is edited in the width of the head. */
-  .room-head:has(.name-edit) > .face-row { display: none; }
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   /* A sheet from below, above the keyboard when it is open. */
   .room-dialog.rooms-dialog {
     --foot: max(1rem, var(--corner-bottom));
@@ -142,13 +140,13 @@ label.agent-row, .erase { cursor: pointer; }
     max-width: none;
     max-height: calc(var(--visible-height, 100%) - 2rem);
     margin: 0;
-    padding: 1rem max(1rem, var(--corner-x)) var(--foot);
+    padding: 1rem var(--sheet-side) var(--foot);
   }
 }
 
 /* The side menu of a wide page: the site's name, New room, the chats, and the foot (settings/settings.css). Only the chats
    scroll, so none of them is ever behind the foot. */
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .rail { display: flex; flex-direction: column; overflow: hidden; padding-block-end: var(--corner-bottom); }
   /* The scrollbar stands at the edge of the menu, not beside the rows. */
   .rail-chats { flex: 1 1 0; min-block-size: 0; overflow: auto; margin-inline: -.9rem; padding: 0 .9rem .9rem; }
@@ -179,6 +177,8 @@ label.agent-row, .erase { cursor: pointer; }
 }
 
 @media (max-width: 44rem) {
+  /* The name is edited in the width of the head. */
+  .room-head:has(.name-edit) > .face-row { display: none; }
   .room-name:has(.name-edit) { grid-column: 1 / -1; }
   .room-name:has(.name-edit) > h1, .room-rename-heading { display: none; }
   .room-rename-window[open] { display: contents; }

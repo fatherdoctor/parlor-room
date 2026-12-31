@@ -49,7 +49,7 @@ globalThis.document = {
   createTextNode: text => new Node(null, text),
 };
 
-const { css, declarations, web } = require("./web_source.js");
+const { css, declarations, moduleScript, web } = require("./web_source.js");
 const page = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The body is not indented: it is one script that needs a function only to wait for the imports.
@@ -295,7 +295,7 @@ function makeEventTarget() {
   };
 }
 
-function makeChatListEnv({ mobile }) {
+function makeChatListEnv({ mobile, viewport }) {
   const body = { tag: "body" };
   let activeElement = body;
   let openDialog = false;
@@ -346,7 +346,19 @@ function makeChatListEnv({ mobile }) {
   };
 
   const chatEnv = {
-    window: { matchMedia: query => (assert.equal(query, "(max-width: 44rem)"), media) },
+    window: { matchMedia: query => {
+      if (viewport) {
+        const { width, height, pointer } = viewport;
+        media.matches = query.split(",").some(part => [...part.matchAll(/\(([^:]+): ([^)]*)\)/g)]
+          .every(([, feature, value]) => {
+            if (feature === "pointer") return pointer === value;
+            assert.ok(feature === "max-width" || feature === "max-height", feature);
+            const pixels = parseFloat(value) * (value.endsWith("rem") ? 16 : 1);
+            return (feature === "max-width" ? width : height) <= pixels;
+          }));
+      }
+      return media;
+    } },
     document: doc,
     drawer: sessionDrawer,
     rail: sessionRail,
@@ -354,7 +366,7 @@ function makeChatListEnv({ mobile }) {
     refreshSessionSummaries: () => { refreshes += 1; },
   };
   vm.createContext(chatEnv);
-  vm.runInContext(declarations(["initSessionDrawer"]), chatEnv);
+  vm.runInContext(moduleScript("shell/phone.js") + "\n" + declarations(["initSessionDrawer"]), chatEnv);
   chatEnv.initSessionDrawer();
 
   return {
@@ -362,6 +374,20 @@ function makeChatListEnv({ mobile }) {
     setOpenDialog: value => { openDialog = value; },
     refreshes: () => refreshes,
   };
+}
+
+for (const [width, height, pointer, opensDrawer] of [
+  [390, 844, "coarse", true],
+  [844, 390, "coarse", true],
+  [844, 390, "fine", false],
+  [768, 1024, "coarse", false],
+  [1024, 420, "coarse", false],
+  [1280, 800, "fine", false],
+]) {
+  const view = makeChatListEnv({ viewport: { width, height, pointer } });
+  view.sessionsButton.dispatch("click");
+  assert.equal(view.drawer.open, opensDrawer, `${width}x${height}, ${pointer} pointer`);
+  assert.equal(view.rail.hidden, !opensDrawer);
 }
 
 // Mobile: open via menu button, ignore inside taps/drags, close on outside tap/click, restore focus, sync aria-expanded.

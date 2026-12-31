@@ -138,7 +138,7 @@
 /* The most height that a picture has in a conversation, in a room too (room-feed/image.css). A taller one is cut from its
    middle and keeps its width; a tap opens it whole. */
 .conversation { --picture-height: 12rem; }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .conversation { --picture-height: calc(100vw / 3); }
 }
 /* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid, both up to the limit of
@@ -268,7 +268,7 @@
   font-variant-numeric: tabular-nums;
 }
 .diff-file + .diff-file { margin-block-start: .25rem; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .turn-diff { margin-block: calc(.5rem - 1.375rem) 0; }
 }
 
@@ -277,7 +277,7 @@
    the keyboard and while the line is open. On a phone it waits for a swipe (below). */
 .activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
 .activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
@@ -288,7 +288,7 @@
   .activity { margin-block: calc(.5rem - 1.375rem); }
   .pictures:not(:has(+ .copy:empty)) { margin-block-end: .75rem; }
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
   .events .activity > summary .row-time {

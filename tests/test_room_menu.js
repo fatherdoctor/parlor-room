@@ -550,7 +550,14 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
       const { page } = room;
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, left: 44, bottom: 34, right: 44 } });
+      assert.equal(await page.locator(".room-side").isVisible(), false);
+      await page.locator(".face-row button").first().click();
+      const sheet = await room.menu.boundingBox();
+      assert.ok(sheet && sheet.x === 0 && sheet.width === width && Math.abs(sheet.y + sheet.height - height) <= 1);
+      await page.keyboard.press("Escape");
+      await room.menu.waitFor({ state: "detached" });
       await openChat(room);
+      const draft = await page.locator("#message").inputValue();
       const free = async selector => {
         for (const { left, right, bottom } of await edges(page, selector)) {
           assert.ok(Math.min(left, right) >= 43.5 && bottom >= 33.5, `${selector}: ${[left, right, bottom]}`);
@@ -562,13 +569,17 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
           "the browser gives the safe areas");
         await free(HEAD);
         await free(ROW);
-        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
-        if (width > 704) await free(".rail button");
-        else {
-          await page.locator("#open-sessions").click();
-          await free(DRAWER);
-          await page.locator(".drawer-header button").click();
+        assert.equal(await page.locator(".rail").isVisible(), false);
+        await page.locator("#open-sessions").click();
+        await free(DRAWER);
+        if (!full) {
+          for (const viewport of [{ width: height, height: width }, { width, height }]) {
+            await page.setViewportSize(viewport);
+            assert.equal(await page.locator("#session-drawer").isVisible(), true);
+            assert.equal(await page.locator("#message").inputValue(), draft);
+          }
         }
+        await page.locator(".drawer-header button").click();
       }
     }, { viewport: { width, height }, touch: true });
   });
