@@ -28,9 +28,11 @@ export function exchange(path, body, words, finish, signal) {
   }, finish);
 }
 
-// A GET answers with its JSON, and a POST with its JSON or null when it has none. A refusal throws an error that carries `status`, and the
-// `error` word and `retry_after` seconds when the server gave them. An act that can need a touch gives `words` that name it,
-// such as "add a device". A touch that was cancelled throws an error with the word "touch_cancelled" and no status.
+// A GET answers with its JSON, and a POST with its JSON or null when it has none. A refusal throws an error that carries
+// `status`, and the `error` word and `retry_after` seconds when the server gave them; `handle_reserved` also carries
+// `agent`, `holderName` (from the server's `name`, so `Error.name` stays intact) and `until`. An act that can need a touch
+// gives `words` that name it, such as "add a device". A touch that was cancelled throws an error with the word
+// "touch_cancelled" and no status.
 export function request(path, body, words, signal) {
   return exchange(path, body, words, ({ response, answer, unread, line }) => {
     if (response.ok) {

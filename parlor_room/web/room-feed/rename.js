@@ -59,15 +59,17 @@ const failed = error => error.status === 404 ? "Not available yet." : "This did 
 const nameKey = name => text(name)?.normalize("NFKC").toLowerCase().replace(/^[@ ]+/, "");
 
 function refusal(error, values = {}, others = [], removed = []) {
-  const roster = [...others, ...removed];
-  const handle = values.handle;
+  // Outside agents of a shared room have no local profile here and do not cause local name conflicts.
+  const roster = [...others.filter(other => other.site !== "outside"), ...removed];
+  const handle = typeof values.handle === "string" ? values.handle.toLowerCase() : values.handle;
   const bringBack = (holder, name) => removed.includes(holder)
     ? ` ${name} is out of this room. Bring it back from Agents first.` : "";
   if (error.error === "handle_reserved") {
     const holder = error.agent ? roster.find(other => other.id === error.agent)
       : roster.find(other => oldNames(other).some(entry => entry.handle.toLowerCase() === handle));
     const name = text(error.holderName) ?? (holder && memberName(holder));
-    const until = error.until ?? oldNames(holder).find(entry => entry.handle.toLowerCase() === handle)?.until;
+    const until = Number.isSafeInteger(error.until) ? error.until
+      : oldNames(holder).find(entry => entry.handle.toLowerCase() === handle)?.until;
     if (name && Number.isSafeInteger(until) && Math.abs(until) <= 8.64e12) {
       return { field: "handle", note: `${handle ? `@${handle}` : "This @ name"} is kept for ${name} until ${day(until)}.${
         bringBack(holder, name)} You can free it in ${name}'s Name and icon dialog.` };
@@ -79,7 +81,7 @@ function refusal(error, values = {}, others = [], removed = []) {
   if (error.error === "handle_taken" || error.error === "name_taken") {
     const key = nameKey(field === "handle" ? handle : values.name);
     if (key) {
-      const current = field === "handle" ? roster.filter(other => other.handle === key) : [];
+      const current = field === "handle" ? roster.filter(other => nameKey(other.handle) === key) : [];
       const matches = current.length ? current : roster.filter(other =>
         [other.handle, other.label, other.profile?.name].some(name => nameKey(name) === key));
       if (matches.length === 1) {
@@ -90,10 +92,11 @@ function refusal(error, values = {}, others = [], removed = []) {
           return { field, note: `This is the standard name of ${name}${
             removed.includes(holder) ? ", which is out of this room" : ""}. No other agent can have it. Choose another one.` };
         }
+        const hasHandle = nameKey(holder.handle) === key;
         const chatName = nameKey(holder.profile?.name) === key;
-        const change = nameKey(holder.handle) !== key ? "Change its name in rooms"
+        const change = !hasHandle ? "Change its name in rooms"
           : `Change its @ name${chatName ? " and its name in rooms" : ""}${field === "handle" ? ", and free the old @ name," : ""}`;
-        return { field, note: `${name} has this ${field === "handle" ? "@ name" : "name"}.${
+        return { field, note: `${name} has this ${field === "handle" && hasHandle ? "@ name" : "name"}.${
           bringBack(holder, name)} ${change} in ${name}'s Name and icon dialog, or choose another name.` };
       }
       // The snapshot does not have the chat name of an agent that was taken out, so the page can only say who it can be.

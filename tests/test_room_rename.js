@@ -349,46 +349,59 @@ test("an invalid @ name is refused without sending the form", async () => {
 });
 
 test("name conflicts identify the holder and how to recover the name", async () => {
-  const cases = [
-    { error: "handle_reserved", value: "kite", reserved: true, older: true },
-    { error: "handle_reserved", value: "kite", reserved: true, out: true },
-    { error: "handle_reserved", value: "pebble", older: true },
-    { error: "handle_taken", value: "juniper", out: true },
-    { error: "name_taken", value: "Juniper", out: true },
-    // The label, which no dialog changes, and a chat name that the snapshot does not have.
-    { error: "name_taken", value: "Rivet", out: true, label: true },
-    { error: "handle_taken", value: "rivet", out: true, label: true },
-    { error: "name_taken", value: "Scout", out: true },
-    { error: "handle_taken", value: "scout", out: true },
-  ];
   const holder = { id: juniper.id, handle: juniper.handle, label: "Rivet", provider: juniper.provider };
-  for (const { error, value, reserved, older, out, label } of cases) {
-    const json = { error, ...(reserved && !older && { agent: holder.id, name: "Juniper", until: LAST_DAY }) };
+  const outside = { ...juniper, id: "out.3b7a0e94d1c5", site: "outside" };
+  const groups = [
+    [false, [juniper, outside, withHandles[1]], [], [
+      { error: "handle_reserved", value: "kite", reserved: true, older: true },
+      { error: "handle_reserved", value: "pebble", older: true },
+      { error: "handle_taken", value: "juniper" },
+      { error: "name_taken", value: "Claude desk", label: true },
+    ]],
+    [true, [withHandles[1]], [holder], [
+      { error: "handle_reserved", value: "kite", reserved: true },
+      { error: "handle_taken", value: "juniper" },
+      { error: "name_taken", value: "Juniper" },
+      // The label, which no dialog changes, and a chat name that the snapshot does not have.
+      { error: "name_taken", value: "Rivet", label: true },
+      { error: "handle_taken", value: "rivet", label: true },
+      { error: "name_taken", value: "Scout" },
+      { error: "handle_taken", value: "scout" },
+    ]],
+  ];
+  for (const [out, list, removed, cases] of groups) {
+    let reply;
     await withRoom(async ({ sends, dialog, open, face, at, field, button }) => {
-      const input = error === "name_taken" ? field : at;
-      await open(face(out ? 0 : 1));
-      await input.fill(value);
-      await button("Save").press("Enter");
-      const expected = reserved ? "Juniper" : older ? /\S/ : "Rivet";
-      const note = dialog.locator('[role="alert"]').filter({ hasText: expected });
-      await note.waitFor();
-      const words = await note.textContent();
-      assert.equal(await input.getAttribute("aria-invalid"), "true");
-      assert.equal(await input.inputValue(), value);
-      if (reserved) {
-        assert.match(words, /@kite/);
-        assert.match(words, /January 21/);
-        assert.match(words, /free/i);
-        assert.doesNotMatch(words, /Rivet/, "one name for one agent");
+      for (const { error, value, reserved, older, label } of cases) {
+        reply = { error, ...(reserved && !older && { agent: holder.id, name: "Juniper", until: LAST_DAY }) };
+        const input = error === "name_taken" ? field : at;
+        const before = sends.length;
+        await open(face(list.length - 1));
+        await input.fill(value);
+        await button("Save").press("Enter");
+        const expected = older && !reserved ? /\S/ : reserved || !out ? "Juniper" : "Rivet";
+        const note = dialog.locator('[role="alert"]').filter({ hasText: expected });
+        await note.waitFor();
+        const words = await note.textContent();
+        assert.equal(await input.getAttribute("aria-invalid"), "true");
+        assert.equal(await input.inputValue(), value);
+        if (reserved) {
+          assert.match(words, /@kite/);
+          assert.match(words, /January 21/);
+          assert.match(words, /free/i);
+          assert.doesNotMatch(words, /Rivet/, "one name for one agent");
+        }
+        if (older && !reserved) assert.doesNotMatch(words, /January 21/);
+        if (label) assert.doesNotMatch(words, /Agents|Name and icon/, "no way that the server refuses again");
+        else if (out) assert.match(words, /Agents/);
+        else assert.doesNotMatch(words, /Agents/);
+        if (!label && (!older || reserved)) assert.match(words, /Name and icon/);
+        assert.equal(sends.length, before + 1);
+        assert.equal(sends.at(-1)[1][error === "name_taken" ? "name" : "handle"], value);
+        await button("Cancel").click();
+        await dialog.waitFor({ state: "detached" });
       }
-      if (older && !reserved) assert.doesNotMatch(words, /January 21/);
-      if (label) assert.doesNotMatch(words, /Agents|Name and icon/, "no way that the server refuses again");
-      else if (out) assert.match(words, /Agents/);
-      if (!label && (!older || reserved)) assert.match(words, /Name and icon/);
-      assert.equal(sends.length, 1);
-      assert.equal(sends[0][1][error === "name_taken" ? "name" : "handle"], value);
-    }, { list: out ? [withHandles[1]] : [juniper, withHandles[1]], removed: out ? [holder] : [],
-      answer: () => ({ status: 409, json }) });
+    }, { list, removed, answer: () => ({ status: 409, json: reply }) });
   }
 });
 
