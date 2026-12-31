@@ -61,17 +61,19 @@ The path is absolute. The file has this shape:
 | Field | Value |
 |---|---|
 | `families` | The key is the provider of a session: `claude`, `codex` or `gemini`. Another one is left out |
-| `read_at` | When the numbers were read, in seconds since 1970. After two hours the page says their age |
+| `read_at` | When the numbers were read, in whole seconds since 1970, without a fraction. After two hours the page says their age |
 | `meters` | At most 8, in the order of the sheet. The first one with the window `week` fills the ring, so put the limit first that matters most. Without a `week` meter, the first meter fills the ring. Without any meter there is no ring |
 | `label` | 1 to 40 printable characters |
 | `window` | `week` or `5h` |
 | `used` | A whole number from 0 to 100. The ring is amber above 80 and red above 95. It is also red when a `5h` meter is above 95 |
-| `resets_at` | In seconds since 1970, or null |
+| `resets_at` | In whole seconds since 1970, without a fraction, or null |
 
 Write a new file and rename it over the old one, so that no reader meets half of it. The account of the server needs to read
 it. The server reads the file at most once a minute, follows no link, and passes on only the fields above. A meter with a
-wrong value, such as a number over 100, is left out, and the others still show. Without the family of a chat in the file
-there is no ring. A file that is missing, larger than 16 KiB or of another shape gives no ring either, and one line in the
+wrong value, such as a number over 100, is left out, and the others still show. A family with a wrong `read_at` or
+`meters`, or with its key in capital letters, is left out whole. One line in the log names what was left out for this: the
+family, the number of the meter and the field, never the value. The line comes again only when something changes. Without
+the family of a chat in the file there is no ring. A file that is missing, larger than 16 KiB or of another shape gives no ring either, and one line in the
 log says why.
 
 ## Session registration

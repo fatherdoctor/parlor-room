@@ -33,7 +33,7 @@ class UsageTests(ServedCase):
         return self.call("GET", "/api/usage", token or self.token)
 
     def lines(self):
-        return [line for line in self.log.getvalue().splitlines() if "no usage" in line]
+        return [line for line in self.log.getvalue().splitlines() if line.startswith("Parlor Room") and "usage" in line]
 
     def test_only_a_signed_in_page_gets_the_numbers_and_only_the_known_fields(self):
         noisy = {**GOOD, "token": "x", "families": {"claude": {**FAMILY, "plan": "x", "meters": [{**METER, "note": "x"},
@@ -91,7 +91,32 @@ class UsageTests(ServedCase):
             with self.subTest(wrong=wrong):
                 self.assertEqual(families({"claude": wrong, "codex": FAMILY, "juniper": FAMILY}), {"codex": FAMILY})
         self.assertEqual(len(families({"gemini": {**FAMILY, "meters": [METER] * 9}})["gemini"]["meters"]), 8)
-        self.assertEqual(self.lines(), [])
+
+    def test_the_log_names_what_is_left_out_once_for_each_change(self):
+        other = FAMILY["meters"][1]
+        rest = {"claude": {**FAMILY, "meters": [other]}}
+        for field, value, families, shown in (
+                ("read_at", "1798000000.5", {"claude": {**FAMILY, "read_at": 1798000000.5}}, {}),
+                ("resets_at", "1798340400.5", {"claude": {**FAMILY, "meters": [{**METER, "resets_at": 1798340400.5}, other]}}, rest),
+                ("families", "Claude", {"Claude": FAMILY}, {}),
+                ("used", "101", {"claude": {**FAMILY, "meters": [{**METER, "used": 101}, other]}}, rest)):
+            with self.subTest(field=field):
+                before = len(self.lines())
+                self.file.write_text(json.dumps({"version": 1, "families": families}))
+                self.assertEqual([self.usage(), self.usage()], [(200, {"families": shown})] * 2)
+                new = self.lines()[before:]
+                self.assertEqual(len(new), 1, "one line for the same trouble")
+                self.assertIn("claude", new[0])
+                self.assertIn(field, new[0])
+                self.assertNotIn(value, new[0])
+        # A good file ends the trouble without a line, and the same trouble after it is told again.
+        wrong, before = self.file.read_text(), len(self.lines())
+        self.file.write_text(json.dumps(GOOD))
+        self.usage()
+        self.assertEqual(len(self.lines()), before)
+        self.file.write_text(wrong)
+        self.usage()
+        self.assertEqual(len(self.lines()), before + 1)
 
     @unittest.skipIf(os.name == "nt", "links and pipes of POSIX")
     def test_a_link_a_folder_and_a_pipe_are_not_read(self):
