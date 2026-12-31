@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const zlib = require("node:zlib");
 const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
@@ -141,8 +142,10 @@ test("an image has its words and its place before it loads, and the feed does no
       assert.equal(await image.getAttribute("loading"), "lazy");
       assert.equal(await image.getAttribute("src"), `/api/room/image?room=desk&id=${hexId("5f", index + 6)}`);
       const box = await image.boundingBox();
-      assert.ok(box.width > 20 && Math.abs(box.width / box.height - width / height) < 0.1, `${width}x${height}: ${JSON.stringify(box)}`);
-      assert.ok(box.height <= 22 * 16 + 1 && box.width <= width, "it is not larger than its limit or itself");
+      const tall = Math.min(box.width, width) / (width / height) > 12 * 16;
+      assert.ok(box.width > 20 && box.width <= width && box.height <= 12 * 16 + 1, `${width}x${height}: ${JSON.stringify(box)}`);
+      assert.ok(tall ? Math.abs(box.height - 12 * 16) <= 1 : Math.abs(box.width / box.height - width / height) < 0.1,
+        `${width}x${height}: ${JSON.stringify(box)}`);
     }
     const layout = () => page.locator(".feed").evaluate(node => [node.scrollHeight, node.scrollTop,
       ...Array.from(node.querySelectorAll(".message"), row => row.getBoundingClientRect().top)]);
@@ -384,4 +387,63 @@ test("on a phone the text keeps its width with an image in the draft and in the 
     const image = await page.locator(".message .image img").boundingBox();
     assert.ok(image.x + image.width <= 360 && image.width > 100, "the image fits the phone");
   }, { viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+});
+
+function solidPng(width, height) {
+  const crc = data => {
+    let sum = 0xffffffff;
+    for (const byte of data) {
+      sum ^= byte;
+      for (let bit = 0; bit < 8; bit++) sum = (sum >>> 1) ^ (sum & 1 ? 0xedb88320 : 0);
+    }
+    return (sum ^ 0xffffffff) >>> 0;
+  };
+  const part = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name, "latin1"), data]);
+    const size = Buffer.alloc(4), sum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const line = Buffer.from([0, ...Array(width).fill([40, 80, 200]).flat()]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), part("IHDR", head),
+    part("IDAT", zlib.deflateSync(Buffer.concat(Array(height).fill(line)))), part("IEND", Buffer.alloc(0))]);
+}
+
+test("a room image keeps its width and caps its height at phone and desktop widths, and a tap opens it whole", async () => {
+  const tall = solidPng(300, 600);
+  const rows = [own(1), message(2), own(3), own(4), own(5)];
+  const images = {
+    [rows[0].id]: record(1, 300, 600),
+    [rows[1].id]: record(2, 300, 600),
+    [rows[2].id]: record(3, 2000, 400),
+    [rows[3].id]: record(4, 120, 90),
+    // Lower than the button of a finger: it is not cut.
+    [rows[4].id]: record(5, 2000, 100),
+  };
+  for (const [width, height, limit] of [[390, 844, 130], [1280, 800, 192]]) {
+    await withRoom(async ({ page, emit }) => {
+      await until(() => page.evaluate(() => Boolean(document.documentElement.dataset.look)), "the look");
+      await emit(snapshotOf(rows, images));
+      const boxes = await page.locator(".feed .message[data-seq]").evaluateAll(nodes => Object.fromEntries(nodes.map(row => {
+        const img = row.querySelector("figure.image img");
+        return [row.dataset.seq, img ? { ...img.getBoundingClientRect().toJSON(), fit: getComputedStyle(img).objectFit } : null];
+      })));
+      const capped = b => Math.abs(b.width - 176) <= 1 && Math.abs(b.height - limit) <= 1 && b.fit === "cover";
+      for (const [seq, ok] of [
+        ["1", capped],
+        ["2", capped],
+        ["3", b => Math.abs(b.width / b.height - 5) < 0.05 && b.height < limit && b.width > 300],
+        ["4", b => Math.abs(b.width - 120) <= 1 && Math.abs(b.height - 90) <= 1],
+        ["5", b => Math.abs(b.height - b.width / 20) <= 1],
+      ])assert.ok(ok(boxes[seq]), `${width} seq ${seq}: ${JSON.stringify(boxes[seq])}`);
+      await page.locator('.feed [data-seq="1"] .image-open').click();
+      const full = await page.locator("dialog.image-view[open] img").boundingBox();
+      assert.ok(Math.abs(full.width - 300) <= 1 && Math.abs(full.height - 600) <= 1, `${width} full: ${JSON.stringify(full)}`);
+    }, { viewport: { width, height }, serve: route => route.fulfill({ contentType: "image/png", body: tall }) });
+  }
 });

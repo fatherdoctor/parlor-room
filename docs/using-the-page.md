@@ -279,9 +279,11 @@ for a text. The page checks the original submission after a reload or a server r
 pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
 whose pictures had yet to reach the server gives only its text back.
 
-The pictures stand over the text of a message. A picture that the agent shows is a message of its own, with its caption. Tap
-a picture for the large view; the close button, Escape and the back key close it. The server removes a picture after 30 days
-at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap tries again.
+The pictures stand over the text of a message, with a low height so a tall screenshot does not fill the screen; a taller
+picture is cropped from the middle (in a room too) and a tap opens it whole. A picture that the agent shows is a message of
+its own, with its caption. The close button, Escape and the back key close the large view. The server removes a picture after
+30 days at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap
+tries again.
 
 ### Files
 
