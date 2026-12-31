@@ -140,6 +140,11 @@ Nothing changes for a wake. A wake stays at idle.
 - An in-turn send holds `input_lock`. A wake that meets the lock is refused as `busy`, not queued [code: `wake_paste.py` 254]. The wake line itself is never an in-turn send.
 - `phase` keeps its two words, so `sessions.is_working`, the `working` sign on a face and the `idle` note of `wake_watch.py` read what they read today. Codex keeps `turn/steer` and its native queue.
 
+The proposed send behavior requires the owner's approval to refuse questions, drafts and unknown screens, and a
+working queue that holds those messages. The trials T1 to T6 and T9 must be completed for Claude Code with the
+provider version recorded here and a busy profile available. Gemini remains queue-only until T7 and T8 are complete.
+The open state must be tied to a provider version in the owner's profile; an untried version is not open.
+
 ## Sources
 
 - C1: Claude Code, "Interactive mode", `https://code.claude.com/docs/en/interactive-mode` (sections "Queue messages while Claude works", "Vim editor mode", "Transcript viewer"; it names v2.1.275 and v2.1.281 for the queue keys).
