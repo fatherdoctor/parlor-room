@@ -1,6 +1,5 @@
 """Codex events, turn history, and shared protocol values."""
 
-import base64
 import json
 import time
 from dataclasses import dataclass
@@ -192,16 +191,7 @@ def _remember(self, raw, events, turn_id=None, notice=None):
         text = "Picture made"
         encoded = raw.get("result")
         if isinstance(encoded, str) and encoded and item_id not in self.generated:
-            try:
-                data = base64.b64decode(encoded, validate=True)
-                _, clean = pictures.cleaned(data, pictures.SHOW_BYTES, "image/png")
-                if self.save_generated is not None:
-                    self.save_generated(item_id, clean)
-                    self.generated[item_id] = None
-                else:
-                    self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
-            except (ValueError, OSError, pictures.Refusal):
-                pass
+            self.generated.update(self._keep_made({item_id: encoded}, self.thread_id))
     elif item_type == "agentMessage":
         role, kind, text = "assistant", "message", raw.get("text")
     elif item_type in TOOLS:

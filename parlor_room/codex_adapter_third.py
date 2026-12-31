@@ -505,14 +505,17 @@ class Rollout(transcript.TranscriptAdapter):
         return rows, earlier, positions
 
 
-def _keep_made(self, images):
-    """Keep pictures that Codex made for the owner-checked preview. The caller holds no lock."""
+def _keep_made(self, images, thread):
+    """Keep pictures that Codex made for the owner-checked preview."""
     kept = {}
     for name, encoded in images.items():
         try:
             clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES, "image/png")[1]
-            kept[name] = (self.save_generated(name, clean) and None if self.save_generated is not None
-                          else pictures.issue(clean, "", self.thread_id, name))
+            if self.save_generated is not None:
+                self.save_generated(name, clean)
+                kept[name] = None
+            else:
+                kept[name] = pictures.Owner().issue(clean, "", thread, name, reuse=True)
         except (TypeError, ValueError, OSError, pictures.Refusal):
             continue
     return kept
@@ -600,7 +603,7 @@ def _saved_page(self, status, before=None):
         with self.read_unlocked():
             try:
                 result = reader.read(self._root, self._file_owner, previous, cursor, known)
-                made = self._keep_made(reader.images)
+                made = self._keep_made(reader.images, reader.thread)
             except (OSError, ValueError, RecursionError, TypeError, KeyError):
                 result = False
     finally:

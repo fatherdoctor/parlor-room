@@ -280,6 +280,17 @@ def held(folder, name, limit):
         return source.read(limit + 1)
 
 
+def trim_owner_space(kept, available, cutoff, remove):
+    """Fit stored entries in the available bytes, starting with the oldest eligible entry."""
+    over = sum(size for _, size, _ in kept) - available
+    for written, size, entry in sorted(kept):
+        if over <= 0 or written > cutoff:
+            break
+        if remove(entry):
+            over -= size
+    return over
+
+
 class OwnFiles:
     """The files of the account that runs an agent: `files/<id>/<name>` below its folder of pictures."""
 
@@ -331,10 +342,11 @@ class OwnFiles:
         """Remove the files that are 30 days old and what a cut write left. Over the limit the oldest files older than a
         day go too; when `incoming` more bytes still do not fit, they are refused. Only plain files in folders that
         are named by an ID are touched, and the ID `keeping` stays."""
-        now, over = self.clock(), incoming - TOTAL_BYTES
+        now, available = self.clock(), TOTAL_BYTES - incoming
+        over = -available
         # Without the folder there is nothing to remove.
         with suppress(FileNotFoundError), private_folder(self.root) as root, private_folder("files", root) as files:
-            kept, emptied = [], set()  # (time, size, id, name) of the files that stay; the IDs that lost one
+            kept, emptied = [], set()
             for file_id in filter(pictures.is_id, os.listdir(files)):
                 # One folder that cannot be trusted does not stop the sweep of the others.
                 with suppress(OSError, ValueError), private_folder(file_id, files) as folder:
@@ -348,15 +360,17 @@ class OwnFiles:
                             os.unlink(name, dir_fd=folder)
                             emptied.add(file_id)
                         elif file_id != keeping:
-                            kept.append((info.st_mtime, info.st_size, file_id, name))
-            over += sum(size for _, size, _, _ in kept)
-            for written, size, file_id, name in sorted(kept):
-                if over <= 0 or written > now - pictures.ROOM_SECONDS:
-                    break
+                            kept.append((info.st_mtime, info.st_size, (file_id, name)))
+
+            def remove(entry):
+                file_id, name = entry
                 with suppress(OSError, ValueError), private_folder(file_id, files) as folder:
                     os.unlink(name, dir_fd=folder)
                     emptied.add(file_id)
-                    over -= size
+                    return True
+                return False
+
+            over = trim_owner_space(kept, available, now - pictures.ROOM_SECONDS, remove)
             for file_id in filter(pictures.is_id, os.listdir(files)):
                 # Only an empty folder goes. A new one that lost nothing can be that of a write that runs now.
                 with suppress(OSError):
