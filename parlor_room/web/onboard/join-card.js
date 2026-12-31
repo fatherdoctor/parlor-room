@@ -61,6 +61,7 @@ export async function loadAgents({ again = false } = {}) {
     const answer = await answered(ask("/api/agents"), ANSWER_MS);
     if (turn !== newest) return;
     const agents = (Array.isArray(answer?.agents) ? answer.agents : []).filter(isRow);
+    if (Array.isArray(answer?.agents) && answer.agents.every(isRow)) checkWaiting(agents, turn);
     const { state, agents: before, drafts } = agentsState();
     // The same answer draws nothing again.
     if (state === "ready" && JSON.stringify(agents) === JSON.stringify(before)) return;
@@ -136,6 +137,8 @@ export async function changeAgent(route, id, fields = {}, words) {
   sending.add(id);
   try {
     const answer = await ask(`/api/agents/${route}`, { agent: id, ...fields }, words);
+    const agent = agentsState().agents.find(agent => agent.id === id) ?? answer?.agent;
+    if (route === "allow" && isRow(agent)) markWaiting([agent]);
     putRow(answer?.agent);
     void loadAgents({ again: true });
     return { done: true };
@@ -153,6 +156,7 @@ async function allowAll(cards) {
   cards.forEach(card => sending.add(card.agent));
   try {
     const answer = await ask("/api/agents/allow", { agents: cards.map(({ label, ...card }) => card) }, joinWords(cards));
+    markWaiting(cards.map(({ agent, label }) => ({ id: agent, label })));
     (answer?.agents ?? []).forEach(putRow);
     void loadAgents({ again: true });
     return { done: true };
@@ -175,8 +179,26 @@ async function allowAll(cards) {
 const waiting = createSlice("ui.agents.waiting", []);
 export const waitingChats = (state = getState()) => state["ui.agents.waiting"];
 
-function markWaiting({ id, label }) {
-  waiting.update(rows => rows.some(row => row.id === id) ? rows : [...rows, { id, label }]);
+function markWaiting(agents) {
+  const ids = new Set(agents.map(({ id }) => id));
+  // Only a read started after this approval can show that the link is gone.
+  const approvedAfter = newest;
+  waiting.update(rows => [
+    ...rows.filter(row => !ids.has(row.id)),
+    ...agents.map(({ id, label }) => ({ id, label, approvedAfter, gone: false })),
+  ]);
+}
+
+function checkWaiting(agents, turn) {
+  waiting.update(rows => {
+    const next = rows.flatMap(row => {
+      if (turn <= row.approvedAfter) return [row];
+      const agent = agents.find(({ id }) => id === row.id);
+      if (agent) return row.gone || agent.state === "taken_back" ? [] : [row];
+      return [row.gone ? row : { ...row, gone: true }];
+    });
+    return next.length === rows.length && next.every((row, index) => row === rows[index]) ? rows : next;
+  });
 }
 
 function dropWaiting(id) {
@@ -186,8 +208,9 @@ function dropWaiting(id) {
 // Opens the chat of an allowed agent when its row is in the list. Answers false when the row did not arrive during
 // the refresh.
 async function openChat(id) {
-  const found = await refreshUntil(entries => entries.some(entry => entry.id === id));
-  if (!found) return false;
+  const gone = () => waitingChats().some(row => row.id === id && row.gone);
+  const found = await refreshUntil(entries => gone() || entries.some(entry => entry.id === id));
+  if (!found || gone()) return false;
   location.hash = `s=${encodeURIComponent(id)}`;
   // The card took the focus with it.
   if (document.activeElement === document.body) document.getElementById("history")?.focus({ preventScroll: true });
@@ -200,15 +223,21 @@ export function WaitingChats() {
   const rows = useStore(waitingChats);
   const [busy, setBusy] = useState(false);
   if (!rows.length) return null;
-  const lines = rows.map(({ id, label }) =>
-    html`<p key=${id} class="join-where" role="status">${label} was allowed. Its chat is not in the list yet.</p>`);
+  const lines = rows.map(({ id, label, gone }) =>
+    html`<p key=${id} class="join-where" role="status">${gone
+      ? `${label} is no longer linked. Join again to open its chat.`
+      : `${label} was allowed. Its chat is not in the list yet.`}</p>`);
 
   async function refresh(event) {
     if (event.detail > 1 || busy) return;
     setBusy(true);
     try {
-      for (const { id } of waitingChats()) {
-        if (await openChat(id)) dropWaiting(id);
+      const pending = waitingChats().filter(row => !row.gone);
+      await loadAgents({ again: true });
+      for (const { id } of pending) {
+        const stillWaiting = waitingChats().some(row => row.id === id && !row.gone);
+        const listed = getState().sessions?.some(entry => entry.id === id);
+        if ((stillWaiting || listed) && await openChat(id)) dropWaiting(id);
       }
     } finally {
       setBusy(false);
@@ -218,8 +247,8 @@ export function WaitingChats() {
   return html`
     <div class="join-waiting">
       ${lines}
-      <button type="button" class="secondary" aria-disabled=${busy ? "true" : undefined}
-        onClick=${refresh}>Refresh chat list</button>
+      ${rows.some(row => !row.gone) && html`<button type="button" class="secondary" aria-disabled=${busy ? "true" : undefined}
+        onClick=${refresh}>Refresh chat list</button>`}
     </div>
   `;
 }
@@ -235,11 +264,11 @@ let drawn = false;
 function waitingPlace(state = getState()) {
   const { sessions = [] } = state;
   const rows = waitingChats(state);
-  // A second device can withdraw access before the chat arrives. A failed read alone proves nothing.
-  const { agents } = agentsState(state);
-  const left = rows.filter(row => !sessions.some(({ id }) => id === row.id)
-    && !agents.some(agent => agent.id === row.id && agent.state === "taken_back"));
-  if (left.length !== rows.length) waiting.update(() => left);
+  const left = rows.filter(row => row.gone || !sessions.some(({ id }) => id === row.id));
+  if (left.length !== rows.length) {
+    waiting.update(() => left);
+    return;
+  }
   const stand = left.length > 0 && sessions.length > 0;
   if (stand && !drawn) {
     drawn = true;
@@ -349,9 +378,6 @@ export function JoinCard({ agent, onDone, focus = false }) {
     if (!result.done) return result.words ? refuse(result) : undefined;
     setDraft(id, null);
     onDone?.();
-    // The card is gone and the chat can be late into the list: the status stands in its place from now on, and
-    // `waitingPlace` drops it as soon as the chat is listed.
-    markWaiting(agent);
     await openChat(id);
   }
 
@@ -424,8 +450,6 @@ function AllowAll({ agents, onDone }) {
     }
     for (const { agent } of cards) setDraft(agent, null);
     onDone?.();
-    // The status stands in the place of the cards at once; each row of it goes when its chat is listed (`waitingPlace`).
-    for (const { agent, label } of cards) markWaiting({ id: agent, label });
     // The list of chats shows them now, as after one "Allow". No chat opens.
     await refreshUntil(entries => cards.every(card => entries.some(entry => entry.id === card.agent)));
   }

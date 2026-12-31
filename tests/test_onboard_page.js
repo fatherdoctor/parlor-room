@@ -4,14 +4,12 @@
 // gets a message. Every name is invented. tests/test_first_setup.js takes the fake from here.
 // The states that come after the first agent, the asking, the passkey mode and a sign-in link moved to
 // tests/test_onboard_page_more.js, which takes the fake and the helpers from here. Each file runs only its own
-// checks: the 13 declarations here are 15 tests, because the story and the arrival each run at two widths, the last
-// check runs without a browser, and the 12 declarations there are 12 tests.
+// checks. The story and arrival each run at two widths, and the last check runs without a browser.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
 const { serveApp, web } = require("./web_source.js");
 
 // One module of the page as a node script, for the check that needs no browser at the end of this file.
@@ -38,6 +36,7 @@ async function until(check, words) {
 // address, "GET" for the list of the agents, and "sessions" for the chat list. `server.held` names the chats whose row
 // the list of chats leaves out until the test takes them out.
 async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse = () => null, start = "", signedIn = true } = {}) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -529,9 +528,10 @@ function waitingTests() {
 // stands in the place of the card, and the button opens the chat when the row arrives, without another allowance.
 async function lateChatNodeTests() {
   const { FakeNode, fakeDocument, memoryStorage } = require("./test_device_prefs.js");
-  const rivet = agentOf("Rivet");
-  const agents = [rivet];
+  let rivet;
+  const agents = [];
   const rows = [];
+  let readAgents = () => reply({ agents: structuredClone(agents) });
   const posts = [];
   const reply = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
   // Every stand-in this test puts on the globals goes back afterwards, whatever the answer, so the test cannot reach
@@ -550,7 +550,7 @@ async function lateChatNodeTests() {
     window: Object.assign(new FakeNode("window"), { matchMedia: () => ({ matches: false }) }),
     fetch: async (url, options) => {
       const pathname = url.split("?")[0];
-      if (options?.method !== "POST") return pathname === "/api/agents" ? reply({ agents: structuredClone(agents) }) : reply({});
+      if (options?.method !== "POST") return pathname === "/api/agents" ? readAgents() : reply({});
       const body = JSON.parse(options.body);
       const word = pathname.split("/").at(-1);
       posts.push([word, body]);
@@ -569,6 +569,7 @@ async function lateChatNodeTests() {
     connectList(async () => sessions.update(() => rows.slice()), () => {});
     const { html, render } = await load("vendor/preact-htm.js");
     const { FirstAgent } = await load("onboard/first-agent.js");
+    const { loadAgents } = await load("onboard/join-card.js");
     const host = new FakeNode("div");
     render(html`<${FirstAgent} site=${{ name: "Test site" }} />`, host);
     const wait = async (words, check) => {
@@ -584,21 +585,54 @@ async function lateChatNodeTests() {
     };
     const said = words => host.textContent.includes(words);
     const button = () => host.all(node => node.localName === "button" && node.textContent === "Refresh chat list")[0] ?? null;
-    await wait("the card", () => host.all(node => node.localName === "form").length > 0);
-    fire(host.all(node => node.localName === "form")[0], "Submit");
-    // The status stands in the place of the card at once. The refresh asks for the list twenty times and then gives up.
-    await wait("the status", () => said("Rivet was allowed. Its chat is not in the list yet."));
-    await new Promise(resolve => setTimeout(resolve, 7000));
-    assert.ok(button() !== null, "the button stands");
-    assert.equal(globalThis.location.hash, "", "the chat is not open");
-    // The row arrives, and one press of the button opens the chat; the allowance is not sent again.
-    rows.push({ id: "claude-rivet", label: "Rivet" });
-    fire(button(), "click");
-    await wait("the chat opens", () => globalThis.location.hash === "#s=claude-rivet");
-    await wait("the status goes", () => !said("Rivet was allowed"));
-    assert.ok(button() === null, "the button goes with the status");
-    assert.deepEqual(posts.filter(([word]) => word === "allow"),
-      [["allow", { agent: "claude-rivet", handle: "rivet", write: true, wake: true }]]);
+    for (const outcome of ["arrival", "leave"]) {
+      rows.length = 0;
+      sessions.update(() => []);
+      posts.length = 0;
+      hash = "";
+      rivet = agentOf("Rivet");
+      agents.push(rivet);
+      await loadAgents();
+      await wait("the card", () => host.all(node => node.localName === "form").length > 0);
+      let olderRead;
+      let finishOlder;
+      if (outcome === "leave") {
+        readAgents = () => new Promise(resolve => { finishOlder = resolve; });
+        olderRead = loadAgents();
+        readAgents = () => reply({}, 503);
+      }
+      fire(host.all(node => node.localName === "form")[0], "Submit");
+      // The status stands in the place of the card at once. The refresh asks for the list twenty times and then gives up.
+      await wait("the status", () => said("Rivet was allowed. Its chat is not in the list yet."));
+      if (outcome === "arrival") await new Promise(resolve => setTimeout(resolve, 5500));
+      assert.ok(button() !== null, "the button stands");
+      assert.equal(globalThis.location.hash, "", "the chat is not open");
+      if (outcome === "leave") {
+        for (const [name, read] of [
+          ["an older read", async () => { finishOlder(reply({ agents: [] })); await olderRead; }],
+          ["a failed read", async () => { await loadAgents(); }],
+        ]) {
+          await read();
+          assert.ok(button(), name);
+        }
+        agents.length = 0;
+        readAgents = () => reply({ agents });
+        fire(button(), "click");
+        await wait("the retry goes after a successful read without the agent", () => !button());
+        assert.match(host.all(node => node.getAttribute?.("role") === "status")
+          .map(node => node.textContent).join(" "), /join.*again/i);
+        assert.equal(globalThis.location.hash, "");
+      } else {
+        rows.push({ id: "claude-rivet", label: "Rivet" });
+        fire(button(), "click");
+        await wait("the chat opens", () => globalThis.location.hash === "#s=claude-rivet");
+        await wait("the status goes", () => !said("Rivet was allowed"));
+        assert.ok(button() === null, "the button goes with the status");
+      }
+      assert.deepEqual(posts.filter(([word]) => word === "allow"),
+        [["allow", { agent: "claude-rivet", handle: "rivet", write: true, wake: true }]]);
+      agents.length = 0;
+    }
   } finally {
     Object.assign(globalThis, kept);
   }
@@ -609,5 +643,5 @@ if (require.main === module) {
   arrivalTests();
   cardTests();
   waitingTests();
-  test("the late chat on objects of its own, with the page modules on node", lateChatNodeTests);
+  test("the late chat on node when its row arrives or the agent leaves", lateChatNodeTests);
 }
