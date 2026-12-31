@@ -497,9 +497,9 @@ the real `agy`, so make one wake by hand and see that it arrives before you rely
 
 ## Send pictures to an agent
 
-Update the helper and the server together. A writable Claude Code session or Codex bridge advertises picture input
-in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers
-cannot take pictures. For Gemini the way is built and switched off, see below. Text sends still work as before.
+Update the helper and the server together. A writable Claude Code session, a Codex bridge or a Gemini session
+advertises picture input in its snapshot. A direct Codex connection needs the app-server to run under the server
+account. Older helpers cannot take pictures. Text sends still work as before.
 
 A send can include one to four uploaded pictures, each at most 1 MiB, with or without text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
@@ -516,21 +516,18 @@ Neither the server nor the helper tries again on its own.
 
 ### Gemini (Antigravity CLI)
 
-`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page takes no pictures for Gemini and
-the gate refuses them. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and
-a tmux server of its own:
-
-| Try | What the gate does until it is known |
-| --- | --- |
-| Ctrl+U with one and with two attached pictures and a text | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more |
-| A draft of one and of two lines in the box | It refuses the send. It cannot put a draft aside |
-| The copy of a picture: the same bytes, in `.user_uploaded` beside `.system_generated` of the conversation | A copy that it does not find, or with other bytes, leaves the send `unsure` |
-| Pictures with no text | The changelog of `agy` names this first for 1.6.1. When Enter does nothing, the send stays `unsure` |
+A Gemini chat takes one to four pictures with a text; a picture without a text is refused, and the send stays
+`unsent`. While Gemini works, the page says "Gemini takes no picture in this step. Send it again in a moment." and
+keeps the draft. This was tried with a real `agy` 1.5.30: 20 of 20 pictures arrived, idle and while it worked, also
+two at once and a JPEG. `GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` stays the quick switch: a
+person sets it to `False` to turn the pictures off again, and the page then takes none and the gate refuses such a
+send. Files stay off for Gemini, see "Send files to an agent" below.
 
 The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
-picture. The gate never presses Escape. When a picture stays in the box, the page says "A picture is still in the box
-of the terminal. Remove it there.", and the next send with pictures is refused. A send of text alone does not look
-at the box, so it takes along what stands there, as it does with a draft.
+picture. It cannot put a draft aside, so a box with a draft refuses the send. The gate never presses Escape; a stop
+presses one guarded Ctrl+U, and when a picture stays, it presses nothing more. When a picture stays in the box, the
+page says "A picture is still in the box of the terminal. Remove it there.", and the next send with pictures is
+refused. A send of text alone does not look at the box, so it takes along what stands there, as it does with a draft.
 
 `delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
 an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came

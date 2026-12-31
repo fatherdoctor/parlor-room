@@ -255,7 +255,8 @@ those, have a mark.
 
 When the agent of a chat takes pictures, a **+** stands in the message box. Choose up to four pictures there, paste them, or
 drop them onto the box. They wait above the text, each with an **x** to take it out, and they stay with the draft of their
-chat while you look at another one. A message can also be pictures alone.
+chat while you look at another one. A message can also be pictures alone. A chat with Gemini is the one place that needs
+a text with them: there a message of pictures alone is refused.
 
 The page makes each picture small before it leaves the device: at most 2,000 pixels a side and 1 MiB. The new file has no
 place data and nothing else that the camera wrote into the photo. A moving GIF becomes a still. For a file that the browser
@@ -268,6 +269,7 @@ message does not arrive:
 - "A picture is still in the box of the terminal. Remove it there."
 - "The terminal has a draft."
 - "Codex takes no picture in this step. Send it again in a moment."
+- "Gemini takes no picture in this step. Send it again in a moment." — while Gemini works on a message.
 
 When it says "Your terminal draft was saved. Restore it in the terminal.", the text that stood in the terminal is safe: press
 Ctrl+S there to show it again. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
@@ -299,8 +301,8 @@ The box can also say what the agent does first:
   200 KB. Answer in the terminal.
 - "The agent needs a tool on its computer to read this kind of file." Codex, for a PDF or an office file.
 
-A Gemini chat takes no file yet. Where it takes no pictures either, the **+** says "This agent takes no pictures or
-files yet."
+A Gemini chat takes no file yet; its **+** takes pictures, with a text of their own. An older helper that takes
+neither says "This agent takes no pictures or files yet."
 
 A file that cannot be added has its own box, "NAME was not added", with the reason. Choose another file or select **Go on
 without a file**; until then your question does not go.

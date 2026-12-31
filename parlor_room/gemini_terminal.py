@@ -12,8 +12,10 @@ of docs/designs/stop-a-turn.md, section 6: `agy`. A question refuses, and no
 key clears a text in the box.
 
 A send with pictures takes the guarded steps of Claude (`PictureSend`) with the
-sign of Antigravity CLI. It is off until a person has tried it with a real
-`agy`: `GeminiGate.pictures_tried`.
+sign of Antigravity CLI: a Gemini chat takes one to four pictures with a text,
+a picture without a text is refused, and while Gemini works the page says "Gemini
+takes no picture in this step. Send it again in a moment." Tried with a real
+`agy` 1.5.30. `GeminiGate.pictures_tried` stays the quick switch to turn off.
 
 A permission menu of `agy` can be answered from the page by the number of one
 row (`MenuAnswers`). It is off while nobody attaches that object.
