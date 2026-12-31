@@ -1,5 +1,6 @@
 // The header menu: open and close, its entries with the `menu:*` slots, and the Connection details of the selected
 // session.
+import { PHONE } from "../lib/phone.js";
 import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { provide, useSlot } from "../core/slots.js";
@@ -46,7 +47,7 @@ function showDetails() {
     : [["Status", element("session-status-text").textContent]];
   startSettingsDetails(active, state);
   render(html`<${DetailRows} rows=${rows} session=${active?.id}
-    choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
+    choices=${matchMedia(PHONE).matches} />`, element("connection-details"));
   element("open-menu").focus();
   element("details-dialog").showModal();
 }

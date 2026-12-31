@@ -1,4 +1,5 @@
 // The menu button of the header, with what it opens: the drawer on a phone, the rail on a desktop.
+import { PHONE } from "../lib/phone.js";
 import { drawer, rail, sessionsButton, upcalls } from "../core/legacy-dom.js";
 
 // A call into the module above this one (see core/legacy-dom.js). The name is bound through a pattern because the
@@ -6,7 +7,7 @@ import { drawer, rail, sessionsButton, upcalls } from "../core/legacy-dom.js";
 const { refreshSessionSummaries } = upcalls("refreshSessionSummaries");
 
 export function initSessionDrawer() {
-  const mobile = window.matchMedia("(max-width: 44rem)");
+  const mobile = window.matchMedia(PHONE);
   // Share the foot, including the live usage button, with the list that is visible.
   const foot = document.querySelector(".rail-foot");
   const usage = document.querySelector("#usage");
@@ -37,7 +38,7 @@ export function initSessionDrawer() {
       } else {
         if (foot) {
           drawer.append(foot);
-          foot.insertBefore(usage, foot.lastElementChild);
+          if (usage) foot.insertBefore(usage, foot.lastElementChild);
         }
         sessionsButton.focus();
         drawer.showModal();
@@ -69,7 +70,7 @@ export function initSessionDrawer() {
     if (drawer.open) return;
     if (foot) {
       rail.append(foot);
-      bar.insertBefore(usage, next);
+      if (bar) bar.insertBefore(usage, next);
     }
     pointerDownInside = false;
     syncToggle();

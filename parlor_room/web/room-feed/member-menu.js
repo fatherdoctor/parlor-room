@@ -1,6 +1,7 @@
 // The one menu of a face: the same in the head, in the list of the members and at a message. It is a modal dialog, so the
 // browser keeps the focus in it, closes it on Escape and gives the focus back to the button that opened it. The room draws
 // it beside the feed and never in a row (index.js), so a refresh of the messages does not move it.
+import { PHONE } from "../lib/phone.js";
 import { request } from "../core/api.js";
 import { anchorDialog } from "../lib/anchored-dialog.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -33,7 +34,7 @@ export async function changeMember(action, roomId, memberId, extra) {
 // `site` is the label of that site, or null for a local member. The mark itself is SiteMark of external.js.
 export const siteWords = site => site ? `, External, ${site}` : "";
 
-export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
+export const isSheet = () => matchMedia(PHONE).matches;
 
 // `opener` is the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and
@@ -43,6 +44,7 @@ export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
 // member that belongs to it, and null for a local one.
 export function MemberMenu({ roomId, member, site, opener, offers, refused: word, openChat, listName, rename, onClose }) {
   const dialog = useRef(null);
+  const [sheet, setSheet] = useState(isSheet);
   // While the question stands, the side of its Remove: "start" or "end".
   const [asking, setAsking] = useState(null);
   const [note, setNote] = useState("");
@@ -55,12 +57,16 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
   useLayoutEffect(() => {
     dialog.current.showModal();
     if (rename) loadRenameStyle();
+    const media = matchMedia(PHONE);
+    const update = () => setSheet(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, []);
   useLayoutEffect(() => {
-    if (!asking) return anchorDialog(dialog.current, opener);
+    if (!asking && !sheet) return anchorDialog(dialog.current, opener);
     dialog.current.style.removeProperty("left");
     dialog.current.style.removeProperty("top");
-  }, [asking, opener]);
+  }, [asking, opener, sheet]);
   useLayoutEffect(() => { (dialog.current.querySelector(".cancel") ?? dialog.current.querySelector("button"))?.focus(); }, [asking]);
 
   async function run(action, extra, words) {
@@ -100,7 +106,7 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
   function closeFromBackdrop(event) {
     const node = dialog.current;
     if (event.target !== node || byHabit(event)) return;
-    if (isSheet()) return node.close();
+    if (sheet) return node.close();
     if (!asking) return; // The shared anchor handles the wide menu's backdrop.
     const { left, top, right, bottom } = node.getBoundingClientRect();
     const { clientX: x, clientY: y } = event;
@@ -129,7 +135,8 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
   ].filter(Boolean);
   // A press beside the menu lands on the dialog itself.
   return html`
-    <dialog class=${`member-menu ${asking ? "member-question desktop-window desktop-question" : "desktop-panel"}`}
+    <dialog class=${["member-menu", asking && "member-question",
+      !sheet && (asking ? "desktop-window desktop-question" : "desktop-panel")].filter(Boolean).join(" ")}
       ref=${dialog} aria-label=${`${name}${siteWords(site)}`} onClose=${onClose} onKeyDown=${press} onClick=${closeFromBackdrop}>
       <div class="menu-body">
         <div class="member" data-color=${member.color}>
@@ -140,8 +147,8 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
         </div>
         ${asking ? html`
           <p>Remove ${name} from this room? Its chat goes on.</p>
-          <div class="actions desktop-actions">
-            ${isSheet() && asking === "start" ? [remove, cancel] : [cancel, remove]}
+          <div class=${sheet ? "actions" : "actions desktop-actions"}>
+            ${sheet && asking === "start" ? [remove, cancel] : [cancel, remove]}
           </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}>${entries}</div>`}
         <p class="menu-note" role="status">${note === NUDGED.sent && REFUSED[word] || note}</p>
       </div>
