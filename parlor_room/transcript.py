@@ -196,10 +196,12 @@ class TranscriptAdapter:
 
         # A large append can leave an unread interval between the two views. Keep the last
         # complete view while each look works through that interval.
-        gap = previous is not None and bool(previous.events) and cursor_order(tail.earlier)[0] > previous.end
+        unread = previous is not None and cursor_order(tail.earlier)[0] > previous.end
+        gap = unread and bool(previous.events)
         if wanted <= 0 and (not gap or not filling):
             return tail
-        if previous is not None and not gap:
+        # An empty view has nothing to keep, but its cursor still lies before the unread interval.
+        if previous is not None and not unread:
             tail = self.reuse_history(tail, previous)
             wanted = MIN_MESSAGES - sum(event["kind"] == "message" for event in tail.events)
 
@@ -304,8 +306,7 @@ class TranscriptAdapter:
             self.finish_receipt("unconfirmed")
         self.end_queue()
         if path == self.path:
-            # Rebuild the session fields for the new owner from the same transcript.
-            self.before.tail = None
+            # The same file goes on: what was read of it stays, and a late look still finds its text there.
             return
         self.path = path
         self.asked, self.offered, self.answered = {}, {}, {}
@@ -386,6 +387,7 @@ class TranscriptAdapter:
                 if not came:
                     self.view = secrets.token_hex(16)
                 self.context = {}
+                self.before.tail = None  # Only a new scan of the tail fills the session fields again.
             for held in (self.receipt, self.late):
                 # A message that went out before the file was there waits for the file of this same path.
                 if held and held.generation == NEW:

@@ -1,14 +1,67 @@
 """Keep messages visible across a burst of transcript records without messages."""
 
+import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from parlor_room.transcript import TranscriptAdapter
+from parlor_room.transcript import MAX_HISTORY_SCAN, TranscriptAdapter
 from test_history_paging import claude_row, encode, timestamp
 
 
+HIDDEN = encode({"type": "OTHER"}, 100 * 1024 - 1) + b"\n"
+
+
 class TranscriptFillTests(unittest.TestCase):
+    def test_a_burst_after_an_empty_look_leaves_no_hole(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "chat.jsonl"
+            path.write_bytes(HIDDEN * 15)
+            adapter = TranscriptAdapter(path)
+            self.assertEqual(adapter.snapshot()["events"], [])
+            with path.open("ab") as target:
+                target.write(encode(claude_row(["Between"], 1)) + b"\n" + HIDDEN * 12)
+            adapter.snapshot()
+            snapshot = adapter.snapshot()
+            rows, cursor = [event["text"] for event in snapshot["events"]], snapshot["earlier"]
+            while cursor is not None:
+                page = adapter.earlier_page(snapshot["generation"], cursor)
+                rows, cursor = [event["text"] for event in page["events"]] + rows, page["earlier"]
+            self.assertEqual(rows, ["Between"])
+
+    def test_session_fields_come_back_after_the_owner_was_away(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "chat.jsonl"
+            path.write_bytes(encode({**claude_row(["Hello"], 1), "gitBranch": "main"}) + b"\n")
+            adapter = TranscriptAdapter(path)
+            self.assertEqual(adapter.snapshot()["context"], {"branch": "main"})
+            with patch.object(adapter, "owner_current", return_value=False):
+                self.assertIsNone(adapter.snapshot()["generation"])
+            self.assertEqual(adapter.snapshot()["context"], {"branch": "main"})
+
+    def test_each_look_stays_within_the_read_limit(self):
+        class CountedSource(io.BytesIO):
+            read_bytes = 0
+
+            def read(self, size=-1):
+                data = super().read(size)
+                self.read_bytes += len(data)
+                return data
+
+        chat = b"".join(encode(claude_row([f"Message {number}"], 1)) + b"\n" for number in range(20))
+        payload = chat + HIDDEN * 25
+        for sizes in ([len(payload)] * 4, [len(chat)] + [len(payload)] * 4):
+            with self.subTest(looks=len(sizes)):
+                adapter = TranscriptAdapter("unused")
+                for size in sizes:
+                    source = CountedSource(payload[:size])
+                    info = os.stat_result((0, 123, 0, 0, 0, 0, size, 0, 0, 0))
+                    events, _ = adapter.history(source, info, size)
+                    self.assertLessEqual(source.read_bytes, MAX_HISTORY_SCAN)
+                self.assertGreaterEqual(len(events), 5)
+
     def test_history_across_hidden_records(self):
         for provider in ("claude", "gemini"):
             for batch, with_message in ((1, False), (15, False), (15, True)):
@@ -32,7 +85,7 @@ class TranscriptFillTests(unittest.TestCase):
                     first = adapter.snapshot()
                     first["events"][0]["text"] = "changed"
                     self.assertEqual(messages(adapter.snapshot()["events"]), expected)
-                    hidden = encode({"type": "OTHER"}, 100 * 1024 - 1) + b"\n"
+                    hidden = HIDDEN
                     inside_burst = "Message inside the burst"
                     appended = [hidden] * 15
                     if with_message:
