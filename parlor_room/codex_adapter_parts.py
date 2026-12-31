@@ -19,6 +19,8 @@ OPEN_SECONDS = 4
 # The short line for a picture that is too large to show, which the trim of a snapshot line still knows by its ID.
 TOO_LARGE_ID = "picture-too-large"
 TOO_LARGE_TEXT = "A picture that is too large to show here"
+# The row of a picture that Codex made and that the store refused (507).
+FULL_TEXT = "Picture made. It is not shown here, because the picture folder is full"
 
 
 class FrameTooLarge(ConnectionError):
@@ -199,8 +201,11 @@ def _remember(self, raw, events, turn_id=None, notice=None):
                     self.save_generated(item_id, clean)
                     self.generated[item_id] = None
                 else:
-                    self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id)
-            except (ValueError, OSError, pictures.Refusal):
+                    self.generated[item_id] = pictures.issue(clean, "", self.thread_id, item_id, once=True)
+            except pictures.Refusal as refusal:
+                if refusal.code == 507:
+                    text = FULL_TEXT
+            except (ValueError, OSError):
                 pass
     elif item_type == "agentMessage":
         role, kind, text = "assistant", "message", raw.get("text")

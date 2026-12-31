@@ -334,7 +334,7 @@ class OwnFiles:
         now, over = self.clock(), incoming - TOTAL_BYTES
         # Without the folder there is nothing to remove.
         with suppress(FileNotFoundError), private_folder(self.root) as root, private_folder("files", root) as files:
-            kept, emptied = [], set()  # (time, size, id, name) of the files that stay; the IDs that lost one
+            kept, emptied = [], set()  # (time, size, (id, name)) of the files that stay; the IDs that lost one
             for file_id in filter(pictures.is_id, os.listdir(files)):
                 # One folder that cannot be trusted does not stop the sweep of the others.
                 with suppress(OSError, ValueError), private_folder(file_id, files) as folder:
@@ -348,15 +348,17 @@ class OwnFiles:
                             os.unlink(name, dir_fd=folder)
                             emptied.add(file_id)
                         elif file_id != keeping:
-                            kept.append((info.st_mtime, info.st_size, file_id, name))
-            over += sum(size for _, size, _, _ in kept)
-            for written, size, file_id, name in sorted(kept):
-                if over <= 0 or written > now - pictures.ROOM_SECONDS:
-                    break
+                            kept.append((info.st_mtime, info.st_size, (file_id, name)))
+
+            def remove(key):
+                file_id, name = key
                 with suppress(OSError, ValueError), private_folder(file_id, files) as folder:
                     os.unlink(name, dir_fd=folder)
                     emptied.add(file_id)
-                    over -= size
+                    return True
+                return False
+
+            over = pictures.free_space(kept, incoming, TOTAL_BYTES, now, remove)
             for file_id in filter(pictures.is_id, os.listdir(files)):
                 # Only an empty folder goes. A new one that lost nothing can be that of a write that runs now.
                 with suppress(OSError):

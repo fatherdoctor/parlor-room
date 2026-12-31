@@ -17,7 +17,7 @@ import uuid
 
 from . import files, pictures, transcript
 from .codex_adapter_more import LIST_RETRY, SETTINGS, is_wider
-from .codex_adapter_parts import CodexRejected
+from .codex_adapter_parts import FULL_TEXT, CodexRejected
 from .messages import validate_message
 
 MAX_HANDLES = 64  # The queued sends that stay editable. The oldest one goes first.
@@ -505,15 +505,19 @@ class Rollout(transcript.TranscriptAdapter):
         return rows, earlier, positions
 
 
-def _keep_made(self, images):
-    """Keep pictures that Codex made for the owner-checked preview. The caller holds no lock."""
+def _keep_made(self, images, rows):
+    """Keep pictures that Codex made for the owner-checked preview. The caller holds no lock. One that finds no space says
+    so in its row of `rows`, which are still those of this read alone."""
     kept = {}
     for name, encoded in images.items():
         try:
             clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES, "image/png")[1]
             kept[name] = (self.save_generated(name, clean) and None if self.save_generated is not None
-                          else pictures.issue(clean, "", self.thread_id, name))
-        except (TypeError, ValueError, OSError, pictures.Refusal):
+                          else pictures.issue(clean, "", self.thread_id, name, once=True))
+        except pictures.Refusal as refusal:
+            if refusal.code == 507 and name in rows:
+                rows[name]["text"] = FULL_TEXT
+        except (TypeError, ValueError, OSError):
             continue
     return kept
 
@@ -600,7 +604,7 @@ def _saved_page(self, status, before=None):
         with self.read_unlocked():
             try:
                 result = reader.read(self._root, self._file_owner, previous, cursor, known)
-                made = self._keep_made(reader.images)
+                made = self._keep_made(reader.images, result[0] if result else {})
             except (OSError, ValueError, RecursionError, TypeError, KeyError):
                 result = False
     finally:

@@ -345,7 +345,7 @@ class WindowsCodexAdapter(CodexAdapter):
         if windows_pipe.WINDOWS:
             self._file_owner = windows_pipe.process_identity(os.getpid()).sid
 
-    def _keep_made(self, images):
+    def _keep_made(self, images, rows):
         # The pipe carries no picture receipts and must not store image files.
         return {}
 

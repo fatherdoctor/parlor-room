@@ -33,7 +33,7 @@ from .onboard.paths import NAME, own_folder
 from .pictures_more import (
     FOLDER_VARIABLE, HEX_ID, KEEP_SECONDS, MAX_CAPTION, MAX_PICTURES, MAX_RECORD, MAX_WAITING, MIB, MOVES, PAGE_BYTES,
     ROOM_SECONDS, SHOW_BYTES, SWEEP_SECONDS, TEMPORARY_NAME, WAITING_SECONDS, Attempt, Owner, OwnPlace, attempt,
-    checked_paths, cleaned, digest, issue, is_id, is_name, journal, names, no_picture, one_line, owner_pictures,
+    checked_paths, cleaned, digest, free_space, issue, is_id, is_name, journal, names, no_picture, one_line, owner_pictures,
     owner_sweeps, packet, read_reply, receive, redeem, validate_headers,
 )
 from .pictures_parts import FILE_NAME, SCHEMA, ListDatabase, Place, Submission, Work, add_strip_hash
@@ -44,6 +44,7 @@ from .room.pipeline import Refusal
 
 DATABASE_NAME = "pictures.sqlite"
 UPLOAD_LIMIT, UPLOAD_WINDOW = 20, 600
+# Of the server's list, and of the pictures in the folder of one agent account.
 TOTAL_BYTES = 1024 * MIB
 
 
