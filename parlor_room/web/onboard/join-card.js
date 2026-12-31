@@ -16,6 +16,9 @@ import { canName, nameAgent, openNames, skipName, useAgents } from "../sessions/
 import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const ANSWER_MS = 8000;
+// A read that gave nothing at all. The page cannot say then who asks, so it says that it cannot read them and that it
+// asks again; it does not say that there are none, because the terminal of the agent tells its owner to press Allow.
+const NO_ANSWER = "The requests to join cannot be read now. The page tries again.";
 
 export const PROGRAMS = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", gemini: "Gemini CLI" };
 const WHY = { no_terminal: "It runs in a plain terminal.", owner_says_no: "Its owner did not allow this." };
@@ -28,9 +31,10 @@ const HANDLE_REFUSED = {
 
 // --- What the server says ---
 
-// `state` is "loading", "ready", "off" (503: `line` says why) or "none" (404 or 403: the page is as before). `drafts` has for
-// the ID of an agent what the person did in its card: { handle, write, wake, note }. The card can stand in two places at
-// once, and both show the same.
+// `state` is "loading", "ready", "off" (the answers cannot be read, and `line` says why: the word of the server, or the
+// words of a read that gave no answer) or "none" (404 or 403: the page is as before). `drafts` has for the ID of an agent
+// what the person did in its card: { handle, write, wake, note }. The card can stand in two places at once, and both show
+// the same.
 const slice = createSlice("ui.agents", { state: "loading", line: "", agents: [], drafts: {} });
 export const agentsState = (state = getState()) => state["ui.agents"];
 const update = part => slice.update(current => ({ ...current, ...part }));
@@ -67,7 +71,9 @@ export async function loadAgents({ again = false } = {}) {
     if ([401, 403, 404].includes(error.status)) update({ state: "none", line: "", agents: [], drafts: {} });
     // What the person typed stays until the answers can be read again.
     else if (error.status === 503) update({ state: "off", line: refusal(error), agents: [] });
-    // With no answer the page keeps what it knew, and asks again with the next refresh.
+    // No answer at all: the read took too long, or its connection broke. The page says so, asks again at the next read,
+    // and a good answer clears the line. It keeps what it knew and what the person typed.
+    else update({ state: "off", line: NO_ANSWER });
   } finally {
     if (running === turn) running = 0;
   }
