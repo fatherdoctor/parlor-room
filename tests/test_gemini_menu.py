@@ -129,6 +129,22 @@ class ReaderTests(unittest.TestCase):
                 self.assertTrue(menu.labels[allow].startswith("Yes, "))
                 self.assertTrue(menu.labels[deny].startswith("No, "))
 
+    def test_two_menus_can_have_the_review_key_in_their_footer(self):
+        command = "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review"
+        diff = "  ↑/↓ Navigate · f full diff · ctrl+r Review"
+        for menu, keys, known in (
+                ("command", command, True), ("create_file", diff, True),
+                ("command", diff, False), ("create_file", command, False),
+                ("command", command + "s", False), ("create_file", diff + " · x Other", False),
+                ("edit_file", diff, False), ("outside_file", "  ↑/↓ Navigate · ctrl+r Review", False)):
+            for columns in ("120", "80"):
+                with self.subTest(menu=menu, keys=keys, columns=columns):
+                    rows, width = four(menu, columns)
+                    plain = read_menu(rows, width, self.listed)
+                    found = read_menu([*rows[:-2], keys, rows[-1]], width, self.listed)
+                    self.assertEqual(found and (found.kind, found.text, found.allow, found.deny),
+                                     (plain.kind, plain.text, plain.allow, plain.deny) if known else None)
+
     def test_every_other_screen_gives_nothing(self):
         command, wide = four("command")
         footer = command[-1]

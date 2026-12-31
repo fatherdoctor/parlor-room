@@ -4,7 +4,8 @@ Send pastes the literal text into the verified foreground session, also a
 text of several lines with raw paste. The transcript confirms delivery, which
 may happen after the current reply. A send refuses while the look says
 `dialog`: no person has tried a paste into the menus of `agy`
-(`GeminiGate.verify_submission`).
+(`GeminiGate.verify_submission`). It also refuses while a picture is attached in
+the box, because the picture would go out with the message.
 
 Stop presses Escape once for the turn that the page showed, in the steps of
 Claude (`ClaudeGate.try_stop`), and only for the program that passed the trial
@@ -12,7 +13,7 @@ of docs/designs/stop-a-turn.md, section 6: `agy`. A question refuses, and no
 key clears a text in the box.
 
 A send with pictures takes the guarded steps of Claude (`PictureSend`) with the
-sign of Antigravity CLI. It is off until a person has tried it with a real
+sign of Antigravity CLI, and only while the chat is idle. It is off until a person has tried it with a real
 `agy`: `GeminiGate.pictures_tried`.
 
 A permission menu of `agy` can be answered from the page by the number of one
@@ -437,11 +438,11 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     reply = {"receipts": gate.picture_receipts(request)}
                 elif kind == "send":
                     action = "gate_send"
-                    gate.draft_refused = False
+                    gate.box_refusal = ""
                     accepted = gate.send(request, uid)
                     # The session can still end with it in the queue; then the page takes its word back.
                     reply = {"accepted": accepted, **({"queued": True} if accepted and gate.queued is True else {}),
-                             **({"reason": "draft"} if not accepted and gate.draft_refused is True else {})}
+                             **({"reason": gate.box_refusal} if not accepted and gate.box_refusal else {})}
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.

@@ -88,7 +88,8 @@ def read_menu(rows, columns, listed):
     body = rows[rule + 1:]
     top = ["", *menu["above_thing"]]
     keys, left = menu["footer"]
-    if (body[:len(top)] != top or body[-3:-1] != ["", keys]
+    # `other_keys`: further whole rows that this menu can have in the place of its row of keys.
+    if (body[:len(top)] != top or len(body) < 3 or body[-3] or body[-2] not in (keys, *menu.get("other_keys", ()))
             or not footer_fits(body[-1], left, columns, listed)):
         return None
     body = body[len(top):-3]

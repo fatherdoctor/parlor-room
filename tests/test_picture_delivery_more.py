@@ -18,6 +18,7 @@ from test_codex_adapter import ScriptedWebSocket, THREAD
 from parlor_room import pictures
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, attached_pictures
+from parlor_room.messages import MessageError
 from parlor_room.sessions import Session
 
 
@@ -123,7 +124,7 @@ class MediaBox(terminal.FakeTerminal):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
         self.program = "agy"
         self.mode, self.draft, self.count = mode, draft, count
-        self.off = False
+        self.off, self.written = False, 0
         self.cancel = mode in ("cleared", "stays")  # the first try of Enter finds a changed pane
         self.paths = []
         self.uploads = gate.transcript.parents[2] / ".user_uploaded"
@@ -135,8 +136,10 @@ class MediaBox(terminal.FakeTerminal):
 
     def values(self):
         rows = self.draft.split("\n")
+        # In the mode "writes" the agent begins to write at the first picture, and no two looks are the same then.
+        self.written += self.mode == "writes" and self.count > 0
         return dict(super().values(), pane_input_off=int(self.off), cursor_x=2 + len(rows[-1]),
-                    cursor_y=len(self.above()) + len(rows))
+                    cursor_y=len(self.above()) + len(rows), history_size=self.written)
 
     def screen(self):
         shown = self.draft.replace("\n", "\n  ") or "\x1b[90mAsk anything\x1b[0m"
@@ -292,7 +295,8 @@ class GeminiDelivery(DeliveryRig):
         for mode, draft, attached, count, text, keys, state, reason, left in (
                 ("one", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("four", "", 0, 4, "Moss\nKite", "path path path path text enter", "delivered", None, 0),
-                ("turn", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
+                ("turn", "", 0, 1, "Moss", "", "unsent", "picture_later", 0),
+                ("writes", "", 0, 1, "Moss", "path", "unsent", "attached", 1),
                 ("old", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("one line", "Pebble", 0, 1, "Moss", "", "unsent", "draft", 0),
                 ("two lines", "Pebble\nJuniper", 0, 1, "Moss", "", "unsent", "draft", 0),
@@ -315,6 +319,53 @@ class GeminiDelivery(DeliveryRig):
                     adapter = self.gemini_session(gate, gate.endpoint).adapter
                     with patch.object(adapter, "exchange", side_effect=lambda *args, **kwargs: gate.status()):
                         self.assertIn("Remove it there", adapter.snapshot()["status"])
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_what_is_pasted_and_what_waits(self):
+        left = "Remove it there"
+        for name, mode, draft, count, with_picture, keys, why in (
+                ("idle", "", "", 0, False, "text enter", None),
+                ("idle", "", "", 0, True, "path text enter", None),
+                ("busy", "turn", "", 0, False, "text enter", None),
+                ("busy", "turn", "", 0, True, "", "picture_later"),
+                ("a draft", "", "Pebble", 0, False, "text enter", None),
+                ("a draft", "", "Pebble", 0, True, "", "draft"),
+                ("an attached picture", "", "", 1, False, "", left),
+                ("an attached picture", "", "", 1, True, "", "attached"),
+                ("an attached picture, busy", "turn", "", 1, False, "", left),
+                ("an attached picture, busy", "turn", "", 1, True, "", "attached"),
+                ("an attached picture and a draft", "", "Pebble", 1, False, "", left)):
+            with self.subTest(name, with_picture=with_picture):
+                gate, box = self.gemini(mode, draft, count)
+                # A text looks at the box also while the pictures are off.
+                gate.pictures_tried = with_picture
+                gate.send_seconds = 0.5
+                self.serve(gate.endpoint, GeminiHandler, gate=gate)
+                session = self.gemini_session(gate, gate.endpoint)
+
+                def send():
+                    """Why the page keeps the message, or None when it went out."""
+                    if with_picture:
+                        return self.send(gate, batch()).get("reason")
+                    try:
+                        session.send("Moss", session.read()["generation"])
+                    except MessageError as error:
+                        return str(error)
+
+                status = session.read()
+                self.assertEqual(left in status["status"], count > 0 and mode != "turn")
+                self.assertEqual(status["phase"] == "idle", name == "idle", "a wake needs an idle box")
+                reason = send()
+                self.assertEqual((box.keys, box.draft, box.count) if why else box.keys,
+                                 ([], draft, count) if why else keys.split())
+                if why is None:
+                    self.assertIsNone(reason)
+                    self.assertEqual(box.entered, [(int(with_picture), draft + "Moss")])
+                    continue
+                self.assertIn(why, reason)
+                box.mode, box.draft, box.count = "", "", 0
+                self.assertIsNone(send(), "the message goes when the box is empty and the chat is idle")
+                self.assertEqual(box.entered, [(int(with_picture), "Moss")])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_takes_no_picture_before_a_person_has_tried_it(self):
