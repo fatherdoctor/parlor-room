@@ -39,15 +39,43 @@ for (const [name, width, height, touch, phone] of [
       assert.equal(await page.getByRole("menuitem", { name: "Members", exact: true }).count(), phone ? 1 : 0);
       await page.keyboard.press("Escape");
 
+      await page.route("**/api/usage", route => route.fulfill({ json: { families: {
+        claude: { read_at: timestamp, meters: [{ label: "All models", window: "week", used: 42 }] },
+      } } }));
+      await page.evaluate(async () => (await import("/usage/ring.js")).loadUsage());
       await openChat(room);
       await shows(".rail", !phone);
       await shows("#composer-context", !phone);
+      const incoming = page.locator('#events .message[data-role="agent"] > .body').first();
+      const bordered = await incoming.evaluate(node => {
+        const root = document.documentElement;
+        const { look } = root.dataset;
+        delete root.dataset.look;
+        const bordered = getComputedStyle(node).borderTopWidth !== "0px";
+        root.dataset.look = look;
+        return bordered;
+      });
+      assert.equal(bordered, phone, "the incoming message has a bubble in the base style");
       // On a phone the own message is a whole bubble, and a short answer has its time in its line.
       const share = await page.locator('.message[data-role="operator"]').last().evaluate(node =>
         node.querySelector(".body").getBoundingClientRect().width / node.getBoundingClientRect().width);
       assert.ok(phone ? share > .99 : share < .8, `the own message takes ${share} of the line`);
       await page.waitForFunction(() => [...document.querySelectorAll("#events .stamp")].at(-1)?.dataset.place === "line");
       assert.equal(await page.locator("#events .stamp").last().isVisible(), phone, "the time of the short answer");
+      const ring = page.locator(".usage-ring");
+      await ring.waitFor({ state: "attached" });
+      assert.equal(await ring.isVisible(), true);
+      await ring.click();
+      const sheet = await page.locator(".usage-sheet[open]").boundingBox();
+      assert.ok(sheet.y >= 0 && sheet.y + sheet.height <= height + 1, JSON.stringify(sheet));
+      if (phone) {
+        assert.ok(Math.abs(sheet.width - width) <= 1 && Math.abs(sheet.y + sheet.height - height) <= 1,
+          JSON.stringify(sheet));
+      } else {
+        assert.ok(sheet.width < width && sheet.y + sheet.height <= (await ring.boundingBox()).y,
+          JSON.stringify(sheet));
+      }
+      await page.keyboard.press("Escape");
       const box = await page.locator("#composer").boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width && box.y + box.height <= height, JSON.stringify(box));
     }, { snapshot, viewport: { width, height }, touch });

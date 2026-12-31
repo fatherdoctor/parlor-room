@@ -2,7 +2,8 @@
 
 What the browser page does once a session is listed.
 
-When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden. The message box
+When no conversation is open, choose an agent or a room. On a phone, open **Chats** if the list is hidden.
+A phone held sideways keeps the phone layout, with the chats in the drawer and **Limits** in the chat header when usage is available. The message box
 shows only while a chat or a room is open. For an agent that takes no messages from the page it says "View-only agent".
 
 ## Send while an agent works

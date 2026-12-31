@@ -300,3 +300,25 @@
   .events[data-times] .activity summary { transform: translateX(-4.5rem); }
   .events[data-times] .activity > summary .row-time { visibility: visible; }
 }
+
+/* Match the upright bubble when a short touch screen also meets the wide bubble rules. */
+@media (min-width: 44.0625rem) and (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  html .message[data-kind="message"] > .body {
+    padding: .5rem .625rem;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    background: var(--raised);
+  }
+  html .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { max-inline-size: none; }
+  :root:not([data-look]) .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    padding: .5rem .625rem;
+    border-radius: .5rem;
+    background: var(--bubble);
+  }
+  :root .message[data-role="operator"]:not([data-other]) .copy { padding-block-end: 0; }
+  :root .message .copy { line-height: 1.4; }
+  .message .stamp { inset-block-end: .5rem; inset-inline-end: .625rem; }
+  :root .message[data-role="operator"]:not(:has(> .receipt)) .stamp { inset-inline-end: .625rem; }
+  :root .message .stamp[data-place="tap"] { inset-block-end: -.55rem; border-color: var(--line); background: var(--panel); }
+  :root .message .stamp[data-place="line"] { visibility: visible; }
+}
