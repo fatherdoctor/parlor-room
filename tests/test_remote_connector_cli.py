@@ -81,6 +81,36 @@ class ConnectorCLITest(unittest.TestCase):
         with Store(self.folder) as store:
             self.assertEqual(store.bindings(), {})
 
+    def test_leave_separates_an_unconfirmed_removal_from_a_missing_binding(self):
+        row = {'provider': 'codex', 'local_id': 'local'}
+        cases = (
+            # (name, the local chats, the reply fault, the exit status, stderr, a request sent, the bindings after)
+            ('lost reply keeps the record', {'chat': row}, connector_cli.connector.RemoteError('invalid_reply'),
+             1, 'unconfirmed', True, {'chat': row}),
+            ('missing binding sends nothing', {}, None, 1, 'No binding', False, {}),
+            ('a confirmed removal drops the record', {'chat': row},
+             connector_cli.connector.RemoteError('chat_not_bound'), 0, None, True, {}),
+        )
+        for name, chats, fault, status, shown, sent, kept in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                with Store(folder) as store:
+                    store.initialize('https://127.0.0.1:8448', ['a' * 64])
+                    state = store.read()
+                    state.update(host='h0123456789ab', revision=1, key='b' * 64, chats=dict(chats))
+                    store.write(state)
+                err = io.StringIO()
+                with patch.object(connector_cli.connector, 'post', side_effect=fault) as post, \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    self.assertEqual(connector_cli.run(args('leave', folder, chat='chat')), status)
+                self.assertEqual(post.called, sent)
+                if shown is None:
+                    self.assertNotIn('unconfirmed', err.getvalue())
+                else:
+                    self.assertIn(shown, err.getvalue())
+                with Store(folder) as store:
+                    self.assertEqual(store.bindings(), kept)
+
     def test_dispatch_and_private_argument_errors(self):
         with patch.object(connector_cli, 'run', return_value=0) as run:
             main.main(['connector', 'status', str(self.folder)])

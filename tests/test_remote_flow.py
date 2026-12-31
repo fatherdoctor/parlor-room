@@ -11,12 +11,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import registry
 from parlor_room.access import COOKIE, Access
 from parlor_room.main import remote_listeners
-from parlor_room.remote import connector, pins
+from parlor_room.remote import connector, connector_cli, pins, protocol
 from parlor_room.remote.connector_file import Store
 from parlor_room.remote.local_chats import LocalChats
 from parlor_room.server import Server
@@ -95,6 +96,16 @@ def new_registration(folder, label):
     transcript.write_bytes(encode(claude_row([label], 1)) + b"\n")
     transcript.chmod(0o600)
     registry.link(registrations, "claude", transcript=str(transcript), pid=os.getpid(), identifier="sample")
+    return transcript
+
+
+def second_registration(folder, identifier, label):
+    """One more read-only registration in the same folder, for a second chat of one connector."""
+    transcript = folder / f"{identifier}.jsonl"
+    transcript.write_bytes(encode(claude_row([label], 1)) + b"\n")
+    transcript.chmod(0o600)
+    registry.link(folder / "registrations", "claude", transcript=str(transcript), pid=os.getpid(),
+                  identifier=identifier)
     return transcript
 
 
@@ -239,3 +250,90 @@ class RemoteFlowTests(unittest.TestCase):
             owner_data = json.dumps(browser.call("GET", "/api/hosts", owner)[1])
             self.assertFalse(any(value in audit.getvalue() or value in owner_data for value in exposed),
                              "A fixture credential escaped through a public surface")
+
+    def test_unconfirmed_leave_recovers_through_one_run_of_the_loop(self):
+        """A leave whose reply is lost keeps the local record; a leave the console answers for itself
+        is confirmed at once. One run of the loop then drops only the chat the console confirms is
+        gone, and a second chat stays through the recovery and the retry."""
+
+        real_post = connector.post
+
+        def lost_after_removal(state, route, body, **kw):
+            answer = real_post(state, route, body, **kw)
+            if route == protocol.LEAVE:
+                raise connector.RemoteError("invalid_reply")  # the console removed it; the reply never came
+            return answer
+
+        def lost_before_delivery(state, route, body, **kw):
+            if route == protocol.LEAVE:
+                raise connector.RemoteError("invalid_reply")  # the request never reached the console
+            return real_post(state, route, body, **kw)
+
+        cases = (
+            # (name, the console already dropped the chat, the reply fault, the leave's exit status,
+            #  the bindings after one run of the loop, the retry's exit status)
+            ("after the removal", False, lost_after_removal, 1, {"chat-b"}, 1),
+            ("before the delivery", False, lost_before_delivery, 1, {"chat-a", "chat-b"}, 0),
+            ("a confirmed answer", True, None, 0, {"chat-b"}, 1),
+        )
+        for name, gone, lose, status, after_recovery, retry in cases:
+            with (self.subTest(case=name), tempfile.TemporaryDirectory(prefix="remote-leave-") as temp,
+                  contextlib.ExitStack() as stack, contextlib.redirect_stderr(io.StringIO())):
+                root = Path(temp)
+                trust = root / "remote"
+                trust.mkdir(mode=0o700)
+                cert, key = make_cert(trust)
+                access = Access(str(root / "access.json"))
+                owner = access.redeem(access.issue())
+                settings = site(root, (cert, key))
+                service = stack.enter_context(remote_listeners(settings))
+                browser = Browser(stack.enter_context(serve(settings)))
+                created, row = browser.call("POST", "/api/hosts", owner,
+                                            {"label": "Bench", "providers": ["claude"]})
+                self.assertEqual(created, 201)
+                host = row["id"]
+                url = f"https://{LOOPBACK}:{service.addresses[0][1]}"
+                certificate = pins.pem_pin(cert)
+                folder = root / "connector"
+                new_registration(folder, "Synthetic answer from bench")
+                second_registration(folder, "second", "Synthetic answer from bench two")
+                for identifier, chat in (("sample", "chat-a"), ("second", "chat-b")):
+                    code = service.hosts.issue_code(host, "claude", chat=chat)
+                    with Store(folder) as store:
+                        connector.enroll(store, url, certificate, host, code,
+                                         LocalChats(folder, [folder]), identifier)
+
+                # The leave command under test, on the first chat.
+                command = SimpleNamespace(connector_action="leave", folder=folder, chat="chat-a")
+                err, out = io.StringIO(), io.StringIO()
+                if gone:
+                    # The console drops the chat by another way before the leave, so its answer will
+                    # be the definite one that the chat is no longer bound.
+                    service.hosts.remove_chat("chat-a", host=host, revision=1)
+                if lose is None:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(connector_cli.run(command), status)
+                    # A definite answer confirms the removal: the record drops at once, never "unconfirmed".
+                    self.assertNotIn("unconfirmed", err.getvalue())
+                    self.assertIn("Binding removed.", out.getvalue())
+                    kept = {"chat-b"}
+                else:
+                    with patch.object(connector_cli.connector, "post", side_effect=lose), \
+                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(connector_cli.run(command), status)
+                    self.assertIn("unconfirmed", err.getvalue())
+                    kept = {"chat-a", "chat-b"}
+                with Store(folder) as store:
+                    self.assertEqual(set(store.bindings()), kept)
+
+                # One run of the loop reconciles: only the chat the console confirms gone leaves.
+                with Store(folder) as store:
+                    connector.Connector(store, LocalChats(folder, [folder])).step()
+                    self.assertEqual(set(store.bindings()), after_recovery)
+
+                # The retry then settles the record: the confirmed missing chat is gone either way,
+                # and the second chat survives.
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(connector_cli.run(command), retry)
+                with Store(folder) as store:
+                    self.assertEqual(set(store.bindings()), {"chat-b"})
