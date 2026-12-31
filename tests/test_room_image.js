@@ -351,24 +351,82 @@ test("Edit of a refused text-only message brings the caption back and leaves no 
   }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
 });
 
-test("a reload during a send keeps the text and says that the picture is lost", async () => {
-  await withRoom(async ({ page, emit, count }) => {
-    await emit(fixture);
-    await addImage(page, small);
-    await field(page).fill("Look at this");
+// A reload loses the local picture. Whether the room can have the message is another question, and only a message whose
+// request got no answer warns about it. `leave` brings the message with the photo to the state that the reload meets.
+test("a reload keeps the text of a message with a photo, and warns only when the room may have it", async () => {
+  const caption = "What is on this one?";
+  const row = page => page.locator('.feed .message[data-role="operator"]').filter({ hasText: caption });
+  const post = async (page, text) => {
+    await field(page).fill(text);
     await field(page).press("Enter");
-    await until(() => count("send") === 1, "the send");
-    await page.reload();
-    await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
-    await emit(fixture);
-    await again(page).waitFor();
-    await again(page).click();
-    const menu = page.getByRole("dialog", { name: "Not sent" });
-    await menu.getByText("The picture is lost.").waitFor();
-    assert.equal(await menu.getByRole("menuitem", { name: "Send again" }).count(), 0);
-    assert.equal(await page.locator('.message[data-role="operator"]').last().locator(".copy").textContent(), "Look at this");
-    assert.equal(await field(page).inputValue(), "");
-  }, { send: () => new Promise(() => {}) });
+  };
+  const postPhoto = async page => {
+    await addImage(page, small);
+    await post(page, caption);
+  };
+  const silent = () => new Promise(() => {});
+  const table = [
+    { name: "a pending send", warns: true, send: silent, leave: async ({ page, count }) => {
+      await postPhoto(page);
+      await until(() => count("send") === 1, "the send");
+    } },
+    { name: "a new try that waits behind another post", warns: true,
+      send: (route, count) => count <= 4 ? route.abort() : silent(), leave: async ({ page, count }) => {
+        await postPhoto(page);
+        await again(row(page)).waitFor({ timeout: 20000 });
+        await post(page, "Another post");
+        await until(() => count("send") === 5, "the other post");
+        await again(row(page)).click();
+        await page.getByRole("menuitem", { name: "Send again" }).click();
+        await again(row(page)).waitFor({ state: "detached" });
+      } },
+    { name: "a queued post that never left", warns: false, send: silent, leave: async ({ page, count }) => {
+      await post(page, "Another post");
+      await until(() => count("send") === 1, "the other post");
+      await postPhoto(page);
+      await row(page).waitFor();
+      assert.equal(count("upload"), 0, "the photo waits");
+    } },
+    { name: "a definite refusal", warns: false,
+      send: route => route.fulfill({ status: 409, json: { error: "other" } }), leave: async ({ page }) => {
+        await postPhoto(page);
+        await again(row(page)).waitFor();
+      } },
+  ];
+  for (const { name, warns, send, leave } of table) {
+    await withRoom(async ({ page, emit, calls, count }) => {
+      await emit(fixture);
+      await leave({ page, count });
+      const sends = count("send");
+      // The second reload reads what the first one wrote.
+      for (let reload = 0; reload < 2; reload++) {
+        await page.reload();
+        await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
+        await emit(fixture);
+        await again(row(page)).waitFor();
+      }
+      const title = warns ? "Not sure it arrived" : "Not sent";
+      assert.equal(await again(row(page)).textContent(), `${title}. Check options`, name);
+      assert.equal(await row(page).locator(".receipt").getAttribute("data-word"), warns ? "Not sure" : "Not sent", name);
+      await again(row(page)).click();
+      const menu = page.getByRole("dialog", { name: title, exact: true });
+      const reason = await menu.locator("#not-sent-reason").textContent();
+      assert.match(reason, /picture/i, name);
+      assert.equal(/look at the room/i.test(reason), warns, `${name}: ${reason}`);
+      assert.equal(await menu.getByRole("menuitem", { name: "Send again" }).count(), 0, name);
+      assert.equal(await field(page).inputValue(), "", name);
+      assert.equal(count("send"), sends, `${name}: a reload sends nothing`);
+      if (!warns) return;
+
+      // The room took the first request after all.
+      const { client_msg_id } = calls.find(([kind, body]) => kind === "send" && body.text === caption)[1];
+      const seq = fixture.messages.at(-1).seq + 1;
+      const late = own(seq, { text: caption, client_msg_id });
+      await emit({ ...fixture, messages: [...fixture.messages, late], images: { ...fixture.images, [late.id]: record(seq) } });
+      await again(row(page)).waitFor({ state: "detached" });
+      assert.equal(await row(page).count(), 1, `${name}: one message`);
+    }, { send });
+  }
 });
 
 test("a picture can be pasted or dropped, and a file that the room refuses is named at once", async () => {

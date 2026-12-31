@@ -21,7 +21,8 @@ const REPEAT_WAITS_MS = [1000, 2000, 4000];
 const REFUSED = "The room did not take the message.";
 const UNCONFIRMED = "Look before you send it again.";
 const IMAGE_LOST = "The picture is lost.";
-const failedTitle = post => post.state === "unconfirmed" && post.line !== IMAGE_LOST ? "Not sure it arrived" : "Not sent";
+const IMAGE_LOST_UNCONFIRMED = "The picture is no longer on this page. Look at the room before you post it again.";
+const failedTitle = post => post.state === "unconfirmed" ? "Not sure it arrived" : "Not sent";
 
 // The table of `clean_body` in room/cli.py: a space-like character becomes a space, and the other characters that the
 // room refuses go. People paste both kinds without seeing them.
@@ -48,8 +49,9 @@ function setPosts(roomId, posts) {
   try {
     if (!posts.length) browserSession()?.removeItem(postKey(roomId));
     else {
-      browserSession()?.setItem(postKey(roomId), JSON.stringify(posts.map(({ id, text, at, state, image, line }) =>
-        ({ id, text, at, state, image: Boolean(image) || line === IMAGE_LOST }))));
+      // A message that waits for another try after one with no answer may be in the room already.
+      browserSession()?.setItem(postKey(roomId), JSON.stringify(posts.map(({ id, text, at, state, image, imageLost, unsure }) =>
+        ({ id, text, at, state: state === "waiting" && unsure ? "unconfirmed" : state, image: Boolean(image || imageLost) }))));
     }
   } catch {
     // Storage can be turned off. The messages then live as long as the page.
@@ -71,9 +73,11 @@ export function restorePosts(roomId) {
   const posts = (saved ?? []).filter(item => typeof item?.text === "string" && /^[0-9a-f]{32}$/.test(item.id)).map(item => {
     // A message that waited behind another one never left.
     const state = item.state === "stored" ? "stored" : ["waiting", "refused", "limited"].includes(item.state) ? "refused" : "unconfirmed";
-    const line = state === "stored" ? "" : item.image ? IMAGE_LOST : state === "refused" ? REFUSED : UNCONFIRMED;
-    return { id: item.id, text: item.text, at: Number.isSafeInteger(item.at) ? item.at : 0, image: null, state, until: null,
-      line };
+    const imageLost = Boolean(item.image);
+    const line = state === "stored" ? "" : state === "refused" ? (imageLost ? IMAGE_LOST : REFUSED)
+      : imageLost ? IMAGE_LOST_UNCONFIRMED : UNCONFIRMED;
+    return { id: item.id, text: item.text, at: Number.isSafeInteger(item.at) ? item.at : 0, image: null, imageLost, state,
+      until: null, line };
   });
   if (posts.length) setPosts(roomId, posts);
 }
@@ -126,11 +130,11 @@ export function sendPostAgain(roomId, id) {
   if (!opener || !post) return;
   const remove = () => setPosts(roomId, postsOf(roomId).filter(item => item.id !== id));
   openNotSentMenu(opener, post.line, [
-    ...(post.line === IMAGE_LOST ? [] : [{ words: "Send again", act() {
+    ...(post.imageLost ? [] : [{ words: "Send again", act() {
       const fresh = current();
       if (!fresh) return;
       if ((fresh.until ?? 0) > Date.now()) return fresh.line;
-      change(roomId, id, { state: "waiting", line: "", until: null });
+      change(roomId, id, { state: "waiting", line: "", until: null, unsure: fresh.state === "unconfirmed" });
       void run(roomId);
     } }]),
     { words: "Edit", act() {
