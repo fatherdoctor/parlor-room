@@ -1,4 +1,5 @@
-"""Reply triggers: scheduled rooms, cancellation, broke-off notices, clock skew, pruning and no wake table.
+"""Reply triggers: scheduled rooms, cancellation, broke-off notices, the notice of an ask whose time ended,
+clock skew, pruning and no wake table.
 
 The setup, the stand-ins and the constants are those of `test_room_triggers.py`.
 All members, rooms and messages are invented.
@@ -7,13 +8,31 @@ All members, rooms and messages are invented.
 import unittest
 from unittest.mock import patch
 
-from parlor_room.room import members, store, triggers
+from parlor_room.room import in_order, members, store, triggers
 from parlor_room.room.pipeline import Refusal
 
 try:
     from .test_room_triggers import ACTION_KEY, HOUR, MINUTE, NOW, ROSTER, TriggerCase
 except ImportError:
     from test_room_triggers import ACTION_KEY, HOUR, MINUTE, NOW, ROSTER, TriggerCase
+
+from test_room_wake import WakeCase, REPEAT, STOP
+
+
+class StoppedExpiryTests(WakeCase):
+    def test_a_stop_remains_known_after_the_wake_row_is_cleared(self):
+        seq = self.say("@claude-a please look")
+        self.tick()
+        self.tick(REPEAT)
+        self.tick(STOP)
+        self.read()
+        self.acknowledge(seq)
+        self.tick()
+        self.tick(15 * MINUTE)
+        self.tick()
+        store.configure([database.room for database in store.Database.configured.values()])
+        self.tick()
+        self.assertEqual(len(self.notices()), 1)
 
 
 class ScheduledTests(TriggerCase):
@@ -310,7 +329,10 @@ class BrokeOffTests(TriggerCase):
         for trigger_id in (used, stopped, late):
             self.refused(409, "trigger_consumed", self.decline, trigger_id, "runner-7", reason="failed")
         self.call(triggers.expire)
-        self.assertEqual((self.state(late), self.notices()), ("expired", []))
+        # The ask that ended another way gets none; the one whose time ended gets the one notice.
+        notice, = self.notices()
+        self.assertEqual((self.state(late), notice["body"], notice["sender_id"], notice["for_seq"]),
+                         ("expired", "@planner-b did not answer in time.", "room", self.trigger(late)["trigger_seq"]))
 
     def test_a_member_that_is_gone_is_named_by_its_id(self):
         trigger_id = self.ask_planner()
@@ -324,6 +346,115 @@ class BrokeOffTests(TriggerCase):
         with patch.object(self.gates.fanout, "stage", side_effect=Refusal(503, "policy_unavailable")):
             self.refused(503, "policy_unavailable", self.decline, trigger_id, "runner-7", reason="failed")
         self.assertEqual((self.state(trigger_id), self.notices()), ("open", []))
+
+
+class ExpiredAskTests(TriggerCase):
+    """The one notice of an ask whose time ended without an answer."""
+
+    def notices(self):
+        return self.rows("SELECT * FROM messages WHERE kind = 'notice' ORDER BY seq")
+
+    @staticmethod
+    def restart():
+        store.configure([database.room for database in store.Database.configured.values()])
+
+    def ask_planner(self):
+        return self.ask("@planner-b please plan this", "runner-7")
+
+    # The ends of an ask, each over its own room below.
+
+    def busy_at_each_look(self):
+        trigger_id = self.ask_planner()
+        self.set_wake(trigger_id, "deferred")  # the endpoint said "busy" at each look
+        self.now = NOW + 60 * MINUTE
+
+    def gone(self):
+        self.ask_planner()
+        self.active.discard("runner-7")
+        self.now = NOW + 60 * MINUTE
+
+    def after_i_work_on_it(self):
+        trigger_id = self.ask_planner()
+        self.acknowledge(trigger_id, "runner-7")
+        self.now = NOW + 5 * MINUTE + 4 * HOUR
+
+    def answered(self):
+        trigger_id = self.ask_planner()
+        self.reply(trigger_id, "runner-7")
+        self.now = NOW + 60 * MINUTE
+
+    def declined(self):
+        trigger_id = self.ask_planner()
+        self.decline(trigger_id, "runner-7", reason="declined")
+        self.now = NOW + 60 * MINUTE
+
+    def stopped_by_the_operator(self):
+        trigger_id = self.ask_planner()
+        self.call(triggers.cancel, {"trigger": trigger_id}, "stopped")
+        self.now = NOW + 60 * MINUTE
+
+    def after_wakes_stopped(self):
+        trigger_id = self.ask_planner()
+        self.set_wake(trigger_id, "stopped")  # the room had written "Wakes stopped" for this ask
+        self.now = NOW + 60 * MINUTE
+
+    def a_handoff(self):
+        self.handoffs = 5
+        asked = self.ask()
+        reply = self.reply(asked, body="@planner-b what do you think?")
+        self.call(triggers.open, "runner-7", reply.seq, "claude-a", "handoff")
+        self.now = NOW + 60 * MINUTE
+
+    def an_ask_in_an_order(self):
+        """The order passes the silent member over with its notice, and later the time of the same ask ends."""
+        self.settings.update(in_order=True, reply_wait=3 * MINUTE)
+        self.reply(self.ask("@claude-a and @planner-b please look"))
+        self.call(in_order.advance)
+        self.now = NOW + 3 * MINUTE
+        self.call(in_order.advance)
+        self.assertEqual((len(self.notices()), len(self.trigger_ids())), (1, 2))
+        self.now = NOW + 60 * MINUTE
+
+    def test_the_number_of_notices_after_two_passes_and_a_restart(self):
+        cases = (("busy at each look", self.busy_at_each_look, 1),
+                 ("gone", self.gone, 1),
+                 ("after 'I work on it'", self.after_i_work_on_it, 1),
+                 ("answered", self.answered, 0),
+                 ("declined", self.declined, 0),
+                 ("stopped by the operator", self.stopped_by_the_operator, 0),
+                 ("after 'Wakes stopped'", self.after_wakes_stopped, 0),
+                 ("a handoff", self.a_handoff, 0),
+                 ("an ask in an order", self.an_ask_in_an_order, 1))
+        for name, end, number in cases:
+            with self.subTest(name=name):
+                # A new room for each case: the notice of one case is no repeat of another.
+                self.doCleanups()
+                self.setUp()
+                end()
+                self.call(triggers.expire)
+                self.call(triggers.expire)
+                self.restart()
+                self.call(triggers.expire)
+                self.assertEqual(self.call(triggers.pending), [])
+                self.assertEqual(len(self.notices()), number)
+
+    def test_whichever_call_ends_the_ask_writes_the_notice(self):
+        calls = (("expire", lambda other: self.call(triggers.expire)),
+                 ("pending", lambda other: self.call(triggers.pending)),
+                 ("cancel", lambda other: self.call(triggers.cancel, {"all": True}, "paused")),
+                 ("a new ask", lambda other: self.ask("@codex-c please look", "codex-c")),
+                 ("a reply to another ask", lambda other: self.reply(other)),
+                 ("a decline of another ask", lambda other: self.decline(other)))
+        for name, end in calls:
+            with self.subTest(name=name):
+                self.doCleanups()
+                self.setUp()
+                late, other = self.ask_planner(), self.ask()
+                self.acknowledge(other)  # it stays open for 4 hours
+                self.now = NOW + 60 * MINUTE
+                end(other)
+                self.assertEqual((self.state(late), [notice["for_seq"] for notice in self.notices()]),
+                                 ("expired", [self.trigger(late)["trigger_seq"]]))
 
 
 class ClockTests(TriggerCase):

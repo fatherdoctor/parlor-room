@@ -15,7 +15,8 @@ What this module reads and writes outside its own table:
   mention that attaches takes the row away, so the controller looks again. Only the columns `trigger_id` and
   `state` are used, and a table that `wake.py` does not create yet counts as empty.
 - `store.find_duplicate`, `store.append` and `fanout.stage`, for the one notice of a chain that reached the
-  handoff limit and the one of an ask whose call broke off. `members.roster` gives the handle in the second one.
+  handoff limit, the one of an ask whose call broke off and the one of an ask whose time ended without an
+  answer. `members.roster` gives the handle in the last two.
 
 **Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
 All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
@@ -186,6 +187,20 @@ class Wake:
         return found is not None
 
     @classmethod
+    def state(cls, tx, trigger_id):
+        """The state of the wake row of a trigger, or None when there is no row, or no table."""
+        if not cls.known(tx):
+            return None
+        row = tx.execute("SELECT state FROM wake_state WHERE trigger_id = ?", (trigger_id,)).fetchone()
+        return None if row is None else row["state"]
+
+    @staticmethod
+    def was_stopped(tx, trigger_id):
+        table = tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wake_stops'").fetchone()
+        return table is not None and tx.execute("SELECT 1 FROM wake_stops WHERE trigger_id = ?",
+                                                (trigger_id,)).fetchone() is not None
+
+    @classmethod
     def cancel(cls, tx, trigger_ids):
         """The trigger ended: nothing may be sent for it any more."""
         if trigger_ids and cls.known(tx):
@@ -232,17 +247,25 @@ class Rows:
         """Correct the times that are later than the clock, then end the triggers that are past their life.
 
         After the clock was set back, a trigger lives one life from this read and no longer. Every call of this
-        module starts here, so none of them sees a trigger as open that is past its life.
+        module starts here, so none of them sees a trigger as open that is past its life. For the same reason the
+        notice of an ask whose time ended is written here: whichever call ends the ask, the end and the notice are
+        one transaction. Only an ask that a person of this site opened gets one, and none after "Wakes stopped".
+        Its cause is that of `decline` and `in_order.py`, so an ask has one such notice at most.
         """
         # MIN of a time and NULL is NULL, so a trigger without an acknowledgement keeps none.
         tx.execute("UPDATE reply_triggers SET opened_at = MIN(opened_at, :now),"
                    " working_at = MIN(working_at, :now), expires_at = MIN(expires_at, :now + life)"
                    " WHERE state = 'open'"
                    " AND (opened_at > :now OR working_at > :now OR expires_at > :now + life)", {"now": tx.now})
-        late = [row["trigger_id"] for row in tx.execute(
-            "SELECT trigger_id FROM reply_triggers WHERE state = 'open' AND expires_at <= ? ORDER BY rowid",
-            (tx.now,))]
-        cls.close(tx, late, "expired")
+        late = tx.execute("SELECT trigger_id, member_id, trigger_seq, source FROM reply_triggers"
+                          " WHERE state = 'open' AND expires_at <= ? ORDER BY rowid", (tx.now,)).fetchall()
+        # Read before `close`, which turns every wake row into `cancelled`.
+        untold = [row for row in late if row["source"] == "mention"
+                  and Wake.state(tx, row["trigger_id"]) != "stopped" and not Wake.was_stopped(tx, row["trigger_id"])]
+        cls.close(tx, [row["trigger_id"] for row in late], "expired")
+        for row in untold:
+            Room.notify(tx, f"broke-off:{row['trigger_id']}",
+                        f"@{Room.handle(tx, row['member_id'])} did not answer in time.", row["trigger_seq"])
 
     @staticmethod
     def own(tx, trigger_id, member_id):
@@ -611,7 +634,7 @@ def pending(tx):
 
 def expire(tx):
     """End the open triggers that are past their life: 60 minutes, or the working life from an
-    acknowledgement."""
+    acknowledgement. `Rows.settle` does it and writes the notices."""
     Rows.settle(tx)
 
 
