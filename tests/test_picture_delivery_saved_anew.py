@@ -4,6 +4,7 @@ import json
 import os
 import time
 import unittest
+from datetime import datetime, timezone
 
 import test_picture_delivery_more as more
 from picture_delivery_rig import DeliveryRig, picture, shades, value
@@ -56,11 +57,15 @@ class SavedAnew(DeliveryRig):
         self.assertEqual(self.send(gate, shades(1), "Moss", submission)["state"], "unsure")
         self.record(box)
         early, late = map(json.loads, gate.transcript.read_text().splitlines())
-        # The second record stands behind the place of the Enter, but its time is long before it.
+        # This record was appended after Enter, but its timestamp predates even the kept send row.
+        [kept] = (self.owner / "gemini").iterdir()
+        [pending] = json.loads(kept.read_text())
         written = late["created_at"]
-        late["created_at"] = "2020-01-01T00:00:00+00:00"
-        gate.transcript.write_text(f"{json.dumps(early)}\n{json.dumps(late)}\n")
-        self.assertEqual(self.receipts(gate, submission), {})
+        before_send = datetime.fromtimestamp(pending["time"] - 0.5, timezone.utc).isoformat()
+        for stamp in ("2020-01-01T00:00:00+00:00", before_send):
+            late["created_at"] = stamp
+            gate.transcript.write_text(f"{json.dumps(early)}\n{json.dumps(late)}\n")
+            self.assertEqual(self.receipts(gate, submission), {})
         late["created_at"] = written
         gate.transcript.write_text(f"{json.dumps(early)}\n{json.dumps(late)}\n")
         self.assertEqual(self.receipts(gate, submission), {submission: "step-2"})

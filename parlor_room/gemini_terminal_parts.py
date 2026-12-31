@@ -285,7 +285,7 @@ class GeminiPictureSend(PictureSend):
         proven = {}
         for row in group:
             message = next((message for message, stamp, offset in found
-                            if offset >= row["start"] and stamp >= row["time"] - RECEIPT_CLOCK_MARGIN), None)
+                            if offset >= row["start"] and stamp >= row["time"]), None)
             if message is None:
                 return {}
             proven[row["id"]] = message
