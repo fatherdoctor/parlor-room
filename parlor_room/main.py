@@ -227,9 +227,10 @@ def main(argv=None):
         except ValueError as error:
             parser.exit(1, f"parlor-room: {error}\n")
         # A lost file with a recovery copy is a case for `check`, which names --restore.
-        restorable = args.command == "check" and last_good_path(args.config).exists()
-        if args.command != "setup" and not args.config.exists() and not restorable:
-            parser.exit(1, say("no_site") + "\n")
+        if args.command != "setup" and not args.config.exists():
+            restorable = last_good_path(args.config).exists()
+            if not restorable or args.command != "check":
+                parser.exit(1, say("lost_site" if restorable else "no_site") + "\n")
     if args.command in ("setup", "check"):
         try:
             (run_setup if args.command == "setup" else run_check)(args, sessions.Settings)

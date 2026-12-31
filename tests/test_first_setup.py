@@ -397,9 +397,19 @@ class NoArgumentTests(unittest.TestCase):
         for name in ("Juniper", "Pebble"):
             self.assertEqual(run("setup", "--name", name)[0], 0)
         self.site.unlink()
+        backup = config_store.last_good_path(self.site)
+        saved = backup.read_bytes()
+        for command in ("serve", "key", "enroll-device"):
+            with self.subTest(command):
+                code, out, err = run(command)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("parlor-room check", err)
+                self.assertNotIn("parlor-room setup", err)
+                self.assertFalse(self.site.exists())
+                self.assertEqual(backup.read_bytes(), saved)
         self.assertIn("--restore", run("check")[2])
         self.assertEqual(run("check", "--restore")[0], 0)
-        self.assertTrue(self.site.exists())
+        self.assertEqual(json.loads(self.site.read_text())["site"]["name"], "Juniper")
 
 
 if __name__ == "__main__":
