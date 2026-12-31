@@ -29,6 +29,7 @@ class ScriptedWebSocket:
         self.responses = deque()
         self.writes = []
         self.next_read_events = []
+        self.resume_events = []
         self.status = "active"
         self.return_thread = THREAD
         self.settings = {}  # more keys of the thread in `thread/read`, such as its model or the path of its file
@@ -48,6 +49,12 @@ class ScriptedWebSocket:
             return
         if outcome is not None:
             response = outcome
+        elif method == "thread/resume":
+            self.responses.extend(self.resume_events)
+            self.resume_events.clear()
+            response = {"thread": {"id": self.return_thread, "status": {"type": self.status}}}
+        elif method == "thread/unsubscribe":
+            response = {}
         elif method == "thread/read":
             self.responses.extend(self.next_read_events)
             self.next_read_events.clear()

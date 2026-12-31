@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.masking import MASKED
+from parlor_room.snapshot import DecisionRefused
 from test_codex_adapter import MOCK_SOCKET, ScriptedWebSocket, THREAD, approval_event, completed, started
 
 
@@ -139,8 +140,8 @@ class CodexAdapterTests(unittest.TestCase):
         # Every character of the command stays, except that the token shape is hidden while the prompt waits.
         value = "gh" + "p_" + "x" * 40
         self.socket.next_read_events = [started(), approval_event(command=f"echo {value}")]
-        self.assertEqual(self.adapter.snapshot()["pending"][0]["summary"],
-                         f"Command: echo {MASKED}\nDirectory: /test")
+        self.assertEqual([part["text"] for part in self.adapter.snapshot()["pending"][0]["parts"]],
+                         [f"echo {MASKED}", "/test"])
 
     def test_a_pending_file_change_prompt_hides_a_token_shape(self):
         value = "gh" + "p_" + "x" * 40
@@ -162,7 +163,7 @@ class CodexAdapterTests(unittest.TestCase):
             self.socket.next_read_events = events
             with self.subTest(case=name):
                 view = self.adapter.snapshot()
-                summaries = [row["summary"] for row in view["pending"]]
+                summaries = [row["parts"][0]["text"] for row in view["pending"]]
                 shown = "\n".join([*summaries, *(row["text"] for row in view["events"])])
                 self.assertIn(hidden, shown)
                 self.assertNotIn(value, shown)
@@ -372,7 +373,7 @@ class CodexAdapterTests(unittest.TestCase):
         self.addCleanup(adapter.close)
         with self.assertRaises(ValueError):
             adapter.send("message", "irrelevant")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(DecisionRefused):
             adapter.decide("id", "accept")
         self.assertEqual(self.socket.writes, [])
 
@@ -380,12 +381,13 @@ class CodexAdapterTests(unittest.TestCase):
         self.socket.next_read_events = [
             started(), approval_event(command="probe\nDirectory: decoy \u202e text", cwd="/test\tpath"),
         ]
-        summary = self.adapter.snapshot()["pending"][0]["summary"]
-        self.assertEqual(summary.splitlines(), [
-            "Command: probe[LF]Directory: decoy [U+202E] text", "Directory: /test[TAB]path",
+        parts = self.adapter.snapshot()["pending"][0]["parts"]
+        self.assertEqual([part["text"] for part in parts], [
+            "probe[LF]Directory: decoy [U+202E] text", "/test[TAB]path",
         ])
-        self.assertIsNone(self.adapter._approval_summary(
-            "item/commandExecution/requestApproval", {"command": "x" * 2049, "cwd": "/test"}))
+        self.socket.next_read_events = [dict(approval_event(command="x" * 2049), id=17)]
+        self.assertEqual(self.adapter.snapshot()["pending"][0]["parts"], parts)
+        self.assertEqual(len(self.adapter.snapshot()["pending"]), 1)
 
     def test_approval_requires_exact_thread_and_supported_preview(self):
         self.socket.next_read_events = [
@@ -395,13 +397,14 @@ class CodexAdapterTests(unittest.TestCase):
         pending = self.adapter.snapshot()["pending"]
         self.assertEqual(len(pending), 1)
         self.assertNotEqual(pending[0]["id"], "provider-approval")
-        self.assertEqual(pending[0]["summary"], "Command: true\nDirectory: /test")
+        self.assertEqual([part["text"] for part in pending[0]["parts"]], ["true", "/test"])
         with self.assertRaises(ValueError):
             self.adapter.decide(pending[0]["id"], "acceptForSession")
         self.adapter.decide(pending[0]["id"], "decline")
         self.assertEqual(self.socket.writes[-1], {"id": "provider-approval", "result": {"decision": "decline"}})
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(DecisionRefused) as refused:
             self.adapter.decide(pending[0]["id"], "accept")
+        self.assertEqual(refused.exception.word, "closed")
         self.socket.next_read_events = [approval_event()]
         self.assertEqual(self.adapter.snapshot()["pending"], [])
 
@@ -412,9 +415,13 @@ class CodexAdapterTests(unittest.TestCase):
             "method": "serverRequest/resolved",
             "params": {"threadId": THREAD, "requestId": "provider-approval"},
         }]
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(DecisionRefused) as refused:
             self.adapter.decide(approval_id, "accept")
+        self.assertEqual(refused.exception.word, "closed")
         self.assertFalse(any("result" in message for message in self.socket.writes))
+        line, = self.adapter.snapshot()["answered"]
+        self.assertEqual((line["id"], line["word"]), (approval_id, "terminal"))
+        self.assertNotIn("by", line)
 
     def test_file_approval_waits_for_complete_provider_preview(self):
         file_approval = {
@@ -430,7 +437,7 @@ class CodexAdapterTests(unittest.TestCase):
             ]}},
         }, file_approval]
         pending = self.adapter.snapshot()["pending"]
-        self.assertIn('"diff": "+test"', pending[0]["summary"])
+        self.assertIn('"diff": "+test"', pending[0]["parts"][0]["text"])
         row = next(row for row in self.adapter.snapshot()["events"] if row["id"] == "file-1")
         self.assertFalse({"changes", "diff_unavailable"} & row.keys())
 
