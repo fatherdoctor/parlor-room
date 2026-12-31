@@ -120,6 +120,22 @@ for (const [source, ...addresses] of [
   [`${page}; ${page}:`, page, page], [`**${page.slice(0, 20)}** and`, page.slice(0, 20)], [`- ${page}`, page], [`| A |\n| --- |\n| ${page} |`, page],
   ['Look at https://example.org/Tide_(sea).', 'https://example.org/Tide_(sea)'], ['(https://example.org/Tide_(sea))', 'https://example.org/Tide_(sea)'],
   ['https://example.org/a,b;c is one', 'https://example.org/a,b;c'], ['HTTP://example.org:8080', 'HTTP://example.org:8080'],
+  // Brackets in a query are part of the address when they pair; the marks around it stay outside.
+  ['https://example.org/?q=[]', 'https://example.org/?q=[]'],
+  ['https://example.org/?q=[a](b)', 'https://example.org/?q=[a](b)'],
+  ['https://example.org/?filter[state]=open', 'https://example.org/?filter[state]=open'],
+  ['“https://example.org/?q=[a]”, he said', 'https://example.org/?q=[a]'],
+  // A bracket that does not pair stays out: the address ends before the first opener that no "]" closes, and before a "]".
+  ['https://example.org/?q=[a', 'https://example.org/?q='], ['https://example.org/?q=[a[b', 'https://example.org/?q='],
+  ['https://example.org/x]y', 'https://example.org/x'],
+  [`https://example.org/x]${'a'.repeat(4000)}`, 'https://example.org/x'],
+  [`https://example.org/?q=[${'a'.repeat(4000)}]`],
+  // Outside a query a bracket ends the address, and a ")" past the cut takes none of the address with it.
+  ['See https://example.org[1].', 'https://example.org'], ['https://example.org/page[1]', 'https://example.org/page'],
+  ['https://example.org/?q=open#top[1]', 'https://example.org/?q=open#top'],
+  ['https://example.org/?q=[]#top[1]', 'https://example.org/?q=[]#top'],
+  ['https://example.org/#top?q=[1]', 'https://example.org/#top?q='],
+  ['([https://example.org/Tide_(sea)])', 'https://example.org/Tide_(sea)'],
   ['https://[::1]:8443/x]', 'https://[::1]:8443/x'], ['<https://example.org/x>', 'https://example.org/x'],
   // None of these is one.
   ['`https://example.org`'], ['```\nhttps://example.org\n```'], ['xhttps://example.org'], ['https://'], ['https://...'], ['https:example.org'],
@@ -129,6 +145,11 @@ for (const [source, ...addresses] of [
   assert.deepEqual(descendants(drawn, 'a').map(node => [node.href, node.textContent, node.target, node.rel, node.className]),
     addresses.map(address => [address, address, '_blank', 'noreferrer noopener', 'address']), source);
 }
+// A bracket pair that a "(" follows reads as the words and address of a link, so the bare address ends before it and the
+// link that follows stands on its own.
+const pairThenLink = context.renderMarkdown('https://example.org/?q=[a][b](https://pebble.example/)');
+assert.deepEqual(descendants(pairThenLink, 'a').map(node => [node.href, node.textContent]),
+  [['https://example.org/?q=[a]', 'https://example.org/?q=[a]'], ['https://pebble.example/', 'b']]);
 // Inside a link an address is only its text, and the address of the link counts.
 const inside = context.renderMarkdown('[see https://example.org/x](https://pebble.example/y) [**https://example.org/x**](https://pebble.example/y)');
 assert.deepEqual(descendants(inside, 'a').map(node => node.href), ['https://pebble.example/y', 'https://pebble.example/y']);
