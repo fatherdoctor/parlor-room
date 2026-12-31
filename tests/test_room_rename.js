@@ -353,7 +353,7 @@ test("name conflicts identify the holder and how to recover the name", async () 
   const outside = { ...juniper, id: "out.3b7a0e94d1c5", site: "outside" };
   const groups = [
     [false, [juniper, outside, withHandles[1]], [], [
-      { error: "handle_reserved", value: "kite", reserved: true, older: true },
+      { error: "handle_reserved", value: "kite", reserved: true },
       { error: "handle_reserved", value: "pebble", older: true },
       { error: "handle_taken", value: "juniper" },
       { error: "name_taken", value: "Claude desk", label: true },
@@ -373,13 +373,13 @@ test("name conflicts identify the holder and how to recover the name", async () 
     let reply;
     await withRoom(async ({ sends, dialog, open, face, at, field, button }) => {
       for (const { error, value, reserved, older, label } of cases) {
-        reply = { error, ...(reserved && !older && { agent: holder.id, name: "Juniper", until: LAST_DAY }) };
+        reply = { error, ...(reserved && { agent: holder.id, name: "Juniper", until: LAST_DAY }) };
         const input = error === "name_taken" ? field : at;
         const before = sends.length;
         await open(face(list.length - 1));
         await input.fill(value);
         await button("Save").press("Enter");
-        const expected = older && !reserved ? /\S/ : reserved || !out ? "Juniper" : "Rivet";
+        const expected = reserved ? "Juniper" : /\S/;
         const note = dialog.locator('[role="alert"]').filter({ hasText: expected });
         await note.waitFor();
         const words = await note.textContent();
@@ -392,10 +392,14 @@ test("name conflicts identify the holder and how to recover the name", async () 
           assert.doesNotMatch(words, /Rivet/, "one name for one agent");
         }
         if (older && !reserved) assert.doesNotMatch(words, /January 21/);
-        if (label) assert.doesNotMatch(words, /Agents|Name and icon/, "no way that the server refuses again");
-        else if (out) assert.match(words, /Agents/);
-        else assert.doesNotMatch(words, /Agents/);
-        if (!label && (!older || reserved)) assert.match(words, /Name and icon/);
+        if (!reserved) {
+          assert.doesNotMatch(words, /Juniper|Rivet/, "an anonymous refusal cannot identify its holder");
+        } else if (out) {
+          assert.match(words, /Agents/);
+        } else {
+          assert.doesNotMatch(words, /Agents/);
+        }
+        if (reserved) assert.match(words, /Name and icon/);
         assert.equal(sends.length, before + 1);
         assert.equal(sends.at(-1)[1][error === "name_taken" ? "name" : "handle"], value);
         await button("Cancel").click();
