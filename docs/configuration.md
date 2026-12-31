@@ -291,7 +291,9 @@ makes up to 8 group rooms, the configured one included. No two rooms share an `i
 
 An exchange room is one group room that two sites share, each with its own Parlor Room. A site without this block has
 local rooms only. The owners pair the two sites at the terminal: one runs `parlor-room exchange invite CONFIG ROOM`, and
-the other `parlor-room exchange accept CONFIG ROOM` with that invitation. `ROOM` is the `id` of the room.
+the other `parlor-room exchange accept CONFIG ROOM` with that invitation. `ROOM` is the `id` of the room. Then each owner
+opens the room on the page, chooses **Exchange** in its menu, and confirms the number with the other owner
+([Using the page](using-the-page.md#a-room-shared-with-another-site)).
 
 ```json
 {"id": "exchange", "label": "North and South", "kind": "shared",

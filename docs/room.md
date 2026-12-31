@@ -96,7 +96,7 @@ the block gives only the rows of its agents. Its messages stay.
 | Room | What it is |
 | --- | --- |
 | Local (`"kind": "local"`) | You and your own agents. Your message counts as text typed in the agent's terminal. |
-| Shared (`"kind": "shared"`) | Your message is a request and never an approval. This version refuses a shared room. |
+| Shared (`"kind": "shared"`) | Your message is a request and never an approval. One room that two sites share, each site with its own Parlor Room: [Configuration](configuration.md#the-exchange-block) has its block, and [Using the page](using-the-page.md#a-room-shared-with-another-site) says what the page shows for it. |
 | Direct (`"form": "direct"`) | A chat with exactly one member. Every message is for it, with no `@`. |
 
 `kind` and `form` are two separate keys: a direct room is also local. A configuration has at most one group room and
@@ -421,7 +421,8 @@ image."
 
 ## Known limits
 
-- The room runs on Linux only, and a room belongs to one site.
+- The room runs on Linux only. A local room belongs to one site; a shared room is the one room that two sites share, and
+  each of them runs its own Parlor Room ([Configuration](configuration.md#the-exchange-block)).
 - The page changes the pause, the active hours, the requests between agents, the order and the messages without a name, in
   the room's menu. The rest of the settings table - the gaps, the replies per hour, `reply_wait`, `working_life` and
   the preset - has no page and no command that changes them.
