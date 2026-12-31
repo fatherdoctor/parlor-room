@@ -360,6 +360,20 @@ async function test() {
     else assert.equal(h.state.outbox[0].line, expected);
   }
 
+  for (const attachment of [{ file: { id: "file" } }, { pictures: [{ id: "picture" }] }]) {
+    const h = makeHarness({ label: "Rivet Desk" });
+    vm.runInContext(declarations(["putAttached", "attachedSendFailed"]), h.env);
+    h.env.upload = async () => {};
+    h.env.request = async () => {
+      throw Object.assign(new Error(), { status: 422, error: "Send provider commands from the terminal." });
+    };
+    const copy = { text: "/status", ...attachment };
+    h.state.outbox = [copy];
+    await h.env.put(h.active, h.state, copy);
+    assert.equal(copy.delivery, "unsent");
+    assert.equal(copy.line, "Send Rivet Desk commands from the terminal.");
+  }
+
   // Waiting pictures also occupy the box. Edit keeps the pictures and the failed row.
   const lost = makeHarness({}, {}, "");
   const uncertain = { text: "Hello", delivery: "unsure", pictures: [{ clientId: "c1", id: null, at: 0, file: null }] };

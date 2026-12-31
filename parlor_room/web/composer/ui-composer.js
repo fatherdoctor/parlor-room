@@ -371,7 +371,20 @@ async function emptyOutbox(session, state) {
 }
 
 async function put(session, state, copy) {
-  if (copy.pictures?.length || copy.file) return putAttached(session, state, copy);
+  function refusalText(sentence) {
+    if (sentence === "This provider accepts one line. Send multiple lines from the terminal.") {
+      return `${session.label} accepts one line. Send multiple lines from the terminal.`;
+    }
+    if (sentence === "Send provider commands from the terminal.") {
+      return `Send ${session.label} commands from the terminal.`;
+    }
+    return sentence;
+  }
+  if (copy.pictures?.length || copy.file) {
+    await putAttached(session, state, copy);
+    if (copy.delivery === "unsent") copy.line = refusalText(copy.line);
+    return;
+  }
   if (globalThis.navigator?.onLine === false) return settle(copy, "unsent");
   askFor(state, copy);
   try {
@@ -386,12 +399,7 @@ async function put(session, state, copy) {
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
-    const text = error.status !== 422 ? ""
-      : error.message === "This provider accepts one line. Send multiple lines from the terminal."
-        ? `${session.label} accepts one line. Send multiple lines from the terminal.`
-      : error.message === "Send provider commands from the terminal."
-        ? `Send ${session.label} commands from the terminal.`
-      : error.message;
+    const text = error.status === 422 ? refusalText(error.message) : "";
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, text)) return;
     settle(copy, refused ? "unsent" : "unsure", text, refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
