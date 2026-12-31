@@ -80,9 +80,8 @@ def codex_session(config):
             raise ValueError("The Windows Codex link only reads")
         return _from_sessions("PipeCodexAdapter")(config["read_pipe"])
     if "read_socket" in config:
-        if config.get("approvals") is True:
-            raise ValueError("A Codex owner socket cannot send approval decisions")
-        return _from_sessions("CodexBridgeAdapter")(config["read_socket"], config["owner_uid"])
+        return _from_sessions("CodexBridgeAdapter")(config["read_socket"], config["owner_uid"],
+                                                   allow_approvals=config.get("approvals") is True)
     return _from_sessions("CodexAdapter")(
         config["socket"], config["thread"], allow_send=config.get("send") is True,
         allow_approvals=config.get("approvals") is True, owner_uid=config.get("owner_uid"))

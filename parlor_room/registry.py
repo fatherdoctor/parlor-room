@@ -6,7 +6,7 @@ to write a small registration file there, and the room adds that session on its 
 A grant is the whole of what an owner can ask for: the providers, the path roots, the session count and whether
 sends may be on. A registration never names a UID or a raw provider socket; the room fills the owner UID from the
 grant, so a file cannot borrow another account's gate or app-server. With sends on, the owner of the account may turn
-the answers to permission requests on (`approvals`) for a Claude Code or Gemini session of its own, and only the page's operator
+the answers to permission requests on (`approvals`) for a Claude Code, Gemini or Codex session of its own, and only the page's operator
 or owner answers.
 """
 
@@ -173,8 +173,8 @@ def verify(grant, row, check_process=True, away=False):
     approvals = row.get("approvals", False)
     if type(approvals) is not bool:
         raise ValueError("The approvals word of a registration is true or false")
-    if approvals and not (send and provider in ("claude", "gemini")):
-        raise ValueError("Answers to permission requests need a Claude Code or Gemini session with sends on")
+    if approvals and not (send and provider in ("claude", "gemini", "codex")):
+        raise ValueError("Answers to permission requests need a Claude Code, Gemini or Codex session with sends on")
     # A missing label stays None here; the registry names the row from its family when it adds it.
     session = {"id": identifier, "label": label, "provider": provider, "send": send, **room_fields(grant, row), **asked(row)}
     if approvals:

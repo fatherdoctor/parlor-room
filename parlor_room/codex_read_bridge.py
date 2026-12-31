@@ -43,6 +43,7 @@ import stat
 import time
 import socket
 import socketserver
+import threading
 import uuid
 from bisect import bisect_right
 from pathlib import Path
@@ -54,13 +55,14 @@ from .codex_adapter import CodexAdapter, CodexRejected
 from .codex_read_bridge_parts import (CUT_MARK, SIZE_NOTICE, check_endpoint, checked_events, cut_text, input_enabled,
                                       recent_rows, server_at, snapshot_bytes, stamped_before, stamped_since, wire_json)
 # The client of the bridge lies in the more module; this module still gives each of its names.
-from .codex_read_bridge_more import CodexBridgeAdapter as BridgeClient
+from .codex_read_bridge_more import MAX_PENDING, CodexBridgeAdapter as BridgeClient, decision_reply, fits
 from .codex_adapter_third import Superseded, input_gate
 from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
 from .masking import mask_text
 from .messages import MAX_JSON, validate_message
 from .onboard import member_files
-from .snapshot import SHORTENED, Snapshot, session_context
+from .permission_relay import separated
+from .snapshot import DecisionRefused, SHORTENED, Snapshot, session_context
 
 try:
     # The only room file an adapter uses; it imports the standard library only.
@@ -166,6 +168,36 @@ class HealthCodexAdapter(CodexAdapter):
         # Its own flag: `allow_send` and `allow_controls` neither set it nor follow it.
         self.allow_wake = allow_wake is True
         self.health_reason = None  # the word of the last `health_available`
+
+        # Decisions hold the generation check across the adapter's own locking decide call.
+        self._lock = threading.RLock()
+
+        self._answer_switch = None
+
+    def _status(self, deadline=None):
+        status = super()._status(deadline)
+        # A decision can spend seconds waiting for the current turn. Check again after that read.
+        if self._answer_switch is not None and not self._answer_switch():
+            raise DecisionRefused("disabled")
+        return status
+
+    def answer(self, request, enabled):
+        with self._lock:
+            if not enabled():
+                return {"accepted": False, "reason": "disabled"}
+            self._answer_switch = enabled
+            try:
+                return decision_reply(self, request)
+            finally:
+                self._answer_switch = None
+
+    def _ask(self, message, params):
+        super()._ask(message, params)
+        # A repeated request can acquire its first card. Never displace an earlier offer to make room.
+        cards = [(key, row) for key, row in self._pending.items() if row.card]
+        for key, row in cards:
+            if row.request == message.get("id") and (len(cards) > MAX_PENDING or not fits(row.card)):
+                self._pending[key] = row._replace(card=None)
 
     def health_available(self):
         """Use the existing metadata read without fetching turns or a snapshot."""
@@ -420,8 +452,11 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             elif caller != self.server.caller_uid:
                 return
             elif request == REQUEST:
+                approvals = self.approvals_on()
                 state = self.snapshot_state()
-                data ={key: state[key] for key in ("events", "status", "generation")}
+                data = {key: state[key] for key in ("events", "status", "generation")}
+                if approvals and self.approvals_on():
+                    data.update(pending=state["pending"], answered=state["answered"])
                 if "earlier" in state:
                     data["earlier"] = state["earlier"]
                 if "turn_started_at" in state:
@@ -559,6 +594,22 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
             return input_enabled(self.server.enable_file)
         return switch() is True
 
+    def approvals_on(self):
+        switch = getattr(self.server, "approvals_switch", None)
+        if switch is None:
+            return False
+        adapter = self.server.adapter
+        with adapter._lock:
+            try:
+                enabled = (separated(self.server.caller_uid, os.geteuid()) and adapter.allow_send
+                           and switch() is True and self.send_on())
+            except Exception:
+                enabled = False
+            if adapter.allow_approvals and not enabled:
+                adapter._disconnect()
+            adapter.allow_approvals = enabled
+            return enabled
+
     def still_on(self):
         """Right before the adapter is told to write: a function is asked again, and its first answer is not kept. An
         enable file was read at the start of the request, as before."""
@@ -578,6 +629,10 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         return reply
 
     def submit(self, request):
+        if isinstance(request, dict) and request.get("type") == "decide":
+            if getattr(self.server, "approvals_switch", None) is None:
+                return {"accepted": False, "reason": "disabled"}
+            return self.server.adapter.answer(request, self.approvals_on)
         if not isinstance(request, dict) or not self.send_on():
             return {"accepted": False}
         action, generation = request.get("type"), request.get("generation")
@@ -658,27 +713,30 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         return {"accepted": True, "result": word}
 
 
-def bridge_adapter(config, enable_file, wake, send_switch=None):
+def bridge_adapter(config, enable_file, wake, send_switch=None, approvals_switch=None):
     """The owner's adapter. Sends and Stop follow the send switch only, and wakes the wake switch only. A
     send switch is the enable file or a function."""
     sends = enable_file is not None or send_switch is not None
     return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=sends,
-                              allow_controls=sends, allow_wake=wake is not None)
+                              allow_controls=sends, allow_wake=wake is not None,
+                              allow_approvals=sends and approvals_switch is not None
+                              and separated(config["caller_uid"], os.geteuid()))
 
 
-def open_bridge(config, send_switch=None, wake_switch=None):
+def open_bridge(config, send_switch=None, wake_switch=None, approvals_switch=None):
     """The bound server of one bridge file, which does not serve yet. A ValueError says why the file is refused.
 
     `send_switch` and `wake_switch` are functions with no argument in the place of the two enable files: the helper
     of an agent gives them. Without them the bridge reads the files, as before. The caller serves, and at the end
-    closes `server.adapter` and removes the socket.
+    closes `server.adapter` and removes the socket. Only an explicit `approvals_switch` can enable answers,
+    while sends are on and the two accounts are separate.
     """
     endpoint = Path(config["read_socket"])
     caller = config["caller_uid"]
     check_endpoint(endpoint, caller)
     if os.geteuid() == 0:
         raise ValueError("Run the bridge under the registered Codex owner")
-    if any(switch is not None and not callable(switch) for switch in (send_switch, wake_switch)):
+    if any(switch is not None and not callable(switch) for switch in (send_switch, wake_switch, approvals_switch)):
         raise ValueError("A switch is a function or the enable file")
     enable_file = config.get("send_enable_file")
     if enable_file is not None and not Path(enable_file).is_absolute():
@@ -687,12 +745,13 @@ def open_bridge(config, send_switch=None, wake_switch=None):
         wake = CodexWake.from_config(config, enable_file, wake_switch)
     except (OSError, ValueError) as error:
         raise ValueError(f"The wake settings are refused: {error}") from error
-    adapter = bridge_adapter(config, enable_file, wake, send_switch)
+    adapter = bridge_adapter(config, enable_file, wake, send_switch, approvals_switch)
     clear_socket(endpoint)
     server = unix_server(endpoint, SnapshotRequest)
     server.caller_uid = caller
     server.enable_file = enable_file
     server.send_switch = send_switch
+    server.approvals_switch = approvals_switch
     server.wake = wake
     server.adapter = adapter
     # The bridge writes pictures and files for Codex as this account, and no gate has to run beside it.
