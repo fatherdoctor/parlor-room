@@ -382,7 +382,9 @@ async function finishDecision(state, item, body) {
   // list that is shown now, and the questions that the person knew. A question that closed and is back counts as new.
   const known = state.pending.map(row => String(row.id));
   if (outcome === "off" || outcome === "unsure") known.push(id);
-  state.feedback = { ...lines[outcome], decision: { id, list: state.pending, known, passed } };
+  // `unconfirmed` marks the warning that goes when the chat shows what became of the decision.
+  state.feedback = { ...lines[outcome],
+    decision: { id, list: state.pending, known, passed, unconfirmed: outcome === "unsure" } };
   renderSessions();
   if (active?.id === sessionId) renderFooter();
 }
