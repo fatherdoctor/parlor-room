@@ -46,16 +46,16 @@ cannot give a sign-in link. The Windows Codex bridge does not change that, and a
 
 ### After a restart of Windows or WSL
 
-If your WSL distribution is stopped after Windows sign-in, start it before opening the saved address. A user service,
-linger and cron all need the distribution running. Keep a terminal open to keep the distribution available as you
-use the page. See [Microsoft’s guidance on systemd and WSL lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/).
+Start your WSL distribution before opening the saved address. Windows sign-in and Linux startup are separate steps.
+User services and linger take effect inside the running distribution. A helper's `@reboot` entry also needs cron to
+start inside that distribution. See [Microsoft’s guidance on systemd and WSL lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/).
 
 1. Open a terminal of the same distribution, under the same Linux account, and leave it open. In PowerShell,
    `wsl --list --verbose` shows the distributions and which of them run.
-2. Run `parlor-room doctor`. With the user service, the page can be running already. If it does not run, start it with
-   `systemctl --user start parlor-room`. If setup made no user service, run `parlor-room serve` and leave that terminal
-   open too.
-3. The agents ended with the distribution. Start each one again in its work folder; the page gives the command for a
+2. Run `parlor-room doctor` to check the page and helpers. If the page is down and setup enabled the user service,
+   run `systemctl --user start parlor-room`. If setup started the page in the background, run the foreground
+   command it printed, usually `parlor-room serve`, and leave that terminal open too.
+3. If the distribution stopped, start each agent again in its work folder. The page gives the command for a
    Claude Code or Antigravity agent that you allowed. `parlor-room start-agent claude` opens a new conversation.
 4. Run `parlor-room doctor` again, now that the agents run. If it says that an agent was started again, run
    `parlor-room join` as it says.
@@ -77,8 +77,8 @@ open throughout the update.
    “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
    substituting the release tag you want.
 3. Start the new version with your existing site configuration. Use `systemctl --user start parlor-room` for a user
-   service. Otherwise, run `./parlor-room serve` in a terminal you leave open. Then bring back the helpers as in
-   step 4 of [Try a beta, and go back](#try-a-beta-and-go-back).
+   service. Otherwise, run the foreground command for your site, usually `./parlor-room serve`, in a terminal you
+   leave open. Then bring back the helpers as in step 4 of [Try a beta, and go back](#try-a-beta-and-go-back).
 4. Run `./parlor-room doctor` to check the page and the helper of each running agent. Then open the saved address and
    confirm that the linked chat opens and shows a new answer. Send a message from the page if it can write to the
    agent, or type in the agent's terminal for a read-only chat.

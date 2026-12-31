@@ -89,7 +89,8 @@ def check_join_restart(test, folder, user, lingers, details):
           patch.object(units, "call", Computer(user=user, lingers=lingers))):
         lines = test.join(folder, identifier=f"claude-{folder}", name=folder.capitalize())
     out = "\n".join(lines)
-    for detail in (*details, "same WSL distribution", "Windows sign-in", "parlor-room doctor"):
+    for detail in (*details, "same WSL distribution", "Windows sign-in", "distribution running",
+                   "parlor-room doctor", "service or foreground command"):
         test.assertIn(detail, out)
     test.assertEqual("loginctl enable-linger" in out, user and not lingers)
     test.assertEqual("@reboot" in out, not user)

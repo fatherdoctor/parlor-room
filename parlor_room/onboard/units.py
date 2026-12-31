@@ -37,10 +37,11 @@ CALL_SECONDS = 30
 # This folder is there when systemd runs the computer.
 BOOTED = Path("/run/systemd/system")
 ANY = "%i"  # In the unit file of the account systemd puts the ID of the agent here.
-WSL = ("On Windows, open a terminal in the same WSL distribution under the same Linux account and leave it open. "
-       "Start the distribution after Windows sign-in. Its systemd services run only while WSL keeps it open.")
-WINDOWS = (WSL + " Start the agent again there if it ended, and check the page and its helper with: parlor-room doctor")
-CRON = ("Without cron, start the agent again after a Linux restart and run: parlor-room join")
+WSL = ("After Windows sign-in, open a terminal in the same WSL distribution under the same Linux account "
+       "and leave it open. User services, linger and cron all need the distribution running.")
+WINDOWS = (WSL + " Start the agent again there if it ended. Check the page and helper with: parlor-room doctor\n"
+           "If the page is down, use the service or foreground command from setup.")
+CRON = ("If cron does not start at boot, start the agent again after a Linux restart and run: parlor-room join")
 
 
 def add_arguments(commands):

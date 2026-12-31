@@ -65,14 +65,15 @@ in the background and sets up the service of your account. Without an administra
 
 **No systemd.** The helper is gone after Linux restarts. `join` prints a line that begins with `@reboot`. Add
 it with `crontab -e`. Cron must be installed and started at boot inside the Linux environment that runs the helper.
-Without cron, start the agent again after a Linux restart and run `parlor-room join`.
+If cron does not start at boot, start the agent again after a Linux restart and run `parlor-room join`.
 
 **On Windows,** open the same WSL distribution under the same Linux account after Windows or WSL restarts. Leave its
 terminal open. User services, linger and cron all need that distribution running. Follow
 [the steps for WSL](setup-and-recovery.md#after-a-restart-of-windows-or-wsl) to check the page and helper with
 `parlor-room doctor` and start the page with the service or foreground command for your setup.
 
-After updating Parlor Room, restart any user service you stopped for a helper. For a helper you stopped with
+After updating Parlor Room, restart any user service you stopped for a helper. On WSL, run these commands in the
+same distribution as the page and agents. For a helper you stopped with
 `parlor-room leave`, run `parlor-room join` again and review the agent on the page. Check both the page and the
 helper with `parlor-room doctor`.
 

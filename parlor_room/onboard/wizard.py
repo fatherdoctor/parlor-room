@@ -56,9 +56,9 @@ WORDS = {
                  "run:\nloginctl enable-linger",
     "linger": "With linger enabled, the page starts when Linux boots and stays up after Linux sign-out.",
     "unknown_linger": "The page needs a Linux session for this account unless linger is enabled.",
-    "no_service": "This computer has no user service that can start it. After a restart, run this in a terminal that you "
+    "no_service": "The page was started in the background. After Linux restarts, run this in a terminal that you "
                   "leave open: parlor-room serve{site}",
-    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run this in a terminal that you "
+    "foreign_service": "{path} is a file of yours, so it stays as it is. After Linux restarts, run this in a terminal that you "
                        "leave open: parlor-room serve{site}",
     "windows": units.WSL + "\nCheck the page and agent helpers with: parlor-room doctor{site}\n"
                "If the page does not run, run: {start}",

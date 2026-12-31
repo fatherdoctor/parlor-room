@@ -449,9 +449,10 @@ class DoctorTests(unittest.TestCase):
                 expected_notes = "\n".join(expected).splitlines()
                 if computer.get("unit"):
                     no_linger = computer.get("linger") == "no"
-                    count = 3 if no_linger else 2
+                    count = 4 if no_linger else 3
                     notes, restart = notes[:-count], "\n".join(notes[-count:])
-                    for detail in ("Linux boots", "same WSL distribution", "parlor-room doctor"):
+                    for detail in ("Linux boots", "same WSL distribution", "parlor-room doctor",
+                                   "service or foreground command"):
                         self.assertIn(detail, restart)
                     self.assertEqual("loginctl enable-linger" in restart, no_linger)
                     self.assertEqual("last Linux session" in restart, no_linger)

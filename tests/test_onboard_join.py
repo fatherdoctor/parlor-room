@@ -280,11 +280,14 @@ class JoinTests(unittest.TestCase):
     def test_restart_advice(self):
         from test_onboard_units import check_join_restart
 
-        for folder, user, lingers, details in (
-                ("rivet", True, True, ("Linux boots", "Linux sign-out")),
-                ("moss", True, False, ("first Linux session", "last Linux session", "loginctl enable-linger")),
-                ("kite", False, False, ("@reboot", "crontab -e", "cron is installed", "at boot", "parlor-room join"))):
-            with self.subTest(user=user, lingers=lingers):
+        for case, folder, user, lingers, details in (
+                ("service with linger", "rivet", True, True, ("Linux boots", "Linux sign-out")),
+                ("service without linger", "moss", True, False,
+                 ("first Linux session", "last Linux session", "loginctl enable-linger")),
+                ("background", "kite", False, False,
+                 ("@reboot", "crontab -e", "cron is installed", "inside this Linux environment", "at boot",
+                  "parlor-room join"))):
+            with self.subTest(case):
                 check_join_restart(self, folder, user, lingers, details)
 
     def test_a_first_run_a_second_and_a_new_start(self):
