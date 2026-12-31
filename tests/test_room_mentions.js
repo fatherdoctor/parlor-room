@@ -14,6 +14,7 @@ const root = path.join(__dirname, "..");
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
 const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
 const picker = () => import(pathToFileURL(path.join(web, "room-feed/mention-picker.js")).href);
+const asks = () => import(pathToFileURL(path.join(web, "room-feed/asks.js")).href);
 
 const [claude, planner] = fixture.members;
 const agy = { ...claude, id: "agy-c", handle: "agy-c", label: "Agy desk", provider: "gemini", profile: null };
@@ -138,6 +139,48 @@ test("recent calls and side menu order rank the matching members", async () => {
     const snapshot = { ...three, members, ...(recent && { called: recent }) };
     assert.deepEqual(choicesFor(mentionAt(query, query.length), snapshot, sessions).map(row => row.handle), expected);
   }
+});
+
+// The blocks of a text are the server's own (room/mentions.py): the paragraphs, headings and list items without a
+// quoted line, a line inside fenced code and a code span, each with the place where it begins. The picker asks
+// `proseAt` about the place of an "@" before it offers a choice; `askedBy` reads the same blocks for the line that says
+// whom a text asks.
+test("a place in a quote, in code or in a span is not prose, and a word in code asks nobody", async () => {
+  const { askedBy, proseAt } = await asks();
+  // [the text, the place of its "@", whether a mention can stand there, and why]
+  const places = [
+    ["look at @plan", 8, true],
+    ["> look at @plan", 10, false, "a quoted line"],
+    ["```\nlook at @plan\n```", 12, false, "a line inside fenced code"],
+    ["`look at @plan`", 9, false, "inside a code span"],
+    ["``look at @plan``", 10, false, "a span of two backticks"],
+    ["``look at @plan` x", 10, false, "a span closed by a shorter run"],
+    ["a `look at @plan", 11, true, "backticks that nothing closes"],
+    ["a `b\nlook at @plan` c", 13, false, "a span that ends with its block"],
+    ["\\`look at @plan`", 10, true, "an escaped backtick opens no span"],
+    ["- > see @plan", 8, false, "a list item that quotes"],
+    ["look\n> quoted @plan", 14, false, "a quoted line after a prose line"],
+    ["> look at @plan\n\nask @planner-b", 10, false, "a quoted line before a prose block"],
+    ["```\nlook at @plan\n```\n\nask @planner-b", 12, false, "fenced code before a prose block"],
+    ["# Head\n\nfirst\nsecond @plan", 21, true, "a paragraph after a heading"],
+    ["look at @plan\nsecond line", 8, true, "a place in the first line of a paragraph"],
+    ["# Head\n\n- see @plan", 14, true, "a list item after a heading"],
+    ["look\n- see @plan", 11, true, "a list item after a line"],
+    ["look at @plan\n- see", 8, true, "a paragraph before a list item"],
+    ["- see\n\nlook at @plan", 15, true, "a paragraph after a list item"],
+    ["# Head\r\n\r\nlook at @plan", 18, true, "the same text written with \r\n"],
+    ["# Head\r\n\r\n@", 10, true, "a bare mention after \r\n"],
+    ["a\r\nb\r\nc\r\n` @` y", 11, false, "a code span after \r\n lines"],
+    ["", 0, false, "an empty text"],
+  ];
+  for (const [text, at, prose, why] of places) {
+    assert.equal(proseAt(text, at), prose, why ?? JSON.stringify(text));
+  }
+  // The same blocks say whom a text asks: a handle in a quote or in a code span names nobody.
+  const named = text => askedBy(text, [claude]).named.map(member => member.handle);
+  assert.deepEqual(named("a `@claude-a` b"), [], "a handle in a code span");
+  assert.deepEqual(named("a @claude-a` b"), ["claude-a"], "the same text without the span");
+  assert.deepEqual(named("> a @claude-a` b"), [], "a handle in a quoted line");
 });
 
 // --- In the page ---
@@ -350,4 +393,55 @@ test("on a phone a tap chooses, the text keeps its place and width, and each row
     assert.equal(await field.evaluate(node => node === document.activeElement), true, "the keyboard stays open");
   }, { snapshot: { ...three, members: [...three.members, ...many] },
     context: { viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true } });
+});
+
+// The same partial name in four places: in a quote, in fenced code, in a code span with the caret inside it, and in
+// ordinary prose. The first three are plain text and keep what the person typed; only prose offers a choice. Each "@"
+// stands where a mention can start, so that only the place decides.
+const PLACES = [
+  ["> look at @plan", false],
+  ["```\nlook at @plan\n```", false],
+  ["`look at @plan`", false],
+  ["look at @plan", true],
+];
+
+// A finger is the main pointer, as on a phone: the Return key makes a line and sends nothing (composer/box.js).
+function underAFinger(page) {
+  return page.evaluate(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = query => query === "(pointer: coarse)"
+      ? { matches: true, media: query, addEventListener() {}, removeEventListener() {} } : real(query);
+  });
+}
+
+test("a name in a quote or in code stays as typed, and only in prose the list offers a choice", async () => {
+  const name = "@plan";
+  await withRoom(async ({ page, sends, field, rows, open, closed, draft }) => {
+    await underAFinger(page);
+    for (const [text, prose] of PLACES) {
+      const at = text.indexOf(name);
+      const caret = at + name.length;
+      assert.ok(at >= 0, JSON.stringify(text));
+      // What the press leaves in the box: the choice in place of the name, which the picker puts with the space that
+      // ends a handle, the text ending at the name; or a line of its own at the caret, where no choice is offered.
+      const chosen = text.replace(name, "@planner-b ");
+      const lined = `${text.slice(0, caret)}\n${text.slice(caret)}`;
+      await field.fill(text);
+      await field.evaluate((node, place) => node.setSelectionRange(place, place), caret);
+      if (prose) {
+        await open();
+        assert.deepEqual(await rows.locator(".handle").allTextContents(), ["@planner-b"], JSON.stringify(text));
+        await page.keyboard.press("Enter");
+        await draft(chosen);
+        await closed();
+        assert.equal(sends.length, 0, "the choice completes the name and sends nothing");
+      } else {
+        await closed();
+        assert.equal(await page.locator(".picker").count(), 0, JSON.stringify(text));
+        await page.keyboard.press("Enter");
+        await draft(lined);
+        assert.equal(sends.length, 0, "the Return adds a line and sends nothing");
+      }
+    }
+  }, { context: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } });
 });

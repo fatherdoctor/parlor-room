@@ -18,16 +18,33 @@ const QUOTE = /^[ \t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)*>/;
 // A heading or a list item: a block of one line.
 const ONE_LINE = /^(?: {0,3}#{1,6}\s| *(?:[-+*]|[0-9]+[.)])\s+\S)/;
 
-// The paragraphs, headings and list items without fenced code and quoted lines. A code span ends with its block.
+// The lines of the text, each with the place where it begins in `text`.
+function linesOf(text) {
+  const lines = [];
+  let start = 0;
+  for (const match of text.matchAll(/([^\r\n]*)(\r\n?|\n|$)/g)) {
+    lines.push({ line: match[1], start });
+    start += match[0].length;
+    if (!match[2]) break;
+  }
+  return lines;
+}
+
+// The paragraphs, headings and list items without fenced code and quoted lines, each with the place where it begins. A
+// code span ends with its block.
 function blocksOf(text) {
   const blocks = [];
   let paragraph = [];
   let fence = null;
   const end = () => {
-    if (paragraph.length) blocks.push(paragraph.join("\n"));
+    if (paragraph.length) {
+      const first = paragraph[0].start;
+      const last = paragraph[paragraph.length - 1];
+      blocks.push({ text: text.slice(first, last.start + last.line.length), start: first });
+    }
     paragraph = [];
   };
-  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+  for (const { line, start } of linesOf(text)) {
     const mark = FENCE.exec(line);
     if (fence) {
       if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
@@ -36,38 +53,60 @@ function blocksOf(text) {
     const quoted = QUOTE.test(line);
     const alone = ONE_LINE.test(line);
     if (!mark && !quoted && !alone && line.trim()) {
-      paragraph.push(line);
+      paragraph.push({ line, start });
       continue;
     }
     end();
     if (mark) fence = mark[1];
-    else if (alone && !quoted) blocks.push(line);
+    else if (alone && !quoted) blocks.push({ text: line, start });
   }
   end();
   return blocks;
 }
 
-// Every word after an "@" of a block that is not in a code span and not escaped, in lower case.
-function wordsOf(block) {
-  const runs = new Map(); // length of a run of backticks -> where the runs of that length start
+// The runs of backticks of a block, by their length: where the runs of one length start.
+function runsOf(block) {
+  const runs = new Map();
   for (const { 0: run, index } of block.matchAll(/`+/g)) {
     if (!runs.has(run.length)) runs.set(run.length, []);
     runs.get(run.length).push(index);
   }
-  // The closing run is as long as the opening one, or else the next shorter length that closes.
-  const afterCode = start => {
-    let end = start;
-    while (block[end] === "`") end += 1;
-    for (let length = end - start; length > 0; length -= 1) {
-      const close = runs.get(length)?.find(index => index >= end);
-      if (close !== undefined) return close + length;
-    }
-    return end;
-  };
+  return runs;
+}
+
+// Where the code span that opens at `start` ends. The closing run is as long as the opening one, or else the next
+// shorter length that closes; when nothing closes it, the end of its backticks.
+function spanEnd(block, runs, start) {
+  let end = start;
+  while (block[end] === "`") end += 1;
+  for (let length = end - start; length > 0; length -= 1) {
+    const close = runs.get(length)?.find(index => index >= end);
+    if (close !== undefined) return close + length;
+  }
+  return end;
+}
+
+// Whether the place `at` of a block stands inside a code span that opens before it.
+function inSpan(block, at) {
+  const runs = runsOf(block);
+  for (let place = 0; place < at;) {
+    if (block[place] === "`") {
+      const end = spanEnd(block, runs, place);
+      if (end > at) return true;
+      place = end;
+    } else if (block[place] === "\\") place += 2;
+    else place += 1;
+  }
+  return false;
+}
+
+// Every word after an "@" of a block that is not in a code span and not escaped, in lower case.
+function wordsOf({ text: block }) {
+  const runs = runsOf(block);
   const words = [];
   for (let at = 0; at < block.length;) {
     if (block[at] === "\\") at += 2;
-    else if (block[at] === "`") at = afterCode(at);
+    else if (block[at] === "`") at = spanEnd(block, runs, at);
     else if (block[at] === "@" && (at === 0 || BEFORE.test(block[at - 1]))) {
       MENTION.lastIndex = at;
       const found = MENTION.exec(block);
@@ -76,6 +115,16 @@ function wordsOf(block) {
     } else at += 1;
   }
   return words;
+}
+
+// Whether the place `at` of a text is prose that a mention can stand in: not a quoted line, not a line inside fenced
+// code and not inside a code span. The picker asks this before it offers a choice, so that the page offers as the
+// server reads.
+export function proseAt(text, at) {
+  for (const { text: block, start } of blocksOf(text)) {
+    if (at >= start && at <= start + block.length) return !inSpan(block, at - start);
+  }
+  return false;
 }
 
 // A shared handle names one member of either site. The other site decides whether to ask its agent.
