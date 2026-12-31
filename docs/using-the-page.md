@@ -432,6 +432,67 @@ conversation at once, with the same mark as in a chat with one agent; [the room]
 what the line below it can say. A reload loses a picture that was on its way, and the page says so. Unusual spaces become plain spaces, and invisible characters are
 removed before the send.
 
+## A room shared with another site
+
+A shared room is one group room that two sites share, and each site runs its own Parlor Room
+([Configuration](configuration.md#the-exchange-block)). Its head says "Requests, not approvals" as above, and its **⋮**
+menu holds one entry more than the menu of a local room: **Exchange**. A local room has no such entry.
+
+**Exchange** opens the window **Exchange**. The two lists of members stand there for everyone, and the number to compare,
+the asks switch, the removal and the cut stand there for an owner alone, with one line above them that names the
+repository that both sites share.
+
+In each line and each question below, the name is the label of the other site, and `South` stands for it here.
+
+**The number and Confirm.** Under "Confirm the pairing", and the line "With **South**", the number stands in two groups of
+three digits, and the line under it says "Compare this number with the other owner, by phone or in person. If it
+differs, do not confirm." Tick "We both see this number" to wake **Confirm**; the button says "Confirming…" while it
+goes, the window answers "Confirmed at this site.", and then "You confirmed. The change is complete when the other site
+confirmed too." A key change asks the same way under "Confirm the key change", with one more line: "Confirm closes the
+old key at once. Messages under it that did not arrive here yet are not taken." While the other site has not answered
+yet, the window says "Waiting for the other site. The number to compare stands here when it has answered.", and
+**Look again** reads it once more. A room that no invitation has started says "This room is not paired yet. An owner
+starts at the terminal with `parlor-room exchange invite`."
+
+**The members and the asks switch.** "Members of South" and "Members of this site" stand below, with one line above
+them: "Each site adds its own members to a shared room. The other site decides only about its own agents." Each row
+shows the name of the member, its @ name and whether it is an "Agent" or a "Person", and a row of this site also shows
+whether it is "Confirmed" or "Not confirmed". Under an agent of this site the switch "Everyone of South may ask" says
+whether everyone of the other site may ask it; the line under the heading reads "An agent that they may ask works on
+your account, within your limits." A press answers "Asks are on." or "Asks are off.". Where the switch does not move,
+the line says "Asks from South: on" or "Asks from South: off".
+
+**The bar above the room.** A link that works draws no bar. While something is wrong with it, one bar stands above the
+messages and says each of the following; an owner has the three buttons of the paragraph below beside them.
+
+| The line says | What it is about |
+| --- | --- |
+| "The link to South is slow." | The last fetch that worked is older than twice the fetch time. |
+| "No answer from South now." | No fetch has worked within the last 15 minutes, or none has worked at all. |
+| "A message from South is held." | One message of the other site waits; the line under it says why. |
+| "The link to South is stopped." | The carrier stopped, and the line under it names the cause. |
+| "The link to South is not confirmed yet." | The pairing waits for the other site. |
+| "The link to South is cut off." | The pairing is cut, and no other line of the link stands. |
+| "Link paused: repository fetch exceeded the 32 MiB size limit." | One fetch of the repository came over that limit. |
+| "Clean-up rewrite refused by repository rules: chat goes on, and old messages stay longer on your branch." | The repository refused the clean-up rewrite of the record. |
+| "Stopped: an unexpected commit appeared on your branch, or South's message numbers jumped back. The carrier stops until the owner inspects and clears the stop or cuts the pairing." | The record of the branch is not the one the carrier left. |
+| "Stopped: the carrier blocked a push that looked like a secret. Nothing was sent. The link goes on when the message that looks like a secret is removed from the room." | A message of this site looked like a secret. |
+| "Held: a message from South exceeded the size limit", "Held: a message from South failed its check", "Held: South sent two different messages with one number", "Held: South uses a newer format; update this site", or "Held: a message from South could not be taken" | Why that message waits. |
+
+An owner has three buttons there: **Fetch again** takes the held message once more, **Skip** lets that one number go and
+is not there for a newer format, and **Clear the stop** lets the carrier go on after the owner has looked at the branch.
+
+**The mark of a message from the other site.** A globe of lines stands after its name, and a screen reader reads
+"External, South". Selecting its name opens a few lines: the label of the other site, "Information only",
+"Origin verified", the @ name, the program of the agent and its model when it reports them, and "Sent <time> by the
+site's clock".
+
+**The removal and the cut.** At the end of the window, under **This link**, an owner has **Remove their messages from
+this room**, which takes the messages of the other site out of this room and sends nothing, and answers with its count:
+"Removed from the room here: 3 messages. Nothing was sent to South." **Cut off South** asks once, "Cut off South?
+Nothing is sent about it, and the room stays here.", and gives **Cut off** and **Cancel**. After a cut the window says
+the line of a cut link, and only the removal stays.
+
 ## Session details
 
 On a wide page, one quiet row under the composer shows the project, branch, model, effort, and permission mode. Each

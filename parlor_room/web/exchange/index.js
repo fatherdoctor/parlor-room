@@ -5,8 +5,9 @@
 // has a place: the menu entry and the banner only in the shared room that is open, and the section while the site
 // has a shared room, as Settings is of the whole site. A local room draws nothing of the exchange.
 //
-// The Settings section has no route of its own yet, so it stays the words the skeleton gave it, and the menu offers
-// no act whose route is not wired today: the people of the pairing and nothing else.
+// The Settings section has no route of its own yet, so its one line says where the exchange is managed today, in the
+// menu of a shared room, and promises nothing; the menu offers no act whose route is not wired today: the people of the
+// pairing and nothing else.
 import { provide } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -91,7 +92,8 @@ function ExchangeSetting() {
   if (!useStore(hasShared)) return null;
   return html`
     <h3>Exchange</h3>
-    <p class="dialog-note">The exchange of this site will be managed here.</p>
+    <p class="dialog-note">The exchange of this site is managed in the menu of each shared room, under
+      <strong>Exchange</strong>.</p>
   `;
 }
 
