@@ -33,6 +33,7 @@ class Row extends FakeNode {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   removeEventListener() {}
+  remove() { this.parentNode?.removeChild(this); }
   press() {
     const event = { type: "click", target: this, currentTarget: this, defaultPrevented: false, preventDefault() {} };
     for (const callback of this.listeners.click ?? []) callback.call(this, event);
@@ -83,8 +84,11 @@ async function draw(messages, outbound, person = owner) {
       assert.equal(button.textContent, "Not sent. Check options");
       button.press();
       await settle();
-      shown.reason = host.all(node => node.id === "not-sent-reason")[0].textContent;
-      shown.entries = host.all(node => node.getAttribute?.("role") === "menuitem").map(node => node.textContent);
+      // The menu stands outside of the row, and there is one at a time.
+      const reasons = doc.body.all(node => node.id === "not-sent-reason");
+      assert.equal(reasons.length, 1);
+      shown.reason = reasons[0].textContent;
+      shown.entries = doc.body.all(node => node.getAttribute?.("role") === "menuitem").map(node => node.textContent);
     }
     said.push(shown);
     render(null, host);

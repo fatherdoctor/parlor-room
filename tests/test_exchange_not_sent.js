@@ -79,6 +79,7 @@ for (const width of [390, 1280]) {
         const items = menu.locator("[role=menuitem]");
         assert.deepEqual(await items.allTextContents(), ["Edit and send again", "Remove"]);
         assert.equal(await hasFocus(items.nth(0)), true);
+        assert.equal(await menu.evaluate(node => node.closest(".feed") === null), true, "no refresh of the feed can move it");
         await page.keyboard.press("ArrowDown");
         assert.equal(await hasFocus(items.nth(1)), true);
         await page.keyboard.press("ArrowDown");
