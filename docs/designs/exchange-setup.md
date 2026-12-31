@@ -6,8 +6,9 @@ when the access breaks. The screens are not built yet. Section 13 lists what is 
 
 **What this page builds on**
 
-- The [exchange room design](v05-exchange-room.md). Section numbers such as "3.10" and promise numbers such as
-  "C5.4" name that page.
+- The [exchange room design](v05-exchange-room.md). Section numbers such as "3.10", and the parts "Who may
+  connect", "What a message from the other site may never do" and "What leaves the house", name that page. The three
+  parts stand in its chapter "The connection between two sites".
 - The [sign-in design](sign-in.md), section 8: one touch of a passkey for one act.
 - The code under `parlor_room/exchange/` and `parlor_room/web/exchange/` at this snapshot. Where this page says
   that something exists today, it names the file and the line.
@@ -27,14 +28,14 @@ the order of the pairing steps (section 6.2). The shared account option needs a 
 | Older point | Where | Now |
 |---|---|---|
 | The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6 | Gone. There are two ways and no third. |
-| "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
+| "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, "What leaves the house" | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
 | The sign-in notice at every opening of the Exchange window | 3.10 | Gone. The window of this snapshot has no such notice, and none comes back. |
 | The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello`, which announces a value of that site (section 6.2). |
-| The invitation lives 24 hours | 3.3, C1.7 | 2 hours, still open (section 15, point 4). |
+| The invitation lives 24 hours | 3.3, "Who may connect" | 2 hours, still open (section 15, point 4). |
 
 **Two more points would change, and are still open** (section 15, points 1 and 2):
 
-- "None is a route: the page cannot make, show or replace a secret" (3.3, C1.7). The approved second screen has
+- "None is a route: the page cannot make, show or replace a secret" (3.3). The approved second screen has
   the invitation in the page. This page gives it two routes, each with a touch, and keeps the terminal commands.
 - "Parlor Room writes nothing into `main`" (1.2). In a repository without any commit, this page proposes one
   commit on `main` (section 8).
@@ -194,7 +195,7 @@ own branch once. A good result says nothing, because "Access works" stands there
 | The other side has not come yet | nothing: the invitation stands there | |
 
 **Connect** stays off while the own branch could not be written. After **Connect** the setup goes on to the third
-screen. No message crosses before both sides pressed it (C1.6).
+screen. No message crosses before both sides pressed it (3.3).
 
 ### 2.4 Screen 3: your agents
 
@@ -372,7 +373,7 @@ connection and holds no git key today (2.1, 4.2); the carrier runs `git`. The qu
 | The server holds it | In memory, until the carrier took it, at most 120 seconds. Never in a file. | For as long as the exchange runs |
 | Who can read it at rest | Programs of the carrier account | Programs of the console account |
 | It crosses the carrier socket | Once for each token | At every pass |
-| C5.4, "Parlor's configuration, database and key file hold no git token" | Still true as written | False |
+| "What leaves the house": "Parlor's configuration, database and key file hold no git token" | Still true as written | False |
 | With a separate carrier account, 4.1 "a program of the console account cannot read a git credential stored in a separate carrier account" | Still true | False |
 | After a restart of the server or the carrier | Nothing to do | Nothing to do |
 | The carrier is moved to another machine | The person pastes a token again | Nothing to do |
@@ -477,7 +478,7 @@ with the verb `status`, as the terminal command does today.
 | A log or an error | The carrier's errors are a result word and a short machine word; what `git` says is read only to find that word (`carrier_git.py:702-711`). The audit record has no field for text (3.6). The route answers `422 invalid_token` without the value. |
 | A backup that leaves the machine | It is not in the configuration, so not in its `.last-good` copy, and not in the room database or the key file. Parlor copies the carrier's state folder nowhere. The docs will say to leave that folder out of a backup. |
 | The room, and what Parlor gives an agent | No route returns it, the snapshot of the room does not hold it, and no verb of a member's socket reaches the routes. A message that holds a token stays local (3.10, "Secrets checked before the push"); `parlor_room/masking.py:22-23` holds both shapes, and a test for them comes with the token (section 13, part 2). In an installation with one account, section 4.2 says what else can read the file. |
-| The other side | No envelope has a field for it (3.2), and C5 lists "any git credential/key" under "never leaves". |
+| The other side | No envelope has a field for it (3.2), and "What leaves the house" lists "any git credential/key" under "never leaves". |
 | The page, afterwards | The field is emptied when the answer comes. `GET /api/exchange/setup` answers "a token is stored" and the day, never the token. |
 
 ### 4.6 Replace, remove, and a token that has ended
@@ -562,8 +563,8 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 - **Two owners are still needed, twice.** One owner makes the invitation with a touch, the other accepts it with
   a touch; then each compares the number and presses **Connect**, with a touch where the sign-in has a passkey
   (section 5). Before both pressed, a site takes
-  `hello` and sends nothing else (3.3, C1.6).
-- **What changes for C1.7:** today no route shows an invitation. After this an owner's browser shows it once.
+  `hello` and sends nothing else (3.3).
+- **What changes for the rule that no route shows a secret (3.3):** today no route shows an invitation. After this an owner's browser shows it once.
   This is still open (section 15, point 1). If the answer is no, the invitation stays at the terminal and
   the second screen says: "Run `parlor-room exchange invite` at the terminal, then come back here."
 
@@ -704,14 +705,15 @@ with a local bare repository, and the trial on GitHub.
 - Each side runs the three screens on its own computer, with its own way. One side may use its computer's
   access while the other uses a token.
 - **Neither side sees the access of the other.** No envelope has a field for the way, a token, an end date or
-  the repository address (3.2). C5 keeps "the repository URL" and "any git credential/key" under "never leaves".
+  the repository address (3.2). "What leaves the house" keeps "the repository URL" and "any git credential/key" under
+  "never leaves".
   The other side's page has no line about it.
 - **Neither side needs it.** A side needs only that both can write the one repository. How the other side does
   it does not matter here.
 - **Neither side can change it.** Every route of section 5 changes this site alone, and no envelope changes a
-  setting (C2.3).
+  setting ("What a message from the other site may never do").
 - What a side does see of the other's trouble is what it sees today: its own messages stay "Published" and then
-  "Not confirmed" (F15). It is not told why.
+  "Not confirmed" (5.2). It is not told why.
 
 ---
 
@@ -830,7 +832,8 @@ already. Today a new `hello` is numbered only for a new release (`running.py:192
 **The other side sees the new name.** The room already keeps the label of the newest `hello`
 (`parlor_room/exchange/roster.py:134-136`). The page reads the name from there, and from the key file where the
 room has none. Today the status and the rows of the chat read the key file alone (`api.py:130`,
-`parlor_room/room/fanout.py:117`). The key file does not change, so C2.3 holds as written.
+`parlor_room/room/fanout.py:117`). The key file does not change, so the rule that no message
+changes a setting ("What a message from the other site may never do") holds as written.
 
 **The name of the other side comes from them.** It is shown on the second screen, beside the number: "North desk
 accepted. Do you both see this?" It cannot be changed here. No field and no route of this site sets it.
@@ -865,7 +868,7 @@ sees one set of values.
 ## 12. The trial with a real token
 
 It is called **the GitHub token trial**. It must pass before the release. It uses two real accounts and real repositories that hold nothing of value, and no test of
-the repository runs it: every test stays local (section 7 of the exchange room design).
+the repository runs it: every test stays local.
 
 | # | Repository | Token | Must show |
 |---|---|---|---|

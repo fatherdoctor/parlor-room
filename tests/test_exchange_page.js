@@ -1,4 +1,4 @@
-// The exchange page of a shared room (docs/designs/v05-exchange-room.md, section 7, tasks 25 and 26): the entry of the
+// The exchange page of a shared room (docs/designs/v05-exchange-room.md, sections 3.12 and 3.13): the entry of the
 // room menu and the people it opens, the Settings section, the banner and the sentence of each refusal of the exchange
 // API, and the mark of an own message. Every name, site and text is invented, every request stays inside this file, and
 // no test connects to a remote host.
@@ -342,7 +342,7 @@ test("the banner part follows the open shared room and draws nothing elsewhere",
   const localRoom = { id: "pebble", label: "Pebble", kind: "room", form: "group", room_kind: "local" };
   const sharedRoom = { id: "scout", label: "Scout", kind: "room", form: "group", room_kind: "shared" };
   const slow = { ...exchange, link: "slow" };
-  // One table: the chat that is open and the snapshot of the open room, as the skeleton test of task 25 reads them.
+  // One table: the chat that is open and the snapshot of the open room, as test_exchange_page_skeleton.js reads them.
   const cases = [
     ["no chat", [], null, null, false],
     ["a session chat", [chat], "rivet", null, false],

@@ -1,4 +1,4 @@
-"""What frees a link that stopped because the carrier blocked a push (docs/designs/v05-exchange-room.md, 3.10, F39).
+"""What frees a link that stopped because the carrier blocked a push (docs/designs/v05-exchange-room.md, section 3.10).
 
 Two real sites, the real loop of the carrier and the real git carrier with its secret check, over one bare repository in
 a temporary folder. The sites are those of test_exchange_join.py, and the repository is that of

@@ -639,8 +639,9 @@ A new outcome to avoid adds a row here in the same pull request, with its owner 
    ACP start belongs to the adapters and settings modules (`registry.py`, `settings_api.py`, `web/settings/`). It
    needs no change in `routes.py` or `room/`. Its source is AgentWebUI · `acp.py` (learn only).
 5. **The member command name.** The product command is `parlor-room member read|ack|post` (`room/cli.py`). A host may
-   install a shorter name for it in its own deployment files; the product keeps no deployment word. The same command
-   has an owner-side helper, `parlor-room member token FILE` (section 10, point 3).
+   install a shorter name for it in its own deployment files; the product keeps no deployment word.
+6. **The owner-side helper of that command.** `parlor-room member token FILE` makes the token of a member
+   (section 10, point 3).
 
 ---
 
@@ -689,10 +690,10 @@ Sections 10.3 and 10.4 describe room kinds, handoffs, and wake limits.
    requests per 60 seconds per member, 4 member socket connections at once with a 0.5 second read timeout, 8
    mentions per message. Ceilings the server holds: 60 posts per member per hour, 120 agent posts per room per hour,
    and no gap shorter than 10 seconds; the wake numbers are not settings. A trigger lives 60 minutes. The wake
-   controller's fallback timer runs every 5 seconds. Pruning: `store` keeps the newest 2,000 messages and every
-   message of the last 30 days, whichever is more, prunes once an hour in its own transaction, and each module
-   deletes its own rows for pruned messages in the table order of section 4.1. (Design sections 3.3, 6.2, 6.3
-   and 7.)
+   controller's fallback timer runs every 5 seconds. (Design sections 6.2, 6.3 and 7.)
+9. **Pruning.** `store` keeps the newest 2,000 messages and every message of the last 30 days, whichever is more,
+   and prunes once an hour in its own transaction. Each module deletes its own rows for pruned messages in the
+   table order of section 4.1. (Design section 3.3.)
 10. **Local member identity.** `local_socket.peer_identity(channel) -> (pid, uid)` reads the same
     `SO_PEERCRED` data as `peer_uid`. `Session.owner() -> (uid, owner_process or None)` supplies session
     ownership. A session with no owner UID cannot be a member. (Design section 4.3.)
@@ -727,9 +728,7 @@ Sections 10.3 and 10.4 describe room kinds, handoffs, and wake limits.
     the pane, and compares the fields once more after it.
     The owner side holds the wake limit in one owner-only stamp file (mode `0600`, beside the wake enable
     file), written and synced after the idle checks and before the paste (see sections 10.3 and 10.4
-    for wake limits). In section 4.6, `terminal_gate.serve`
-    leaves the "taken as is" cell of `room/wake_owner.py`, and "about 40 lines" no longer holds. (Design section
-    4.4.)
+    for wake limits). (Design section 4.4.)
 14. **The wake controller.** The new wake state `sending` is committed before the request is written. An attempt is
     one member, all of its open triggers, in three steps: decide and record in one transaction; ask, outside any
     transaction, with a 4 second wait; record the outcome in one transaction. A clean "no" gives the charges back

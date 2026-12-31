@@ -317,7 +317,7 @@ class ChunkTests(CarrierCase):
 
 
 class HabitTests(CarrierCase):
-    """F33."""
+    """An unexpected commit on the own branch, or partner numbers that jump back, stop the carrier."""
 
     def test_an_unexpected_commit_on_the_own_branch(self):
         self.say(self.north, "one")

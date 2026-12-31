@@ -257,7 +257,7 @@ class CarrierCase(unittest.TestCase):
 
 
 class RestartTests(CarrierCase):
-    """F3, F4 and F43: the process ends at a step, and a new one finds only what is on the disk."""
+    """The process ends at a step, and a new one finds only what is on the disk."""
 
     def test_f3_a_stop_before_the_push(self):
         self.say(self.north, "one")

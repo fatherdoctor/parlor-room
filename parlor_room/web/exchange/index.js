@@ -1,8 +1,7 @@
-// The exchange room of the page (docs/designs/v05-exchange-room.md, section 7, task 25): the entry in the room's
-// menu, a section of the Settings dialog, and the banner above a shared room. This is the folder of the design's
-// task 25, wired: the menu entry opens the window of the open shared room (exchange/people.js) with its people, the
-// cut and the removal, and the banner says a fault of the link (exchange/status.js). A part draws only where the exchange
-// has a place: the menu entry and the banner only in the shared room that is open, and the section while the site
+// The exchange room of the page (docs/designs/v05-exchange-room.md, sections 3.12 and 3.14): the entry in the room's
+// menu, a section of the Settings dialog, and the banner above a shared room. The menu entry
+// opens the window of the open shared room (exchange/people.js) with its people, the cut and the removal, and the
+// banner says a fault of the link (exchange/status.js). A part draws only where the exchange has a place: the menu entry and the banner only in the shared room that is open, and the section while the site
 // has a shared room, as Settings is of the whole site. A local room draws nothing of the exchange.
 //
 // The Settings section has no route of its own yet, so its one line says where the exchange is managed today, in the
