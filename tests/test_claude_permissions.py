@@ -34,6 +34,18 @@ from parlor_room.onboard.person import NoPerson
 WAIT = relay_tests.WAIT
 SCRIPT = os.path.abspath(permissions.__file__)
 COMMAND = {"command": "touch notes-of-rivet", "description": "Make the notes"}
+# The cards of the two tools that are not a tool permission, as `tests/fixtures/questions.json` shapes them.
+CASES = json.loads((Path(__file__).parent / "fixtures" / "questions.json").read_text(encoding="utf-8"))
+# The start of a text that has the shape of a key. The whole text is made at run time and never written out.
+KEY_LIKE = "ghp_"
+WHICH = "Which note comes first?"
+SHED = [{"label": "The one about the shed", "description": "Two lines about the shed"},
+        {"label": "The one about the gate"}]
+QUESTION = {"questions": [{"question": WHICH, "options": SHED}]}
+TICKS = {"questions": [{"question": WHICH, "options": SHED, "multiSelect": True}]}
+FOUR = {"questions": [{"question": f"Which of the four is number {number}?", "options": [{"label": f"N{number}"}]}
+                      for number in range(4)]}
+PLAN = {"plan": "Write the note, then check it."}
 
 
 def call_started(name, given, identifier="call-1"):
@@ -62,6 +74,33 @@ def printed(behavior, **more):
 
 ALLOWED = printed("allow")
 DENIED = printed("deny", message="A user denied this on the page of Parlor Room.")
+ASKED = printed("allow", updatedInput={**QUESTION, "answers": {WHICH: "The one about the shed"}})
+DECLINED = printed("deny", message="A user declined to answer this question on the page of Parlor Room.")
+# What an approved plan grants, written out and not taken from the hook: the session goes back to the mode that asks
+# before each change, the plan goes back as it came, and no rule is added.
+APPROVED = printed("allow", updatedInput=PLAN,
+                   updatedPermissions=[{"type": "setMode", "mode": "default", "destination": "session"}])
+KEEPING = printed("deny", message="A user chose to keep planning on the page of Parlor Room. Go on planning.")
+# The parts of the context of each of the two tools, with the folder of the test. The plan card says beside the plan
+# that Claude asks before each change afterwards, written out and not taken from the hook.
+QUESTION_PARTS = {"Tool": "AskUserQuestion", "Question": WHICH, "Folder": "/srv/workshop"}
+PLAN_PARTS = {"Tool": "ExitPlanMode", "Plan": PLAN["plan"], "Afterwards": "Claude asks before each change.",
+              "Folder": "/srv/workshop"}
+SHED_FIELD = {"name": "0", "label": WHICH, "type": "choice", "required": True,
+              "options": [{"value": "0", "label": "The one about the shed",
+                           "description": "Two lines about the shed"},
+                          {"value": "1", "label": "The one about the gate"}],
+              "other": True}
+TICKS_FIELD = {"name": "0", "label": WHICH, "type": "choices", "required": True,
+               "options": SHED_FIELD["options"]}  # Beside ticks there is no "Something else": the page reads a list.
+FOUR_FIELDS = [{"name": str(number), "label": f"Which of the four is number {number}?", "type": "choice",
+                # The value of an option is its place in the options of its own question, and every one of these
+                # questions offers one option: the place is "0" for each of them.
+                "required": True, "options": [{"value": "0", "label": f"N{number}"}], "other": True}
+               for number in range(4)]
+FOUR_PARTS = {"Tool": "AskUserQuestion", "Question": "Which of the four is number 0?",
+              "Question 2": "Which of the four is number 1?", "Question 3": "Which of the four is number 2?",
+              "Question 4": "Which of the four is number 3?", "Folder": "/srv/workshop"}
 
 
 @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires Linux and an unprivileged account")
@@ -242,9 +281,12 @@ class HookTests(unittest.TestCase):
                 self.assertNotEqual(self.answer(world, entry["id"], "allow"), "applied")
 
     def test_what_the_page_cannot_answer_stays_silent(self):
-        cases = {name: {"tool_name": name} for name in ("AskUserQuestion", "ExitPlanMode", "Agent", "mcp__x__y",
-                                                        "bash", "")}
+        cases = {name: {"tool_name": name} for name in ("Agent", "mcp__x__y", "bash", "")}
         cases.update({
+            "a question that is no shape": {"tool_name": "AskUserQuestion",
+                                            "tool_input": {"questions": [{"question": WHICH}]}},
+            "a plan that is no shape": {"tool_name": "ExitPlanMode", "tool_input": {"plan": "Write it",
+                                                                                   "mode": "default"}},
             "a helper agent": {"agent_id": "a1"},
             "another event": {"hook_event_name": "PreToolUse"},
             "no command": {"tool_input": {"description": "nothing"}},
@@ -310,6 +352,158 @@ class HookTests(unittest.TestCase):
                 ("Tool", "Bash"), ("Command", command), ("Time limit in milliseconds", "5000"),
                 ("Folder", "/srv/workshop")])
 
+    def test_each_card_of_the_two_tools_comes_out_of_the_hook_input(self):
+        """The card of each of the two tools, in the shape of `tests/fixtures/questions.json`: the buttons of its kind,
+        one field per question named by its place, the value of an option as its place in the list, and every question
+        required, for Claude Code takes a half answer. The plan card also says what follows the plan, and in the parts
+        of the order the card draws them in."""
+        asked, planned = CASES["question-one-choice"]["entry"]["choices"], CASES["plan"]["entry"]["choices"]
+        cases = {
+            "one question": ("AskUserQuestion", QUESTION,
+                             {"context": QUESTION_PARTS, "kind": "question", "choices": asked,
+                              "fields": [SHED_FIELD]}),
+            "many ticks": ("AskUserQuestion", TICKS,
+                           {"context": QUESTION_PARTS, "kind": "question", "choices": asked,
+                            "fields": [TICKS_FIELD]}),
+            "four questions": ("AskUserQuestion", FOUR,
+                               {"context": FOUR_PARTS, "kind": "question", "choices": asked,
+                                "fields": FOUR_FIELDS}),
+            "a question with its header": (
+                "AskUserQuestion", {"questions": [{"question": WHICH, "header": "Notes", "options": SHED}]},
+                {"context": QUESTION_PARTS, "kind": "question", "choices": asked,
+                 "fields": [{**SHED_FIELD, "description": "Notes"}]}),
+            "a plan": ("ExitPlanMode", PLAN, {"context": PLAN_PARTS, "kind": "plan", "choices": planned}),
+            "a plan with its file": (
+                "ExitPlanMode", {**PLAN, "planFilePath": "/srv/plans/note.md"},
+                {"context": {"Tool": "ExitPlanMode", "Plan": PLAN["plan"], "Plan file": "/srv/plans/note.md",
+                             "Afterwards": PLAN_PARTS["Afterwards"], "Folder": "/srv/workshop"},
+                 "kind": "plan", "choices": planned}),
+            "a plan that is too long": ("ExitPlanMode", {"plan": PLAN["plan"] + "y" * 30000}, "cut"),
+        }
+        for name, (tool, given, expected) in cases.items():
+            with self.subTest(name), self.world() as world:
+                self.start(world, self.data(world, tool, given))
+                entry = self.entry(world)
+                if expected == "cut":  # A plan that is too long is shortened, and then only "Keep planning" stays.
+                    self.assertEqual((entry["cut"], entry["kind"], entry["choices"]),
+                                     (True, "plan", CASES["cut-plan"]["entry"]["choices"]))
+                    self.assertIn("[shortened:", entry["context"]["Plan"])
+                    continue
+                self.assertEqual({key: value for key, value in entry.items() if key != "id"}, expected)
+                # The order of the parts is the order of the card: the page draws the first under the summary and the
+                # rest by their own name, so the plan comes first and what follows it comes after.
+                self.assertEqual(list(entry["context"]), list(expected["context"]))
+
+    def test_each_answer_prints_its_decision(self):
+        def said(tool, given, behavior, answers=None):
+            """The rows of the transcript after the hook answered: the call with the answer, and what was decided."""
+            return [tool_use(tool, {**given, "answers": answers} if answers else given), hook_decision(behavior)]
+
+        cases = {
+            "a question": ("AskUserQuestion", QUESTION, "answer", {"0": "0"}, ASKED,
+                           said("AskUserQuestion", QUESTION, "allow", {WHICH: "The one about the shed"})),
+            "typed words": ("AskUserQuestion", QUESTION, "answer", {"0": {"other": "Something of my own"}},
+                            printed("allow", updatedInput={**QUESTION, "answers": {WHICH: "Something of my own"}}),
+                            said("AskUserQuestion", QUESTION, "allow", {WHICH: "Something of my own"})),
+            "two ticks": ("AskUserQuestion", TICKS, "answer", {"0": ["0", "1"]},
+                          printed("allow", updatedInput={**TICKS, "answers": {
+                              WHICH: "The one about the shed, The one about the gate"}}),
+                          said("AskUserQuestion", TICKS, "allow",
+                               {WHICH: "The one about the shed, The one about the gate"})),
+            "declined": ("AskUserQuestion", QUESTION, "deny", None, DECLINED,
+                         said("AskUserQuestion", QUESTION, "deny")),
+            "a plan": ("ExitPlanMode", PLAN, "allow", None, APPROVED, said("ExitPlanMode", PLAN, "allow")),
+            "keep planning": ("ExitPlanMode", PLAN, "deny", None, KEEPING, said("ExitPlanMode", PLAN, "deny")),
+        }
+        for name, (tool, given, choice, values, line, rows) in cases.items():
+            with self.subTest(name), self.world() as world, ThreadPoolExecutor(1) as pool:
+                process = self.start(world, self.data(world, tool, given))
+                entry = self.entry(world)
+                extra = {} if values is None else {"values": values}
+                word = pool.submit(self.answer, world, entry["id"], choice, **extra)
+                self.assertEqual(self.output(process), line)
+                self.write(world, *rows)
+                self.assertEqual(word.result(WAIT), "applied")
+
+    def test_a_question_is_never_allowed_with_one_question_unanswered(self):
+        """The lock of the hook itself: `updatedInput` of a question always carries an answer to every one of its
+        questions, for it would close the menu with none. The relay refuses a short answer at the door
+        (`permission_relay.py:548`), so no row of the page can reach this lock, and it is tried here."""
+        gate = {"question": "And the gate?", "options": SHED}
+        two = {"questions": [{"question": WHICH, "options": SHED}, gate]}
+        fields = [SHED_FIELD, {**SHED_FIELD, "name": "1", "label": gate["question"]}]
+        cases = {
+            "one of two answered": ({"0": "0"}, None),
+            "an answer that is no option": ({"0": "no", "1": "1"}, None),
+            "ticks with nothing ticked": ({"0": [], "1": "1"}, None),
+            "typed words that are blank": ({"0": {"other": " "}, "1": "1"}, None),
+            "both answered": ({"0": "1", "1": "0"},
+                              {"behavior": "allow", "updatedInput": {**two, "answers": {
+                                  WHICH: "The one about the gate", gate["question"]: "The one about the shed"}}}),
+        }
+        for name, (values, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(permissions.decision_of("AskUserQuestion", "answer", two, values, fields), expected)
+
+    def test_what_prints_nothing_for_the_two_tools(self):
+        """Every one of these leaves the terminal asking: no answer and no print, and a card that was opened is gone by
+        the end. `first` runs before the hook starts, `before` are the rows of the transcript before it, `after` comes
+        once the card is on the page."""
+        asked = {"tool_name": "AskUserQuestion", "tool_input": QUESTION}
+        one = [{"question": WHICH, "options": SHED}]
+        value = KEY_LIKE + "x" * 40
+
+        def question(**more):
+            return {"tool_name": "AskUserQuestion", "tool_input": {"questions": [{**one[0], **more}]}}
+
+        cases = {
+            "no questions at all": {"changes": {"tool_name": "AskUserQuestion", "tool_input": {"questions": []}}},
+            "an unknown field": {"changes": question(hint="Where")},
+            "a header that is no text": {"changes": question(header=1)},
+            "an unknown field beside `questions`": {"changes": {"tool_name": "AskUserQuestion",
+                                                                "tool_input": {**QUESTION, "header": "Where"}}},
+            "an unknown field of an option": {"changes": question(options=[{"label": SHED[0]["label"],
+                                                                            "hint": "Where"}])},
+            "a `multiSelect` that is no true or false": {"changes": question(multiSelect="yes")},
+            "two questions of one text": {"changes": {"tool_name": "AskUserQuestion", "tool_input": {
+                "questions": one * 2}}},
+            "an option without a label": {"changes": question(options=[*SHED, {"description": "and one more"}])},
+            "a masked text": {"changes": question(question=f"use {value}")},
+            "a masked header": {"changes": question(header=value)},
+            "a masked label": {"changes": question(options=[*SHED, {"label": f"use {value}"}])},
+            "a masked description": {"changes": question(options=[{**SHED[0], "description": f"use {value}"}])},
+            "a description with a hidden character": {"changes": question(options=[
+                {**SHED[0], "description": "one\u202etwo"}])},
+            "a question that is too long": {"changes": question(question="x" * 5000)},
+            "a helper agent": {"changes": {**asked, "agent_id": "a1"}},
+            "the switch off": {"changes": asked, "first": lambda world: (world.agent / "permissions.on").unlink()},
+            "the terminal first": {"changes": asked, "before": [tool_use("AskUserQuestion", QUESTION)],
+                                   "after": lambda world, entry: self.write(world, tool_result("user_temporary"))},
+            "the terminal first with a default filled in": {
+                "changes": asked,
+                "before": [tool_use("AskUserQuestion", {"questions": [{**one[0], "multiSelect": False}]})],
+                "after": lambda world, entry: self.write(world, tool_result("user_temporary"))},
+            "a timeout": {"changes": {"tool_name": "ExitPlanMode", "tool_input": PLAN}, "lifetime": 1.8},
+        }
+        for name, case in cases.items():
+            with self.subTest(name), self.world() as world:
+                if "first" in case:
+                    case["first"](world)
+                self.write(world, *case.get("before", []))
+                given, lifetime = case["changes"], case.get("lifetime")
+                if lifetime is None:
+                    process = self.start(world, self.data(world, **given))
+                    if "after" in case:
+                        case["after"](world, self.entry(world))
+                    self.assertEqual(self.output(process), "")
+                else:  # The hook ends by itself while the page says nothing.
+                    with patch.object(permissions, "LIFETIME", lifetime):
+                        out = io.StringIO()
+                        permissions.hook(str(world.agent),
+                                         io.BytesIO(json.dumps(self.data(world, **given)).encode()), out)
+                    self.assertEqual(out.getvalue(), "")
+                    self.until(lambda: list(self.closed(world).values()) == ["expired"], "the request did not end")
+
     def test_files_in_the_working_folder_get_no_say(self):
         with self.world() as world, ThreadPoolExecutor(1) as pool:
             work = world.root / "work"
@@ -358,7 +552,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn(f"claude --continue --settings {shlex.quote(str(settings))}", said)
         hooks = json.loads(settings.read_text())["hooks"]["PermissionRequest"]
         command = hooks[0]["hooks"][0]["command"]
-        self.assertEqual(hooks, [{"matcher": "Bash|Write|Edit|WebFetch|WebSearch",
+        self.assertEqual(hooks, [{"matcher": "Bash|Write|Edit|WebFetch|WebSearch|AskUserQuestion|ExitPlanMode",
                                   "hooks": [{"type": "command", "command": command, "timeout": 600}]}])
         self.assertEqual(shlex.split(command), [sys.executable, "-I", SCRIPT, "--hook", str(self.folder)])
         self.assertEqual((settings.stat().st_mode & 0o777, mark.stat().st_mode & 0o777), (0o600, 0o600))
@@ -367,6 +561,37 @@ class CommandTests(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.command("off", "moss")[0], 0)
         self.assertEqual((mark.exists(), settings.exists(), self.person.called), (False, True, False))
+
+    def test_a_session_that_was_switched_on_before_keeps_the_old_file(self):
+        settings, mark = self.folder / "permissions.json", self.folder / "permissions.on"
+        self.assertEqual(self.command("on", "moss")[0], 0)
+        put(settings, {"hooks": {"PermissionRequest": [{"matcher": "Bash|Write|Edit|WebFetch|WebSearch",
+                                                        "hooks": [{"type": "command", "command": "true"}]}]}})
+        status, said = self.command("status", "moss")
+        self.assertEqual((status, "are on" in said), (0, False))
+        self.assertIn("parlor-room permissions on Moss", said)  # The name of the agent, as `note` gives it.
+        self.assertIn("start the session again", said)
+        self.assertTrue(mark.exists())  # Nothing breaks until the session starts again with the new file.
+        self.assertEqual(self.command("on", "moss")[0], 0)
+        hooks = json.loads(settings.read_text())["hooks"]["PermissionRequest"]
+        self.assertEqual(hooks[0]["matcher"], "Bash|Write|Edit|WebFetch|WebSearch|AskUserQuestion|ExitPlanMode")
+        self.assertIn("are on", self.command("status")[1])
+
+    def test_a_settings_file_with_no_hook_of_this_kind_says_on_once_more(self):
+        """A `hooks` that is no object, or one that holds no `PermissionRequest`, has no hook of this kind, so `status`
+        says what it says of a file of an older day instead of dying on it. The switch stays on: the session keeps
+        asking in its terminal."""
+        settings, mark = self.folder / "permissions.json", self.folder / "permissions.on"
+        self.assertEqual(self.command("on", "moss")[0], 0)
+        cases = {"no hooks at all": {"hooks": None}, "hooks that are a list": {"hooks": []},
+                 "hooks that are a word": {"hooks": "Bash"}, "no PermissionRequest at all": {"hooks": {}}}
+        for name, file in cases.items():
+            with self.subTest(name):
+                put(settings, file)
+                status, said = self.command("status", "moss")
+                self.assertEqual((status, "Questions and plans are not in the settings file" in said), (0, True))
+                self.assertIn("parlor-room permissions on Moss", said)
+        self.assertTrue(mark.exists())
 
     def test_antigravity_gets_the_mark_alone_and_needs_two_accounts(self):
         def files():
