@@ -122,6 +122,7 @@ for (const [source, ...addresses] of [
   ['https://example.org/a,b;c is one', 'https://example.org/a,b;c'], ['HTTP://example.org:8080', 'HTTP://example.org:8080'],
   // Brackets in a query are part of the address when they pair; the marks around it stay outside.
   ['https://example.org/?q=[]', 'https://example.org/?q=[]'],
+  ['https://example.org/?q=[a](b)', 'https://example.org/?q=[a](b)'],
   ['https://example.org/?filter[state]=open', 'https://example.org/?filter[state]=open'],
   ['“https://example.org/?q=[a]”, he said', 'https://example.org/?q=[a]'],
   // A bracket that does not pair stays out: the address ends before the first opener that no "]" closes, and before a "]".

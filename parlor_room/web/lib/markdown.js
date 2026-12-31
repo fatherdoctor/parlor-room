@@ -94,8 +94,8 @@ function linkToken(text, lexer) {
 }
 
 // The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
-// ")" that the address itself did not open. Brackets stay in the address only when they pair, and a pair that a "(" follows
-// stands apart: it reads as the words and address of a link, not as part of the address.
+// ")" that the address itself did not open. Brackets stay in the address only when they pair; a following Markdown link
+// stands apart.
 function bareAddress(text) {
   const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}\u0000-\u001f\u007f]{0,4000}/iu)?.[0] ?? '';
   // A longer one stays text: a part of it would be another address. The limit keeps a text with many of them quick.
@@ -106,14 +106,17 @@ function bareAddress(text) {
   const early = found.slice(host).search(/[?[\]]/);
   if (early >= 0 && found[host + early] !== '?') end = host + early;
   // In a query each "]" needs a "[" before it, or the address ends here; an opener with no "]" leaves the rest outside.
-  // A "]" with "(" after it ends the address before its "[".
+  // A valid Markdown link following the address starts at its opening bracket.
   const opened = [];
   for (let i = 0; i < end; i++) {
     if (found[i] === '[') opened.push(i);
     else if (found[i] === ']') {
       if (!opened.length) { end = i; break; }
       const open = opened.pop();
-      if (found[i + 1] === '(') { end = open; break; }
+      if (open >= host && found[i + 1] === '(') {
+        const link = found.slice(open).match(/^\[([^\]\n]{1,500})\]\(([^()\s]{1,4000})\)/);
+        if (link && safeMarkdownLink(link[2]) && linkHost(link[2])) { end = open; break; }
+      }
     }
   }
   if (opened.length) end = Math.min(end, opened[0]);
