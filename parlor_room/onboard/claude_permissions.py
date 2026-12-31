@@ -72,7 +72,7 @@ TOOLS = {
     "WebSearch": {"query": "Search for", "mode": "Mode", "allowed_domains": "Only these sites",
                   "blocked_domains": "Not these sites"},
     "AskUserQuestion": {"questions": "Question"},
-    "ExitPlanMode": {"plan": "Plan"},
+    "ExitPlanMode": {"plan": "Plan", "planFilePath": "Plan file"},
 }
 # The strings that must be there and may be empty. The first field of each tool must be there and say something.
 TEXTS = {"Write": ("content",), "Edit": ("old_string", "new_string")}
@@ -88,10 +88,11 @@ PLAN_MODE = {"type": "setMode", "mode": "default", "destination": "session"}
 AFTER_PLAN = "Claude asks before each change."
 DECLINED = {"behavior": "deny", "message": "A user declined to answer this question on the page of Parlor Room."}
 KEEPING = {"behavior": "deny", "message": "A user chose to keep planning on the page of Parlor Room. Go on planning."}
-# The fields of an `AskUserQuestion`, and of one of its options, that the trials of this feature list. A question that
-# holds another field gets no entry: nobody knows what the tool would do with it, and a card must be the whole question.
-# A field that is left out has a safe default: no `multiSelect` is one choice, and no description is none.
-QUESTION_KEYS = frozenset(("question", "options", "multiSelect"))
+# The fields of an `AskUserQuestion`, and of one of its options, as https://code.claude.com/docs/en/hooks lists them. A
+# question that holds another field gets no entry: nobody knows what the tool would do with it, and a card must be the
+# whole question. A field that is left out has a safe default: no `multiSelect` is one choice, and no `header` or
+# description is none. Claude Code sends the `header`, a short name of the question, with an ordinary question.
+QUESTION_KEYS = frozenset(("question", "header", "options", "multiSelect"))
 OPTION_KEYS = frozenset(("label", "description"))
 # What a row of the transcript may hold although the hook input does not, and still be this call: the answer that the
 # terminal gave, which the input of a question gains, and a field with a safe default that the row filled in.
@@ -274,8 +275,13 @@ def questions_of(tool_input, word):
                        or "description" in option and not isinstance(option["description"], str)
                        for option in options)):
             return None
-        many = question.get("multiSelect", False)
-        if type(many) is not bool:
+        many, header = question.get("multiSelect", False), question.get("header", "")
+        if type(many) is not bool or not isinstance(header, str):
+            return None
+        # The fields go to the page beside the context, so `opening` does not mask them: a text that would have to be
+        # masked or escaped gives no entry.
+        if any(visible(shown) != shown for shown in (
+                text, header, *(option.get(key, "") for option in options for key in OPTION_KEYS))):
             return None
         parts[word if not parts else f"{word} {len(parts) + 1}"] = text
         # Every question is required: Claude Code takes a half answer and goes on with the question it did not get.
@@ -283,6 +289,7 @@ def questions_of(tool_input, word):
                        "options": [{"value": str(one), "label": option["label"],
                                     **({"description": option["description"]} if "description" in option else {})}
                                    for one, option in enumerate(options)],
+                       **({"description": header} if header.strip() else {}),
                        **({"other": True} if not many else {})})
     return parts, fields
 
@@ -303,11 +310,13 @@ def context_of(name, tool_input, folder):
         return {"Tool": name, **found[0], "Folder": folder}, {"kind": "question", "fields": found[1]}
     if name == "ExitPlanMode":
         plan = tool_input.get("plan") if set(tool_input) <= set(TOOLS[name]) else None
-        if not isinstance(plan, str) or not plan.strip():
+        path = tool_input.get("planFilePath", "")
+        if not isinstance(plan, str) or not plan.strip() or not isinstance(path, str):
             return None
+        file = {TOOLS[name]["planFilePath"]: path} if path else {}
         # The hook sees no mode before the plan, so it cannot say what the session was in; the card says what it is
         # left in. It is a part, for the page draws the parts of the entry and nothing else of the hook.
-        return ({"Tool": name, TOOLS[name]["plan"]: plan, "Afterwards": AFTER_PLAN, "Folder": folder},
+        return ({"Tool": name, TOOLS[name]["plan"]: plan, **file, "Afterwards": AFTER_PLAN, "Folder": folder},
                 {"kind": "plan"})
     known, texts = TOOLS[name], TEXTS.get(name, ())
     first = tool_input.get(next(iter(known)))

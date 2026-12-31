@@ -368,7 +368,16 @@ class HookTests(unittest.TestCase):
             "four questions": ("AskUserQuestion", FOUR,
                                {"context": FOUR_PARTS, "kind": "question", "choices": asked,
                                 "fields": FOUR_FIELDS}),
+            "a question with its header": (
+                "AskUserQuestion", {"questions": [{"question": WHICH, "header": "Notes", "options": SHED}]},
+                {"context": QUESTION_PARTS, "kind": "question", "choices": asked,
+                 "fields": [{**SHED_FIELD, "description": "Notes"}]}),
             "a plan": ("ExitPlanMode", PLAN, {"context": PLAN_PARTS, "kind": "plan", "choices": planned}),
+            "a plan with its file": (
+                "ExitPlanMode", {**PLAN, "planFilePath": "/srv/plans/note.md"},
+                {"context": {"Tool": "ExitPlanMode", "Plan": PLAN["plan"], "Plan file": "/srv/plans/note.md",
+                             "Afterwards": PLAN_PARTS["Afterwards"], "Folder": "/srv/workshop"},
+                 "kind": "plan", "choices": planned}),
             "a plan that is too long": ("ExitPlanMode", {"plan": PLAN["plan"] + "y" * 30000}, "cut"),
         }
         for name, (tool, given, expected) in cases.items():
@@ -449,7 +458,8 @@ class HookTests(unittest.TestCase):
 
         cases = {
             "no questions at all": {"changes": {"tool_name": "AskUserQuestion", "tool_input": {"questions": []}}},
-            "an unknown field": {"changes": question(header="Where")},
+            "an unknown field": {"changes": question(hint="Where")},
+            "a header that is no text": {"changes": question(header=1)},
             "an unknown field beside `questions`": {"changes": {"tool_name": "AskUserQuestion",
                                                                 "tool_input": {**QUESTION, "header": "Where"}}},
             "an unknown field of an option": {"changes": question(options=[{"label": SHED[0]["label"],
@@ -459,6 +469,11 @@ class HookTests(unittest.TestCase):
                 "questions": one * 2}}},
             "an option without a label": {"changes": question(options=[*SHED, {"description": "and one more"}])},
             "a masked text": {"changes": question(question=f"use {value}")},
+            "a masked header": {"changes": question(header=value)},
+            "a masked label": {"changes": question(options=[*SHED, {"label": f"use {value}"}])},
+            "a masked description": {"changes": question(options=[{**SHED[0], "description": f"use {value}"}])},
+            "a description with a hidden character": {"changes": question(options=[
+                {**SHED[0], "description": "one\u202etwo"}])},
             "a question that is too long": {"changes": question(question="x" * 5000)},
             "a helper agent": {"changes": {**asked, "agent_id": "a1"}},
             "the switch off": {"changes": asked, "first": lambda world: (world.agent / "permissions.on").unlink()},
