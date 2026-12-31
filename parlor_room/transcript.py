@@ -27,7 +27,8 @@ from .transcript_more import (
     GEMINI_PERMISSION_CHOICES, MARK, MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_EVENTS, MAX_HELD,
     MAX_HISTORY_SCAN, MAX_PICTURE_SCAN, MAX_RECORD, MAX_SHORT, MAX_TAIL, PERMISSION_CHOICES,
     PERMISSION_TOOLS, PERMISSION_WORDS, PICTURE_TEXT, TURN_DURATION, UNSURE_SECONDS, GateUnreachable,
-    HistoryScan, ReadBefore, Receipt, SentMessage, complete_lines_backwards, permission_card,
+    MIN_MESSAGES, HistoryScan, HistoryView, ReadBefore, Receipt, SentMessage, complete_lines_backwards,
+    cursor_order, cursor_place, permission_card,
     without_pictures,
 )
 from .transcript_parts import (
@@ -176,8 +177,62 @@ class TranscriptAdapter:
 
     from .transcript_more import (
         decide, earlier_page, end_queue, follow_sent, followed_words, history, keep_answer, parsed,
-        permission_requests,
+        permission_requests, scan_back,
     )
+
+    def reset_history_view(self):
+        self.view = secrets.token_hex(16)
+        self.context = {}
+
+    def with_messages(self, source, info, tail, scan):
+        """Fill a short tail from the last view, then from one bounded pass if more messages are needed."""
+        known = self.before
+        previous = known.view
+        filling = known.tail is tail
+        known.tail = tail
+        wanted = MIN_MESSAGES - sum(event["kind"] == "message" for event in tail.events)
+        if tail.earlier is None:
+            return tail
+
+        # A large append can leave an unread interval between the two views. Keep the last
+        # complete view while each look works through that interval.
+        gap = previous is not None and bool(previous.events) and cursor_order(tail.earlier)[0] > previous.end
+        if wanted <= 0 and (not gap or not filling):
+            return tail
+        if previous is not None and not gap:
+            tail = self.reuse_history(tail, previous)
+            wanted = MIN_MESSAGES - sum(event["kind"] == "message" for event in tail.events)
+
+        # The first look gives the tail. Later looks spend only the budget that the tail has left.
+        if (previous is not None and (wanted > 0 or gap) and tail.earlier is not None
+                and scan.remaining > 0 and scan.pictures > 0):
+            end, before, _ = cursor_place(tail.earlier)
+            more = self.scan_back(source, info, end, scan, paging=True, before=before, wanted=wanted)
+            tail = self.join_history(tail, more, more.events)
+            if gap and cursor_order(tail.earlier)[0] <= previous.end:
+                tail = self.reuse_history(tail, previous)
+                gap = False
+
+        known.tail = tail
+        return previous if gap else tail
+
+    def reuse_history(self, tail, previous):
+        # A cursor separates rows in a record as well as whole records. Claude UUIDs and Gemini
+        # step indices are not byte positions.
+        edge = cursor_order(tail.earlier)
+        if cursor_order(previous.earlier) >= edge:
+            return tail
+        rows = [row for row in previous.events if previous.places[row["id"]] < edge]
+        return self.join_history(tail, previous, rows)
+
+    @staticmethod
+    def join_history(tail, older, rows):
+        shown = set(tail.places)
+        rows = [row for row in rows if row["id"] not in shown]
+        places = {row["id"]: older.places[row["id"]] for row in rows}
+        pictures = {row["id"]: older.pictures[row["id"]] for row in rows if row["id"] in older.pictures}
+        return HistoryView(tail.end, rows + tail.events, older.earlier, {**places, **tail.places},
+                           {**pictures, **tail.pictures}, {**older.evidence, **tail.evidence})
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner
@@ -249,7 +304,8 @@ class TranscriptAdapter:
             self.finish_receipt("unconfirmed")
         self.end_queue()
         if path == self.path:
-            # The same file goes on: what was read of it stays, and a late look still finds its text there.
+            # Rebuild the session fields for the new owner from the same transcript.
+            self.before.tail = None
             return
         self.path = path
         self.asked, self.offered, self.answered = {}, {}, {}

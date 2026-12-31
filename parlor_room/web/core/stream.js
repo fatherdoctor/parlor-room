@@ -197,7 +197,12 @@ export function connectSession() {
     const hasDraft = state.draft || state.draftPictures?.length || state.draftFile;
     // A draft started before the page knows a conversation belongs to the first one it learns.
     if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
-    const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    const receivedEvents = Array.isArray(snapshot.events)
+      ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    // The cursor of an empty scan belongs to that scan. Keep the cursor paired with the rows on screen.
+    const keepHistory = state.generation !== null && previousGeneration === state.generation
+      && snapshot.earlier != null && !receivedEvents.length && state.events?.length;
+    const nextEvents = keepHistory ? state.events : receivedEvents;
     // The answered requests are drawn with the events, so a change of them alone draws the list again.
     state.answered = snapshot.answered;
     const serialized = JSON.stringify(snapshot.answered ? [nextEvents, snapshot.answered] : nextEvents);
@@ -207,7 +212,7 @@ export function connectSession() {
       if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
-    if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
+    if (state.older === undefined && !keepHistory) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
         // A row with no timestamp stays: Codex sends such rows when it does not know the turn's start, and the

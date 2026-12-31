@@ -374,6 +374,14 @@ assert.equal(opened[0].closed, true, "a switch closes the room's stream");
 assert.equal(opened[1].url, "/api/events?session=codex");
 opened[1].listeners.snapshot({ data: JSON.stringify({ status: "Connected", send: true, generation: "g1", events: [{ id: 1 }] }) });
 assert.equal(chatState.events.length, 1);
+for (const [generation, earlier, count, cursor] of [
+  ["g1", "scan:24", 1, null],
+  ["g2", "scan:24", 0, "scan:24"],
+]) {
+  opened[1].listeners.snapshot({ data: JSON.stringify({ generation, earlier, events: [] }) });
+  assert.equal(chatState.events.length, count);
+  assert.equal(chatState.earlier, cursor);
+}
 assert.equal(rooms["side table"], heldRoom, "a session's snapshot writes no room");
 kindEnv.selectSession("side table");
 kindEnv.suspendConnection();
