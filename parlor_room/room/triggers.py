@@ -15,7 +15,8 @@ What this module reads and writes outside its own table:
   mention that attaches takes the row away, so the controller looks again. Only the columns `trigger_id` and
   `state` are used, and a table that `wake.py` does not create yet counts as empty.
 - `store.find_duplicate`, `store.append` and `fanout.stage`, for the one notice of a chain that reached the
-  handoff limit and the one of an ask whose call broke off. `members.roster` gives the handle in the second one.
+  handoff limit, the one of an ask whose call broke off and the one of an ask whose time ended without an
+  answer. `members.roster` gives the handle in the last two.
 
 **Handoffs** (design, section 6.7). A reply may ask another member: that is one trigger with the source `handoff`.
 All the handoffs that follow from one operator message share its `root_seq`, and the rows with that `root_seq` are
@@ -186,6 +187,14 @@ class Wake:
         return found is not None
 
     @classmethod
+    def state(cls, tx, trigger_id):
+        """The state of the wake row of a trigger, or None when there is no row, or no table."""
+        if not cls.known(tx):
+            return None
+        row = tx.execute("SELECT state FROM wake_state WHERE trigger_id = ?", (trigger_id,)).fetchone()
+        return None if row is None else row["state"]
+
+    @classmethod
     def cancel(cls, tx, trigger_ids):
         """The trigger ended: nothing may be sent for it any more."""
         if trigger_ids and cls.known(tx):
@@ -232,17 +241,28 @@ class Rows:
         """Correct the times that are later than the clock, then end the triggers that are past their life.
 
         After the clock was set back, a trigger lives one life from this read and no longer. Every call of this
-        module starts here, so none of them sees a trigger as open that is past its life.
+        module starts here, so none of them sees a trigger as open that is past its life. It returns the
+        triggers that it ended, with the state of each one's wake row; the end takes the row away, so this is
+        read before it. The asks it ends are also kept on the transaction, for `expire` of the same transaction
+        to write their notice.
         """
         # MIN of a time and NULL is NULL, so a trigger without an acknowledgement keeps none.
         tx.execute("UPDATE reply_triggers SET opened_at = MIN(opened_at, :now),"
                    " working_at = MIN(working_at, :now), expires_at = MIN(expires_at, :now + life)"
                    " WHERE state = 'open'"
                    " AND (opened_at > :now OR working_at > :now OR expires_at > :now + life)", {"now": tx.now})
-        late = [row["trigger_id"] for row in tx.execute(
-            "SELECT trigger_id FROM reply_triggers WHERE state = 'open' AND expires_at <= ? ORDER BY rowid",
-            (tx.now,))]
-        cls.close(tx, late, "expired")
+        late = [dict(row) for row in tx.execute(
+            "SELECT * FROM reply_triggers WHERE state = 'open' AND expires_at <= ? ORDER BY rowid", (tx.now,))]
+        for row in late:
+            row["wake"] = Wake.state(tx, row["trigger_id"])
+        # One pass of the wake controller ends an ask in `pending` and writes the notice in `expire`, in one
+        # transaction, and `pending` runs first. The asks this call ends stay on the transaction, so that
+        # `expire` of the same transaction writes their notice even when `pending` already ended them.
+        if not hasattr(tx, "ended_asks"):
+            tx.ended_asks = []
+        tx.ended_asks.extend(late)
+        cls.close(tx, [row["trigger_id"] for row in late], "expired")
+        return late
 
     @staticmethod
     def own(tx, trigger_id, member_id):
@@ -611,8 +631,21 @@ def pending(tx):
 
 def expire(tx):
     """End the open triggers that are past their life: 60 minutes, or the working life from an
-    acknowledgement."""
+    acknowledgement.
+
+    An ask that a person of this site opened, that no acknowledgement covers and that no stop of its wakes
+    already told of, ends here without an answer: the room writes the one notice of it, in the words of the
+    order and in the cause that `decline` and `in_order.py` use, so an ask has one such notice at most, also
+    after a restart. An ask that was answered, declined or cancelled, and one that another agent or the other
+    site opened, is no ask of this kind and gets none. One pass of the wake controller ends an ask in `pending`
+    and calls this in the same transaction, so the notice is written for every ask whose time ended in this
+    transaction, not only the ones this call's own `settle` ended.
+    """
     Rows.settle(tx)
+    for row in getattr(tx, "ended_asks", ()):
+        if row["source"] == "mention" and row["working_at"] is None and row["wake"] != "stopped":
+            Room.notify(tx, f"broke-off:{row['trigger_id']}",
+                       f"@{Room.handle(tx, row['member_id'])} did not answer in time.", row["trigger_seq"])
 
 
 def prune(tx, below_seq):
