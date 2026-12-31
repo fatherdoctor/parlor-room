@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -13,8 +14,8 @@ from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
     COMPACTED, MAX_LOOSE, PICTURE_NOTICE, DisplayRow, PicturePrompt, TranscriptFormat, _at, claude_context,
-    claude_hidden, claude_typed, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
-    gemini_message_id, line_feeds, matches_receipt, picture_record, proofs, recorded_time, same_text, settle_copy,
+    claude_hidden, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
+    gemini_message_id, matches_receipt, picture_record, proofs, recorded_time, settle_copy,
 )
 
 
@@ -127,13 +128,6 @@ class SentMessage:
     # It went to another conversation of the same agent, before `/clear`: no row of the new file is about it.
     over: bool = False
 
-    def is_part_of(self, content, provider):
-        """True when the message is the text, or whole lines of it."""
-        texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
-        if not isinstance(content, str):
-            return False
-        return any(f"\n{text}\n" in f"\n{line_feeds(content)}\n" for text in texts)
-
     def replaced_by(self, younger):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
         return self.taken_back and any(sent.message == self.message for sent in younger)
@@ -146,17 +140,9 @@ class SentMessage:
             return
         match = _at("matches_receipt", matches_receipt)
         if provider == "claude" and row.get("type") == "queue-operation":
-            operation, content = row.get("operation"), row.get("content")
-            if operation == "popAll":
-                # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
-                if self.queued and (content is None or self.is_part_of(claude_typed(content), provider)):
-                    self.taken_back = True
-            elif not same_text(content, self.message, provider):
-                return
-            elif operation == "enqueue" and match(row, provider, self.message, self.sent_at):
-                self.queued, self.taken_back = True, False
-            elif self.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
-                self.taken_back = True
+            from .claude_terminal_parts import follow_queue_operation
+
+            follow_queue_operation(self, row, match)
         elif match(row, provider, self.message, self.sent_at):
             if entry not in {other.entry for other in others}:
                 self.entry, self.taken_back = entry, False
@@ -196,12 +182,16 @@ class ReadBefore:
         self.head = self.view = None
         self.loose = {}
 
-    def use(self, source, key, size):
+    def use(self, source, key, size, paging):
         """Forget all when this is another file, or when it did not only grow."""
-        if key != self.key or size < self.size or self.end_of(source, self.size) != self.mark:
+        rewritten = key == self.key and (size < self.size or self.end_of(source, self.size) != self.mark)
+        if rewritten and paging:
+            raise ValueError("The transcript changed")
+        if rewritten or key != self.key:
             self.__init__()
         self.key, self.size, self.mark = key, size, self.end_of(source, size)
         self.spent += 2 * _at("MARK", MARK)
+        return rewritten
 
     def keep_copies(self, cursor, copies):
         """Remember the rows that a pass left without their other copy, for the page that starts at this cursor."""
@@ -540,11 +530,18 @@ def history(self, source, info, end, *, paging=False, before=None):
     """The rows before `end`, oldest first, and the cursor of the page before them. `Unsupported` stands in their
     place for a file that is not a Codex rollout of a known form. A view, which is no page, also holds the older
     messages that `with_messages` keeps or reads for it."""
-    self.before.spent = 0
+    known = self.before
+    known.spent = 0
+    if known.use(source, (info.st_dev, info.st_ino), info.st_size, paging):
+        self.view = secrets.token_hex(16)
+        self.context = {}
     self.picture_messages, self.picture_evidence = {}, {}
     found = self.scan_back(source, info, end, paging, before)
     if not paging and not isinstance(found, Unsupported):
-        found = self.before.view = self.with_messages(source, info, *found)
+        events, earlier = self.with_messages(source, info, *found)
+        known.view = events, earlier
+        # The session adds fields to snapshot rows. Keep the cached rows private.
+        return [event.copy() for event in events], earlier
     return found
 
 
@@ -564,9 +561,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
     duration = None
     known = self.before
     scan = _at("HistoryScan", HistoryScan)(
-        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - 2 * _at("MARK", MARK) - int(paging) - known.spent
+        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - int(paging) - known.spent
     )
-    known.use(source, (info.st_dev, info.st_ino), info.st_size)
     known.places = {}
     if self.format.record and not known.head:
         known.head = self.codex_head(source, info.st_size, scan)
@@ -586,7 +582,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
         if record is UNSUPPORTED:
             if not paging:
                 known.records = parsed_before
-            return Unsupported(*(known.view if not paging and known.view else ([], None)))
+            events, earlier = known.view if not paging and known.view else ([], None)
+            return Unsupported([event.copy() for event in events], earlier)
         if not paging:
             known.records[place] = record
         if record is None:

@@ -222,7 +222,7 @@ class TranscriptAdapter:
                 unread.append((known.upto, earlier))
             # A pass with less than one record left to read would not get on.
             if (unread and (unread[-1][0] or missing > 0)
-                    and known.spent + 2 * MARK + MAX_TAIL + 2 < MAX_HISTORY_SCAN):
+                    and known.spent + MAX_TAIL + 2 < MAX_HISTORY_SCAN):
                 low, cursor = unread.pop()
                 end, before, _ = cursor_place(cursor)
                 found, cursor = self.scan_back(source, info, end, True, before, 0 if low else missing)
@@ -245,8 +245,10 @@ class TranscriptAdapter:
             rows = [row for row in kept[::-1] if row[1]["id"] not in gone] + tail
         known.rows, known.unread, known.upto = rows, unread, upto
         self.picture_messages = known.named = {**known.named, **self.picture_messages}
-        # Copies: the session writes its own fields into the events of a snapshot.
-        return [event.copy() for _, event in rows], unread[0][1] if unread and not unread[0][0] else None
+        # Until a gap between visible rows is read, the last published view still has a usable paging cursor.
+        if known.view is not None and rows and any(low > rows[0][0] for low, _ in unread):
+            return known.view
+        return [event for _, event in rows], unread[0][1] if unread and not unread[0][0] else None
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner

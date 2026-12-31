@@ -358,7 +358,7 @@ console.log("The active entry's kind picks a session's or a room's stream.");
     ["nothing found, more to read", undefined, { events: [], earlier: "low" }, ["a", "b", "c"], [], "top"],
     ["nothing found below loaded rows", [{ id: "0" }], { events: [], earlier: "low" }, ["a", "b", "c"], ["0"], "top"],
     ["nothing found, nothing to read", undefined, { events: [], earlier: null }, [], [], null],
-    ["another conversation", undefined, { events: [], earlier: "low", generation: "g2" }, [], [], "low"],
+    ["another conversation", [{ id: "0" }], { events: [], earlier: "low", generation: "g2" }, [], [], "low"],
     ["rows found", undefined, { events: [{ id: "c" }], earlier: "low" }, ["c"], [], "low"],
     ["a row that gave way below one that stays", [{ id: "0" }], { events: [{ id: "a" }, { id: "c" }], earlier: "low" },
       ["a", "c"], ["0"], "top"],

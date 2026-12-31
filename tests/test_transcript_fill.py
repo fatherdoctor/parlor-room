@@ -88,9 +88,9 @@ class FillTests(unittest.TestCase):
             row["text"] = "changed by the reader"
         return texts, view
 
-    def whole(self, adapter):
+    def whole(self, adapter, snapshot=None):
         """All messages, read as the page does with "Load earlier"."""
-        texts, view = self.look(adapter)
+        texts, view = snapshot if snapshot is not None else self.look(adapter)
         cursor = view["earlier"]
         for _ in range(20):
             if cursor is None:
@@ -106,7 +106,8 @@ class FillTests(unittest.TestCase):
         cases = (("one step", lambda provider: [self.noise(provider, NOISE)], old, 0),
                  ("steps of 100 KiB", lambda provider: [self.noise(provider, 100 * KIB) for _ in range(16)], old, 0),
                  ("messages in the part that no look had room for",
-                  lambda provider: [self.messages(provider, names(20, 23)) + self.noise(provider, NOISE)], names(0, 23), 0),
+                  lambda provider: [self.messages(provider, names(20, 23)) + self.noise(provider, NOISE)
+                                    + self.messages(provider, names(23, 24))], names(0, 24), 0),
                  ("cold start", None, old, 2))
         for provider in PROVIDERS:
             for name, steps, every, waits in cases:
@@ -119,7 +120,10 @@ class FillTests(unittest.TestCase):
                         self.assertEqual(self.look(adapter)[0], old)
                         for added in steps(provider):
                             self.append(adapter, added)
-                            self.assertGreaterEqual(len(self.look(adapter)[0]), MIN_MESSAGES)
+                            first = self.look(adapter)
+                            self.assertGreaterEqual(len(first[0]), MIN_MESSAGES)
+                        # Paging before the next live look must include every message through the newest shown.
+                        self.assertEqual(self.whole(adapter, first), every[:every.index(first[0][-1]) + 1])
                     for _ in range(waits):
                         self.look(adapter)
                     for _ in range(3):
@@ -142,12 +146,14 @@ class FillTests(unittest.TestCase):
                     adapter = self.adapter(provider, self.messages(provider, names(0, 20)))
                     self.look(adapter)
                     self.append(adapter, self.noise(provider, NOISE))
-                    self.assertTrue(self.look(adapter)[0])
+                    old, previous = self.look(adapter)
+                    self.assertTrue(old)
                     change(adapter.path, self.messages(provider, names(50, 52)) + self.noise(provider, NOISE))
                     new = [] if name == "cut" else names(50, 52)
                     for _ in range(4):
                         texts, view = self.look(adapter)
                         self.assertLessEqual(set(texts), set(new))
+                        self.assertNotEqual(view["generation"], previous["generation"])
                     self.assertEqual((texts, view["earlier"]), (new, None))
 
     def test_a_long_run_of_steps_keeps_the_messages_and_a_short_view(self):
