@@ -74,6 +74,23 @@ at the console:
 
 Do not delete `connector.json` of a computer that is enrolled: it holds the only copy of its key.
 
+### When a leave is unconfirmed
+
+`parlor-room connector leave FOLDER CHAT` drops one chat binding and asks the console to drop it too. When
+the console answers that it no longer holds the chat, the removal is confirmed: the command drops the
+local record too and reports it removed. A missing binding is a different case: `status` no longer lists
+the chat, the command says there is nothing to leave, and the record stays as it is. An unconfirmed
+removal is when the command receives no confirmation: the reply may have been lost, or the console may
+have refused the request before it dropped the chat. The chat may still be bound, or may already be gone
+by another way; the command keeps the local record and says the leave is unconfirmed.
+
+To settle an unconfirmed leave, with the connector stopped:
+
+1. Run `parlor-room connector run FOLDER --root PATH` for a short while. The loop posts each chat to the
+   console; a chat the console confirms is gone leaves the local record, and every other chat stays.
+2. Stop the connector, then run `parlor-room connector status FOLDER`.
+3. If the chat is still listed, run `leave` again. If `status` no longer lists it, the removal is done.
+
 ### When a computer is Contested
 
 More than six starts of one connector in ten minutes lock its computer, because two copies of one identity look the

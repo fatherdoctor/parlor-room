@@ -69,9 +69,32 @@ def run(args):
                     print(json.dumps({'enrolled': state['host'] is not None, 'host': state['host'],
                                       'chats': sorted(state['chats'])}))
                 else:
-                    if args.chat not in state['chats'] or state['host'] is None or state['rekey'] is not None:
+                    if state['host'] is None or state['rekey'] is not None:
                         raise ValueError('Binding unavailable')
-                    answer = connector.post(state, protocol.LEAVE, {'chat': args.chat}, key=state['key'])
+                    if args.chat not in state['chats']:
+                        # A missing binding is not an uncertain removal: the local record already shows
+                        # the chat gone, so there is no request to send and nothing to recover.
+                        print('parlor-room: No binding for that chat; there is nothing to leave.',
+                              file=sys.stderr)
+                        return 1
+                    try:
+                        answer = connector.post(state, protocol.LEAVE, {'chat': args.chat}, key=state['key'])
+                    except connector.RemoteError as error:
+                        if error.word == 'chat_not_bound':
+                            # A definite answer: the console no longer holds this chat, so the removal
+                            # is confirmed and only the local record is stale. This is the one word the
+                            # run loop also reads as "the console confirms is gone".
+                            store.remove_binding(args.chat)
+                            print('Binding removed.')
+                            return 0
+                        # The reply did not confirm the removal: it may have been lost, or the console
+                        # may have refused the request before it dropped the chat. Keep the local
+                        # record; running the connector drops a chat the console confirms is gone and
+                        # keeps every other one.
+                        print('parlor-room: The leave is unconfirmed and the local record stays. Run the '
+                              'connector to reconcile, stop it, and check status before leaving again.',
+                              file=sys.stderr)
+                        return 1
                     if answer != {'ok': True}:
                         raise ValueError('Leave refused')
                     store.remove_binding(args.chat)
