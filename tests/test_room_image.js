@@ -293,6 +293,64 @@ test("a second try keeps the client_msg_id and the upload; the next message has 
   }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
 });
 
+// After an upload that worked and a send that the room refused, Edit looks at the box. One table of its three
+// shapes: a photo of the next message alone, a text alone, and an empty box. Edit sends nothing in every one.
+test("Edit keeps a photo and its caption together, and a box that holds either stays", async () => {
+  const table = [
+    { box: "a second photo alone", put: async page => {
+      await addImage(page, large);
+      await draft(page).locator("canvas").waitFor();
+    } },
+    { box: "text alone", put: async page => { await field(page).fill("A text of its own"); } },
+    { box: "an empty box", put: async () => {} },
+  ];
+  for (const { box, put } of table) {
+    await withRoom(async ({ page, emit, count }) => {
+      await emit(fixture);
+      await addImage(page, small);
+      await field(page).fill("The first caption");
+      await field(page).press("Enter");
+      await until(() => count("send") === 1, "the send");
+      await again(page).waitFor();
+      await put(page);
+      await again(page).click();
+      const menu = page.getByRole("dialog", { name: "Not sent" });
+      await menu.getByRole("menuitem", { name: "Edit" }).click();
+      if (box === "an empty box") {
+        await menu.waitFor({ state: "detached" });
+        await until(() => field(page).inputValue().then(value => value === "The first caption"), "the caption");
+        await draft(page).getByRole("button", { name: "Remove the image" }).waitFor();
+        assert.equal(await again(page).count(), 0, "the row of the message goes");
+      } else {
+        await menu.getByText("Send or clear your draft first.").waitFor();
+        assert.equal(await field(page).inputValue(), box === "text alone" ? "A text of its own" : "", box);
+        assert.equal(await draft(page).locator("canvas").count(), box === "a second photo alone" ? 1 : 0, box);
+        assert.equal(await again(page).count(), 1, "the row of the message stays");
+      }
+      assert.deepEqual([count("upload"), count("send")], [1, 1], `${box}: Edit sends nothing`);
+    }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
+  }
+});
+
+// A message with text and no photo: its refusal has no photo to bring back, so Edit leaves the box with no image group.
+test("Edit of a refused text-only message brings the caption back and leaves no image in the box", async () => {
+  await withRoom(async ({ page, emit, count }) => {
+    await emit(fixture);
+    await field(page).fill("Just words");
+    await field(page).press("Enter");
+    await until(() => count("send") === 1, "the send");
+    await again(page).waitFor();
+    await again(page).click();
+    const menu = page.getByRole("dialog", { name: "Not sent" });
+    await menu.getByRole("menuitem", { name: "Edit" }).click();
+    await menu.waitFor({ state: "detached" });
+    await until(() => field(page).inputValue().then(value => value === "Just words"), "the caption");
+    assert.equal(await draft(page).count(), 0, "no image group at all");
+    assert.equal(await again(page).count(), 0, "the row of the message goes");
+    assert.deepEqual([count("upload"), count("send")], [0, 1], "Edit sends nothing");
+  }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
+});
+
 test("a reload during a send keeps the text and says that the picture is lost", async () => {
   await withRoom(async ({ page, emit, count }) => {
     await emit(fixture);

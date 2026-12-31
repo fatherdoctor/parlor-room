@@ -136,6 +136,9 @@ export async function uploadImage({ roomId, clientMsgId, file }) {
 export const imageRefusal = error => error.upload && error.status !== 429
   ? REFUSALS.get(error.error) ?? REFUSALS.get(error.status) : undefined;
 
+// Whether the box of this room holds a photo of its own; a note alone is no photo.
+export const hasDraftImage = (roomId, state = getState()) => Boolean(draftImage(roomId, state)?.file);
+
 // The image leaves the box with its message.
 export function takeDraftImage(roomId) {
   const file = draftImage(roomId)?.file ?? null;
@@ -143,7 +146,7 @@ export function takeDraftImage(roomId) {
   return file;
 }
 
-// Puts a refused image back with the reason. False when the box has another one meanwhile.
+// Puts an image back into the box with a note about it when there is one. False when the box has another one meanwhile.
 export function putBackImage(roomId, file, note) {
   if (draftImage(roomId)?.file) return false;
   setDraftImage(roomId, { file, note });
