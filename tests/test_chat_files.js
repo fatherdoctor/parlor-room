@@ -234,6 +234,40 @@ if (require.main === module) {
     assert.deepEqual([unknown.delivery, unknown.line], ["unsure", "Not sure it arrived. Look before you send it again"]);
   });
 
+  runTest("an upload that the server cannot take now says what to do, keeps the file and sends nothing", async () => {
+    const refused = (status, body) => () => new Response(JSON.stringify(body), { status });
+    const limited = wait => refused(429, { error: "rate_limited", retry_after: wait });
+    for (const [name, answer, words] of [
+      ["a short wait", limited(45), /45 seconds/],
+      ["one second", limited(1), /1 second\b/],
+      ["a long wait", limited(601), /11 minutes/],
+      ["no known wait", limited(null), /later/],
+      ["a full storage", refused(507, { error: "files_full", retry_after: null }), /storage.*full.*operator/i],
+      ["a dropped connection", () => { throw new TypeError("Failed to fetch"); }, /did not reach the agent/],
+    ]) {
+      const uploads = [], sends = [];
+      const state = { id: "rivet", outbox: [] };
+      const env = { AbortController, Blob, URLSearchParams, setTimeout, clearTimeout, message: {},
+        followSessions: take => take({ id: "rivet" }, new Map([["rivet", state]])),
+        upcalls: () => ({ accessRequired() {}, renderFooter() {} }), browserSession: () => null,
+        fetch: async address => { uploads.push(address); return answer(); },
+        request: async (...sent) => { sends.push(sent); }, answered: promise => promise };
+      vm.runInNewContext([outboxSource, moduleScript("composer/ui-composer-parts.js"),
+        declarations(["UPLOAD_TIMEOUT_MS", "postPicture"], moduleScript("lib/pictures.js"))].join("\n"), env);
+      const bytes = new Blob([NOTES]);
+      const copy = { id: "sent-1", text: "Look", pictures: [], repeats: null, delivery: "sent", stage: "queued", line: "",
+        before: new Set(), file: { clientId: "client-1", id: null, at: 0, file: bytes, name: "notes.txt", kind: "txt" } };
+      state.outbox.push(copy);
+      await env.putAttached({ id: "rivet" }, state, copy);
+      env.reconcileOutbox(state);
+      const [row] = env.outboxRows(state, () => {});
+      assert.match(row.line, words, name);
+      assert.deepEqual([row.delivery, row.canResend, typeof row.again], ["unsent", true, "function"], name);
+      assert.equal(row.file.file, bytes, `${name}: the file stays in the row`);
+      assert.deepEqual([uploads.length, sends.length], [1, 0], `${name}: no second try and no text alone`);
+    }
+  });
+
   runTest("a row that says the first send may have arrived offers no press", () => {
     const env = {};
     vm.runInNewContext(outboxSource, env);

@@ -19,7 +19,7 @@ test("a refused upload keeps the question and says why, and a send that did not 
     [{ upload: refused(415, "file_content") }, "It is not plain text.", 2],
     [{ upload: refused(415, "file_type") }, "Only text, Markdown, CSV, PDF and office files can be added.", 2],
     [{ upload: refused(422, "file_name") }, "Its name has a character that cannot be sent.", 2],
-    [{ upload: refused(507, "files_full") }, "The file did not reach the agent. Nothing was sent.", 2],
+    [{ upload: refused(507, "files_full") }, "The storage for uploads is full. Nothing was sent. Contact the operator.", 2],
     [{ send: route => route.fulfill({ json: { ok: true, state: "unsent" } }) }, "The file did not reach the agent. Nothing was sent.", 1],
     [{ upload: refused(415, "file_content"), name: "plan.pdf" }, "Its content does not fit its name, or it is protected.", 2],
     [{ send: refused(409, "file_unavailable") }, "The file did not reach the agent. Nothing was sent.", 2],

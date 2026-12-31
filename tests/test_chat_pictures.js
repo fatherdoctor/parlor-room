@@ -300,9 +300,11 @@ test("a large photo goes out turned, small and without its place", async () => {
 
 test("a message that was not sent says why, and the menu can send it again", async () => {
   const unsent = more => route => route.fulfill({ json: { ok: true, state: "unsent", ...more } });
-  const refused = (status, error) => route => route.fulfill({ status, json: { error } });
+  const refused = (status, error, more) => route => route.fulfill({ status, json: { error, ...more } });
   for (const [name, handlers, words, uploads] of [
-    ["an upload that fails", { upload: refused(507, "picture_store_full") }, ["The picture did not reach the agent. Nothing was sent."], 2],
+    ["an upload that fails", { upload: refused(503, "pictures_unavailable") }, ["The picture did not reach the agent. Nothing was sent."], 2],
+    ["a full storage", { upload: refused(507, "pictures_full") }, [/storage.*full.*operator/i], 2],
+    ["too many uploads", { upload: refused(429, "rate_limited", { retry_after: 600 }) }, [/10 minutes/], 2],
     ["an upload with no answer", { upload: route => route.abort() }, ["The picture did not reach the agent. Nothing was sent."], 2],
     ["the picture was not taken", { send: unsent() }, ["The picture did not reach the agent. Nothing was sent."], 1],
     ["a draft", { send: unsent({ reason: "draft" }) }, ["The terminal has a draft."], 1],
@@ -332,6 +334,7 @@ test("a message that was not sent says why, and the menu can send it again", asy
       await until(() => count("upload") + count("send") > asked[0] + asked[1], `${name}: the second try`);
       await again(page).waitFor();
       assert.equal(count("upload"), uploads, name);
+      if (handlers.upload) assert.equal(count("send"), 0, `${name}: the text does not go alone`);
       assert.equal(sent().some(body => "again" in body), false, name);
       assert.equal(new Set(sent().map(body => body.submission)).size, sent().length, `${name}: a new try has a new ID`);
     }, handlers);
