@@ -1,10 +1,63 @@
 """Turn subscriptions and one-time replies on a synthetic app-server connection."""
 
+import json
 import unittest
+from pathlib import Path
 
 from parlor_room.codex_adapter import CodexAdapter
+from parlor_room.messages import MessageError
+from parlor_room.questions import entry_problem
 from parlor_room.snapshot import DecisionRefused
 from test_codex_adapter import MOCK_SOCKET, THREAD, ScriptedWebSocket, approval_event
+
+CASES = json.loads((Path(__file__).resolve().parent / "fixtures" / "questions.json").read_text(encoding="utf-8"))
+FORM = {field["name"]: field for field in CASES["form-each-type"]["entry"]["fields"]}
+LINK = CASES["link"]["entry"]["link"]
+HIDDEN = "isSecret"
+WAITS = "Respond to the dialog in the terminal."
+RESOLVED = {"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 21}}
+
+
+def request(method, **params):
+    return {"id": 21, "method": method, "params": {"threadId": THREAD, "turnId": "turn-1", **params}}
+
+
+def asked(*questions, **more):
+    """`item/tool/requestUserInput`, by default with one question of two options."""
+    options = [{"label": "Apricot", "description": "Orange"}, {"label": "Plum", "description": "Purple"}]
+    first = {"id": "question-1", "header": "Fruit", "question": "Which fruit?", "isOther": False, HIDDEN: False,
+             "options": options, **more}
+    return request("item/tool/requestUserInput", itemId="item-3", isBlocking=True, autoResolutionMs=None,
+                   questions=[first, *questions])
+
+
+def elicited(mode="form", **more):
+    return request("mcpServer/elicitation/request", **{
+        "serverName": "demo", "mode": mode, "message": "Describe the note", "_meta": None, "environmentId": None, **more})
+
+
+def form(properties, required=(), **more):
+    return elicited(requestedSchema={"type": "object", "properties": properties, "required": list(required)}, **more)
+
+
+def link(address=LINK["address"]):
+    return elicited("url", url=address, elicitationId="ask-1")
+
+
+def tool_call(**meta):
+    return elicited(requestedSchema={"type": "object", "properties": {}}, message="Allow the tool?", _meta={
+        "codex_approval_kind": "mcp_tool_call", "persist": ["session"], "tool_name": "paint",
+        "tool_params": {"color": "Blue", "coats": 2}, **meta})
+
+
+TYPED = {"id": "question-2", "header": "Why", "question": "Why that one?", "options": None}
+NOTE = {
+    "words": {"type": "string", "title": FORM["words"]["label"], "description": FORM["words"]["description"]},
+    "lines": {"type": "number", "title": FORM["lines"]["label"], "minimum": 1, "maximum": 10},
+    "count": {"type": "integer", "title": FORM["count"]["label"], "minimum": 0, "default": 1},
+    "again": {"type": "boolean", "title": FORM["again"]["label"]},
+}
+COLOR = {"color": {"type": "string", "enum": ["Blue", "Green"]}}
 
 
 def running():
@@ -142,6 +195,161 @@ class CodexApprovals(unittest.TestCase):
         socket.next_read_events = [{"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 9}}]
         self.assertNotEqual(adapter.snapshot()["status"], view["status"])
         self.assertFalse(replies(socket))
+
+    def offered(self, event):
+        socket = running()
+        socket.resume_events = [event]
+        adapter = self.connect(socket)
+        view = adapter.snapshot()
+        self.assertEqual(view["status"], "Working")
+        card, = view["pending"]
+        return socket, adapter, card
+
+    def test_a_request_becomes_an_entry(self):
+        fruit = {"name": "question-1", "label": "Which fruit?", "type": "choice", "required": True,
+                 "description": "Fruit", "options": [
+                     {"value": "Apricot", "label": "Apricot", "description": "Orange"},
+                     {"value": "Plum", "label": "Plum", "description": "Purple"}]}
+        why = {"name": "question-2", "label": "Why that one?", "type": "text", "required": True, "description": "Why"}
+        titled = {"color": {"type": "string", "oneOf": [{"const": "blue", "title": "Blue"}]}}
+        color = {"name": "color", "label": "color", "type": "choice", "required": True}
+        for name, event, choices, expected in (
+                ("two questions", asked(TYPED), ["answer"], {"fields": [fruit, why]}),
+                ("a typed alternative", asked(isOther=True), ["answer"], {"fields": [{**fruit, "other": True}]}),
+                ("a form", form(NOTE), ["answer", "deny"], {"fields": [FORM[key] for key in NOTE]}),
+                ("a choice", form(COLOR, ["color"]), ["answer", "deny"], {"fields": [{**color, "options": [
+                    {"value": "Blue", "label": "Blue"}, {"value": "Green", "label": "Green"}]}]}),
+                ("a choice with titles", form(titled, ["color"]), ["answer", "deny"],
+                 {"fields": [{**color, "options": [{"value": "blue", "label": "Blue"}]}]}),
+                ("a link", link(), ["deny"], {"link": LINK}),
+                ("a tool call", tool_call(), ["allow", "deny"], {"parts": [
+                    {"name": "Tool", "text": "paint"}, {"name": "color", "text": "Blue"},
+                    {"name": "coats", "text": "2"}]})):
+            with self.subTest(name):
+                _, _, card = self.offered(event)
+                self.assertIsNone(entry_problem(card))
+                self.assertEqual([choice["id"] for choice in card["choices"]], choices)
+                self.assertEqual({key: card[key] for key in expected}, expected)
+                self.assertEqual(card.get("kind"), None if name == "a tool call" else "question")
+                if "serverName" in event["params"]:
+                    self.assertIn("demo", card["summary"])
+
+    def test_an_answer_becomes_the_reply_of_its_kind(self):
+        note = {"words": "One line", "lines": 3.5, "count": 7, "again": True}
+        for name, event, decision, values, result, word in (
+                ("two questions", asked(TYPED), "answer", {"question-1": "Plum", "question-2": "It is ripe"},
+                 {"answers": {"question-1": {"answers": ["Plum"]}, "question-2": {"answers": ["It is ripe"]}}},
+                 "answered"),
+                ("a typed alternative", asked(isOther=True), "answer", {"question-1": {"other": "Fig"}},
+                 {"answers": {"question-1": {"answers": ["Fig"]}}}, "answered"),
+                ("a form", form(NOTE), "answer", note, {"action": "accept", "content": note}, "answered"),
+                ("a form with nothing filled in", form(NOTE), "answer", None, {"action": "accept", "content": {}},
+                 "answered"),
+                ("a form, declined", form(NOTE), "deny", None, {"action": "decline"}, "declined"),
+                ("a link", link(), "deny", None, {"action": "decline"}, "declined"),
+                ("a tool call", tool_call(), "allow", None, {"action": "accept", "content": {}}, "allowed"),
+                ("a tool call, denied", tool_call(), "deny", None, {"action": "decline"}, "denied")):
+            with self.subTest(name):
+                socket, adapter, card = self.offered(event)
+                adapter.decide(card["id"], decision, values, by="Moss")
+                sent, = replies(socket)
+                # As JSON, where a number is no text and a tick is no number.
+                self.assertEqual(json.dumps(sent), json.dumps({"id": 21, "result": result}))
+                view = adapter.snapshot()
+                self.assertFalse(view["pending"])
+                line, = view["answered"]
+                self.assertEqual((line["word"], line["by"]), (word, "Moss"))
+                self.assertTrue(line["parts"] and line["short"])
+
+    def test_a_request_that_is_not_taken_waits_in_the_terminal(self):
+        value = "gh" + "p_" + "x" * 40
+        text = {"type": "string"}
+        for name, event, waits in (
+                ("a secret", asked({**TYPED, HIDDEN: True}), True),
+                ("a date", form({"day": {**text, "format": "date"}}), True),
+                ("a limit that is not checked", form({"words": {**text, "maxLength": 5}}), True),
+                ("a form in a form", form({"inner": {"type": "object", "properties": {}}}), True),
+                ("13 fields", form({f"field-{index}": text for index in range(13)}), True),
+                ("a masked text", form(COLOR, message=f"Use {value}"), True),
+                ("a masked argument", tool_call(tool_params={"note": value}), True),
+                ("an unknown kind of approval", tool_call(codex_approval_kind="value"), True),
+                ("a tool call without its arguments", tool_call(tool_params=None), True),
+                ("the words of Codex", form(COLOR, message='Allow the demo MCP server to run tool "paint"?'), True),
+                ("a link without https", link("http://notes.example.test/ask-link"), True),
+                ("an unknown mode", elicited("value"), True),
+                ("more permissions", request("item/permissions/requestApproval", itemId="item-3"), True),
+                ("a command with a network grant", dict(approval_event(networkApprovalContext={"host": "other"}), id=21),
+                 True),
+                ("no turn", form(COLOR, turnId=None), True),
+                ("another turn", form(COLOR, turnId="turn-2"), False)):
+            with self.subTest(name):
+                socket = running()
+                socket.resume_events = [event]
+                adapter = self.connect(socket)
+                view = adapter.snapshot()
+                self.assertFalse(view["pending"])
+                self.assertEqual(view["status"], WAITS if waits else "Working")
+                socket.next_read_events = [RESOLVED]
+                view = adapter.snapshot()
+                self.assertEqual((view["status"], view["answered"]), ("Working", []))
+                self.assertFalse(replies(socket))
+
+    def test_the_wait_shows_beside_a_card_and_ends_with_the_turn_or_the_connection(self):
+        over = {"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "turn-1"}}}
+        for name, events, outcomes in (("turn", [over], {}), ("connection", [], {"thread/read": "lost"})):
+            with self.subTest(name):
+                first = running()
+                first.resume_events = [approval_event(), elicited("value")]
+                adapter = self.connect(first, running())
+                view = adapter.snapshot()
+                self.assertEqual((len(view["pending"]), view["status"]), (1, WAITS))
+                first.next_read_events, first.outcomes = events, outcomes
+                for _ in range(2):
+                    view = adapter.snapshot()
+                    self.assertFalse(view["pending"])
+                    self.assertNotEqual(view["status"], WAITS)
+
+    def test_a_wrong_value_leaves_the_request_open(self):
+        for name, event, wrong, right in (
+                ("an option that is not offered", asked(), {"question-1": "Fig"}, {"question-1": "Plum"}),
+                ("a question without an answer", asked(TYPED), {"question-1": "Plum"},
+                 {"question-1": "Plum", "question-2": "It is ripe"}),
+                ("a number as text", form(NOTE), {"count": "7"}, {"count": 7}),
+                ("a number over its limit", form(NOTE), {"lines": 11}, {"lines": 10}),
+                ("a field that is not asked", form(COLOR), {"size": "Big"}, {"color": "Blue"})):
+            with self.subTest(name):
+                socket, adapter, card = self.offered(event)
+                with self.assertRaises(MessageError):
+                    adapter.decide(card["id"], "answer", wrong)
+                self.assertFalse(replies(socket))
+                self.assertEqual(adapter.snapshot()["pending"], [card])
+                adapter.decide(card["id"], "answer", right)
+                self.assertEqual(len(replies(socket)), 1)
+
+    def test_a_choice_that_was_not_offered_sends_nothing(self):
+        for name, event, decision in (("no refusal", asked(), "deny"), ("a link", link(), "answer"),
+                                      ("a form", form(COLOR), "allow"), ("a tool call", tool_call(), "answer")):
+            with self.subTest(name):
+                socket, adapter, card = self.offered(event)
+                with self.assertRaises(ValueError):
+                    adapter.decide(card["id"], decision)
+                self.assertFalse(replies(socket))
+                self.assertEqual(adapter.snapshot()["pending"], [card])
+
+    def test_a_question_resolved_elsewhere_closes_its_card(self):
+        for name, event in (("a question", asked()), ("a form", form(COLOR)), ("a link", link()),
+                            ("a tool call", tool_call())):
+            with self.subTest(name):
+                socket, adapter, card = self.offered(event)
+                socket.next_read_events = [RESOLVED]
+                view = adapter.snapshot()
+                self.assertFalse(view["pending"])
+                line, = view["answered"]
+                self.assertEqual((line["id"], line["word"]), (card["id"], "terminal"))
+                self.assertTrue(line["parts"])
+                with self.assertRaises(DecisionRefused):
+                    adapter.decide(card["id"], card["choices"][0]["id"])
+                self.assertFalse(replies(socket))
 
     def test_reconnect_replaces_the_request_and_rejects_the_old_card(self):
         first, second = running(), running()

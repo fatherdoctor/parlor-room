@@ -214,7 +214,7 @@ class CodexAdapter:
         self._joined = None
         self._answered = []
         self._offered = set()
-        self._asks = 0  # The approval requests that arrived, also those that this adapter does not take.
+        self._asks = 0  # The requests to the person that arrived, also those that this adapter does not take.
         self._turn_id = None
         self._context = {}  # The model and the effort of the last `thread/read`, for `Snapshot.context`.
         self._resolved = deque(maxlen=128)
