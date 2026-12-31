@@ -106,7 +106,11 @@ async function test() {
     ["unavailable", { status: "Terminal unavailable." },
       "Terminal unavailable."],
     ["slow", { status: "Terminal status is slow." },
-      "Terminal status is slow."],
+      "Waiting for Gemini…"],
+    ["provider_slow", { status: "Provider is slow." },
+      "Waiting for Gemini…"],
+    ["provider_unavailable", { status: "Provider unavailable" },
+      "Gemini is unreachable"],
     ["codex_unavailable", { status: "Codex unavailable" },
       "Codex unavailable"],
     ["view_only", { status: "View only. Send from the terminal." },
@@ -153,6 +157,9 @@ async function test() {
     ["empty_draft", {}, {}, "", "Type a message to send."],
     ["empty_busy_draft", {}, { controls: { active: true } }, "", "Type a message to send."],
     ["view_only_connected", { send: false }, {}, "Hi", "View-only agent."],
+    ["view_only_slow", { send: false }, { status: "Provider is slow." }, "Hi", "Waiting for Gemini…"],
+    ["view_only_terminal_slow", { send: false }, { status: "Terminal status is slow." }, "Hi", "Waiting for Gemini…"],
+    ["view_only_provider_unavailable", { send: false }, { status: "Provider unavailable" }, "Hi", "Gemini is unreachable"],
     ["no_send_yet_connecting", { send: false }, { connection: "connecting", status: "" }, "Hi", "Connecting…"],
     ["no_agent", null, {}, "Hi", "Choose an agent."],
   ];
@@ -194,7 +201,7 @@ async function test() {
   const recovering = makeHarness({}, { canSend: false, status: "Terminal status is slow." }, "Retry me");
   recovering.env.renderFooter();
   await recovering.env.sendMessage();
-  assert.equal(recovering.notice.textContent, "Terminal status is slow.");
+  assert.equal(recovering.notice.textContent, "Waiting for Gemini…");
   recovering.state.canSend = true;
   recovering.state.status = "Connected";
   recovering.env.renderFooter();
@@ -333,6 +340,25 @@ async function test() {
   assert.equal(restoredSends.length, 1, "the second press only keeps the draft");
   assert.equal(restored.state.draftGeneration, "gen-2", "the press keeps the draft for the conversation shown now");
   assert.equal(restored.notice.textContent, "Draft kept for the conversation shown now. Press Send again to send it.");
+
+  // 4g. Texts that would say "provider" name the chat instead.
+  const lineEnv = makeHarness({ id: "rivet", label: "Rivet Desk" }, {}, "Hi");
+  vm.runInContext(declarations(["refuseLine"]), lineEnv.env);
+  lineEnv.env.refuseLine();
+  assert.equal(lineEnv.notice.textContent, "Rivet Desk accepts one line. Send multiple lines from the terminal.");
+  for (const [text, serverError, expected, inBox] of [
+    ["One\nline", "This provider accepts one line. Send multiple lines from the terminal.",
+      "Rivet Desk accepts one line. Send multiple lines from the terminal.", true],
+    ["/status", "Send provider commands from the terminal.",
+      "Send Rivet Desk commands from the terminal.", false],
+  ]) {
+    const h = makeHarness({ id: "rivet", label: "Rivet Desk" }, {}, text);
+    h.env.request = async () => { throw Object.assign(new Error(serverError), { status: 422 }); };
+    h.env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    if (inBox) assert.equal(h.notice.textContent, expected);
+    else assert.equal(h.state.outbox[0].line, expected);
+  }
 
   // Waiting pictures also occupy the box. Edit keeps the pictures and the failed row.
   const lost = makeHarness({}, {}, "");

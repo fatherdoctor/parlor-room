@@ -64,7 +64,7 @@ press. If the page cannot confirm the conversation from its entries, it says the
 keeps the draft for the conversation now shown, and the next press sends it. The server still refuses a draft for a
 generation it no longer shows.
 
-The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
+The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover. When a chat is slow to answer, the status and any blocked-send reason show "Waiting for NAME…" with the name of the chat.
 
 ## Settings and Mail
 
