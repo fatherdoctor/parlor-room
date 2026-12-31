@@ -2,7 +2,7 @@
 // wide page in the foot of the side menu.
 import { can } from "../core/me.js";
 import { subscribe } from "../core/store.js";
-import { PHONE } from "../shell/phone.js";
+import { PHONE } from "../lib/phone.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { UsageRing, loadUsage } from "./ring.js";
 

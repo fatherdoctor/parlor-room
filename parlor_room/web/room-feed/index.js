@@ -1,6 +1,6 @@
 // The shared room's view: its head, the feed, the members, and the operator's own post. The markup is the same for every
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
-import { PHONE } from "../shell/phone.js";
+import { PHONE } from "../lib/phone.js";
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";

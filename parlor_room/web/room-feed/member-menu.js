@@ -1,7 +1,7 @@
 // The one menu of a face: the same in the head, in the list of the members and at a message. It is a modal dialog, so the
 // browser keeps the focus in it, closes it on Escape and gives the focus back to the button that opened it. The room draws
 // it beside the feed and never in a row (index.js), so a refresh of the messages does not move it.
-import { PHONE } from "../shell/phone.js";
+import { PHONE } from "../lib/phone.js";
 import { request } from "../core/api.js";
 import { anchorDialog } from "../lib/anchored-dialog.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";

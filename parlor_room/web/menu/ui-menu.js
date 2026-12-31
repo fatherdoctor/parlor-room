@@ -1,6 +1,6 @@
 // The header menu: open and close, its entries with the `menu:*` slots, and the Connection details of the selected
 // session.
-import { PHONE } from "../shell/phone.js";
+import { PHONE } from "../lib/phone.js";
 import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { provide, useSlot } from "../core/slots.js";

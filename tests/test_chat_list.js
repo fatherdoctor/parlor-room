@@ -366,7 +366,7 @@ function makeChatListEnv({ mobile, viewport }) {
     refreshSessionSummaries: () => { refreshes += 1; },
   };
   vm.createContext(chatEnv);
-  vm.runInContext(moduleScript("shell/phone.js") + "\n" + declarations(["initSessionDrawer"]), chatEnv);
+  vm.runInContext(moduleScript("lib/phone.js") + "\n" + declarations(["initSessionDrawer"]), chatEnv);
   chatEnv.initSessionDrawer();
 
   return {
