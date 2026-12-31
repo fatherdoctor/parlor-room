@@ -282,7 +282,7 @@ test("Connection details lists the selected session, or only the status with non
   await open();
   doc.getElementById("open-details").fire("click");
   assert.deepEqual(rows(), [
-    ["dt", "Chat"], ["dd", "Demo session"], ["dt", "Provider"], ["dd", "codex"],
+    ["dt", "Chat"], ["dd", "Demo session"],
     ["dt", "Status"], ["dd", "Ready for a message"], ["dt", "Messages"], ["dd", "From this page"],
     ["dt", "Approvals"], ["dd", "On this page"], ["dt", "Model"], ["dd", "m1"],
   ]);

@@ -421,15 +421,17 @@ test("the list stays at its label when the keyboard closes or the page changes i
     }
   });
 
-test("the details dialog lists the same provider details as the chips", async () => {
+test("the details dialog names the chat and lists the same details as the chips", async () => {
   const { detailRows } = await load();
   const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },
     { connection: "connected", context: { branch: "main", model: "m1" } }, "Connected");
   assert.deepEqual(rows, [
-    ["Chat", "Chat A"], ["Provider", "codex"], ["Status", "Connected"], ["Messages", "From the terminal only"],
+    ["Chat", "Chat A"], ["Status", "Connected"], ["Messages", "From the terminal only"],
     ["Approvals", "In the terminal"], ["Branch", "main"], ["Model", "m1"],
   ]);
-  assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");
+  assert.deepEqual(detailRows({ id: "s", label: "Kite", send: true, approvals: true }, {}, "Ready"), [
+    ["Chat", "Kite"], ["Status", "Ready"], ["Messages", "From this page"], ["Approvals", "On this page"],
+  ]);
 });
 }
 

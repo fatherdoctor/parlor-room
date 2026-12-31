@@ -64,7 +64,7 @@ press. If the page cannot confirm the conversation from its entries, it says the
 keeps the draft for the conversation now shown, and the next press sends it. The server still refuses a draft for a
 generation it no longer shows.
 
-The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
+The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover. When a chat is slow to answer, the status and any blocked-send reason show "Waiting for NAME…" with the name of the chat.
 
 ## Settings and Mail
 
@@ -533,6 +533,6 @@ that is already open displays the change.
 
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
 "Opus 5.6 · high · main". The line leaves out the mode **Asks first**, and a long line is cut before the arrow. Tap it
-to open **Connection details**, which lists every value in full; the **⋮** menu in the header opens it too. There the
-value in the **Model** row opens the same choices below it, and gives the same lines. After the change it says "Now: "
+to open **Connection details**, which names the chat and lists every value in full. You can also open it from the
+**⋮** menu in the header. The value in the **Model** row opens the same choices below it and gives the same lines. After the change it says "Now: "
 with the new model.
