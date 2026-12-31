@@ -95,7 +95,76 @@ class LateCursor(Box):
         return rows
 
 
+class MovingPane:
+    """Goes before a box of a provider. From the `nth` tmux command with the words `event` on, `calm` looks find the pane
+    still, and in the next `looks` looks the history grows between the two reads of the pane. The text is right all the
+    time, but for `foreign`, which somebody types at that command."""
+    event, nth, calm, looks, foreign = "", 1, 0, 0, ""
+    history, started = 0, False
+
+    def call(self, command, *args, **kwargs):
+        result = super().call(command, *args, **kwargs)
+        if not self.started and self.event in " ".join((command, *args)):
+            self.nth -= 1
+            if not self.nth:
+                self.started = True
+                self.draft += self.foreign
+        return result
+
+    def values(self):
+        return dict(super().values(), history_size=self.history)
+
+    def screen(self):
+        if self.started and self.calm:
+            self.calm -= 1
+        elif self.started and self.looks:
+            self.looks -= 1
+            self.history += 1
+        return super().screen()
+
+
+def check_moving_panes(test, build, entered):
+    """The same table for each provider. `build` gives a gate and its `MovingPane`; `entered` is what Enter sends."""
+    always = 10 ** 6
+    for name, event, nth, calm, looks, foreign, keys, state, reason, waits in (
+            ("after the picture", "paste-buffer", 1, 0, 2, "", "path text enter", "delivered", "", False),
+            ("after the text", "paste-buffer", 2, 0, 2, "", "path text enter", "delivered", "", False),
+            ("never still after the picture", "paste-buffer", 1, 0, always, "", "path", "unsent", "attached", True),
+            ("never still after the text", "paste-buffer", 2, 0, always, "", "path text", "unsent", "attached", True),
+            ("a text that is not ours", "paste-buffer", 2, 0, 2, " Kite", "path text", "unsent", "attached", False),
+            # The looks before a key stay strict: one that moves is enough to send nothing.
+            ("before the paste", "load-buffer", 1, 0, 1, "", "", "unsent", "", False),
+            ("before Enter", "paste-buffer", 2, 1, 1, "", "path text clear", "unsent", "", False),
+            ("before Enter, input off", "select-pane -d", 1, 0, 1, "", "path text clear", "unsent", "", False)):
+        with test.subTest(name), contextlib.ExitStack() as stack:
+            gate, box = build()
+            box.event, box.nth, box.calm, box.looks, box.foreign = event, nth, calm, looks, foreign
+            clock = SleepClock()
+            for module in ("claude_terminal_parts", "claude_terminal", "gemini_terminal_parts", "terminal_gate"):
+                stack.enter_context(patch(f"parlor_room.{module}.time", clock))
+            answer = test.send(gate, batch(), "Moss")
+            test.assertEqual((box.keys, answer["state"], answer.get("reason") or "", box.entered, box.off),
+                             (keys.split(), state, reason, entered if state == "delivered" else [], False))
+            test.assertTrue(box.started)
+            # The time limit of one wait is 1.5 seconds.
+            test.assertTrue(1.4 < clock.now < 2 if waits else clock.now < 1, clock.now)
+
+
+class MovingBox(MovingPane, Box):
+    """The box of Claude Code in a pane that moves."""
+
+
 class BoxAndReceiptDelivery(DeliveryRig):
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_a_pane_that_moves(self):
+        def build():
+            gate, _ = self.gate()
+            box = MovingBox(gate)
+            gate.call = box.call
+            return gate, box
+
+        check_moving_panes(self, build, ["[Image #1]Moss"])
+
     def claude(self, endpoint=None, name="rivet"):
         return Session({"id": name, "label": "Rivet", "provider": "claude", "transcript": str(self.transcript),
                         "send": bool(endpoint), "input_uid": os.geteuid(), "input_socket": str(endpoint)}, self.store)
@@ -255,7 +324,7 @@ class BoxAndReceiptDelivery(DeliveryRig):
                     self.assertEqual((box.draft, box.aside), ("Kite", ""))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_readable_composer_with_changing_history_is_refused(self):
+    def test_readable_composer_with_a_history_that_changes_once_is_sent(self):
         class ChangingHistory(Box):
             history = 0
 
@@ -271,7 +340,7 @@ class BoxAndReceiptDelivery(DeliveryRig):
         box = ChangingHistory(gate)
         gate.call = box.call
         answer = self.send(gate, batch(), "")
-        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("unsent", [], "", False))
+        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("delivered", ["[Image #1]"], "", False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_cursor_on_an_old_row_or_moving_inside_a_look(self):

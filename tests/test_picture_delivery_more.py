@@ -11,6 +11,7 @@ import test_claude_terminal as terminal
 import test_gemini_terminal as gemini_terminal
 import test_owner_gate as scratch
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
+from test_picture_delivery_third import MovingPane, check_moving_panes
 from parlor_room import pictures
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.messages import MessageError
@@ -105,6 +106,10 @@ class MediaBox(terminal.FakeTerminal):
         raise AssertionError(action)
 
 
+class MovingMedia(MovingPane, MediaBox):
+    """The box of Antigravity CLI in a pane that moves."""
+
+
 # A stand-in for Antigravity CLI in a real tmux: a path alone in its paste becomes an attached picture. It writes down
 # each key that is no paste.
 MEDIA_AGENT = r'''import os, sys, tty
@@ -193,6 +198,16 @@ class GeminiDelivery(DeliveryRig):
                     adapter = self.gemini_session(gate, gate.endpoint).adapter
                     with patch.object(adapter, "exchange", side_effect=lambda *args, **kwargs: gate.status()):
                         self.assertIn("Remove it there", adapter.snapshot()["status"])
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_pane_that_moves(self):
+        def build():
+            gate, _ = self.gemini()
+            box = MovingMedia(gate)
+            gate.call = box.call
+            return gate, box
+
+        check_moving_panes(self, build, [(1, "Moss")])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_gate_table(self):
