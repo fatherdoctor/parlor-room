@@ -13,7 +13,9 @@ digits, and the name is made here. A no is a `Refusal`, as in the room.
 """
 
 import re
+import stat
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from .pictures_parts import Place
@@ -35,6 +37,7 @@ SWEEP_SECONDS = 3600
 
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 TEMPORARY_NAME = re.compile(r"tmp-[0-9a-f]{32}")
+OWNER_FULL = "The agent account's picture folder is full."
 MAX_RECORD = 4096  # a receipt, a caption or the file of a gate, in bytes
 
 # From each state, the states that can follow. `delivered` and `unsent` are final.
@@ -119,27 +122,55 @@ class Owner:
         self.place = pictures.OwnPlace(pictures.owner_pictures() if folder is None else folder)
         self.clock = clock
 
-    def keep(self, data, caption, owner=None):
+    @contextmanager
+    def locked(self, create=False):
+        import fcntl
+
+        if create:
+            self.place.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.place.check(create=create)
+        with self.place.opened() as folder:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            yield folder
+
+    def keep(self, data, caption, owner=None, reuse=False):
         from . import pictures
 
         image, clean = pictures.cleaned(data, pictures.SHOW_BYTES)
-        picture_id, written = pictures.secrets.token_hex(16), []
+        picture_id = pictures.secrets.token_hex(16)
         # The picture is the last one: before it has its name, the ID is "no such picture".
-        files = [("txt", pictures.one_line(caption).encode()), (pictures.images.EXTENSIONS[image.type], clean)]
+        files = [(f"{picture_id}.txt", pictures.one_line(caption).encode()),
+                 (f"{picture_id}.{pictures.images.EXTENSIONS[image.type]}", clean)]
         if owner is not None:
             receipt = {"id": picture_id, **owner, "sha256": pictures.hashlib.sha256(clean).hexdigest()}
-            files.insert(0, ("json", pictures.json.dumps(receipt).encode()))
+            files.insert(0, (f"{picture_id}.json", pictures.json.dumps(receipt).encode()))
         try:
-            pictures.os.makedirs(self.place.path.parent, mode=0o700, exist_ok=True)
-            self.sweep()
-            for extension, content in files:
-                written.append(f"{picture_id}.{extension}")
-                self.place.write(written[-1], content)
+            with self.locked(create=True) as folder:
+                if reuse:
+                    known = self.find_receipt(folder, owner["session"], owner["call"])
+                    if known is not None:
+                        return known
+                self.write(folder, files)
         except (OSError, ValueError) as error:
-            for name in written:
-                self.place.delete(name)
             raise pictures.Refusal(503, "pictures_unavailable") from error
         return picture_id
+
+    def write(self, folder, files):
+        """Admit a whole batch before writing any of it. The caller holds the folder lock."""
+        from . import pictures
+
+        existing = set(pictures.os.listdir(folder))
+        written = []
+        try:
+            self.trim(folder, {name: len(content) for name, content in files})
+            for name, content in files:
+                if name not in existing:
+                    written.append(name)
+                self.place.write(name, content)
+        except (OSError, ValueError):
+            for name in written:
+                self.place.delete(name)
+            raise
 
     def read(self, name, limit):
         """The bytes of one file. One that is 30 days old is as if it were not there, also before a sweep removes it."""
@@ -169,14 +200,16 @@ class Owner:
             raise pictures.no_picture()
         return self.load(picture_id)
 
-    def issue(self, data, caption, session, call):
-        """Keep a picture that the agent of `session` shows in the tool call `call`; return its new ID. The receipt is on the
-        disk before this returns, and nothing changes it afterwards."""
+    def issue(self, data, caption, session, call, *, reuse=False):
+        """Keep a picture for this session and call and return its receipt ID.
+
+        With reuse, a valid receipt for the same session and call keeps its original ID.
+        """
         from . import pictures
 
         if not pictures.is_name(session) or not pictures.is_name(call):
             raise pictures.Refusal(422, "invalid_message")
-        return self.keep(data, caption, {"session": session, "call": call})
+        return self.keep(data, caption, {"session": session, "call": call}, reuse)
 
     def redeem(self, picture_id, session, call):
         """The bytes and the caption for the session and the call of the receipt, and for nobody else. Asking changes nothing,
@@ -197,17 +230,70 @@ class Owner:
             raise pictures.no_picture()
         return data, caption
 
-    def sweep(self):
-        """Remove the files that are 30 days old, and what a write that was cut off left behind. No other name is touched."""
+    def find_receipt(self, folder, session, call):
         from . import pictures
 
+        for name in sorted(pictures.os.listdir(folder)):
+            picture_id, _, extension = name.partition(".")
+            if extension == "json" and pictures.is_id(picture_id):
+                with pictures.suppress(pictures.Refusal):
+                    self.redeem(picture_id, session, call)
+                    return picture_id
+        return None
+
+    def sweep(self):
+        """Remove expired entries and make room by removing the oldest eligible pictures."""
+        from . import pictures
+
+        with pictures.suppress(FileNotFoundError), self.locked() as folder:
+            self.trim(folder, {})
+
+    def trim(self, folder, incoming):
+        from . import pictures
+        from .files import trim_owner_space
+
         now = self.clock()
-        for name in self.place.names():
-            seconds = (pictures.KEEP_SECONDS if pictures.FILE_NAME.fullmatch(name) else
-                       pictures.WAITING_SECONDS if pictures.TEMPORARY_NAME.fullmatch(name) else None)
+        groups = {}
+        for name in pictures.os.listdir(folder):
+            if not (pictures.FILE_NAME.fullmatch(name) or pictures.TEMPORARY_NAME.fullmatch(name)):
+                continue
             with pictures.suppress(FileNotFoundError):
-                if seconds is not None and pictures.os.lstat(self.place.path / name).st_mtime <= now - seconds:
-                    self.place.delete(name)
+                info = pictures.os.stat(name, dir_fd=folder, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    groups.setdefault(name.partition(".")[0], {})[name] = info
+
+        def remove(names):
+            removed = True
+            for name in names:
+                try:
+                    pictures.os.unlink(name, dir_fd=folder)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    removed = False
+            return removed
+
+        available = pictures.TOTAL_BYTES - sum(incoming.values())
+        reserved = {name.partition(".")[0] for name in incoming}
+        kept = []
+        for group, entries in groups.items():
+            names = tuple(sorted(entries))
+            # The picture dates the group, even when its caption or receipt has a newer timestamp.
+            times = [info.st_mtime for name, info in entries.items()
+                     if name.rpartition(".")[2] in pictures.images.EXTENSIONS.values()]
+            written = min(times or [info.st_mtime for info in entries.values()])
+            temporary = pictures.TEMPORARY_NAME.fullmatch(group)
+            lifetime = pictures.WAITING_SECONDS if temporary else pictures.KEEP_SECONDS
+            if group not in reserved and written <= now - lifetime and remove(names):
+                continue
+            size = sum(info.st_size for name, info in entries.items() if name not in incoming)
+            if group in reserved or temporary:
+                available -= size
+            else:
+                kept.append((written, size, names))
+        over = trim_owner_space(kept, available, now - pictures.ROOM_SECONDS, remove)
+        if incoming and over > 0:
+            raise pictures.Refusal(507, pictures.OWNER_FULL)
 
     def gate(self, pid):
         """The bytes of `gates/<pid>.json`, in which the gate of the agent with this process names its socket, or None."""
@@ -380,15 +466,21 @@ def attempt(submission, records, send):
     current = pictures.Attempt([])
     try:
         pictures.validate_headers([row for row, _ in records])
+        files = []
         for row, data in records:
             if len(data) != row["size"]:
                 raise ValueError
             image, clean = pictures.cleaned(data, pictures.PAGE_BYTES, row["type"])
             name = f"{row['id']}.{pictures.images.EXTENSIONS[image.type]}"
-            owner.place.write(name, clean)
+            files.append((name, clean))
             current.files.append((str(owner.place.path / name), pictures.hashlib.sha256(clean).digest()))
+        with owner.locked(create=True) as folder:
+            owner.write(folder, files)
         send(current)
-    except (ValueError, OSError, RuntimeError, pictures.Refusal):
+    except pictures.Refusal as error:
+        if error.error == pictures.OWNER_FULL:
+            current.reason = pictures.OWNER_FULL
+    except (ValueError, OSError, RuntimeError):
         # The callback sets unsure immediately before Enter or the RPC, even when its reply never comes.
         pass
     result = current.result()

@@ -31,7 +31,7 @@ from .onboard.paths import NAME, own_folder
 
 # Every name of `pictures_more.py` stands here too, so that a caller of this module may still take one from it.
 from .pictures_more import (
-    FOLDER_VARIABLE, HEX_ID, KEEP_SECONDS, MAX_CAPTION, MAX_PICTURES, MAX_RECORD, MAX_WAITING, MIB, MOVES, PAGE_BYTES,
+    FOLDER_VARIABLE, HEX_ID, KEEP_SECONDS, MAX_CAPTION, MAX_PICTURES, MAX_RECORD, MAX_WAITING, MIB, MOVES, OWNER_FULL, PAGE_BYTES,
     ROOM_SECONDS, SHOW_BYTES, SWEEP_SECONDS, TEMPORARY_NAME, WAITING_SECONDS, Attempt, Owner, OwnPlace, attempt,
     checked_paths, cleaned, digest, issue, is_id, is_name, journal, names, no_picture, one_line, owner_pictures,
     owner_sweeps, packet, read_reply, receive, redeem, validate_headers,

@@ -3,15 +3,23 @@
 The app-server of these tests names no file of the thread, so every row here comes from a live notification. The
 rows of a saved file are in test_codex_rollout.py."""
 
+import base64
 import json
+import os
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room import pictures
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.masking import MASKED
 from parlor_room.snapshot import DecisionRefused
 from test_codex_adapter import MOCK_SOCKET, ScriptedWebSocket, THREAD, approval_event, completed, started
+
+from test_pictures import png
+from test_transcript_codex import THREAD as SAVED_THREAD, encode, item, meta
 
 
 def ended(turn):
@@ -22,13 +30,46 @@ class CodexAdapterTests(unittest.TestCase):
     def setUp(self):
         self.socket = ScriptedWebSocket("/unused")
         self.replace = patch("parlor_room.codex_adapter.UnixWebSocket", return_value=self.socket)
-        self.replace.start()
+        self.wire_factory = self.replace.start()
         self.addCleanup(self.replace.stop)
         self.adapter = CodexAdapter(MOCK_SOCKET, THREAD, allow_send=True, allow_approvals=True)
         self.addCleanup(self.adapter.close)
 
     def methods(self):
         return [message.get("method") for message in self.socket.writes]
+
+    def test_generated_picture_is_reused_across_starts(self):
+        data = png()
+        name, encoded = "Scout", base64.b64encode(data).decode()
+        for saved, remove in ((False, False), (True, False), (True, True)):
+            with self.subTest(saved=saved, remove=remove), tempfile.TemporaryDirectory() as root:
+                folder = Path(root) / "pictures"
+                rollout = Path(root) / "rollout.jsonl"
+                rollout.write_bytes(encode(meta()) + encode(item("ImageGeneration", id=name, result=encoded)))
+                thread = SAVED_THREAD if saved else THREAD
+                with patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(folder)}):
+                    seen = []
+                    for start in range(2):
+                        wire = ScriptedWebSocket("/unused")
+                        wire.return_thread = thread
+                        self.wire_factory.return_value = wire
+                        if saved:
+                            wire.settings = {"path": str(rollout)}
+                        else:
+                            wire.next_read_events = [completed({"id": name, "type": "imageGeneration",
+                                                                "result": encoded})]
+                        adapter = CodexAdapter(MOCK_SOCKET, thread, rollout_root=Path(root))
+                        try:
+                            adapter.snapshot()
+                            receipt = adapter.generated[name]
+                        finally:
+                            adapter.close()
+                        self.assertEqual(pictures.redeem(receipt, thread, name)[0], data)
+                        seen.append(receipt)
+                        if remove and start == 0:
+                            (folder / f"{receipt}.png").unlink()
+                    self.assertEqual(seen[0] == seen[1], not remove)
+                    self.assertEqual(len(list(folder.glob("*.png"))), 1)
 
     def test_context_is_the_present_model_and_effort_of_the_thread(self):
         self.socket.status = "idle"

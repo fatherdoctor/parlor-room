@@ -395,7 +395,12 @@ class ClaudeGate(RegisteredGate):
         if len(calls) != 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
             return {"accepted": False, "reason": "Run it alone"}
         caption = pictures.one_line(request["caption"])
-        value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
+        try:
+            value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
+        except pictures.Refusal as error:
+            if error.error != pictures.OWNER_FULL:
+                raise
+            return {"accepted": False, "reason": pictures.OWNER_FULL}
         return {"accepted": True, "picture": value, "caption": caption}
 
     def send_pictures(self, request, uid, records):
