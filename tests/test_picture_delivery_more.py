@@ -256,6 +256,19 @@ class GeminiDelivery(DeliveryRig):
             self.assertFalse(gate.send(request, gate.caller_uid))
         self.assertEqual(box.keys, [])
 
+        # The new attachment row moves the prompt down after tmux reports the cursor.
+        box.count = 0
+
+        def redraw(command, *args, **kwargs):
+            if command == "capture-pane":
+                box.count = 1
+            return box.call(command, *args, **kwargs)
+
+        with patch.object(gate, "call", side_effect=redraw):
+            self.assertFalse(gate.send(request, gate.caller_uid))
+        self.assertEqual(box.keys, [])
+        self.assertTrue(gate.attached_refused)
+
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_sees_a_picture_over_every_draft(self):
         # A draft with a rule line of its own, and the cursor on each of its rows.

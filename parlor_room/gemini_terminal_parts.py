@@ -562,7 +562,16 @@ class GeminiGate(RegisteredGate):
     def has_attached(self, look=None):
         """True when the look shows a `media attached` row directly over the input box."""
         look = self.look if look is None else look
-        return look is not None and in_box(look[0], look[1], look[3]) and attached_pictures(look[1], look[3]) != 0
+        if look is None:
+            return False
+        reason, rows, _, y, steady = look
+        if in_box(reason, rows, y) and attached_pictures(rows, y) != 0:
+            return True
+        # A new attachment can move the prompt between the cursor read and the capture.
+        # On a moving screen also check the visible prompt independently of that cursor.
+        return not steady and any(
+            rows[at].startswith((">", "❯")) and is_edge(rows[at - 1]) and attached_pictures(rows, at) != 0
+            for at in range(2, len(rows)))
 
     def verify_submission(self):
         """The state of `Gate.verify_submission`, and None while the look says `dialog` or shows attached media.
