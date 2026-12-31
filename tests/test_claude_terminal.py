@@ -536,6 +536,36 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
 
+    def test_stop_in_a_turn_with_many_tool_results(self):
+        def press(turn):
+            with redirect_stderr(StringIO()):
+                return self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                       "owner_generation": self.gate.generation}, os.geteuid())["accepted"]
+
+        picture = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "x" * 900_000}},
+                   {"type": "text", "text": "what is this?"}]
+        # name, the prompt, how many results stand behind it, the words of one result.
+        for name, content, count, words in (
+                ("1 MB", "the long prompt", 10, 20_000),
+                ("20 MB", "the long prompt", 200, 20_000),
+                ("a prompt with a picture", picture, 10, 20_000),
+                ("a prompt that is a very long row", "word " * 100_000, 10, 20_000),
+                ("very long rows behind it", "the long prompt", 4, 150_000)):
+            with self.subTest(name):
+                self.fresh()
+                self.gate.last_escape -= 5
+                self.gate.clear_wait = 0
+                older = self.start_turn()
+                turn = "turn-0002-bbbb"
+                self.terminal.record(content, turn)
+                result = [{"type": "tool_result", "tool_use_id": "tool", "content": "word " * words}]
+                for _ in range(count):
+                    self.terminal.record(result)
+                status = self.gate.status()
+                self.assertEqual((status["turn"], status["controls"]["stop"]), (turn, True))
+                self.assertEqual([press(older), press(turn), press(turn)], [False, True, False])
+                self.assertEqual(self.terminal.keys, ["Escape"])
+
     def test_screen_content_does_not_block_send(self):
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),

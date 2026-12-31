@@ -5,7 +5,9 @@ import secrets
 import socket
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -460,6 +462,22 @@ class GeminiGateTests(GeminiGateCase, unittest.TestCase):
                 self.assertTrue(status["ready"])
         self.assertTrue(self.send("during work"))
         self.assertEqual(self.terminal.pasted, ["during work"])
+
+    def test_stop_in_a_turn_with_many_tool_results(self):
+        self.gate.last_escape -= 5
+        self.gate.clear_wait = 0
+        turn = self.start_turn()
+        for step in range(6, 26):
+            self.terminal.record_raw({"step_index": step, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                                      "content": "word " * 10_000})
+        status = self.gate.status()
+        self.assertEqual((status["turn"], status["controls"]["stop"]), (turn, True))
+        with redirect_stderr(StringIO()):
+            answer = self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                     "owner_generation": self.gate.generation}, os.geteuid())
+        self.assertEqual((answer["accepted"], self.terminal.keys), (True, ["Escape"]))
+        newer = self.terminal.record("a newer prompt", step=30)
+        self.assertEqual(self.gate.status()["turn"], newer)
 
     def test_moving_screen_does_not_change_the_paste_guard(self):
         original = self.gate.call

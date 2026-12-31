@@ -287,6 +287,8 @@ When an interpreter or a script stands in front of the terminal, the registered 
 
 - The gate presses the key only with the cursor in an empty box while a turn runs, or at such a question of Claude Code.
   A draft, a menu and a loading screen refuse. So does an `agy` with a message in its queue, which was not tried.
+- The gate looks for the prompt of the turn in the last 64 MiB of the transcript. It remembers what it found and then
+  reads only new rows. When a gate starts in a turn that is longer than that, the page has no Stop for this turn.
 - **Vim mode.** In INSERT and VISUAL, Escape changes only the mode, so the gate refuses when the screen shows one of them.
   In NORMAL, Stop works in Claude Code. Vim mode was not tried with `agy`.
 - When Claude Code puts your message back into its box, the gate clears it there. With `agy` it clears nothing, and the page
