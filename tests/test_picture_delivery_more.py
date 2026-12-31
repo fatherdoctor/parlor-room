@@ -82,6 +82,32 @@ class CodexDelivery(DeliveryRig):
                 self.assertEqual(sum(row.get("method") in ("turn/start", "turn/steer", "thread/queue/add")
                                      for row in wire.writes), sends)
 
+    def test_a_look_cut_off_by_the_limit_keeps_the_conversation(self):
+        wire = ScriptedWebSocket(None)
+        wire.status = "idle"
+        wire.outcomes["turn/start"] = {"turn": {"id": "Kite"}}
+        adapter = CodexAdapter(self.root / "socket", THREAD, allow_send=True)
+        adapter._open = lambda: wire
+        generation = adapter.snapshot()["generation"]
+        elapsed = 0
+        receive = wire.receive
+
+        def wait(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def late(deadline, **options):
+            if elapsed and wire.writes[-1].get("method") == "thread/items/list":
+                raise TimeoutError
+            return receive(deadline, **options)
+
+        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=wait, time=time.time)
+        with patch("parlor_room.codex_adapter.time", clock), patch.object(wire, "receive", late):
+            answer = adapter.send_pictures("", generation, value(), batch())
+        self.assertEqual(answer["state"], "unsure")
+        self.assertEqual(adapter.snapshot()["generation"], generation)
+        self.assertEqual(sum(row.get("method") == "turn/start" for row in wire.writes), 1)
+
 
 def attached_row(count):
     """The row that Antigravity CLI 1.5.30 draws over the box when pictures are attached."""

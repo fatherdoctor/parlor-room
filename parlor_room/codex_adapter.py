@@ -301,9 +301,10 @@ class CodexAdapter:
                         raise ConnectionError("Invalid result from app-server")
                     return message["result"]
         except (OSError, ValueError, RecursionError) as exc:
-            if isinstance(exc, FrameTooLarge):
-                # One frame over the limit poisons the connection alone: the thread stays loaded, so the next
-                # ask connects again with the same generation and the live events.
+            if isinstance(exc, FrameTooLarge) or (self._picture_deadline is not None and isinstance(exc, TimeoutError)):
+                # One frame over the limit, or a look for a receipt that its short limit cut off, poisons the
+                # connection alone: the thread stays loaded, so the next ask connects again with the same
+                # generation and the live events.
                 self._drop()
             else:
                 self._disconnect()
