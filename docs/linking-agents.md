@@ -518,6 +518,7 @@ draft was saved. Restore it in the terminal.", press Ctrl+S in that terminal to 
 refuses them during a step, wait for the step to finish before sending again.
 
 Each press has a submission ID. Asking with the same ID returns its state. An `unsent` message did not go out.
+After Codex accepts a picture, the room waits up to three seconds for its receipt before reporting `unsure`.
 For `unsure`, look in the conversation before sending again. A later receipt can still mark it `delivered`.
 When Codex records no time for a message in a turn that was already running, its picture send stays `unsure`.
 Neither the server nor the helper tries again on its own.

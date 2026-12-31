@@ -38,7 +38,7 @@ class ScriptedWebSocket:
         self.closed = False
         self.opaque = False  # The cursors are no counts, and any other cursor is refused.
 
-    def send(self, message):
+    def send(self, message, *, deadline=None):
         self.writes.append(message)
         method = message.get("method")
         outcome = self.outcomes.get(method)

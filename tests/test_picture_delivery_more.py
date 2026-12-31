@@ -2,18 +2,85 @@
 
 import json
 import os
+import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_claude_terminal as terminal
 import test_gemini_terminal as gemini_terminal
 import test_owner_gate as scratch
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
+from test_codex_adapter import ScriptedWebSocket, THREAD
 from parlor_room import pictures
+from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, attached_pictures
 from parlor_room.sessions import Session
+
+
+class CodexDelivery(DeliveryRig):
+    def test_picture_receipt_wait(self):
+        for case, expected, seconds, sends in (
+                ("third look", "delivered", 0.4, 1),
+                ("no receipt", "unsure", 3, 1),
+                ("read during wait", "delivered", 0.4, 1),
+                ("generation changes", "unsure", 0.2, 1),
+                ("read fails", "unsure", 0.2, 1),
+                ("send refused", "unsent", 0, 1),
+                ("picture later", "unsent", 0, 0)):
+            with self.subTest(case=case):
+                wire = ScriptedWebSocket(None)
+                wire.status = "idle"
+                wire.outcomes["turn/start"] = {"turn": {"id": "Kite"}}
+                adapter = CodexAdapter(self.root / "socket", THREAD, allow_send=True)
+                adapter._open = lambda: wire
+                generation = adapter.snapshot()["generation"]
+                records = batch()
+                path = self.owner / (records[0][0]["id"] + ".png")
+                elapsed = 0
+                now = time.time()
+                snapshots = []
+
+                def wait(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+                    if case in ("read during wait", "generation changes") and not snapshots:
+                        def read():
+                            if case == "generation changes":
+                                adapter.close()
+                            snapshots.append(adapter.snapshot())
+
+                        reader = threading.Thread(target=read, daemon=True)
+                        reader.start()
+                        reader.join(1)
+                        self.assertEqual(len(snapshots), 1)
+                        if case == "generation changes":
+                            self.assertNotEqual(snapshots[0]["generation"], generation)
+                        else:
+                            self.assertEqual(snapshots[0]["generation"], generation)
+                    if case == "read fails":
+                        wire.outcomes["thread/items/list"] = "lost"
+                    if case == "generation changes" or (elapsed >= 0.4 and case in ("third look", "read during wait")):
+                        wire.history = [{"turnId": "Kite", "item": {
+                            "type": "userMessage", "id": "Moss", "startedAtMs": int(now * 1000),
+                            "content": [{"type": "localImage", "path": str(path)}]}}]
+
+                if case == "send refused":
+                    wire.outcomes["turn/start"] = "refused"
+                if case == "picture later":
+                    wire.status = "active"
+                clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=wait, time=lambda: now + elapsed)
+                with patch("parlor_room.codex_adapter.time", clock):
+                    answer = adapter.send_pictures("", generation, value(), records)
+                self.assertEqual(answer["state"], expected)
+                self.assertAlmostEqual(elapsed, seconds)
+                if case in ("send refused", "picture later"):
+                    self.assertEqual(answer.get("reason"), "picture_later")
+                self.assertEqual(sum(row.get("method") in ("turn/start", "turn/steer", "thread/queue/add")
+                                     for row in wire.writes), sends)
 
 
 def attached_row(count):
