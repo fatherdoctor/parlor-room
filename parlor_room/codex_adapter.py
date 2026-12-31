@@ -41,15 +41,15 @@ WEBSOCKET_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 class UnixWebSocket:
     """The app-server's local JSON-RPC transport, with bounded reads."""
 
-    def __init__(self, path, owner_uid=None):
+    def __init__(self, path, owner_uid=None, *, deadline=None):
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.buffer = bytearray()
         try:
-            self.socket.settimeout(4)
+            self.socket.settimeout(4 if deadline is None else self._remaining(deadline))
             self.socket.connect(path)
             if peer_uid(self.socket) != (os.geteuid() if owner_uid is None else owner_uid):
                 raise ConnectionError("The Codex socket belongs to a different user")
-            self._upgrade(time.monotonic() + 4)
+            self._upgrade(time.monotonic() + 4 if deadline is None else deadline)
         except BaseException:
             self.close()
             raise
@@ -57,11 +57,15 @@ class UnixWebSocket:
     def close(self):
         self.socket.close()
 
-    def _read(self, size, deadline):
+    @staticmethod
+    def _remaining(deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("App-server response timed out")
-        self.socket.settimeout(remaining)
+        return remaining
+
+    def _read(self, size, deadline):
+        self.socket.settimeout(self._remaining(deadline))
         data = self.socket.recv(size)
         if not data:
             raise ConnectionError("App-server connection closed")
@@ -76,6 +80,7 @@ class UnixWebSocket:
 
     def _upgrade(self, deadline):
         key = base64.b64encode(secrets.token_bytes(16))
+        self.socket.settimeout(self._remaining(deadline))
         self.socket.sendall(
             b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n"
@@ -100,7 +105,7 @@ class UnixWebSocket:
                 or headers.get(b"sec-websocket-accept") != expected):
             raise ConnectionError("App-server did not acknowledge the WebSocket upgrade")
 
-    def _send_frame(self, opcode, data):
+    def _send_frame(self, opcode, data, deadline=None):
         length = len(data)
         if length < 126:
             size = bytes((0x80 | length,))
@@ -110,11 +115,11 @@ class UnixWebSocket:
             size = b"\xff" + struct.pack("!Q", length)
         mask = secrets.token_bytes(4)
         masked = bytes(value ^ mask[index % 4] for index, value in enumerate(data))
-        self.socket.settimeout(4)
+        self.socket.settimeout(4 if deadline is None else self._remaining(deadline))
         self.socket.sendall(bytes((0x80 | opcode,)) + size + mask + masked)
 
-    def send(self, message):
-        self._send_frame(1, json.dumps(message, separators=(",", ":")).encode())
+    def send(self, message, *, deadline=None):
+        self._send_frame(1, json.dumps(message, separators=(",", ":")).encode(), deadline)
 
     def receive(self, deadline, *, item_reply=None):
         parts = bytearray()
@@ -137,7 +142,7 @@ class UnixWebSocket:
             if opcode == 8:
                 raise ConnectionError("App-server closed the WebSocket")
             if opcode == 9:
-                self._send_frame(10, data)
+                self._send_frame(10, data, deadline)
                 continue
             if opcode == 10:
                 continue
@@ -190,6 +195,8 @@ class CodexAdapter:
         # not join the thread to get it, so it is None wherever the owner's endpoint does not forward the reports.
         self._permissions = None
         self._lock = threading.Lock()
+        # Receipt paging and its connection recovery share a deadline under this lock.
+        self._picture_deadline = None
         self._ws = None
         self._next_request = 0
         self._generation = None
@@ -232,7 +239,9 @@ class CodexAdapter:
             self._disconnect()
 
     def _open(self):
-        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
+        if self._picture_deadline is None:
+            return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid)
+        return UnixWebSocket(self.socket_path, owner_uid=self.owner_uid, deadline=self._picture_deadline)
 
     def _connect(self):
         if self._ws is None:
@@ -245,7 +254,13 @@ class CodexAdapter:
                 "clientInfo": {"name": "parlor-room", "title": "Parlor Room", "version": client_version()},
                 "capabilities": {"experimentalApi": True},
             }, check_connection=False)
-            self._ws.send({"method": "initialized"})
+            self._send_rpc({"method": "initialized"})
+
+    def _send_rpc(self, message):
+        if self._picture_deadline is None:
+            self._ws.send(message)
+        else:
+            self._ws.send(message, deadline=self._picture_deadline)
 
     def _drop(self):
         """Close the connection but keep the loaded thread: a frame over the limit ends the connection alone. The
@@ -262,12 +277,16 @@ class CodexAdapter:
 
     def _call(self, method, params, *, check_connection=True, recover_item=False):
         try:
+            deadline = self._picture_deadline
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("App-server response timed out")
             if check_connection:
                 self._connect()
             self._next_request += 1
             request_id = self._next_request
-            self._ws.send({"id": request_id, "method": method, "params": params})
-            deadline = time.monotonic() + 5
+            self._send_rpc({"id": request_id, "method": method, "params": params})
+            if deadline is None:
+                deadline = time.monotonic() + 5
             while True:
                 if recover_item:
                     message = self._ws.receive(deadline, item_reply=request_id)
@@ -282,9 +301,10 @@ class CodexAdapter:
                         raise ConnectionError("Invalid result from app-server")
                     return message["result"]
         except (OSError, ValueError, RecursionError) as exc:
-            if isinstance(exc, FrameTooLarge):
-                # One frame over the limit poisons the connection alone: the thread stays loaded, so the next
-                # ask connects again with the same generation and the live events.
+            if isinstance(exc, FrameTooLarge) or (self._picture_deadline is not None and isinstance(exc, TimeoutError)):
+                # One frame over the limit, or a look for a receipt that its short limit cut off, poisons the
+                # connection alone: the thread stays loaded, so the next ask connects again with the same
+                # generation and the live events.
                 self._drop()
             else:
                 self._disconnect()
@@ -547,23 +567,49 @@ class CodexAdapter:
                     self._remember_turn_time(started, pending=True)
                     for item in started.get("items") or []:
                         self._remember(item, self._live, turn)
-                # An acknowledgement alone proves no attachment. The notification can precede it,
-                # otherwise look once at the newest thread items. Later snapshots also match them.
+                names, digest = pictures.names(paths), pictures.digest(text)
+
                 def receipt():
                     for item, proof in self.picture_evidence.items():
-                        if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
-                                and proof["hash"] == pictures.digest(text)
+                        if (proof["turn"] == turn and proof["names"] == names and proof["hash"] == digest
                                 and sent_at - 2 <= proof["time"] <= time.time() + 2):
                             return item
 
-                item = receipt()
-                if not item:
-                    for row in next(self._pages("thread/items/list")):
-                        if isinstance(row, dict) and row.get("turnId") == turn:
-                            self._remember(row.get("item"), {}, turn)
+                def look():
                     item = receipt()
-                if item:
-                    attempt.state, attempt.message = "delivered", item
+                    if not item:
+                        self._picture_deadline = deadline
+                        try:
+                            for row in next(self._pages("thread/items/list")):
+                                if isinstance(row, dict) and row.get("turnId") == turn:
+                                    self._remember(row.get("item"), {}, turn)
+                        finally:
+                            self._picture_deadline = None
+                        item = receipt()
+                    if item and (self.thread_id, self._generation) == (thread, generation):
+                        attempt.state, attempt.message = "delivered", item
+
+                thread = params["threadId"]
+                if (self.thread_id, self._generation) != (thread, generation):
+                    return
+                deadline = time.monotonic() + 3
+                look()
+
+            # Snapshots can read the conversation and collect receipts while this send waits.
+            while attempt.state == "unsure":
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                time.sleep(min(0.2, remaining))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._lock.acquire(timeout=remaining):
+                    return
+                try:
+                    if (self.thread_id, self._generation) != (thread, generation) or time.monotonic() >= deadline:
+                        return
+                    look()
+                finally:
+                    self._lock.release()
 
         return pictures.attempt(submission, records, submit)
 
