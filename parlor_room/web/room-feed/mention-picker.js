@@ -4,6 +4,7 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { proseAt } from "./asks.js";
 import { SiteName, externalOrigin } from "./external.js";
 import { Face, formalName, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
 import { takesMention } from "./row.js";
@@ -16,10 +17,12 @@ const BEFORE = /[\s'"({[<,:;*]/;
 const startsMention = (text, at) => at === 0 || BEFORE.test(text[at - 1]);
 
 // The mention at the caret: { start, end, query, token }, or null. `query` is the part before the caret and `token` the
-// whole word. A letter that no handle has is still part of it, because a person can also type a member's name.
+// whole word. A letter that no handle has is still part of it, because a person can also type a member's name. A place
+// in a quote, in fenced code or in a code span is plain text, as the server reads it, and offers no choice.
 export function mentionAt(text, caret) {
   const before = /@([\p{L}\p{N}_-]*)$/u.exec(text.slice(0, caret));
   if (!before || !startsMention(text, before.index)) return null;
+  if (!proseAt(text, before.index)) return null;
   const rest = /^[\p{L}\p{N}_-]*/u.exec(text.slice(caret))[0];
   if (text[caret + rest.length] === "/") return null;
   const query = before[1].toLowerCase();
