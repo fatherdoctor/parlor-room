@@ -244,6 +244,13 @@ export function renderFooter() {
   const inTerminal = state.connection === "connected" && (separateWait
     || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
   const decision = state.feedback?.decision;
+  // The chat shows what became of an unconfirmed decision: another word than "unsure", or its line is gone again because
+  // the terminal was first. A line that never came says nothing: the server may not have reached the terminal at all.
+  if (decision?.unconfirmed) {
+    const line = Array.isArray(state.answered) ? state.answered.find(item => item?.id === decision.id) : undefined;
+    if (line ? line.word !== "unsure" : decision.lineSeen) state.feedback = null;
+    else if (line) decision.lineSeen = true;
+  }
   // The line about one question must not stand beside the card of another one.
   if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
   if (!inTerminal) {

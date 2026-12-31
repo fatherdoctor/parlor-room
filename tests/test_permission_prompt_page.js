@@ -176,6 +176,35 @@ for (const provider of ["claude", "gemini"]) {
   });
 }
 
+test("the warning about an unconfirmed decision goes when the chat shows what became of it", async () => {
+  const question = questions.claude;
+  const line = (word, id = question.id) => ({ id, word, summary: ASKS, short: "ls", parts: [command("ls")], at: 100 });
+  // The answered lines of each snapshot after the answer of the server, and whether the notice still stands at the end.
+  for (const [name, status, snapshots, stays] of [
+    ["unsure", 503, [[line("unsure")], [line("unsure")]], true],
+    ["allowed", 503, [[line("allowed")]], false],
+    ["denied", 503, [[line("denied")]], false],
+    ["unsure, then allowed", 503, [[line("unsure")], [line("allowed")]], false],
+    ["the line is gone", 503, [[line("unsure")], undefined], false],
+    ["the line never came", 503, [undefined], true],
+    ["another question", 503, [[line("unsure", "other")], [line("allowed", "other")], undefined], true],
+    ["too late", 409, [[line("unsure")], [line("allowed")], undefined], true],
+  ]) {
+    const { page, decisions, emit, buttons, notice } = await open("claude");
+    await emit([question]);
+    await settled(page);
+    await buttons.first().click();
+    await arrived(decisions, 1);
+    await decisions[0].route.fulfill({ status, json: {} });
+    await notice.waitFor();
+    const before = await notice.textContent();
+    for (const answered of snapshots) await emit([], { answered });
+    assert.equal(await notice.isVisible(), stays, name);
+    if (stays) assert.equal(await notice.textContent(), before, name);
+    await page.close();
+  }
+});
+
 test("codex: an approval stays until its answer is known, and a refused decision keeps the text of the box", async () => {
   const { page, decisions, emit, cards, buttons, notice } = await open("codex");
   await emit([questions.codex]);
