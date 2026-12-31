@@ -502,6 +502,108 @@ async function test() {
   for (const name of fs.readdirSync(path.join(web, "room-feed")).filter(name => name.endsWith(".js"))) {
     assert.doesNotMatch(read(`room-feed/${name}`), /class="receipt/, name);
   }
+
+  testNotSentMenu();
+}
+
+function testNotSentMenu() {
+  const { FakeNode } = require("./test_device_prefs.js");
+  for (const [surface, mountClass, listClass, listId] of [["chat", "conversation", "events", "events"], ["room", "room", "feed", ""]]) {
+    const observers = [];
+    let body;
+    class MenuNode extends FakeNode {
+      constructor(tag, data) {
+        super(tag, data);
+        Object.assign(this, { className: "", role: "", modal: false, onclose: null, onkeydown: null });
+      }
+      get parentElement() { return this.parentNode; }
+      get isConnected() { for (let node = this; node; node = node.parentNode) if (node === body) return true; return false; }
+      contains(other) { for (let node = other; node; node = node.parentNode) if (node === this) return true; return false; }
+      matches(selector) {
+        return selector.split(",").some(part => {
+          const item = part.trim();
+          if (item === ".receipt .again") return this.className.split(" ").includes("again") && Boolean(this.parentNode?.closest(".receipt"));
+          if (item === ".message[data-message-id]") return this.className.split(" ").includes("message") && this.dataset.messageId !== undefined;
+          if (item === "[role=menuitem]") return this.role === "menuitem";
+          if (item[0] === "#") return this.id === item.slice(1);
+          if (item[0] === ".") return this.className.split(" ").includes(item.slice(1));
+          return this.localName === item;
+        });
+      }
+      closest(selector) { for (let node = this; node; node = node.parentNode) if (node.matches(selector)) return node; return null; }
+      querySelector(selector) { return this.all(node => node.matches(selector))[0] ?? null; }
+      querySelectorAll(selector) { return this.all(node => node.matches(selector)); }
+      setAttribute(key, value) {
+        super.setAttribute(key, value);
+        if (key === "class") this.className = String(value);
+        else if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-(.)/g, (_, letter) => letter.toUpperCase())] = String(value);
+        else this[key] = String(value);
+      }
+      removeChild(item) {
+        super.removeChild(item);
+        for (const node of [item, ...item.all(one => one.localName === "dialog")]) if (node.localName === "dialog") node.modal = false;
+      }
+      remove() { this.parentNode?.removeChild(this); }
+      removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] ?? []).filter(one => one !== fn); }
+      focus() { doc.activeElement = this; }
+      showModal() { this.open = true; this.modal = true; }
+      close() { this.open = false; this.modal = false; doc.activeElement = body; this.fire("close"); }
+    }
+    body = new MenuNode("body");
+    const doc = { body, activeElement: body, createElement: tag => new MenuNode(tag), createTextNode: text => new MenuNode(null, text) };
+    const env = vm.createContext({
+      document: doc,
+      window: { matchMedia: () => ({ matches: false }), addEventListener() {}, removeEventListener() {} },
+      MutationObserver: class {
+        constructor(callback) { this.callback = callback; this.active = false; }
+        observe() { this.active = true; observers.push(this); }
+        disconnect() { this.active = false; }
+      },
+    });
+    vm.runInContext(`(() => {${read("vendor/preact-htm.js").replace(/export\s*\{([^}]*)\};?\s*$/,
+      (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, env);
+    for (const name of ["core/store.js", "lib/anchored-dialog.js", "messages/not-sent.js"]) {
+      vm.runInContext(read(name).replace(/^import .*;$/gm, "").replaceAll("export ", ""), env);
+    }
+    const activeSlice = env.createSlice("activeId", "rivet");
+    const notify = () => { for (const observer of [...observers]) if (observer.active) observer.callback(); };
+    const makeRow = id => {
+      const row = Object.assign(new MenuNode("article"), { className: "message", dataset: { messageId: id } });
+      const receipt = Object.assign(new MenuNode("span"), { className: "receipt" });
+      const button = Object.assign(new MenuNode("button"), { className: "again" });
+      receipt.append(button);
+      row.append(receipt);
+      return { row, button };
+    };
+    const mount = Object.assign(new MenuNode("main"), { className: mountClass });
+    const list = Object.assign(new MenuNode("div"), { className: listClass, id: listId });
+    mount.append(list);
+    body.append(mount);
+    const entries = [{ words: "Send again", act() {} }, { words: "Edit", act() {} }, { words: "Remove", act() {} }];
+
+    const first = makeRow("m1");
+    list.append(first.row);
+    env.openNotSentMenu(first.button, "Could not send.", entries, "Not sent");
+    const dialog = mount.querySelector("dialog");
+    assert.ok(dialog?.open && dialog.modal && !list.contains(dialog), `${surface}: modal outside list`);
+    const rebuilt = makeRow("m1");
+    list.replaceChildren(rebuilt.row);
+    notify();
+    assert.deepEqual([dialog.isConnected, dialog.open, dialog.modal], [true, true, true], `${surface}: stays modal after rebuild`);
+    dialog.close();
+    assert.deepEqual([dialog.isConnected, doc.activeElement], [false, rebuilt.button], `${surface}: closes and focuses refreshed button`);
+    env.openNotSentMenu(rebuilt.button, "Could not send.", entries, "Not sent");
+    const second = mount.querySelector("dialog");
+    list.replaceChildren();
+    notify();
+    assert.equal(second.isConnected, false, `${surface}: closes when message is gone`);
+    const thirdRow = makeRow("m1");
+    list.append(thirdRow.row);
+    env.openNotSentMenu(thirdRow.button, "Could not send.", entries, "Not sent");
+    const third = mount.querySelector("dialog");
+    activeSlice.update(() => "moss");
+    assert.equal(third.isConnected, false, `${surface}: closes on chat switch`);
+  }
 }
 
 test().then(() => console.log("Each message sent in this page has one mark: sent, received, not sent or not sure."))
