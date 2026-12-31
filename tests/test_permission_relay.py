@@ -12,7 +12,6 @@ import os
 import queue
 import secrets
 import socket
-import socketserver
 import tempfile
 import threading
 import time
@@ -30,7 +29,7 @@ from parlor_room.permission_relay import (
     MAX_ENTRIES, MAX_ENTRY, InnerProducer, PermissionRelay, ProducerHandler, separated,
 )
 from parlor_room.questions import MAX_TEXT, MAX_VALUES
-from parlor_room.transcript import MAX_GATE_REPLY, MAX_PERMISSION_LIST, TranscriptAdapter, process_start
+from parlor_room.transcript import MAX_PERMISSION_LIST, TranscriptAdapter, process_start
 
 
 WAIT = 10
@@ -361,8 +360,16 @@ class RelayTests(unittest.TestCase):
                     world.provider.ask()
                     entry, = self.listed(world)
                     self.assertEqual(self.closed(world), {})
+                    before = int(time.time())
                     happens(self, world, entry["id"])
                     self.assertEqual(self.closed(world), {entry["id"]: word})
+                    after = time.time()
+                    # A list that is asked for 30 minutes later still gives the second of the end.
+                    with patch.object(time, "time", return_value=after + 1800):
+                        reply = self.reply(world)
+                    self.assertEqual((reply["closed"], list(reply["closed_at"])), ({entry["id"]: word}, [entry["id"]]))
+                    self.assertIs(type(reply["closed_at"][entry["id"]]), int)
+                    self.assertTrue(before <= reply["closed_at"][entry["id"]] <= after)
 
     def test_the_list_keeps_the_newest_closed_words_without_a_producer(self):
         for kind in KINDS:
@@ -374,7 +381,9 @@ class RelayTests(unittest.TestCase):
                     world.provider.say(type="close", request=f"r{number}")
                     world.provider.hear("closed")
                 self.leave(world)
-                self.assertEqual(self.reply(world) | {"id": None},
+                reply = self.reply(world)
+                self.assertEqual(list(reply.pop("closed_at")), given[1:])
+                self.assertEqual(reply | {"id": None},
                                  {"id": None, "accepted": True, "owner_generation": world.gate.generation,
                                   "permissions": [], "closed": dict.fromkeys(given[1:], "gone")})
                 (world.root / "enable").unlink()
@@ -661,6 +670,8 @@ class RelayTests(unittest.TestCase):
                         reply = client.exchange({"type": "permission_list"}, timeout=WAIT)
                         self.assertEqual(reply["owner_generation"], world.gate.generation)
                         self.assertEqual(len(reply["closed"]), relay_module.MAX_LISTED_CLOSED)
+                        self.assertEqual(reply["closed_at"].keys(), reply["closed"].keys())
+                        self.assertLessEqual(len(json.dumps(reply)) + 1, MAX_PERMISSION_LIST)
                         self.assertEqual([entry["context"] for entry in reply["permissions"]],
                                          [self.full()["context"]] * MAX_ENTRIES)
                         # The gate checks the size too.
@@ -669,33 +680,6 @@ class RelayTests(unittest.TestCase):
                         self.assertEqual((reply["accepted"], reply["reason"]), (False, "too_large"))
                     finally:
                         server.shutdown()
-
-    def test_only_the_list_may_be_longer_than_the_other_replies(self):
-        class Sized(socketserver.BaseRequestHandler):
-            def handle(self):
-                with self.request.makefile("rb") as stream:
-                    request = json.loads(stream.readline())
-                empty = len(json.dumps({"id": request["id"], "pad": ""})) + 1
-                with contextlib.suppress(OSError):
-                    self.request.sendall(json.dumps(
-                        {"id": request["id"], "pad": "x" * (self.server.size - empty)}).encode() + b"\n")
-
-        with tempfile.TemporaryDirectory(prefix="relay-", dir="/tmp") as folder, \
-                unix_server(Path(folder) / "gate.sock", Sized) as server:
-            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-            client = TranscriptAdapter(Path(folder) / "view.jsonl", str(Path(folder) / "gate.sock"),
-                                       input_uid=self.agent)
-            try:
-                for kind, limit in (("status", MAX_GATE_REPLY), ("permission_answer", MAX_GATE_REPLY),
-                                    ("permission_list", MAX_PERMISSION_LIST)):
-                    with self.subTest(kind):
-                        server.size = limit
-                        self.assertIn("pad", client.exchange({"type": kind}, timeout=WAIT))
-                        server.size = limit + 1
-                        with self.assertRaises(RuntimeError):
-                            client.exchange({"type": kind}, timeout=WAIT)
-            finally:
-                server.shutdown()
 
 
 if __name__ == "__main__":

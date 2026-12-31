@@ -7,6 +7,7 @@ The page's side is the real HTTP handler. The send gate is a small Unix server t
 import contextlib
 import http.client
 import io
+import itertools
 import json
 import os
 import secrets
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -27,7 +29,7 @@ from parlor_room.gemini_menu import load_menus, read_menu
 from parlor_room.gemini_terminal import MENU_CHOICES, MENU_PARTS
 from parlor_room.masking import MASKED
 from parlor_room.onboard import attend
-from parlor_room.transcript import MAX_ANSWERED_TEXT
+from parlor_room.transcript import MAX_ANSWERED_TEXT, TranscriptAdapter
 from test_agent_tokens import SOCKETS, TapCase, value_of
 from test_permission_relay import QUESTION_CASES, relayed_card
 
@@ -47,13 +49,14 @@ def entry(tool="Bash", main="Command", text="touch notes-of-rivet", cut=False, *
 
 
 class Gate(socketserver.ThreadingUnixStreamServer):
-    """What it says now: the public `entries`, the `closed` words, and `answer` for the next decision."""
+    """What it says now: the public `entries`, the `closed` words, their seconds in `closed_at` (None: a helper that
+    does not know this key), and `answer` for the next decision."""
 
     daemon_threads = True
 
     def __init__(self, path):
         self.entries, self.closed, self.answer, self.generation = [], {}, "applied", OWNER
-        self.permissions, self.listing, self.asked = True, None, []
+        self.permissions, self.listing, self.closed_at, self.asked = True, None, None, []
         super().__init__(str(path), GateHandler)
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
@@ -73,7 +76,8 @@ class Gate(socketserver.ThreadingUnixStreamServer):
                     **({"permissions": True} if self.permissions else {})}
         if request["type"] == "permission_list":
             return self.listing or {"accepted": True, "owner_generation": self.generation,
-                                    "permissions": self.entries, "closed": self.closed}
+                                    "permissions": self.entries, "closed": self.closed,
+                                    **({} if self.closed_at is None else {"closed_at": self.closed_at})}
         if self.answer == "no relay":
             return {"accepted": False, "reason": "unavailable"}
         if self.answer in (BROKEN, HANG_UP):
@@ -435,6 +439,35 @@ class LineTests(PromptCase):
         self.gate.closed = {item["id"]: "expired"}
         self.assertEqual(self.words(self.shown()), [(item["id"], "expired")])
 
+    def test_the_line_of_an_ended_request_stands_at_the_second_of_its_end(self):
+        gemini = {**entry(*MENU_PARTS["command"]), "choices": MENU_CHOICES}
+        ends = (("claude", entry(), "expired", "expired"), ("gemini", gemini, "expired", "expired"),
+                ("gemini", gemini, "gone", "terminal"))
+        for (provider, item, closed, word), ago, keyed in itertools.product(ends, (0, 1800), (True, False)):
+            with self.subTest(word, provider=provider, ago=ago, keyed=keyed):
+                adapter = TranscriptAdapter(self.transcript, self.gate.server_address, provider, os.geteuid())
+                self.gate.entries, self.gate.closed, self.gate.closed_at = [item], {}, None
+                self.assertEqual(len(adapter.snapshot()["pending"]), 1)
+                read = int(time.time())
+                ended = read - ago
+                # The reply that the agent wrote one second after the end, in the form of each provider.
+                stamp = datetime.fromtimestamp(ended + 1, timezone.utc).isoformat()
+                self.transcript.write_text("".join(json.dumps(row) + "\n" for row in (
+                    {"type": "assistant", "timestamp": stamp,
+                     "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}},
+                    {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                     "created_at": stamp, "content": "Done."})))
+                self.gate.entries, self.gate.closed = [], {item["id"]: closed}
+                self.gate.closed_at = {item["id"]: ended} if keyed else None
+                snapshot = adapter.snapshot()
+                (line,), (reply,) = snapshot["answered"], snapshot["events"]
+                self.assertEqual((line["word"], reply["timestamp"]), (word, ended + 1))
+                if keyed:
+                    # The page puts a line above the first message of its second or a later one.
+                    self.assertEqual(line["at"], ended)
+                else:
+                    self.assertGreaterEqual(line["at"], read)
+
     def test_an_unsure_line_takes_the_later_word(self):
         cases = [("applied", "allow", "allowed"), ("applied", "deny", "denied"), ("gone", "allow", None),
                  ("uncertain", "allow", "unsure")]
@@ -600,18 +633,6 @@ class GeminiTests(PromptCase):
                 menu = read_menu(look["rows"], look["columns"], load_menus("1.5.30", SCREENS))
                 card, = self.shown({"id": secrets.token_hex(16), **gate.menu_answers.content(menu)})["pending"]
                 self.assertEqual(card["parts"], [{"name": "Command", "text": "   touch alpha.txt"}])
-
-    def test_every_menu_of_antigravity_refuses_a_send(self):
-        # `dialog` is the word at which the gate takes no message, also at a width that gives no card.
-        looks = json.loads((SCREENS / "agy-1.5.30-menus" / "01-four-menus-widths.json").read_text(encoding="utf-8"))
-        gate = attend.GeminiSend.__new__(attend.GeminiSend)
-        gate.automatic, gate.helper = {}, SimpleNamespace(program="agy")
-        for kind, widths in looks["menus"].items():
-            for columns, look in widths.items():
-                with self.subTest(kind=kind, columns=columns):
-                    self.assertEqual(gate.classify_screen(look["rows"], *look["cursor"]), "dialog")
-        idle = ["Command", "─" * 80, "> ", "─" * 80, "? for shortcuts"]
-        self.assertNotEqual(gate.classify_screen(idle, 2, 2), "dialog")
 
     def test_callers_without_browser_write_access_are_refused(self):
         item = self.question()

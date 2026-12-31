@@ -36,6 +36,8 @@ attached one is dropped and the list is unavailable.
 **How a request ended.** The list also has `closed`, the word for each of the last retired IDs: `applied` (the provider
 confirmed the page's answer), `gone` (the provider closed it), `expired`, `uncertain` (an answer went out and no word
 came) or `ended` (all else). It is there without a producer too, so that the page can still tell what became of a card.
+Beside it `closed_at` has, for the same IDs, the second at which each was retired, in whole seconds of the Unix time.
+The key is optional for the reader: an older helper does not give it.
 
 The records of `audit` hold words alone: nothing of a context, a label or a choice.
 """
@@ -58,7 +60,7 @@ from .transcript import MAX_PERMISSION_LIST
 VERBS = ("permission_list", "permission_answer")
 
 MAX_ENTRIES = 4
-# One public entry as JSON. Four of them, `closed` and the frame of the reply fit in `MAX_PERMISSION_LIST`.
+# One public entry as JSON. Four of them, `closed`, `closed_at` and the frame of the reply fit in `MAX_PERMISSION_LIST`.
 MAX_ENTRY = 16 * 1024
 MAX_CHOICES = 16
 MAX_NAME = 128  # the ID of a request or a choice, and the name of a part of the context
@@ -254,7 +256,7 @@ class PermissionRelay:
         self.producer = None
         self.entries = {}  # the provider's ID of a request -> Entry
         self.answered = set()  # the requests of this connection whose `resolve` went out
-        # A retired ID -> (the word for an answer that still comes, the word that the list shows)
+        # A retired ID -> (the word for an answer that still comes, the word that the list shows, the second of the end)
         self.closed = OrderedDict()
 
     def is_wanted(self):
@@ -283,7 +285,7 @@ class PermissionRelay:
         late = GONE if word == APPLIED else word
         if entry.attempt is not None and isinstance(self.producer, InnerProducer):
             late = UNCERTAIN
-        self.closed[entry.id] = (late, shown)
+        self.closed[entry.id] = (late, shown, int(time.time()))
         while len(self.closed) > MAX_CLOSED:
             self.closed.popitem(last=False)
         if entry.attempt is not None:
@@ -499,11 +501,12 @@ class PermissionRelay:
             generation = self.gate.generation
             if self.producer is not None and self.producer.generation != generation:
                 return {"accepted": False, "reason": UNAVAILABLE}
+            ends = list(self.closed.items())[-MAX_LISTED_CLOSED:]
             reply = {"accepted": True, "owner_generation": generation,
                      "permissions": [{"id": entry.id, **entry.content} for entry in self.entries.values()
                                      if entry.attempt is None],
-                     "closed": {identifier: words[1]
-                                for identifier, words in list(self.closed.items())[-MAX_LISTED_CLOSED:]}}
+                     "closed": {identifier: shown for identifier, (_, shown, _) in ends},
+                     "closed_at": {identifier: second for identifier, (_, _, second) in ends}}
         # The handler adds the ID of the request, 32 characters, and the line end.
         if len(json.dumps({"id": "0" * 32, **reply})) + 1 > MAX_PERMISSION_LIST:
             audit("permission_list", "too_large")
