@@ -80,7 +80,21 @@ test("the ring has the first week of the family, its number, a level and a full 
   }, { claude: family([week(30), { label: "5 hours", window: "5h", used: 96, resets_at: null }]) });
 });
 
-test("no file, no such family, a refusal and a room give no ring, and the dot stays", async () => {
+test("without a limit of the week the ring has the first meter and names it, and the sheet opens", async () => {
+  for (const [used, level] of [[30, "calm"], [96, "full"]]) {
+    await withPage(async ({ ring, sheet }) => {
+      await ring.waitFor({ timeout: 5000 });
+      assert.equal(await ring.textContent(), String(used));
+      assert.equal(await ring.getAttribute("data-level"), level, String(used));
+      assert.equal(await ring.getAttribute("aria-label"), `Limits: 5 hours: ${used}% used`);
+      await ring.click();
+      await sheet.waitFor();
+      assert.deepEqual(await sheet.locator(".usage-label").allTextContents(), ["5 hours"]);
+    }, { claude: family([{ label: "5 hours", window: "5h", used, resets_at: null }]) });
+  }
+});
+
+test("no file, no such family, no meters, a refusal and a room give no ring, and the dot stays", async () => {
   for (const [families, options] of [[{}], [{ gemini: family([week(5)]) }], [{ claude: family([]) }], [{ claude: family([week(5)]) }, { status: 500 }]]) {
     await withPage(async ({ page, ring }) => {
       await page.waitForTimeout(100);

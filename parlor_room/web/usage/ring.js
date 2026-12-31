@@ -88,22 +88,25 @@ export function UsageRing() {
   const family = useStore(openFamily);
   const [open, setOpen] = useState(false);
   const opener = useRef(null);
-  // The file has the limit of the week that matters most first. The short window colors the ring only when it is nearly full.
-  const week = family?.meters.find(({ window }) => window === "week");
-  useLayoutEffect(() => { if (!week) setOpen(false); }, [Boolean(week)]);
-  if (!week) return null;
-  const short = family.meters.find(({ window, used }) => window === "5h" && levelOf(used) === "full");
+  // The file has the limit of the week that matters most first. Without one, the first meter fills the ring. Beside the
+  // meter in the ring, the short window colors it only when it is nearly full.
+  const main = family?.meters.find(({ window }) => window === "week") ?? family?.meters[0];
+  useLayoutEffect(() => { if (!main) setOpen(false); }, [Boolean(main)]);
+  if (!main) return null;
+  const full = family.meters.find(({ window, used }) => window === "5h" && levelOf(used) === "full");
+  const short = full === main ? undefined : full;
   const age = ageWords(family.read_at);
-  const words = `Limits: ${week.used}% of the week used${short ? `. ${short.label}: ${short.used}% used` : ""}${age ? `. ${age}` : ""}`;
+  const mainWords = main.window === "week" ? `${main.used}% of the week used` : `${main.label}: ${main.used}% used`;
+  const words = `Limits: ${mainWords}${short ? `. ${short.label}: ${short.used}% used` : ""}${age ? `. ${age}` : ""}`;
   return html`
     <button type="button" class="usage-ring" aria-haspopup="dialog" aria-label=${words} title=${words}
-      data-level=${short ? "full" : levelOf(week.used)} data-old=${age ? "true" : undefined} style=${{ "--used": week.used }}
+      data-level=${short ? "full" : levelOf(main.used)} data-old=${age ? "true" : undefined} style=${{ "--used": main.used }}
       onClick=${event => {
         // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
         opener.current = event.currentTarget;
         event.currentTarget.focus();
         setOpen(true);
-      }}><span class="usage-number">${week.used}</span></button>
+      }}><span class="usage-number">${main.used}</span></button>
     ${open && html`<${UsageSheet} family=${family} opener=${opener.current} onClose=${() => setOpen(false)} />`}
   `;
 }
