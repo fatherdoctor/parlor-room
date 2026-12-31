@@ -202,6 +202,30 @@ test("a removed image is words, and one that did not load can be loaded again", 
   }, { serve: route => gone ? route.fulfill({ status: 503, json: { error: "policy_unavailable" } }) : picture(route) });
 });
 
+test("a full-size image that did not load says what to do, and the next open can show it", async () => {
+  let gone = true;
+  await withRoom(async ({ page, emit }) => {
+    await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1) }));
+    // The image in the feed fails too, so the browser has no loaded copy and the view must ask for its own.
+    await page.locator('figure.image[data-failed="true"]').waitFor();
+    const opener = page.locator(".image-open");
+    const view = page.locator("dialog.image-view[open]");
+    await opener.click();
+    await view.getByText(/close.*try again/i).waitFor();
+    assert.equal(await view.locator("img").count(), 0, "no broken image stands beside the words");
+    await view.getByRole("button", { name: "Close" }).click();
+    await view.waitFor({ state: "detached" });
+    assert.equal(await opener.evaluate(node => node === document.activeElement), true);
+
+    gone = false;
+    await opener.click();
+    const image = view.locator("img");
+    await image.waitFor();
+    await until(() => image.evaluate(node => node.complete && node.naturalWidth === 512), "the image of the next open");
+    assert.equal(await view.getByText(/try again/i).count(), 0);
+  }, { serve: route => gone ? route.fulfill({ status: 503, json: { error: "policy_unavailable" } }) : picture(route) });
+});
+
 // --- The image of a draft ---
 
 test("the image is uploaded before the send, with the client_msg_id of the send", async () => {
