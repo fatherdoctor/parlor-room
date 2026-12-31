@@ -475,7 +475,9 @@ test("the link for a new device has a code to scan above it, on narrow and wide 
       const page = await start("viewer", { more: { mode: "passkey", passkeys: [] }, link: { link: text, seconds: 0.05 } });
       const scope = () => (wide ? page.host.all(node => node.localName === "dialog")[0] : page.host);
       const drawn = () => (scope()?.all(node => node.getAttribute("class") === "device-scan" || node.localName === "code") ?? []);
-      await page.press(page.host, "Add a device");
+      const [fold] = page.host.all(node => node.getAttribute("class") === "device-fold");
+      fold.open = true;
+      await page.press(fold, "Add a device");
       assert.deepEqual(drawn().map(node => node.localName), coded ? ["svg", "code"] : ["code"], name);
       assert.equal(drawn().at(-1).textContent, text, name);
       if (coded) {
@@ -518,6 +520,7 @@ test("the card of a new device stands at the top of the part for an owner in pas
       assert.equal(summary.textContent, "Or make a one-time link instead");
       // The summary is a control of its own: a phone and a coarse pointer raise it, as people.css does.
       assert.match(css(), /\.device-fold > summary \{ min-block-size: var\(--tap\); padding-block: \.6rem; \}/);
+      details[0].open = true;
       assert.equal(details[0].all(node => node.localName === "button" && node.textContent === "Add a device").length, 1);
       const top = page.host.all(node => node.getAttribute("class") === "dv-top")[0];
       assert.ok(page.host.childNodes.indexOf(top) < page.host.childNodes.indexOf(details[0]), "the fold stands below the line");

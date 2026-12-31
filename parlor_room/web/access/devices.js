@@ -426,8 +426,28 @@ export function DevicesSetting() {
     const dialog = document.getElementById("settings-dialog");
     if (!dialog) return undefined;
     let stop = null;
-    const open = () => { stop?.(); stop = followWaiting(3000); };
-    const close = () => { stop?.(); stop = null; };
+    // Desktop hides unselected sections. On a phone all sections share one scrolling sheet.
+    const heading = title.current;
+    const sync = () => {
+      if (heading.getClientRects?.().length === 0) {
+        stop?.();
+        stop = null;
+      } else {
+        stop ??= followWaiting(3000);
+      }
+    };
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    const close = () => {
+      observer?.disconnect();
+      stop?.();
+      stop = null;
+    };
+    const open = () => {
+      close();
+      observer?.observe(heading);
+      sync();
+    };
+    if (dialog.open) open();
     document.addEventListener("settings-open", open);
     dialog.addEventListener("close", close);
     return () => {

@@ -21,11 +21,15 @@ const PASSKEYS = [
   { id: "p1", label: "<b>Phone</b>", syncs: true, made: 1764763200, last_used_day: "2020-12-20", kind: "phone", this: true },
   { id: "p2", label: "Garden laptop", syncs: false, made: 1764763200, last_used_day: "2020-11-03", kind: "computer", this: false },
 ];
+const requestRow = {
+  id: "1".repeat(16), kind: "computer", name: "Windows PC", age_seconds: 8, expires_in: 172,
+  choices: ["19", "47", "62", "83"],
+};
 const withPasskeys = () => person({ mode: "passkey", passkeys: PASSKEYS });
 
 // Opens Settings. `answer(touched)` may give the answer to a request for a link; without one the server wants a touch and
 // then gives the link. `clipboard: false` is a browser that refuses to copy.
-async function withDevices(run, { me = withPasskeys(), answer = () => undefined, seconds = 600, clipboard = true, width = 1280 } = {}) {
+async function withDevices(run, { me = withPasskeys(), waiting = [], answer = () => undefined, seconds = 600, clipboard = true, width = 1280 } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -67,7 +71,14 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
         const given = await answer(touched);
         return route.fulfill(given ?? (touched ? { json: { link: LINK, seconds } } : TOUCH));
       }
-      if (pathname === "/api/connect/waiting") { waits += 1; return route.fulfill({ json: { waiting: [], accounts: [] } }); }
+      if (pathname === "/api/connect/waiting") {
+        waits += 1;
+        return route.fulfill({ json: { waiting, accounts: [{ id: me.account, label: me.label }] } });
+      }
+      if (pathname === "/api/connect/deny") {
+        waiting = [];
+        return route.fulfill({ json: {} });
+      }
       if (pathname.startsWith("/api/")) return route.fulfill({ status: 404, json: { error: "none" } });
       return serveApp(route, pathname);
     });
@@ -275,9 +286,18 @@ test("the card of a new device shows in Devices for an owner and not for another
     ["operator", ["read", "write"], false],
     ["viewer", ["read"], false],
   ]) {
-    await withDevices(async ({ dialog }) => {
+    await withDevices(async ({ dialog, page }) => {
+      const card = dialog.locator(".connect-card");
+      if (shows) await card.waitFor();
+      assert.equal(await card.count(), shows ? 1 : 0, role);
       assert.equal(await dialog.locator(".connect-cards").count(), shows ? 1 : 0, role);
-    }, { me: person({ mode: "passkey", passkeys: PASSKEYS, role, capabilities }) });
+      if (shows) {
+        const outside = page.locator(".connect-place .connect-card");
+        assert.ok(await outside.count() > 0);
+        await card.getByRole("button", { name: "Not me" }).click();
+        await page.locator(".connect-card").first().waitFor({ state: "detached" });
+      }
+    }, { waiting: [requestRow], me: person({ mode: "passkey", passkeys: PASSKEYS, role, capabilities }) });
   }
 });
 
@@ -287,11 +307,21 @@ test("the waiting list is asked again after 3 seconds while Settings is open on 
     const open = waits();
     await page.waitForTimeout(3300);
     assert.ok(waits() > open, "asked again after 3 seconds while open");
+    const nav = dialog.getByRole("navigation", { name: "Settings sections" });
+    await nav.getByRole("button").first().click();
+    await dialog.locator("#devices-title").waitFor({ state: "hidden" });
+    const away = waits();
+    await page.waitForTimeout(3300);
+    assert.equal(waits(), away, "no fast refresh on another section");
+    await nav.getByRole("button", { name: "Devices" }).click();
+    await dialog.locator(".connect-card").waitFor();
+    await page.waitForTimeout(3300);
+    assert.ok(waits() > away, "resumes on Devices");
     await dialog.getByRole("button", { name: "Close settings" }).click();
     const closed = waits();
     await page.waitForTimeout(3300);
     assert.equal(waits(), closed, "not asked after Settings closed");
-  }, { me: owner });
+  }, { me: owner, waiting: [requestRow] });
 });
 
 test("the fold is closed at first, opens by a press and by the keyboard, and stays open with a link", async () => {
@@ -316,9 +346,12 @@ test("at 360 px the card and the fold fit", async () => {
     await add(0, "press");
     await link.waitFor();
     assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth), "nothing scrolls sideways");
-    for (const node of [dialog.locator(".connect-cards"), fold]) {
+    const card = dialog.locator(".connect-card");
+    await card.waitFor();
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
+    for (const node of [dialog.locator(".connect-cards"), card, fold]) {
       const { left, right } = await node.evaluate(el => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right }; });
       assert.ok(left >= 0 && right <= 360, `${left}, ${right}`);
     }
-  }, { me: owner, width: 360 });
+  }, { me: owner, waiting: [requestRow], width: 360 });
 });
