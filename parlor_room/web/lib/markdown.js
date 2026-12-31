@@ -98,27 +98,29 @@ function linkToken(text, lexer) {
 // stands apart.
 function bareAddress(text) {
   const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}\u0000-\u001f\u007f]{0,4000}/iu)?.[0] ?? '';
-  // A longer one stays text: a part of it would be another address. The limit keeps a text with many of them quick.
-  if (found.length > 4000) return null;
   let end = found.length;
-  // Before the query only an IPv6 host has brackets: any other one ends the address, as a note "[1]" after it does.
+  // Skip an IPv6 host. A note like "[1]" after a path or fragment stays outside the address.
   const host = /^https?:\/\/(?:\[[0-9a-f:.]+\])?/i.exec(found)?.[0].length ?? 0;
-  const early = found.slice(host).search(/[?[\]]/);
-  if (early >= 0 && found[host + early] !== '?') end = host + early;
+  const query = found.indexOf('?');
+  const fragment = found.indexOf('#');
   // In a query each "]" needs a "[" before it, or the address ends here; an opener with no "]" leaves the rest outside.
   // A valid Markdown link following the address starts at its opening bracket.
   const opened = [];
-  for (let i = 0; i < end; i++) {
-    if (found[i] === '[') opened.push(i);
-    else if (found[i] === ']') {
+  for (let i = host; i < end; i++) {
+    if (found[i] === '[') {
+      if (query < 0 || i < query || (fragment >= 0 && i > fragment)) { end = i; break; }
+      opened.push(i);
+    } else if (found[i] === ']') {
       if (!opened.length) { end = i; break; }
       const open = opened.pop();
-      if (open >= host && found[i + 1] === '(') {
+      if (found[i + 1] === '(') {
         const link = found.slice(open).match(/^\[([^\]\n]{1,500})\]\(([^()\s]{1,4000})\)/);
         if (link && safeMarkdownLink(link[2]) && linkHost(link[2])) { end = open; break; }
       }
     }
   }
+  // A closing bracket beyond the scan limit could complete a longer address. Never link just its prefix.
+  if (end > 4000) return null;
   if (opened.length) end = Math.min(end, opened[0]);
   // Only what the brackets left is counted: a ")" after the cut closes nothing of the address.
   const kept = found.slice(0, end);
