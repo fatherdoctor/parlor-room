@@ -23,7 +23,6 @@ imported from here.
 import contextlib
 import hashlib
 import itertools
-import json
 import os
 import re
 import secrets
@@ -57,9 +56,9 @@ from .words import say, short
 # The helper of one agent and the taking back of `leave` stand in `join_parts.py`. These names stay importable from
 # this module: `join_parts.py` reads what it calls from here at the time of the call, so a name that is set here
 # counts there too.
-from .join_parts import (asks_anew, end_helper, end_running, helper_environment, helpers, listens, open_log, parents,
-                         remove_rule, running, start_helper, take_back_link, take_back_rule, take_back_sockets,
-                         take_back_tag)
+from .join_parts import (asks_anew, end_helper, end_running, helper_environment, helpers, listens, load_link, open_log,
+                         parents, remove_rule, running, start_helper, take_back_link, take_back_rule,
+                         take_back_sockets, take_back_tag)
 
 
 PROVIDERS = {"claude": "claude", "codex": "codex", "agy": "gemini", "gemini": "gemini"}
@@ -360,13 +359,12 @@ def is_our_tag(notes, path, tag):
 # The steps.
 
 def read_link(path):
-    """The fields of a link of this account. It is no private file: the account of the page reads it."""
+    """The fields of a link of this account, or {} when it cannot be read. It is no private file: the account of the page
+    reads it. `leave` must know a failed read, so it calls `load_link`."""
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
-            row = json.loads(source.read(registry.MAX_FILE))
+        return load_link(path)
     except (OSError, ValueError, RecursionError):
         return {}
-    return row if isinstance(row, dict) else {}
 
 
 def digest_of(record):
@@ -723,6 +721,7 @@ def run_leave(args):
     with member_files.locked():
         anew = asks_anew(record)
         end_helper(record.id, for_good=True)
+        # A link that cannot be read ends the command here, so the token and `helper.json` stay for the next run.
         take_back_link(record)
         if anew:
             # After the link, which is known by it.

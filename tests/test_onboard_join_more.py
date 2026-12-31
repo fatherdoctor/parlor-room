@@ -1,16 +1,20 @@
-"""`ChosenWordTests` and `TakeBackRuleTests` of `test_onboard_join.py`, split so that each file stays under 600
-working lines.
+"""`ChosenWordTests`, `TakeBackRuleTests` and `LeaveAgainTests` of `test_onboard_join.py`, split so that each file stays
+under 600 working lines.
 
 Every name is invented, and all files lie in the temporary folder of each test.
 """
 
 import contextlib
+import errno
+import hashlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room.onboard import find, join, member_files, permission_rule
@@ -179,6 +183,99 @@ class TakeBackRuleTests(unittest.TestCase):
                 self.assertEqual(self.take_back(record), "")
                 self.assertEqual(permission_rule.RULE in json.loads(path.read_text())["permissions"]["allow"], rule_stays)
                 self.assertEqual((record.path("rule.json").exists(), moss.path("rule.json").exists()), (False, rule_stays))
+
+
+@unittest.skipUnless(os.name == "posix" and os.geteuid(), "requires an unprivileged POSIX account")
+class LeaveAgainTests(unittest.TestCase):
+    """What `leave` does when it cannot read the link: a second try still finds all that it needs."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="leave-"))).resolve()
+        environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        self.enterContext(patch.dict(os.environ, {**environ, "HOME": str(self.root)}, clear=True))
+        # No helper runs here, and no server answers.
+        for name in ("end_helper", "end_running", "ask"):
+            self.enterContext(patch.object(join, name, return_value=None))
+        self.enterContext(patch.object(join, "under_agent", return_value=False))
+        member_files.agents_folder().mkdir(mode=0o700, parents=True)
+        self.link = self.root / "links" / "claude-rivet.json"
+        self.link.parent.mkdir(mode=0o700)
+
+    def linked(self, row):
+        """An agent whose record names the link, and this content in the link; None for no file."""
+        folder, value = member_files.agents_folder() / "claude-rivet", "x" * 40
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(mode=0o700)
+        self.link.unlink(missing_ok=True)
+        member_files.put(folder / "agent.json", {"id": "claude-rivet", "program": "claude", "name": "Rivet",
+                                                 "folder": str(self.root)})
+        member_files.put(folder / "helper.json", {"id": "claude-rivet", "link": str(self.link), "page_decides": True})
+        member_files.make_once(folder / "token", value + "\n")
+        if row is not None:
+            own = {"id": "claude-rivet", "token_sha256": hashlib.sha256(value.encode()).hexdigest()}
+            self.link.write_text(json.dumps({**own, **row}))
+        return member_files.records()[0]
+
+    def leave(self, name=None):
+        """`(exit code, standard error)`."""
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = join.run(SimpleNamespace(command="leave", name=name))
+        return code, err.getvalue()
+
+    @contextlib.contextmanager
+    def failing_disk(self):
+        real = os.open
+
+        def refuse(path, *args, **kwargs):
+            if os.fspath(path) == str(self.link):
+                raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+            return real(path, *args, **kwargs)
+
+        with patch.object(os, "open", refuse):
+            yield
+
+    @contextlib.contextmanager
+    def closed_folder(self):
+        self.link.parent.chmod(0)
+        try:
+            yield
+        finally:
+            self.link.parent.chmod(0o700)
+
+    @contextlib.contextmanager
+    def cut_content(self):
+        whole = self.link.read_text()
+        self.link.write_text(whole[:10])
+        try:
+            yield
+        finally:
+            self.link.write_text(whole)
+
+    def test_leave_tells_a_failed_read_from_an_absent_and_an_unrelated_link(self):
+        cases = (
+            # the name, the content of the link, what makes the read fail, whether the link is there at the end
+            ("the disk fails once", {}, self.failing_disk, False),
+            ("the folder is closed for a while", {}, self.closed_folder, False),
+            ("the content is cut", {}, self.cut_content, False),
+            ("the file is absent", None, None, False),
+            ("a registration with another ID", {"id": "claude-moss"}, None, True),
+            ("a registration with another hash", {"token_sha256": hashlib.sha256(b"moss").hexdigest()}, None, True),
+        )
+        for name, row, fault, stays in cases:
+            with self.subTest(name):
+                record = self.linked(row)
+                if fault is not None:
+                    kept = {path.name: path.read_bytes() for path in record.folder.iterdir()}
+                    with fault():
+                        code, err = self.leave("rivet")
+                    self.assertEqual(code, 1)
+                    self.assertIn(str(self.link), err)
+                    self.assertIn("parlor-room leave rivet", err)
+                    self.assertTrue(self.link.exists())
+                    self.assertEqual({path.name: path.read_bytes() for path in record.folder.iterdir()}, kept)
+                # After a failed read a bare `leave` finds the agent.
+                code, err = self.leave("rivet" if fault is None else None)
+                self.assertEqual((code, self.link.exists(), record.path("helper.json").exists()), (0, stays, False), err)
 
 
 if __name__ == "__main__":

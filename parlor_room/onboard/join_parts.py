@@ -8,6 +8,7 @@ are called as they are.
 """
 
 import contextlib
+import json
 import os
 import signal
 import socket
@@ -16,6 +17,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from .. import registry
 from . import find, permission_rule, units
 
 
@@ -103,17 +105,34 @@ def listens(path):
 
 # What `leave` takes back. `run_leave` stays in `join.py` and calls these from there.
 
+def load_link(path):
+    """The fields of a link, or {} for JSON that is no object. The error of a failed read is the caller's."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        row = json.loads(source.read(registry.MAX_FILE))
+    return row if isinstance(row, dict) else {}
+
+
 def take_back_link(record):
-    path = record.link
-    if path is None:
+    """Take the link away when it is of this agent. An absent one is no fault. One that cannot be read is a `Stop`, before
+    the caller drops what a second try needs."""
+    # Not `record.link`: that is None too for a link in a folder that cannot be searched now.
+    path = record.read("helper.json").get("link")
+    if not isinstance(path, str) or os.path.basename(path) != f"{record.id}.json":
         return
     try:
         digest = join.digest_of(record)
     except ValueError:
         digest = None  # The token is gone, so only the ID says whose link it is.
-    row = join.read_link(path)
+    try:
+        row = load_link(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except (OSError, ValueError, RecursionError) as error:
+        reason = getattr(error, "strerror", None) or "its content is not valid"
+        raise join.Stop(join.say("link_unread", name=record.name, path=path, reason=reason,
+                                 short=join.short(record.name))) from None
     if row.get("id") == record.id and digest in (None, row.get("token_sha256")):
-        path.unlink(missing_ok=True)
+        Path(path).unlink(missing_ok=True)
 
 
 def take_back_sockets(record):
