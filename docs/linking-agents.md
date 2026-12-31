@@ -596,6 +596,10 @@ To let Claude Code run it with no question, add this rule to the allowed tools o
 
 The command finds the gate by its own parent processes, so run it inside the agent's session, and alone: one `show` in a
 command. A copy of the picture without place and camera stays for 30 days in `~/.local/state/parlor-room/pictures`.
+The pictures in this folder, those from the page and those that Codex generated too, take at most 1 GiB. For a new one the
+oldest that are over a day old go first; when it still does not fit, it is refused: `show` ends with 3, a send from the
+page stays unsent, and a picture of Codex stays a "Picture made" row. A picture that Codex generated is kept once, also
+when its bridge starts again.
 `PARLOR_ROOM_PICTURES` names another folder, for example for a sandbox; the helper and the command need the same value.
 [Security model](security-model.md#pictures-of-a-one-to-one-chat) says who can read it.
 

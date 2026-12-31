@@ -540,7 +540,7 @@ no stored file; of a photo only the way it is turned stays.
 | Where | What | Who can read it | How long |
 |---|---|---|---|
 | `pictures.sqlite` beside the access file, and `images/pictures.sqlite/` for the files | The pictures of all chats, from the page (at most 1 MiB) and from agents (at most 5 MiB), and what became of each send with pictures | The account of the server; a signed-in page, through `GET /api/picture` | 30 days. All together 1 GiB: the oldest over a day go first. A row with the caption stays |
-| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate or Codex bridge of the account, or the server when it runs under that account, removes it at its start and then once an hour |
+| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate or Codex bridge of the account, or the server when it runs under that account, removes it at its start and then once an hour. All together 1 GiB, without `files/`: the oldest over a day go first, each with its caption and receipt, and a new one that still does not fit is refused |
 | `files.sqlite` beside the access file, and `images/files.sqlite/` for the files | The files that the page sends (at most 20 MB each), with the name, the start of a text and what became of each send | The account of the server; a signed-in page sees the name, the size and the start of a text. No route gives the file back | 60 minutes without a send, else 30 days. All together 1 GiB: the oldest over a day go first. The start of the text goes with the file |
 | `files/` in the folder of the agent's account above | The files for its agents, each as `files/<id>/<name>` | That account | 30 days, removed as the pictures are. All together 1 GiB |
 
@@ -555,7 +555,8 @@ row and the headers of the room's images, so it never runs as a page or a script
 
 **Whose picture it is.** For a picture of an agent, the agent's side writes a receipt before it answers: a random ID, the
 session, the ID of the tool call and the hash of the bytes. It gives the bytes only when session and call are those of the
-receipt. Asking changes nothing, so it does not matter who asks first. A picture belongs to one session and one message
+receipt. Asking changes nothing, so it does not matter who asks first. The same picture with the same caption for the same
+session and call is kept once, also after a restart. A picture belongs to one session and one message
 for good. This holds between two sessions of one Unix account on the way through Parlor Room. It does not keep a program of
 that account from the files in its own folder: the account is the border there.
 
