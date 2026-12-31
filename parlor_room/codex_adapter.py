@@ -318,7 +318,10 @@ class CodexAdapter:
                     # A completion can arrive during a send too. Finish its RPC before reading another reply.
                     if (self._joined and method not in ("thread/read", "thread/resume")
                             and self._joined != (self.thread_id, self._turn_id)):
-                        self._unsubscribe(deadline)
+                        try:
+                            self._unsubscribe(deadline)
+                        except RuntimeError:
+                            pass  # The connection is closed. The reply to this call still counts.
                     return message["result"]
         except WriteDenied:
             raise

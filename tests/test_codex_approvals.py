@@ -56,6 +56,29 @@ class CodexApprovals(unittest.TestCase):
         self.assertEqual(calls(socket, "thread/unsubscribe"), [{"threadId": THREAD}] * 2)
         self.assertFalse(replies(socket))
 
+    def test_a_failed_unsubscribe_does_not_undo_a_confirmed_send(self):
+        for outcome in ("refused", "lost"):
+            with self.subTest(outcome=outcome):
+                socket = running()
+                adapter = self.connect(socket)
+                adapter.allow_send = True
+                generation = adapter.snapshot()["generation"]
+                socket.outcomes["thread/unsubscribe"] = outcome
+                send = socket.send
+
+                def end_turn(message, socket=socket, send=send):
+                    if message.get("method") == "turn/steer":
+                        socket.responses.append({"method": "turn/completed",
+                                                 "params": {"threadId": THREAD, "turn": {"id": "turn-1"}}})
+                    send(message)
+
+                socket.send = end_turn
+                self.assertEqual(adapter.send("Sample", generation), "turn")
+                self.assertEqual(len(calls(socket, "turn/steer")), 1)
+                self.assertEqual(calls(socket, "thread/unsubscribe"), [{"threadId": THREAD}])
+                self.assertFalse(calls(socket, "thread/queue/add"))
+                self.assertTrue(socket.closed)
+
     def test_owner_leaves_during_resume(self):
         for state in ("notLoaded", "idle"):
             with self.subTest(state=state):
@@ -115,7 +138,7 @@ class CodexApprovals(unittest.TestCase):
         adapter = self.connect(socket)
         view = adapter.snapshot()
         self.assertFalse(view["pending"])
-        self.assertIn("terminal", view["status"].lower())
+        self.assertEqual(view["status"], "Respond to the dialog in the terminal.", "the words that the page shows")
         socket.next_read_events = [{"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 9}}]
         self.assertNotEqual(adapter.snapshot()["status"], view["status"])
         self.assertFalse(replies(socket))

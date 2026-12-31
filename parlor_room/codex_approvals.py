@@ -134,7 +134,8 @@ def _approval_rows(self, result, turn):
                 self._offered.add(key)
                 result["pending"].append(deepcopy(row.card))
             else:
-                result["status"] = "Waiting for approval in the terminal"
+                # The page knows these exact words (web/composer/ui-composer.js). Another text stays in a tooltip.
+                result["status"] = "Respond to the dialog in the terminal."
     result["answered"] = deepcopy(self._answered)
 
 
