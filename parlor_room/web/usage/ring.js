@@ -33,11 +33,14 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-d
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const monthDay = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" });
 
+// The time of a reset is over once it has come: the number of that meter is from before it.
+const startedAgain = (resetsAt, now) => Number.isFinite(resetsAt) && new Date(resetsAt * 1000) <= now;
+
 // "Resets Saturday 9:00 PM". A time that is over says that the number is from before it.
 export function resetWords(resetsAt, now = Date.now()) {
   if (!Number.isFinite(resetsAt)) return "";
+  if (startedAgain(resetsAt, now)) return "Started again since this number was read";
   const at = new Date(resetsAt * 1000);
-  if (at <= now) return "Started again since this number was read";
   const today = new Date(now).toDateString() === at.toDateString();
   // A week from now has the same name as today.
   const day = today ? "today" : at - now < 6 * DAY_MS ? weekday.format(at) : monthDay.format(at);
@@ -51,6 +54,8 @@ export function ageWords(readAt, now = Date.now()) {
   return hours < 48 ? `Read ${hours} hours ago` : `Read ${Math.floor(hours / 24)} days ago`;
 }
 
+// A row keeps the color of its own number and says under it when its reset has come, so a ring that takes no color
+// from that limit does not hide it.
 function Meter({ meter }) {
   const words = `${meter.used}% used`;
   return html`
@@ -90,18 +95,28 @@ export function UsageRing() {
   const [open, setOpen] = useState(false);
   const opener = useRef(null);
   // The file has the limit of the week that matters most first. Without one, the first meter fills the ring. Beside the
-  // meter in the ring, the short window colors it only when it is nearly full.
+  // meter in the ring, the short window colors it only when it is nearly full and its reset stands ahead.
   const main = family?.meters.find(({ window }) => window === "week") ?? family?.meters[0];
   useLayoutEffect(() => { if (!main) setOpen(false); }, [Boolean(main)]);
   if (!main) return null;
+  // A limit whose reset has come has a number from before that reset.
+  const now = Date.now();
+  const resetOver = meter => startedAgain(meter.resets_at, now);
   const full = family.meters.find(({ window, used }) => window === "5h" && levelOf(used) === "full");
   const short = full === main ? undefined : full;
+  // Such a limit gives the ring no color of its own, and the ring stands there as an old number whose words say that
+  // the limit started again. Its number stays in the words, which name the main limit and the short window.
+  const level = short && !resetOver(short) ? "full" : resetOver(main) ? "calm" : levelOf(main.used);
   const age = ageWords(family.read_at);
   const mainWords = main.window === "week" ? `${main.used}% of the week used` : `${main.label}: ${main.used}% used`;
-  const words = `Limits: ${mainWords}${short ? `. ${short.label}: ${short.used}% used` : ""}${age ? `. ${age}` : ""}`;
+  // Only the numbers the ring shows say it: a limit the words never name leaves the ring as it is.
+  const again = [main, short].filter(Boolean).find(resetOver);
+  const reset = again ? resetWords(again.resets_at, now) : "";
+  const words = `Limits: ${mainWords}${short ? `. ${short.label}: ${short.used}% used` : ""}`
+    + `${reset ? `. ${reset}` : ""}${age ? `. ${age}` : ""}`;
   return html`
     <button type="button" class="usage-ring" aria-haspopup="dialog" aria-label=${words} title=${words}
-      data-level=${short ? "full" : levelOf(main.used)} data-old=${age ? "true" : undefined} style=${{ "--used": main.used }}
+      data-level=${level} data-old=${age || reset ? "true" : undefined} style=${{ "--used": main.used }}
       onClick=${event => {
         // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
         opener.current = event.currentTarget;
