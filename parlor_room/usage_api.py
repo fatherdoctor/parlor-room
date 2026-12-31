@@ -2,7 +2,8 @@
 
 A program of the site writes the file (docs/configuration.md, "Usage"). It is only read, and only the values of the shape
 below go to the page, so another file that is named by mistake gives nothing away. No file is no usage. A file that is too
-large or has another shape is no usage either, with one line in the log.
+large or has another shape is no usage either, with one line in the log. A family or a meter with a wrong value is left out,
+and one line names the family and the field, never the value.
 """
 
 import json
@@ -34,37 +35,64 @@ def word(value, limit):
     return value
 
 
-def meter(raw):
-    if raw["window"] not in WINDOWS:
+def seconds(value):
+    return whole(value, 2 ** 40)
+
+
+def known_window(value):
+    if value not in WINDOWS:
         raise ValueError("a window is unknown")
-    resets_at = raw.get("resets_at")
-    return {"label": word(raw["label"], 40), "window": raw["window"], "used": whole(raw["used"], 100),
-            "resets_at": None if resets_at is None else whole(resets_at, 2 ** 40)}
+    return value
 
 
-WRONG = (ValueError, KeyError, TypeError, AttributeError)
+class WrongField(ValueError):
+    """A field is missing or wrong. The text is the name of the field, never its value."""
 
 
-def good(check, rows):
-    """What `check` gives for each row, without the rows that it refuses."""
-    out = []
-    for row in rows:
-        try:
-            out.append(check(row))
-        except WRONG:
-            continue
-    return out
+def field(row, name, check):
+    """What `check` gives for this field of the row."""
+    try:
+        return check(row.get(name))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise WrongField(name) from None
+
+
+def meter(raw):
+    return {"label": field(raw, "label", lambda value: word(value, 40)),
+            "window": field(raw, "window", known_window),
+            "used": field(raw, "used", lambda value: whole(value, 100)),
+            "resets_at": field(raw, "resets_at", lambda value: None if value is None else seconds(value))}
 
 
 def parse(raw):
-    """The families of a file. Every value is checked and copied by name; a key that is not known here stays out."""
+    """The families of a file, and the places of what is left out for a wrong value.
+
+    Every value is checked and copied by name; a key that is not known here stays out. A place holds only names of this
+    module and the number of the meter, so no part of the file reaches the log.
+    """
     if type(raw) is not dict or raw.get("version") != 1 or type(raw.get("families")) is not dict:
         raise ValueError("it has another shape")
-
-    def family(name):
+    families, left_out = {}, []
+    for name in FAMILIES:
+        if any(key != name and key.lower() == name for key in raw["families"]):
+            left_out.append(f"{name} (a key of families is not in small letters)")
+        if name not in raw["families"]:
+            continue
         row = raw["families"][name]
-        return name, {"read_at": whole(row["read_at"], 2 ** 40), "meters": good(meter, row["meters"][:MAX_METERS])}
-    return dict(good(family, FAMILIES))
+        try:
+            read_at = field(row, "read_at", seconds)
+            rows = field(row, "meters", lambda value: value[:MAX_METERS])
+        except WrongField as error:
+            left_out.append(f"{name} ({error})")
+            continue
+        meters = []
+        for number, one in enumerate(rows, 1):
+            try:
+                meters.append(meter(one))
+            except WrongField as error:
+                left_out.append(f"{name} meter {number} ({error})")
+        families[name] = {"read_at": read_at, "meters": meters}
+    return families, left_out
 
 
 def read(path):
@@ -80,14 +108,16 @@ def read(path):
 
 
 def look(path):
-    """The families of the file, and what is wrong with it or None. The words hold no part of the file."""
+    """The families of the file, and the line for what is wrong with it or None. The line holds no part of the file."""
+    none = "Parlor Room shows no usage: the usage file"
     try:
-        return read(path), None
+        families, left_out = read(path)
     except OSError as error:
-        return {}, f"the usage file cannot be read ({type(error).__name__})"
+        return {}, f"{none} cannot be read ({type(error).__name__})"
     except (ValueError, RecursionError) as error:
         # The JSON reader has a type of its own, and its words can hold a part of the file.
-        return {}, f"the usage file is not used: {error if type(error) is ValueError else 'it is no JSON'}"
+        return {}, f"{none} is not used: {error if type(error) is ValueError else 'it is no JSON'}"
+    return families, f"Parlor Room leaves a part of the usage out: {', '.join(left_out)}" if left_out else None
 
 
 class Kept:
@@ -100,7 +130,7 @@ class Kept:
         if path != cls.path or CLOCK() >= cls.until:
             families, trouble = look(path)
             if trouble and trouble != cls.trouble:
-                print(f"Parlor Room shows no usage: {trouble}", file=sys.stderr, flush=True)
+                print(trouble, file=sys.stderr, flush=True)
             cls.path, cls.until, cls.families, cls.trouble = path, CLOCK() + KEEP_SECONDS, families, trouble
         return cls.families
 
