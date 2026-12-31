@@ -109,6 +109,17 @@ class ReaderTests(unittest.TestCase):
             for (rows, width), *expected in cases[-4:]:
                 for right in ("Gemini Neon · high", "Gemini Hydrogen · high"):
                     cases.append(((rows[:-1] + [model_footer(right, width)], width), *expected))
+            for menu_name, old, new, expected in (
+                ("command", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+                 "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review",
+                 ("command", TOUCH, "1", "4", "always allow")),
+                ("create_file", "  ↑/↓ Navigate · f full diff",
+                 "  ↑/↓ Navigate · f full diff · ctrl+r Review",
+                 ("create_file", f"{BETA}\n{HELLO}", "1", "2", "No, ")),
+            ):
+                rows, width = four(menu_name, columns)
+                at = len(rows) - 1 - rows[::-1].index(old)
+                cases.append((([*rows[:at], new, *rows[at + 1:]], width), *expected))
             # The false menu of this capture stands in the earlier message, and a real one is open below it.
             cases.append((capture("09-A3-false-menu-files", "cases", f"edit_file_{columns}"), "file_access",
                           f"Read: /var/tmp/demo-home/work/demo-project-code/notes/session1.md\n{REASON}", "1", "3",
@@ -156,6 +167,14 @@ class ReaderTests(unittest.TestCase):
                 "create_file", (HELLO, ["  1  +  eyJ" + "x" * 20 + ".eyJ" + "x" * 85, " " * 8 + "x" * 60 + "." + "x" * 43])),
             "fewer rows than the file says": self.changed("create_file", (BETA, [BETA.replace("+1", "+2")])),
             "cut footer": (command[:-1] + [footer[:-4]], wide),
+            "unknown key footer": self.changed(
+                "command", ("  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+                            ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Other"])),
+            "review footer on edit file": self.changed(
+                "edit_file", ("  ↑/↓ Navigate · f full diff",
+                              ["  ↑/↓ Navigate · f full diff · ctrl+r Review"])),
+            "review footer on file access": self.changed(
+                "outside_file", ("  ↑/↓ Navigate", ["  ↑/↓ Navigate · ctrl+r Review"])),
             "missing model in full-width footer": (command[:-1] + ["esc to cancel".ljust(wide)], wide),
             "wrong cancel hint": (command[:-1] + [model_footer("Gemini Neon · high", wide, "esc to close")], wide),
             "one space before model": (command[:-1] + ["esc to cancel Gemini Neon · high"], wide),
@@ -216,6 +235,12 @@ class ReaderTests(unittest.TestCase):
             for version, folder in (("1.6.4", SCREENS), (KNOWN, empty), ("../" + KNOWN, SCREENS), (None, SCREENS)):
                 with self.subTest(version=version, folder=folder):
                     self.assertIsNone(read_menu(rows, columns, load_menus(version, folder)))
+            for bad_footer in (["esc to cancel"], [[], "esc to cancel"], [["only"], "esc to cancel", "extra"]):
+                with self.subTest(footer=bad_footer):
+                    data = json.loads((SCREENS / f"agy-{KNOWN}-menus.json").read_text(encoding="utf-8"))
+                    data["menus"]["command"]["footer"] = bad_footer
+                    (Path(empty) / f"agy-{KNOWN}-menus.json").write_text(json.dumps(data), encoding="utf-8")
+                    self.assertIsNone(load_menus(KNOWN, empty))
 
     def test_a_control_sign_is_written_out(self):
         rows, columns = self.changed("command", (TOUCH, ["   touch \x07al\u202epha.txt"]))

@@ -424,10 +424,13 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                 elif kind == "send":
                     action = "gate_send"
                     gate.draft_refused = False
+                    gate.attached_refused = False
                     accepted = gate.send(request, uid)
+                    reason = ("attached" if gate.attached_refused is True else
+                              "draft" if gate.draft_refused is True else None)
                     # The session can still end with it in the queue; then the page takes its word back.
                     reply = {"accepted": accepted, **({"queued": True} if accepted and gate.queued is True else {}),
-                             **({"reason": "draft"} if not accepted and gate.draft_refused is True else {})}
+                             **({"reason": reason} if not accepted and reason else {})}
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
