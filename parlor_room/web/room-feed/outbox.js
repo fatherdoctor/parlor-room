@@ -12,7 +12,7 @@ import { answered, request } from "../core/api.js";
 import { getState } from "../core/store.js";
 import { browserSession } from "../lib/device-prefs.js";
 import { openNotSentMenu } from "../messages/not-sent.js";
-import { imageRefusal, putBackImage, takeDraftImage, uploadImage } from "./image.js";
+import { hasDraftImage, imageRefusal, putBackImage, takeDraftImage, uploadImage } from "./image.js";
 import { roomUi, setRoomUi } from "./state.js";
 
 const SEND_TIMEOUT_MS = 10000;
@@ -136,8 +136,11 @@ export function sendPostAgain(roomId, id) {
     { words: "Edit", act() {
       if (!current()) return;
       restoreDraft(roomId);
-      if (getState().drafts[roomId]) return "Send or clear your draft first.";
+      // A text or a photo in the box is a draft of its own: it stays, and so does the message.
+      if (getState().drafts[roomId] || hasDraftImage(roomId)) return "Send or clear your draft first.";
+      // An empty box takes the caption and the photo of the message back together, before the row goes.
       writeDraft(roomId, post.text);
+      if (post.image) putBackImage(roomId, post.image, "");
       remove();
     }, then: () => field.focus({ preventScroll: true }) },
     { words: "Remove", act: remove },
