@@ -237,7 +237,10 @@ export function renderEvents(state, resetScroll = false) {
   // A chip of a row that stays can come, go or move with a new row, a late result or the status alone. The number of
   // helpers on the last line can change with the status alone. The whole list is then drawn again, as after a change
   // that is no append.
-  const chips = shownChips(view, transcript);
+  // A chip is found by the place of its row, so a message that did not arrive counts where it stands. Only the messages on
+  // their way are left out: they are the last rows.
+  const placed = { ...view, openChips: state.openChips ??= new Set(), outbox: view.outbox?.filter(copy => !didNotArrive(copy)) };
+  const chips = shownChips(view, rows.slice(0, rows.length - (placed.outbox?.length ?? 0)));
   const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(view) : 0;
   const kept = all => JSON.stringify([...all].filter(([index]) => index < from));
   if (append && (kept(displayedActivity.chips) !== kept(chips)
@@ -282,9 +285,9 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     tail?.remove();
-    events.append(...eventRows(rows, activityStates, from, view));
+    events.append(...eventRows(rows, activityStates, from, placed));
   } else if (rows.length) {
-    const drawn = eventRows(rows, activityStates, 0, view);
+    const drawn = eventRows(rows, activityStates, 0, placed);
     const next = previous.some(item => item.pictures?.length || item.file) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.

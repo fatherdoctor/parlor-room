@@ -250,10 +250,30 @@ async function test() {
       line: "", before: ["u0"] });
     const legacyStorage = new Map([[saved, JSON.stringify(legacy)]]);
     const fromLegacy = openPage(legacyStorage);
-    fromLegacy.snapshot({ events: timed });
+    // The entry "u0" says that it is still the same conversation.
+    fromLegacy.snapshot({ events: [timed[0], { ...before, timestamp: now - 300 }, timed[1]] });
     assert.deepEqual(fromLegacy.marks(), [
-      ["Old", null], ["Refused", "Not sent"], ["Lost", "Not sure"], ["New", null], ["Queued before", "Not sent"],
+      ["Old", null], ["Before", null], ["Refused", "Not sent"], ["Lost", "Not sure"], ["New", null], ["Queued before", "Not sent"],
     ]);
+  }
+  {
+    // A message that failed inside a turn does not take the diff away from the last reply of that turn.
+    const page = openPage();
+    const call = { role: "system", kind: "tool", call_id: "c1" };
+    const events = [{ ...said("u0", "Change it"), turn_boundary: true }];
+    page.snapshot({ events });
+    await page.send("Refused", { status: 409 });
+    events.push({ ...said("s1", "Input"), ...call, summary: "Edit" },
+      { ...said("s2", "Output"), ...call, summary: "Tool result", tool_result: true, changes: [{ path: "a.js", added: 2, removed: 1 }] },
+      reply("a1", "Done"));
+    page.snapshot({ events });
+    const turn = ["Change it", "Refused", "Ran 1 tool", "Done"];
+    assert.deepEqual(page.layout(), [...turn, "Diff +2 −1"]);
+    events.push(reply("a2", "One more word"));
+    page.snapshot({ events });
+    assert.deepEqual(page.layout(), [...turn, "One more word", "Diff +2 −1"]);
+    page.press("Next");
+    assert.deepEqual(page.layout(), [...turn, "One more word", "Diff +2 −1", "Next"], "a message on its way ends no turn");
   }
   {
     // A message fails between the steps of the agent: it cuts their line in two, and new steps join the last one.
