@@ -51,6 +51,7 @@ MAX_ANSWERED_TEXT = 64_000
 UNSURE_SECONDS = 60
 MAX_SHORT = 120
 MAX_EVENTS = 80
+MIN_MESSAGES = 5
 
 
 def _at(name, default):
@@ -157,6 +158,35 @@ class HistoryScan:
     earlier: int | str | None = None
 
 
+@dataclass
+class HistoryView:
+    end: int
+    events: list
+    earlier: int | str | None
+    places: dict
+    pictures: dict
+    evidence: dict
+
+
+def cursor_place(cursor):
+    """The byte position, block limit, and whether the position is inside a record."""
+    before = None
+    if isinstance(cursor, str) and cursor.startswith("row:"):
+        _, cursor, before = cursor.split(":")
+        before = int(before)
+        if before <= 0:
+            raise ValueError("Invalid history block position")
+    raw = isinstance(cursor, str) and cursor.startswith("scan:")
+    return int(cursor[5:] if raw else cursor), before, raw
+
+
+def cursor_order(cursor):
+    if cursor is None:
+        return 0, 0
+    end, before, _ = cursor_place(cursor)
+    return end, before if before is not None else float("inf")
+
+
 def without_pictures(chunk):
     """The chunk without its long base64 runs. The first characters of a run stay: they can end a JSON escape."""
     return PICTURE_TEXT.sub(lambda run: run[0][:16] if len(set(run[0][:4096])) > 32 else run[0], chunk)
@@ -172,13 +202,17 @@ class ReadBefore:
         self.mark = b""
         self.blocks = {}  # Full blocks by their place: the bytes without picture text, and the places of the newlines.
         self.held = 0
+        self.tail = self.view = None
         self.records = {}  # The records of the last snapshot by their place: what `TranscriptAdapter.parsed` gave.
 
     def use(self, source, key, size):
         """Forget all when this is another file, or when it did not only grow."""
-        if key != self.key or size < self.size or self.end_of(source, self.size) != self.mark:
+        reset = key != self.key or size < self.size or self.end_of(source, self.size) != self.mark
+        if reset:
             self.blocks, self.held, self.records = {}, 0, {}
+            self.tail = self.view = None
         self.key, self.size, self.mark = key, size, self.end_of(source, size)
+        return reset
 
     @staticmethod
     def end_of(source, size):
@@ -432,23 +466,52 @@ def parsed(self, line, offset, info=None):
 
 
 def history(self, source, info, end, *, paging=False, before=None):
+    known = self.before
+    same_file = known.key == (info.st_dev, info.st_ino)
+    if known.use(source, (info.st_dev, info.st_ino), info.st_size) and same_file:
+        self.reset_history_view()
+        if paging:
+            raise ValueError("The transcript changed")
+    scan = history_scan(paging)
+    if paging:
+        view = self.scan_back(source, info, end, scan, paging=True, before=before)
+    else:
+        view = filled_history(self, source, info, end, scan)
+    self.picture_messages, self.picture_evidence = dict(view.pictures), dict(view.evidence)
+    return [dict(event) for event in view.events], view.earlier
+
+
+def filled_history(self, source, info, end, scan):
+    known = self.before
+    tail = known.tail
+    # Finish crossing an unread interval before starting another tail scan.
+    if tail is None or (tail.end != end and tail is known.view):
+        tail = self.scan_back(source, info, end, scan)
+    view = self.with_messages(source, info, tail, scan)
+    known.view = view
+    return view
+
+
+def history_scan(paging=False):
+    return _at("HistoryScan", HistoryScan)(
+        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - 2 * _at("MARK", MARK) - int(paging)
+    )
+
+
+def scan_back(self, source, info, end, scan, *, paging=False, before=None, wanted=0):
     cutoff = time.time() - 2 * 60 * 60
     week = time.time() - _at("HISTORY_SECONDS", HISTORY_SECONDS)
     max_events = _at("MAX_EVENTS", MAX_EVENTS)
     make_id = _at("event_id", event_id)
     make_proofs = _at("proofs", proofs)
     newest_first = []
-    self.picture_messages = {}
+    pictures, places = {}, {}
     records = []
     seen = set()
     met = set()  # The session fields that a newer row of this read has settled.
     earlier = None
     duration = None
-    scan = _at("HistoryScan", HistoryScan)(
-        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - 2 * _at("MARK", MARK) - int(paging)
-    )
     known = self.before
-    known.use(source, (info.st_dev, info.st_ino), info.st_size)
     parsed_before = known.records
     if not paging:
         known.records = {}
@@ -497,14 +560,13 @@ def history(self, source, info, end, *, paging=False, before=None):
         for index, entry in reversed(display):
             if len(newest_first) >= max_events and (paging or (recorded is not None and recorded < cutoff)):
                 cursor = f"row:{stop + 1}:{index + 1}"
-                self.picture_evidence = make_proofs(records[::-1])
-                newest_first.reverse()
-                return newest_first, cursor if recorded is not None and recorded >= week else None
+                earlier = cursor if recorded is not None and recorded >= week else None
+                return HistoryView(end, newest_first[::-1], earlier, places, pictures, make_proofs(records[::-1]))
             seen.add((step, index))
             event = {"id": make_id(info, step, index), "kind": entry.kind,
                      "role": entry.role, "text": entry.text}
             if isinstance(proof, PicturePrompt) and (entry.role == "user" or entry.text == PICTURE_NOTICE):
-                self.picture_messages[event["id"]] = proof.message
+                pictures[event["id"]] = proof.message
             if entry.summary:
                 event["summary"] = entry.summary
             if entry.direction:
@@ -525,20 +587,15 @@ def history(self, source, info, end, *, paging=False, before=None):
             if recorded is not None and recorded >= 1:
                 event["timestamp"] = int(recorded)
             newest_first.append(event)
-    self.picture_evidence = make_proofs(records[::-1])
-    newest_first.reverse()
-    return newest_first, earlier if earlier is not None else scan.earlier
+            places[event["id"]] = stop + 1, index
+            if paging and entry.kind == "message" and (wanted := wanted - 1) == 0:
+                max_events = len(newest_first)
+    cursor = earlier if earlier is not None else scan.earlier
+    return HistoryView(end, newest_first[::-1], cursor, places, pictures, make_proofs(records[::-1]))
 
 
 def earlier_page(self, generation, end):
-    before = None
-    if isinstance(end, str) and end.startswith("row:"):
-        _, end, before = end.split(":")
-        before = int(before)
-        if before <= 0:
-            raise ValueError("Invalid history block position")
-    raw_position = isinstance(end, str) and end.startswith("scan:")
-    end = int(end[5:] if raw_position else end)
+    end, before, raw_position = cursor_place(end)
     self.adopt()
     if not self.owner_current() or not self.view or generation != self.view:
         raise ValueError("The conversation changed")
