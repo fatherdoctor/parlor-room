@@ -577,7 +577,7 @@ class GeminiGate(RegisteredGate):
         if state is None:
             return None
         reason, _ = self.inspect()
-        if reason == "dialog":
+        if reason == "dialog" or not self.look:
             return None
         if self.has_attached():
             self.attached_refused = True

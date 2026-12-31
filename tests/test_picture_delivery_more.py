@@ -242,6 +242,20 @@ class GeminiDelivery(DeliveryRig):
                     self.assertEqual(str(caught.exception), PICTURE_LEFT)
                     self.assertEqual(box.keys, keys)
 
+        gate, box = self.gemini("", count=1)
+
+        def failed_capture(command, *args, **kwargs):
+            if command == "capture-pane":
+                raise OSError("capture failed")
+            return box.call(command, *args, **kwargs)
+
+        info = gate.transcript.stat()
+        request = {"type": "send", "text": "Kite", "owner_generation": gate.generation,
+                   "transcript": f"{info.st_dev}:{info.st_ino}"}
+        with patch.object(gate, "call", side_effect=failed_capture):
+            self.assertFalse(gate.send(request, gate.caller_uid))
+        self.assertEqual(box.keys, [])
+
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_sees_a_picture_over_every_draft(self):
         # A draft with a rule line of its own, and the cursor on each of its rows.
