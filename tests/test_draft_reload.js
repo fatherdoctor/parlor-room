@@ -21,10 +21,13 @@ const roomSnapshot = (extra = {}) => ({
 });
 
 // `server.signedIn` false refuses every request. Until then a message to a chat or to a room is not taken unless `acceptSend` is set.
-async function withPage(run) {
+async function withPage(run, touch = false) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 740 } });
+    const context = await browser.newContext({
+      viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 740 },
+      hasTouch: touch,
+    });
     const server = { signedIn: true, acceptSend: false, sessions: [rivet, moss, kite, desk], sends: [] };
     await context.addInitScript(() => {
       // The page asks only when the test says so.
@@ -280,11 +283,7 @@ test("opening without a valid sign-in removes all saved drafts and keeps device 
   });
 });
 
-// A key that a person holds: the system sends it again while the key is down, and each of those keydowns says `repeat`.
-// Playwright presses a key once and cannot hold it, so the test sends the repeats of one hold by hand. What comes back
-// says what the box did with each of them (true when the box stopped the key) and what the text is after the hold. The
-// two belong together: a repeat that sent would have taken the text away, and `submit` stops the key too, so the flag
-// alone does not tell a repeat that was stopped from one that was sent.
+// A synthetic repeat has no default action, so cancellation shows whether the box leaves line breaks to the browser.
 function held(field, init = {}, times = 3) {
   return field.evaluate((node, { init, times }) => {
     const stopped = [];
@@ -299,47 +298,22 @@ function held(field, init = {}, times = 3) {
   }, { init, times });
 }
 
-// The main pointer is what the test says. The page is told before it loads, so the box keeps the list of the query and
-// hears a change of it, as when a tablet gets a mouse: `press` asks `(pointer: coarse)` at every keydown, and the label
-// of the Enter key on the screen follows the same list (composer/box.js).
-function fakePointer(context) {
-  return context.addInitScript(() => {
-    const real = window.matchMedia.bind(window);
-    const lists = new Set();
-    let finger = false;
-    window.matchMedia = query => {
-      if (query !== "(pointer: coarse)") return real(query);
-      const list = new EventTarget();
-      Object.defineProperties(list, { matches: { get: () => finger }, media: { value: query } });
-      lists.add(list);
-      return list;
-    };
-    window.setPointer = value => {
-      finger = value;
-      for (const list of lists) list.dispatchEvent(new Event("change"));
-    };
-  });
-}
-
 test("a held sending key presses once: the warning of a changed conversation takes the first press", async () => {
   // The sending key of each device, the key that adds a line on the same device, and a chat that takes one line.
   // `stopped` says what the box does with a repeat of that key: false when the key is the browser's, and true when the
   // box stops it, which it does in a chat of one line, where no key adds a line. `hint` is what the Enter key of the
   // screen is called: it says "enter" where Enter makes a line.
   const cases = [
-    ["a mouse", "Enter", {}, { shiftKey: true }, false, false, "send", rivet],
-    ["a touch device", "Control+Enter", { ctrlKey: true }, {}, true, false, "enter", rivet],
-    ["a finger and Cmd", "Meta+Enter", { metaKey: true }, {}, true, false, "enter", rivet],
-    ["a chat of one line", "Enter", {}, { shiftKey: true }, false, true, "send", pebble],
+    ["a mouse", null, { shiftKey: true }, false, false, "send", rivet],
+    ["a touch device", "Control", {}, true, false, "enter", rivet],
+    ["a finger and Cmd", "Meta", {}, true, false, "enter", rivet],
+    ["a chat of one line", null, { shiftKey: true }, false, true, "send", pebble],
   ];
-  for (const [name, key, extras, other, finger, stopped, hint, entry] of cases) {
-    await withPage(async ({ server, open, context }) => {
-      await fakePointer(context);
+  for (const [name, modifier, other, finger, stopped, hint, entry] of cases) {
+    await withPage(async ({ server, open }) => {
       if (entry !== rivet) server.sessions = [entry, rivet, moss, kite, desk];
       const tab = await open(entry.id);
       const { page, field } = tab;
-      await page.evaluate(value => window.setPointer(value), finger);
-      // The label of the Enter key of the screen follows the pointer, as it does when a tablet gets a mouse.
       const label = () => field.getAttribute("enterkeyhint");
       for (let round = 0; (await label()) !== hint && round < 200; round += 1) await page.waitForTimeout(5);
       assert.equal(await label(), hint, name);
@@ -348,22 +322,26 @@ test("a held sending key presses once: the warning of a changed conversation tak
       await tab.emit(snapshot({ generation: "gen-2", events: [] }));
       assert.match(await page.locator("#notice").textContent(), /The session changed after you typed this/, name);
       await field.focus();
-      await page.keyboard.press(key);
+      if (modifier) await page.keyboard.down(modifier);
+      await page.keyboard.down("Enter");
       assert.match(await page.locator("#notice").textContent(), /Draft kept for the conversation shown now/, name);
       // The key is still down. Each repeat of the hold waits for a fresh press: none of them sends, and the text stays.
-      assert.deepEqual(await held(field, extras), { stopped: [true, true, true], text: "Words of before" }, name);
+      for (let count = 0; count < 3; count += 1) await page.keyboard.down("Enter");
+      assert.equal(await field.inputValue(), "Words of before", name);
       // A request that a repeat started would be here before the next press.
       await page.waitForTimeout(200);
       assert.deepEqual(server.sends, [], `${name}: the hold sends nothing`);
+      await page.keyboard.up("Enter");
+      if (modifier) await page.keyboard.up(modifier);
       // The key that adds a line is left to the browser where the box takes lines, and stopped where it takes none.
       assert.deepEqual(await held(field, other), { stopped: [stopped, stopped, stopped], text: "Words of before" },
         `${name}: a repeat of the other key`);
       // A fresh press after the key is free sends the text once.
       await field.focus();
-      await page.keyboard.press(key);
+      await page.keyboard.press(modifier ? modifier + "+Enter" : "Enter");
       for (let round = 0; !server.sends.length && round < 200; round += 1) await page.waitForTimeout(5);
       assert.equal(server.sends.length, 1, name);
       assert.equal(server.sends[0].text, "Words of before", name);
-    });
+    }, finger);
   }
 });
