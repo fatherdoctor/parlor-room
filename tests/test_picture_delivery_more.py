@@ -18,6 +18,7 @@ import test_picture_delivery as claude_delivery
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
 from test_codex_adapter import ScriptedWebSocket, THREAD
 from test_picture_delivery_third import SleepClock
+from test_room_images import JPEG
 from parlor_room import pictures
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, attached_pictures
@@ -205,6 +206,14 @@ class MediaBox(terminal.FakeTerminal):
                 self.write_record(*sent)
             return b"sent"
         raise AssertionError(action)
+
+
+def saved_anew(folder, names):
+    """A `change` of `MediaBox`: each PNG is stored as a smaller JPEG, as Antigravity CLI 1.5.30 does with a large one."""
+    for name in names:
+        (folder / name).write_bytes(JPEG)
+        (folder / name).rename((folder / name).with_suffix(".jpg"))
+    return [Path(name).with_suffix(".jpg").name for name in names]
 
 
 # A stand-in for Antigravity CLI in a real tmux: a path alone in its paste becomes an attached picture. It writes down
@@ -441,10 +450,12 @@ class GeminiDelivery(DeliveryRig):
                     self.assertEqual((self.send(gate, batch())["state"], box.keys), ("unsent", []))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_gemini_receipt_needs_the_same_bytes_in_their_order(self):
-        def other(folder, names):
-            (folder / names[0]).write_bytes(picture(9))
-            return names
+    def test_gemini_receipt_needs_the_same_number_of_images(self):
+        def first_holds(data):
+            def change(folder, names):
+                (folder / names[0]).write_bytes(data)
+                return names
+            return change
 
         def gone(folder, names):
             (folder / names[0]).unlink()
@@ -457,8 +468,11 @@ class GeminiDelivery(DeliveryRig):
 
         for name, change, state in (
                 ("the same bytes", lambda folder, names: names, "delivered"),
-                ("other bytes", other, "unsure"),
-                ("another order", lambda folder, names: names[::-1], "unsure"),
+                ("PNGs that come back as smaller JPEGs", saved_anew, "delivered"),
+                ("another order", lambda folder, names: names[::-1], "delivered"),
+                ("no image", first_holds(b"Pebble"), "unsure"),
+                ("an image that is cut", first_holds(PNG[:-1]), "unsure"),
+                ("one fewer", lambda folder, names: names[:1], "unsure"),
                 ("a copy that is gone", gone, "unsure"),
                 ("a link in the folder", link, "unsure"),
                 ("no name at all", lambda folder, names: [None] * len(names), "unsure"),

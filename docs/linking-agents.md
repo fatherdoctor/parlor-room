@@ -535,16 +535,18 @@ The trial with `agy` 1.5.30 also covered these cases.
 | --- | --- | --- |
 | Ctrl+U with one and with two attached pictures and a text | Ctrl+U takes away the text only; the pictures stay attached, also after a second press | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more and the page says so |
 | A draft of one and of two lines in the box | With a draft of one or two lines the send is refused and the draft stays | It refuses the send and leaves the draft. It cannot put a draft aside |
-| The copy of a picture in `.user_uploaded` beside `.system_generated` of the conversation | The copies in `.user_uploaded` have the same bytes | A copy that it does not find, or with other bytes, leaves the send `unsure` |
+| The copy of a picture in `.user_uploaded` beside `.system_generated` of the conversation | Small pictures kept their bytes. A phone screenshot, a PNG of 581,332 bytes, was stored as a JPEG of 221,080 bytes | It does not compare the bytes. A copy that it does not find, or that is no image, leaves the send `unsure` |
 | Pictures with no text | Pictures with no text are not sent by 1.5.30; Enter does nothing (the changelog of `agy` names this first for 1.6.1) | It refuses the send before anything is attached, with words that say text is needed |
 
 The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
 picture. The gate never presses Escape. When a picture stays in the box, the page says "A picture is still in the box
 of the terminal. Remove it there.", and sends are refused until the picture is removed.
 
-`delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
-an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came
-before its Enter or both records are there. While the page is open, the server asks the helper about its uncertain
+`delivered` needs a record that came after Enter, with the text and the same number of pictures, and each picture that it
+names must be an image file of the account in the upload folder of this conversation. The bytes can differ, because the
+helper pasted the pictures itself and looked at the box before Enter. After an `unsure` send, a second one with the
+same text and the same number of pictures, also different ones, stays `unsure` too, unless the record of the first came
+before its Enter or both records are there; then the oldest record goes to the oldest send. While the page is open, the server asks the helper about its uncertain
 sends, so a record that comes late still turns them into `delivered`; asking presses no key. The helper keeps the open sends for 30 days in the folder `gemini` of its
 picture folder.
 

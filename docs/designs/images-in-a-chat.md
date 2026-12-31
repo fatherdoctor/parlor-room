@@ -53,7 +53,7 @@ request on the owner's socket. The owner's side checks them, and writes them int
 | The file is deleted after the sign | The picture still arrives |
 | A draft was in the box | Ctrl+S puts it aside. After Enter Claude **brings it back by itself**, also with two lines and in a turn |
 | A draft was in the box, and we stop | Ctrl+U empties the box, Ctrl+S brings the draft back, whole |
-| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | [trial] Ctrl+U clears only the text, a draft blocks the send, and the upload copies have the same bytes |
+| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | [trial] Ctrl+U clears only the text, a draft blocks the send. Small copies had the same bytes, but a PNG screenshot of 581,332 bytes was stored as a JPEG of 221,080 bytes |
 
 A number of signs alone does not say which pictures are sent. So with pictures the gate works **only in a box that it has seen empty**:
 
@@ -79,9 +79,11 @@ A Gemini chat takes one to four pictures with text, as tried with `agy` 1.5.30. 
 While Gemini works, the page says "Send it again in a moment."
 
 The same steps with its own sign, which stands over the box. agy **copies the file under a name of its own** [trial], so its record
-does not name our pictures. The owner's side compares the copies with ours by sha256: it knows the upload folder from the place of its registered
-transcript, and takes only the last part of the name. All fit, in their order: `delivered`. **Else, or when a copy cannot be read, it stays `unsure`,**
-also when text, number and time fit [open]. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
+does not name our pictures. It can also save a picture anew, a PNG as a smaller JPEG [trial], so the bytes are no proof. The owner's side pasted the
+pictures itself and looked at the box before Enter, so this is enough for `delivered`: a record that came after the Enter, with our text and the same
+number of pictures, each an image file of the account in the upload folder. That folder is known from the place of the registered transcript, and only
+the last part of a name is taken. **Else, or when a copy cannot be read, it stays `unsure`.** Open sends with the same text and the same number of
+pictures are one group, also with different pictures: the oldest record goes to the oldest send, and with fewer records than sends nothing changes. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
 when the picture stays attached, no more keys, and the next send with pictures is refused.
 
 ### Codex
@@ -142,7 +144,7 @@ The owner's folder keeps its files 30 days too: the agent may still need one ("p
 |---|---|
 | An older helper | It names no `pictures` in its status: no "+", and the server refuses such a send. It must never type the text alone |
 | No receipt after Enter | `unsure`. Its pictures stay bound to it. A second send, which the person decides, gets copies with new IDs; no new upload |
-| The first one arrives after the second send | The names in the record say which it is. The first turns `delivered`; both bubbles stand there. For Gemini the bytes are the same: both stay `unsure` |
+| The first one arrives after the second send | The names in the record say which it is. The first turns `delivered`; both bubbles stand there. For Gemini the record does not say it: with the same text and number of pictures both stay `unsure` until both records are there |
 | A side stops between `asked` and the answer | At its start each `asked` becomes `unsure` |
 | Stop is pressed right after a send with pictures | Claude puts signs and text back into the box. They stay there; the page says so [open with pictures] |
 
