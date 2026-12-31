@@ -29,7 +29,9 @@ class TranscriptFillTests(unittest.TestCase):
                     path.write_bytes(b"".join(encode(message(index, body)) + b"\n"
                                               for index, body in enumerate(expected)))
                     adapter = TranscriptAdapter(path, provider=provider)
-                    adapter.snapshot()
+                    first = adapter.snapshot()
+                    first["events"][0]["text"] = "changed"
+                    self.assertEqual(messages(adapter.snapshot()["events"]), expected)
                     hidden = encode({"type": "OTHER"}, 100 * 1024 - 1) + b"\n"
                     inside_burst = "Message inside the burst"
                     appended = [hidden] * 15

@@ -477,8 +477,8 @@ def history(self, source, info, end, *, paging=False, before=None):
         view = self.scan_back(source, info, end, scan, paging=True, before=before)
     else:
         view = filled_history(self, source, info, end, scan)
-    self.picture_messages, self.picture_evidence = view.pictures, view.evidence
-    return view.events, view.earlier
+    self.picture_messages, self.picture_evidence = dict(view.pictures), dict(view.evidence)
+    return [dict(event) for event in view.events], view.earlier
 
 
 def filled_history(self, source, info, end, scan):
