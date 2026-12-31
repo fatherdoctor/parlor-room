@@ -135,7 +135,7 @@ class RetentionCase(unittest.TestCase):
             self.numbered(tx, 2, stored.seq, body="An invented line of North.")
             tx.execute("INSERT INTO exchange_cursor (pair, key, value) VALUES (?, 'next_n', 3)", (self.north.pair,))
             partner = self.delete(tx, stored.seq)
-            # The tombstone took number 3, so the cursor names 4: no number is given twice (section 5.1, W2).
+            # The tombstone took number 3, so the cursor names 4: no number is given twice (section 5.1).
             self.assertEqual((self.cursor(tx, "epoch"), self.cursor(tx, "next_n")), (1, 4))
             self.assertEqual(partner, "asked")
             # The body is the word of section 5.4, and never "erased".
