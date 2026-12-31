@@ -31,6 +31,23 @@ class TranscriptFillTests(unittest.TestCase):
                 rows, cursor = [event["text"] for event in page["events"]] + rows, page["earlier"]
             self.assertEqual(rows, ["Between"])
 
+    def test_new_messages_after_a_burst_keep_the_previous_view(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "chat.jsonl"
+            old = [f"Old message {number}" for number in range(20)]
+            new = [f"New message {number}" for number in range(5)]
+            path.write_bytes(b"".join(encode(claude_row([body], 1)) + b"\n" for body in old))
+            adapter = TranscriptAdapter(path)
+            adapter.snapshot()
+            with path.open("ab") as target:
+                target.write(HIDDEN * 15)
+                target.write(b"".join(encode(claude_row([body], 1)) + b"\n" for body in new))
+            first = adapter.snapshot()
+            self.assertEqual([event["text"] for event in first["events"]], old)
+            for _ in range(4):
+                snapshot = adapter.snapshot()
+            self.assertEqual([event["text"] for event in snapshot["events"]], old + new)
+
     def test_session_fields_come_back_after_the_owner_was_away(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "chat.jsonl"

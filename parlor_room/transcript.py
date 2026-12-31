@@ -188,7 +188,6 @@ class TranscriptAdapter:
         """Fill a short tail from the last view, then from one bounded pass if more messages are needed."""
         known = self.before
         previous = known.view
-        filling = known.tail is tail
         known.tail = tail
         wanted = MIN_MESSAGES - sum(event["kind"] == "message" for event in tail.events)
         if tail.earlier is None:
@@ -198,7 +197,7 @@ class TranscriptAdapter:
         # complete view while each look works through that interval.
         unread = previous is not None and cursor_order(tail.earlier)[0] > previous.end
         gap = unread and bool(previous.events)
-        if wanted <= 0 and (not gap or not filling):
+        if wanted <= 0 and not gap:
             return tail
         # An empty view has nothing to keep, but its cursor still lies before the unread interval.
         if previous is not None and not unread:
