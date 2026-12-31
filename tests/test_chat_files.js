@@ -268,6 +268,29 @@ if (require.main === module) {
     }
   });
 
+  runTest("a file name at a limit is taken, and one over it says which limit, and the question stays", () => {
+    for (const [what, name, guidance] of [
+      ["120 characters", `${"n".repeat(116)}.pdf`, null],
+      ["121 characters", `${"n".repeat(117)}.pdf`, /\b121 characters\b.*extension.*\b120\b.*shorten/i],
+      ["200 bytes", `${"é".repeat(98)}.pdf`, null],
+      ["201 bytes", `${"é".repeat(98)}n.pdf`, /\b201 bytes\b.*extension.*\b200\b.*shorten/i],
+      ["a forbidden character", "a\"b.pdf", /character that cannot be sent/],
+    ]) {
+      const session = { id: "rivet", send: true };
+      const state = { draft: "Look at this", files: FILES };
+      const env = { TextEncoder, message: {}, newPictureId: () => "client-1",
+        followSessions: take => take(session, new Map([["rivet", state]])),
+        upcalls: () => ({ accessRequired() {}, renderFooter() {} }) };
+      vm.runInNewContext(moduleScript("composer/ui-composer-parts.js"), env);
+      env.addChosen(session, state, [{ name, size: 5, type: "" }]);
+      const { file, refusal: refused } = env.waitingPictures();
+      assert.equal(file?.name, guidance ? undefined : name, what);
+      if (guidance) assert.match(refused.reason, guidance, what);
+      else assert.equal(refused, null, what);
+      assert.equal(state.draft, "Look at this", what);
+    }
+  });
+
   runTest("a row that says the first send may have arrived offers no press", () => {
     const env = {};
     vm.runInNewContext(outboxSource, env);
@@ -461,7 +484,7 @@ if (require.main === module) {
           [{ name: "turned\u202etxt.csv", content: "x" }, "Its name has a character that cannot be sent."],
           [{ name: "a\"b.txt", content: "x" }, "Its name has a character that cannot be sent."],
           [{ name: ".hidden.txt", content: "x" }, "Its name has a character that cannot be sent."],
-          [{ name: `${"n".repeat(117)}.txt`, content: "x" }, "Its name has a character that cannot be sent."],
+          [{ name: `${"n".repeat(117)}.txt`, content: "x" }, /\b121 characters\b.*\b120\b.*shorten/i],
         ]) {
           assert.equal(await hand(page, [file]), true);
           await refusal(page).getByText(why).waitFor();
@@ -620,29 +643,6 @@ if (require.main === module) {
       const huge = await look({ name: "huge.md", content: `a${"é".repeat(150000)}` });
       assert.equal(huge.facts, "293 KB");
       assert.ok(huge.words.includes(asks) && huge.words.includes("The rest is not shown here."));
-    });
-  });
-
-  test("a file needs a question of at most 4,800 characters, and Send stands in the place of Stop", async () => {
-    await withChat(async ({ page, emit, count }) => {
-      const working = { controls: { active: true, queued: [], more: false, stop: "t1", run: null }, status: "Working" };
-      await emit(snapshot(working));
-      await until(() => page.locator("#stop-turn").isVisible(), "Stop");
-      await add(page, text("notes.txt"));
-      assert.equal(await page.locator("#stop-turn").isVisible(), false);
-      await press(page);
-      await page.locator("#notice, #session-activity, .activity-status").getByText("Type a question about the file.").first().waitFor();
-      assert.equal(await blocked(page), "Type a question about the file.");
-      await field(page).fill("q".repeat(4801));
-      assert.equal(await blocked(page), "With a file the question can have 4,800 characters.");
-      await press(page);
-      await pause(200);
-      assert.equal(count("upload"), 0);
-      // The server makes four spaces of a tab before it counts.
-      await field(page).fill(`${"a".repeat(4797)}\t`);
-      assert.equal(await blocked(page), "With a file the question can have 4,800 characters.");
-      await field(page).fill("🌱".repeat(4800));
-      assert.equal(await blocked(page), null);
     });
   });
 }

@@ -238,6 +238,29 @@ test("a fold that is opened just before the list is built again stays open", asy
   });
 });
 
+test("a file needs a question of at most 4,800 characters, and Send stands in the place of Stop", async () => {
+  await withChat(async ({ page, emit, count }) => {
+    const working = { controls: { active: true, queued: [], more: false, stop: "t1", run: null }, status: "Working" };
+    await emit(snapshot(working));
+    await until(() => page.locator("#stop-turn").isVisible(), "Stop");
+    await add(page, text("notes.txt"));
+    assert.equal(await page.locator("#stop-turn").isVisible(), false);
+    await press(page);
+    await page.locator("#notice, #session-activity, .activity-status").getByText("Type a question about the file.").first().waitFor();
+    assert.equal(await blocked(page), "Type a question about the file.");
+    await field(page).fill("q".repeat(4801));
+    assert.equal(await blocked(page), "With a file the question can have 4,800 characters.");
+    await press(page);
+    await pause(200);
+    assert.equal(count("upload"), 0);
+    // The server makes four spaces of a tab before it counts.
+    await field(page).fill(`${"a".repeat(4797)}\t`);
+    assert.equal(await blocked(page), "With a file the question can have 4,800 characters.");
+    await field(page).fill("🌱".repeat(4800));
+    assert.equal(await blocked(page), null);
+  });
+});
+
 test("another chat while a file is read, and a new generation of the conversation", async () => {
   await withChat(async ({ page, emit, open, count, sent }) => {
     await emit(snapshot());
