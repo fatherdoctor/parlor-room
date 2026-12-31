@@ -130,7 +130,8 @@ test("each word has its closed line, which opens with a click and with Enter", a
   assert.deepEqual(await answers(page).evaluateAll(nodes => nodes.map(node => [node.open,
     node.querySelector(".approval-cut")?.textContent ?? "", node.querySelector(".answered-note")?.textContent ?? ""])), [
     [true, "", ""], [true, "Not all of it is shown here.", ""],
-    [true, "", "Nobody answered on the page in time. The terminal still asks."], [true, "", "Look in the terminal."]]);
+    [true, "", "Nobody answered here in time. The question was left to the terminal."],
+    [true, "", "Look in the terminal."]]);
   assert.equal(await answers(page).first().locator(".answered-summary").textContent(), markup);
   assert.deepEqual(await answers(page).first().locator(".approval-text").allTextContents(), ["git push origin demo"]);
   assert.deepEqual(await answers(page).first().locator(".approval-detail").allTextContents(),

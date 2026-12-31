@@ -9,7 +9,7 @@ import { partNodes } from "./ui-approvals.js";
 const WORDS = { allowed: "Allowed once", denied: "Denied", expired: "Expired", unsure: "Not sure it arrived",
   terminal: "Answered in the terminal", answered: "Answered", approved: "Plan approved", declined: "Declined" };
 const NOTES = {
-  expired: "Nobody answered on the page in time. The terminal still asks.", unsure: "Look in the terminal.",
+  expired: "Nobody answered here in time. The question was left to the terminal.", unsure: "Look in the terminal.",
 };
 
 function whole(line) {
