@@ -253,7 +253,11 @@ those, have a mark.
 
 When the agent of a chat takes pictures, a **+** stands in the message box. Choose up to four pictures there, paste them, or
 drop them onto the box. They wait above the text, each with an **x** to take it out, and they stay with the draft of their
-chat while you look at another one. A message can also be pictures alone.
+chat while you look at another one. Claude and Codex also accept pictures on their own.
+
+In a Gemini chat, send one to four pictures with a message. The chat refuses pictures without text.
+While Gemini is working, the page says "Send it again in a moment." Picture sending was tried with Antigravity CLI
+(`agy`) 1.5.30.
 
 The page makes each picture small before it leaves the device: at most 2,000 pixels a side and 1 MiB. The new file has no
 place data and nothing else that the camera wrote into the photo. A moving GIF becomes a still. For a file that the browser
@@ -297,8 +301,7 @@ The box can also say what the agent does first:
   200 KB. Answer in the terminal.
 - "The agent needs a tool on its computer to read this kind of file." Codex, for a PDF or an office file.
 
-A Gemini chat takes no file yet. Where it takes no pictures either, the **+** says "This agent takes no pictures or
-files yet."
+A Gemini chat only accepts pictures as attachments.
 
 A file that cannot be added has its own box, "NAME was not added", with the reason. Choose another file or select **Go on
 without a file**; until then your question does not go.
