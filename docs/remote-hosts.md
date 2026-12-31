@@ -126,8 +126,7 @@ permissions.
 To remove a computer, choose **Remove** and review the preview before choosing **Confirm removal**. The preview
 names affected chats and shows counts when they are nonzero. Removal revokes that computer's
 key and all its chat bindings and disconnects it. The source conversations stay on the agent machine.
-To connect the computer again, make a new grant, which has a new ID, and enroll it with a new code. A grant is a row
-in `hosts` of the `remote` block, or an owner adds one with `POST /api/hosts`.
+To connect the computer again, follow the steps in [Connect the computer again](#connect-the-computer-again).
 
 The preview uses the current host revision. If the host changes before confirmation, the server rejects a stale
 revision. Reopen Settings and request a fresh preview. If confirmation cannot be verified, the removal may have
@@ -138,6 +137,35 @@ to the **Computers** heading when the removal is still in view.
 At the console terminal, `parlor-room host remove CONFIG ID` does the same. The running server drops what it
 holds of that computer within about a second; no restart is necessary. The audit log has a record of each enrollment,
 each `host code` and each `host remove`.
+
+### Connect the computer again
+
+A removed computer comes back with a new grant, which has a new ID: a removed host ID and the IDs of its chats
+stay removed, so `host code --id` refuses an old chat ID. A grant is a row in `hosts` of the `remote`
+block, or an owner adds one with `POST /api/hosts`. Then, on the agent's computer, in this order:
+
+1. Stop the old connector, and also any service that starts it again. Keep the old folder: its `connector.json`
+   holds the identity of the removed computer, so an enrollment there is refused. Do not delete the folder
+   either; it stays as the record of the removed computer.
+2. Make a fresh private folder for the computer, with its `registrations` folder, as the account that runs
+   the agent:
+
+   ```sh
+   mkdir -m 700 FOLDER FOLDER/registrations
+   ```
+
+3. Register each chat in the fresh folder, as in
+   [Register the chat on the agent's computer](#register-the-chat-on-the-agents-computer).
+4. Get a link for the new ID, as in [Enroll and start the connector](#enroll-and-start-the-connector), then
+   enroll and start the connector with the fresh folder:
+
+   ```sh
+   parlor-room connector enroll FOLDER --session ID --root PATH
+   parlor-room connector run FOLDER --root PATH
+   ```
+
+Keeping the old folder separate keeps the removed computer's record as it is: the old folder still answers
+`parlor-room connector status FOLDER` with the removed ID, while the new folder holds only the new identity.
 
 ### What the state file remembers
 
