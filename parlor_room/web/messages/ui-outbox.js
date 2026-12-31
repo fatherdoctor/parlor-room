@@ -9,6 +9,7 @@
 // `mark` names the message at the server. For a message with `pictures` or a `file` it is the ID of the submission: the server
 // keeps it, and one ID is one send for ever. `repeats` is then the ID of the uncertain submission that this one sends once more.
 // Such a message has its attachments (`attached`): each goes to the server first, and the message then names it.
+import { getState } from "../core/store.js";
 import { browserSession } from "../lib/device-prefs.js";
 import { newPictureId } from "../lib/pictures.js";
 
@@ -134,7 +135,7 @@ export function restoreOutbox(state, snapshot) {
 // null after a reload. `file` also has the { name, kind, size, lines, preview, cut } that the row shows.
 function newCopy(state, text, generation, before, pictures = [], repeats = null, file = null) {
   state.nextSentId = (state.nextSentId ?? 0) + 1;
-  return { id: `sent-${state.nextSentId}`, text, generation, before, pictures, file, repeats, delivery: "sent", stage: "queued", line: "",
+  return { id: `sent-${state.nextSentId}`, session: state.id, text, generation, before, pictures, file, repeats, delivery: "sent", stage: "queued", line: "",
     // The server names the message by it when it says what became of it.
     mark: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("") };
 }
@@ -201,17 +202,23 @@ export function draftAttachments(copy) {
   return { draftFile: copy.file ? local(copy.file) : null, draftPictures: (copy.pictures ?? []).map(local) };
 }
 
+// The agent of the chat that a message belongs to, by the name of its program.
+function agentOf(copy) {
+  const provider = getState().sessions?.find(session => session.id === copy.session)?.provider;
+  return { claude: "Claude", codex: "Codex", gemini: "Gemini" }[provider] ?? "This agent";
+}
+
 // What the line says when a message with pictures was not sent. `answer` is the one of the server, if there is one.
-export function pictureLine(answer) {
+function pictureLine(copy, answer) {
   const later = answer?.reason === "picture_later";
-  const reason = later ? "Codex takes no picture in this step. Send it again in a moment."
+  const reason = later ? `${agentOf(copy)} takes no picture in this step. Send it again in a moment.`
     : { draft: "The terminal has a draft.", attached: PICTURE_LEFT }[answer?.reason] ?? PICTURE_UNSENT;
   return [reason, answer?.aside === true && PICTURE_ASIDE].filter(Boolean).join(" ");
 }
 
 // The same line for a message with pictures or with a file.
 export function unsentLine(copy, answer) {
-  if (!copy.file) return pictureLine(answer);
+  if (!copy.file) return pictureLine(copy, answer);
   return FILE_UNSENT;
 }
 

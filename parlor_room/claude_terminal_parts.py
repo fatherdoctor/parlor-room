@@ -47,6 +47,10 @@ class PictureBoxRedrawing(ValueError):
     """The composer is visible but its cursor does not agree with its text."""
 
 
+class PictureBoxMoving(ValueError):
+    """The composer can be read, but the pane changed between the two reads around the capture."""
+
+
 class PictureWaitExpired(ValueError):
     """The expected composer did not become readable and ready in time."""
 
@@ -64,7 +68,8 @@ def drawn_row(rows, y):
 
 
 class PictureSend:
-    """One locked sequence. Every wait accepts only the previous box or the expected next box."""
+    """One locked sequence. Every wait accepts only the previous box or the expected next box. A box that moves is waited
+    for only in `expect`, after our own paste or key, and every look before a paste or a key refuses it at once."""
 
     def __init__(self, gate, state, deadline, attempt):
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
@@ -105,14 +110,15 @@ class PictureSend:
                 raise PictureBoxRedrawing
             raise ValueError
         if not steady:
-            raise ValueError
+            raise PictureBoxMoving
         return box, (marker, *self.state[1:]), x, y
 
-    def whole_box(self, until, *, off=False):
+    def whole_box(self, until, *, off=False, moving=False):
+        waited = (PictureBoxRedrawing, PictureBoxMoving) if moving else PictureBoxRedrawing
         while time.monotonic() < until:
             try:
                 look = self.look(off)
-            except PictureBoxRedrawing:
+            except waited:
                 pause = until - time.monotonic()
                 if pause > 0:
                     time.sleep(min(0.025, pause))
@@ -158,7 +164,7 @@ class PictureSend:
         fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
         until = min(self.wait_until, time.monotonic() + wait)
         while time.monotonic() < until:
-            box = self.whole_box(until)[0]
+            box = self.whole_box(until, moving=True)[0]
             if fits(box):
                 self.ours = box
                 return
