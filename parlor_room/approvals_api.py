@@ -5,8 +5,7 @@ from .routes import Response, Route, on_session
 from .snapshot import DecisionRefused
 
 # The words of a session that offers no choices of its own. `allow`, `deny` and `answer` are the words of the cards
-# for a question and a plan. The adapter of Codex takes no value, so the three reach it as `decide(id, decision)` and
-# it refuses them itself, with the same 409.
+# for a question and a plan.
 WORDS = ("accept", "decline", "allow", "deny", "answer")
 
 
@@ -23,7 +22,7 @@ def decide(request):
         # The values of a form answer a question, and nothing else takes them. A link has no text to answer.
         if values is not None and (decision != "answer" or not isinstance(values, dict)):
             raise ValueError("Values belong to an answer")
-        if offered:
+        if offered or session.provider == "codex":
             # An answer acts in the agent's terminal as a message does, so the person's switch for writing counts.
             tap = under_tap(request.settings, session.id)
             if tap is not None and not tap.write:

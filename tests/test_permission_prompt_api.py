@@ -496,10 +496,14 @@ class NoApprovalsTests(PromptCase):
 class CodexTests(PromptCase):
     provider = "codex"
 
-    def test_codex_keeps_its_two_words(self):
+    def test_codex_decisions_need_the_write_tap(self):
         CODEX_CALLS.clear()
-        # The route takes the five words; the adapter of today still refuses the three new ones itself, with the
-        # same 409. This stand-in takes everything, so the five words all reach it.
+        with patch.object(approvals_api, "under_tap", return_value=SimpleNamespace(write=False)):
+            self.assertEqual(self.decide("call-1", "allow")[0], 409)
+        self.assertFalse(CODEX_CALLS)
+
+    def test_codex_decision_words(self):
+        CODEX_CALLS.clear()
         for word in ("accept", "decline", "allow", "deny", "answer"):
             with self.subTest(word):
                 self.assertEqual(self.decide("call-1", word), (200, {"ok": True}))

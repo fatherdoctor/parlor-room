@@ -71,7 +71,7 @@ class HostileRegistrationTests(unittest.TestCase):
         own(self.room.root / "gate.sock")
         self.refused(self.room.row(send=True, input_socket=str(self.room.root / "gate.sock")))
 
-    def test_approvals_need_sends_and_a_claude_or_gemini_session(self):
+    def test_approvals_need_sends_and_a_supported_provider(self):
         gate = socket.socket(socket.AF_UNIX)
         self.addCleanup(gate.close)
         gate.bind(str(self.room.root / "gate.sock"))
@@ -87,8 +87,10 @@ class HostileRegistrationTests(unittest.TestCase):
                  ("sends off", {"send": False, "approvals": True}, None),
                  ("Gemini with sends", {**sends, "provider": "gemini", "approvals": True}, True),
                  ("Gemini without sends", {"provider": "gemini", "send": False, "approvals": True}, None),
-                 ("another provider", {"provider": "codex", "send": True,
-                                       "read_socket": sends["input_socket"], "approvals": True}, None),
+                 ("Codex with sends", {"provider": "codex", "send": True,
+                                       "read_socket": sends["input_socket"], "approvals": True}, True),
+                 ("Codex without sends", {"provider": "codex", "send": False,
+                                          "read_socket": sends["input_socket"], "approvals": True}, None),
                  *((f"the word {value!r}", {**sends, "approvals": value}, None) for value in (1, 0, "yes", None, []))]
         for name, changes, expected in cases:
             with self.subTest(name):

@@ -88,6 +88,22 @@ class CodexBridgeTests(unittest.TestCase):
             session.adapter.decide("hidden", "accept")
         self.server.adapter.snapshot.assert_called_once_with()
 
+    def test_only_valid_entries_of_an_enabled_link_reach_the_page(self):
+        card = {"id": "one", "summary": "Run a command"}
+        line = dict(card, parts=[{"name": "Command", "text": "true"}], at=42, word="allowed", short="true")
+        bad = dict(card, kind="question", fields=[], choices=[])
+        data = dict(self.server.adapter.snapshot.return_value, pending=[bad, card], answered=[{}, line])
+        client = CodexBridgeAdapter(self.path, os.geteuid(), allow_approvals=True)
+        with patch.object(bridge, "snapshot_bytes", return_value=wire_json(data) + b"\n"):
+            view = client.snapshot()
+            self.assertEqual((view["pending"], view["answered"]), ([card], [line]))
+            hidden = self.client.snapshot()
+            self.assertFalse(hidden["pending"])
+            self.assertNotIn("answered", hidden)
+        old = client.snapshot()
+        self.assertFalse(old["pending"])
+        self.assertNotIn("answered", old)
+
     def test_health_reports_fresh_metadata_without_reading_conversation_content(self):
         self.server.adapter.snapshot.return_value["events"][0]["timestamp"] = 1700000000
         self.client.snapshot()

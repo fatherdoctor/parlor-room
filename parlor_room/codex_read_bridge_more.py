@@ -10,16 +10,78 @@ from collections import OrderedDict
 
 from . import files, pictures
 from .codex_read_bridge_parts import check_endpoint, checked_events, wire_json
-from .messages import validate_message
-from .snapshot import Snapshot, session_context
+from .messages import MessageError, validate_message
+from .questions import entry_problem
+from .snapshot import DecisionRefused, Snapshot, session_context
 
 MAX_HANDLES = 64  # Retained handle answers per generation; the oldest drops first.
+
+
+MAX_PENDING = 8
+MAX_ENTRY = 16 * 1024
+
+
+def fits(entry):
+    try:
+        return len(wire_json(entry)) <= MAX_ENTRY
+    except (ValueError, RecursionError):
+        return False
+
+
+def approval_entries(rows, answered=False):
+    if not isinstance(rows, list):
+        return []
+    kept = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        entry = row
+        if answered:
+            if (set(row) - {"id", "summary", "parts", "word", "short", "at", "by"}
+                    or row.get("word") not in ("allowed", "denied", "answered", "declined", "terminal", "unsure")
+                    or type(row.get("at")) is not int or not isinstance(row.get("short"), str)
+                    or not isinstance(row.get("by", ""), str) or "parts" not in row):
+                continue
+            entry = {key: row.get(key) for key in ("id", "summary", "parts")}
+        elif not fits(row):
+            continue
+        try:
+            problem = entry_problem(entry)
+        except (ValueError, RecursionError):
+            continue
+        if problem or any(
+                not isinstance(part, dict) or not isinstance(part.get("name"), str)
+                or not isinstance(part.get("text"), str) for part in entry.get("parts", ())):
+            continue
+        kept.append(row)
+        if not answered and len(kept) == MAX_PENDING:
+            break
+    return kept
+
+
+def decision_reply(adapter, request):
+    """Called with the adapter locked so a reconnect cannot change the generation under a decision."""
+    required = {"type", "generation", "id", "decision"}
+    if (not required <= request.keys() <= required | {"values", "by"}
+            or not request["generation"] or request["generation"] != adapter._generation
+            or not isinstance(request.get("by", ""), str) or len(request.get("by", "")) > 256):
+        return {"accepted": False, "reason": "closed"}
+    try:
+        adapter.decide(request["id"], request["decision"], values=request.get("values"), by=request.get("by"))
+    except DecisionRefused as refusal:
+        return {"accepted": False, "reason": refusal.word}
+    except MessageError as error:
+        return {"accepted": False, "problem": str(error)}
+    except ValueError:
+        return {"accepted": False, "reason": "closed"}
+    return {"accepted": True}
 
 
 class CodexBridgeAdapter:
     multiline = True
     queued_input = True
-    supports_approvals = False
+    supports_approvals = False  # The pipe does not call the socket constructor.
+    names_answer = True
     # Whether this link can carry pictures and files to the owner's account.
     carries_files = True
     supports_settings = False
@@ -31,10 +93,12 @@ class CodexBridgeAdapter:
     _handles = None
     _no_handles = None
 
-    def __init__(self, path, owner_uid):
+    def __init__(self, path, owner_uid, allow_approvals=False):
         check_endpoint(path, owner_uid)
         self.path = str(path)
         self.owner_uid = owner_uid
+        self.supports_approvals = allow_approvals is True
+        self._approval_generation = None
         self.pictures = self.files = False
         self.picture_evidence = {}
         self.generated = {}
@@ -73,6 +137,11 @@ class CodexBridgeAdapter:
         # account did the size check. An older helper sends no such status, and its read stays as it is.
         result = Snapshot(events=checked_events(data["events"]), pending=[], status=data["status"],
                           send=data.get("send") is True, generation=data.get("generation"), delivery=None)
+        if self.supports_approvals:
+            self._approval_generation = result["generation"]
+            result["pending"] = approval_entries(data.get("pending"))
+            if "answered" in data:
+                result["answered"] = approval_entries(data["answered"], answered=True)
         self.pictures = data.get("pictures") is True and result["send"] and self.carries_files
         if self.pictures:
             result["pictures"] = True
@@ -263,14 +332,33 @@ class CodexBridgeAdapter:
 
     def submit(self, request):
         data = self.exchange(json.dumps(request).encode() + b"\n", 1024)
+        if request.get("type") == "decide":
+            if isinstance(data.get("problem"), str):
+                raise MessageError(data["problem"])
+            if data.get("accepted") is not True:
+                reason = data.get("reason")
+                raise DecisionRefused(reason if reason in ("closed", "disabled") else "unsure")
         if data.get("unconfirmed") is True:
             raise RuntimeError("Codex delivery is unconfirmed")
         if data.get("accepted") is not True:
             raise ValueError("Codex did not accept this message")
         return data
 
-    def decide(self, approval_id, decision):
-        raise ValueError("Answer in the terminal")
+    def decide(self, approval_id, decision, values=None, by=None):
+        if not self.supports_approvals:
+            raise ValueError("Answer in the terminal")
+        if not self._approval_generation:
+            raise DecisionRefused("closed")
+        request = {"type": "decide", "id": approval_id, "decision": decision,
+                   "generation": self._approval_generation}
+        if values is not None:
+            request["values"] = values
+        if by is not None:
+            request["by"] = by
+        try:
+            self.submit(request)
+        except (OSError, RuntimeError) as error:
+            raise DecisionRefused("unsure") from error
 
 
 # At the end: codex_read_bridge.py imports the names above, so this module can also be the first of the two to be
