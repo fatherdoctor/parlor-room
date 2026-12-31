@@ -132,8 +132,9 @@ label.agent-row, .erase { cursor: pointer; }
 .room > .no-agents { padding-inline: var(--room-edge); }
 
 @media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
-  /* A sheet from below, above the keyboard when it is open. */
-  .room-dialog.rooms-dialog {
+  /* A sheet from below, above the keyboard when it is open. With `dialog` it also wins over the sizes of a desktop window
+     (settings/settings.css), which ask only for the width. */
+  dialog.room-dialog.rooms-dialog {
     --foot: max(1rem, var(--corner-bottom));
     inset-block: auto calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%));
     width: 100%;
@@ -176,14 +177,19 @@ label.agent-row, .erase { cursor: pointer; }
   .new-room-row > .plus { flex: none; inline-size: 1.5rem; font-size: 1.25rem; line-height: 1; text-align: center; }
 }
 
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   /* The name is edited in the width of the head. */
   .room-head:has(.name-edit) > .face-row { display: none; }
   .room-name:has(.name-edit) { grid-column: 1 / -1; }
   .room-name:has(.name-edit) > h1, .room-rename-heading { display: none; }
   .room-rename-window[open] { display: contents; }
 }
-@media (min-width: 44.0625rem) {
+/* A phone on its side is low: the form scrolls under its two buttons, so that they stay above the keyboard. */
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  .name-edit { max-block-size: calc(var(--visible-height, 100dvh) - 5.5rem); padding: 4px; overflow: auto; }
+  .name-edit > .actions { position: sticky; inset-block-end: -4px; margin-block-start: 0; background: var(--header, var(--panel)); }
+}
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .room-rename-heading { margin-block-end: .75rem; }
   .new-room-dialog .name-form > .actions { position: static; margin-block-end: 0; padding-block-end: 0; }
 }

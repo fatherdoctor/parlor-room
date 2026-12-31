@@ -6,6 +6,7 @@ import { can } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
+import { PHONE } from "../lib/phone.js";
 import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
 import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
@@ -90,21 +91,21 @@ function NameForm({ roomId, label, onDone }) {
   // The room as it was when the person began, so that a change of another device meanwhile is seen.
   const known = useRef(null);
   useLayoutEffect(() => {
-    const media = window.matchMedia("(min-width: 44.0625rem)");
+    const phone = window.matchMedia(PHONE);
     const update = () => {
       const box = windowBox.current;
       const focused = document.activeElement;
       if (box.open) box.close();
-      if (media.matches) box.showModal();
-      else box.show();
+      if (phone.matches) box.show();
+      else box.showModal();
       if (box.contains(focused)) focused.focus({ preventScroll: true });
     };
     update();
-    media.addEventListener("change", update);
+    phone.addEventListener("change", update);
     field.current.focus();
     field.current.select();
     known.current = readRoom(roomId);
-    return () => media.removeEventListener("change", update);
+    return () => phone.removeEventListener("change", update);
   }, []);
 
   async function send(next, again = true) {

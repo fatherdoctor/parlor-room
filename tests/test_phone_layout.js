@@ -21,12 +21,14 @@ async function openChat({ page, emit }) {
   await page.waitForFunction(count => document.querySelectorAll("#events .message").length === count, events.length);
 }
 
-for (const [name, width, height, touch, phone] of [
+const VIEWS = [
   ["an upright phone", 390, 844, true, true],
   ["a phone on its side", 844, 390, true, true],
   ["a low window with a mouse", 844, 390, false, false],
   ["a tablet", 1024, 768, true, false],
-]) {
+];
+
+for (const [name, width, height, touch, phone] of VIEWS) {
   test(`${name}, ${width} x ${height}, has the ${phone ? "phone" : "wide"} layout`, async () => {
     await withRoom(async room => {
       const { page } = room;
@@ -78,6 +80,56 @@ for (const [name, width, height, touch, phone] of [
       await page.keyboard.press("Escape");
       const box = await page.locator("#composer").boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width && box.y + box.height <= height, JSON.stringify(box));
+    }, { snapshot, viewport: { width, height }, touch });
+  });
+}
+
+for (const [name, width, height, touch, phone] of VIEWS) {
+  test(`${name}, ${width} x ${height}, renames and deletes a room ${phone ? "in the head and in a sheet" : "in a window"}`, async () => {
+    await withRoom(async ({ page, emit }) => {
+      const renamed = [];
+      await page.route("**/api/rooms", route => route.fulfill({ json: { sessions: [], takes_agents: true,
+        rooms: [{ id: "desk", label: "Desk", revision: 1, agents: [] }] } }));
+      await page.route("**/api/rooms/rename", route => {
+        renamed.push(route.request().postDataJSON().label);
+        return route.fulfill({ json: {} });
+      });
+      // The page reads the list of the rooms when it starts.
+      await page.reload();
+      await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+      await emit(snapshot);
+      const choose = async entry => {
+        await page.locator("#open-menu").click();
+        await page.getByRole("menuitem", { name: entry, exact: true }).click();
+      };
+
+      await choose("Delete room");
+      const sheet = await page.locator("dialog.rooms-dialog[open]").boundingBox();
+      if (phone) {
+        assert.ok(Math.abs(sheet.x) <= 1 && Math.abs(sheet.width - width) <= 1 && Math.abs(sheet.y + sheet.height - height) <= 1,
+          JSON.stringify(sheet));
+      } else assert.ok(sheet.x > 1 && sheet.width < width - 2, JSON.stringify(sheet));
+      await page.keyboard.press("Escape");
+      await page.locator("dialog.rooms-dialog").waitFor({ state: "detached" });
+
+      await choose("Rename");
+      const field = page.getByRole("textbox", { name: "Name of the room" });
+      const save = page.getByRole("button", { name: "Save", exact: true });
+      await field.fill("Orchard");
+      assert.equal(await page.locator(".room-rename-window").evaluate(node => node.matches(":modal")), !phone);
+      assert.equal(await page.locator("#room-title").isVisible(), !phone, "the field takes the place of the name");
+      // The keyboard of a phone on its side leaves a low page.
+      const low = phone && width > height ? 200 : height;
+      if (low !== height) await page.setViewportSize({ width, height: low });
+      await page.waitForFunction(value => innerHeight === value, low);
+      for (const part of [field, save]) {
+        const box = await part.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= low, JSON.stringify(box));
+      }
+      assert.equal(await field.inputValue(), "Orchard");
+      await save.click();
+      await field.waitFor({ state: "detached" });
+      assert.deepEqual(renamed, ["Orchard"]);
     }, { snapshot, viewport: { width, height }, touch });
   });
 }
