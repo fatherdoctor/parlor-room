@@ -94,12 +94,25 @@ function linkToken(text, lexer) {
 }
 
 // The address at the start of `text`, or null. What closes the sentence around it is no part of it: a mark at its end, and a
-// ")" that the address itself did not open.
+// ")" that the address itself did not open. Brackets stay in the address only when they pair, and a pair that a "(" follows
+// stands apart: it reads as the words and address of a link, not as part of the address.
 function bareAddress(text) {
-  const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}[\]\u0000-\u001f\u007f]{0,4000}/iu)?.[0] ?? '';
+  const found = text.match(/^https?:\/\/(?:\[[0-9a-f:.]+\]|[\p{L}\p{N}])[^\s<>"`\\^{|}\u0000-\u001f\u007f]{0,4000}/iu)?.[0] ?? '';
   // A longer one stays text: a part of it would be another address. The limit keeps a text with many of them quick.
   if (found.length > 4000) return null;
   let end = found.length;
+  // Brackets can stand anywhere in an address, most often in a query. Each "]" needs a "[" before it, or the address ends
+  // here; an opener with no "]" leaves the rest outside. A "]" with "(" after it ends the address before its "[".
+  const opened = [];
+  for (let i = 0; i < end; i++) {
+    if (found[i] === '[') opened.push(i);
+    else if (found[i] === ']') {
+      if (!opened.length) { end = i; break; }
+      const open = opened.pop();
+      if (found[i + 1] === '(') { end = open; break; }
+    }
+  }
+  if (opened.length) end = Math.min(end, opened[0]);
   let unopened = found.split(')').length - found.split('(').length;
   for (; end > 0; end--) {
     if (found[end - 1] === ')' && unopened > 0) unopened--;
