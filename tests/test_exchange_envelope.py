@@ -1,5 +1,5 @@
-"""The envelope and the chunk line of the exchange room (docs/designs/v05-exchange-room.md, section 7,
-task 6): sections 3.2 and 3.10, and steps 5 and 6 of section 3.6.
+"""The envelope and the chunk line of the exchange room (docs/designs/v05-exchange-room.md,
+sections 3.2 and 3.10, and steps 5 and 6 of section 3.6).
 
 One table per promise, over the envelopes of the contract fixture. Every site, member and text is invented,
 and each pairing value is made at run time by the fakes.
@@ -79,7 +79,7 @@ class RoundTripTests(EnvelopeCase):
 
 
 class ProofTests(EnvelopeCase):
-    """C1.5 and F18: an envelope passes only under the send value of its origin, pair and epoch, with the
+    """An envelope passes only under the send value of its origin, pair and epoch, with the
     bytes and the number that were sealed."""
 
     def test_what_was_not_sealed_so_fails(self):

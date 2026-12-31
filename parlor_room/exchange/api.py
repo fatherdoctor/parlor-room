@@ -15,7 +15,7 @@ What this file holds — the five routes of the table, and `start_pass` beside t
     purge-external   the removal of this site's local copies of external messages; it sends nothing
     hold             the owner's choice for a held stream or a stopped carrier (sections 3.6 and 3.10)
     delete           the removal of an own message; the partner's side is a request (section 5.4)
-    start_pass       what a start of the server does for one exchange, before anything else (F11)
+    start_pass       what a start of the server does for one exchange, before anything else (section 5.1)
 """
 
 import hmac
@@ -182,8 +182,8 @@ def status(request):
 
 def cut(request):
     """The cut (section 3.11): one write of the key file under its lock, the open `external` triggers
-    cancelled with it, and nothing sent — the partner hears no word of it. It never waits for a touch
-    (C4.2), it works with the carrier stopped and the partner silent, and it is never refused for a cut:
+    cancelled with it, and nothing sent — the partner hears no word of it. It never waits for a
+    touch, it works with the carrier stopped and the partner silent, and it is never refused for a cut:
     a cut ends only by a new pairing (section 3.11)."""
     if not _owner(request):
         return _error("exchange_not_owner")
@@ -204,7 +204,7 @@ def cut(request):
 
 
 def start_pass(site):
-    """What the start of the server does for one exchange, before anything else (F11): it reads the state of
+    """What the start of the server does for one exchange, before anything else: it reads the state of
     the key file first. A `cut` cancels the open `external` triggers again, so a stop between the cut's
     write and its transaction leaves nothing asked open."""
     state = site.keys.record()["state"]

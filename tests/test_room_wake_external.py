@@ -1,4 +1,4 @@
-"""An ask of the other site's operator is an automatic wake (docs/designs/v05-exchange-room.md, section 7, task 20).
+"""An ask of the other site's operator is an automatic wake (docs/designs/v05-exchange-room.md, section 3.8).
 
 The setup, the stand-ins and the simulated clock are those of `test_room_wake.py`, with one more room: a shared room
 with an exchange. Its key file is a real file in the folder of the test, written from the record of the fakes
@@ -107,7 +107,7 @@ class ExternalCase(WakeCase):
 
 
 class CauseTests(ExternalCase):
-    """C2.7, and section 3.8: the wake of an external trigger is always an automatic wake."""
+    """Section 3.8: the wake of an external trigger is always an automatic wake."""
 
     def test_an_external_ask_waits_for_an_automatic_wake_beside_a_local_mention(self):
         external = self.arrive()
@@ -176,7 +176,7 @@ class CauseTests(ExternalCase):
 
 
 class CutTests(ExternalCase):
-    """F9 and C4.3: the ask is committed before any wake, and after a cut nothing asked stays open."""
+    """The ask is committed before any wake, and after a cut nothing asked stays open."""
 
     def test_a_cut_after_sending_commits_prevents_the_endpoint_request(self):
         trigger_id = self.arrive()

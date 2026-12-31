@@ -1,4 +1,4 @@
-"""The server side of the carrier socket (docs/designs/v05-exchange-room.md, sections 3.5 and 7.2, task 14).
+"""The server side of the carrier socket (docs/designs/v05-exchange-room.md, section 3.5).
 
 The real socket in a temporary folder, in front of the fakes of the contract. Every site, member and text is
 invented, and each pairing value is made at run time.
@@ -202,7 +202,7 @@ class RequestTests(SocketCase):
                     {"after": {"epoch": 1, "n": -1}}, {"api": 2}, {"api": True},
                     {"api": "1"}, {"more": 1}],
             "published": [{"through": None}, {"rewrite": "1"}, {"rewrite": -1}, {"api": 2}],
-            # `newest` is never the word of a carrier (C3.7).
+            # `newest` is never the word of a carrier: it could forge one to drop a backlog.
             "in": [{"newest": 9}, {"line": "YWJj!"}, {"line": "YQ"}, {"line": 1}, {"mac": None}, {"origin": 1},
                    {"n": 0}, {"n": 1.0}, {"n": 2 ** 63}, {"api": 2}],
             "tip": [{"newest": 9}, {"line": "not base64!"}, {"n": 0}, {"api": 2}],

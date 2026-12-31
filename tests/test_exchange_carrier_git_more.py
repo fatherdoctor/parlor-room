@@ -34,7 +34,7 @@ if os.name != "nt":
 
 
 class FetchTests(GitCase):
-    """C3.4, F6 and F38: what is on the partner's branch."""
+    """What is on the partner's branch: a fetch is bounded before it is read, and only a finished one counts."""
 
     def test_what_is_no_chunk_file_is_passed_over(self):
         tip = self.branch([("100644", FIRST, LINE), ("100644", "v1/2/0000000001.jsonl", b"two"),
@@ -370,7 +370,7 @@ class ReadTests(GitCase):
 
 
 class PushTests(GitCase):
-    """The own branch: F3, F33, F37, F39 and F43."""
+    """The own branch: a push that is repeated, refused, blocked for a secret, or met by an unexpected commit."""
 
     def test_each_branch_starts_alone_and_grows_by_one_commit(self):
         main = self.branch([("100644", "README", b"x")], name="refs/heads/main")
