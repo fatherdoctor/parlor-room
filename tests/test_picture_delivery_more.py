@@ -168,6 +168,8 @@ class GeminiDelivery(DeliveryRig):
                 ("one", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("four", "", 0, 4, "Moss\nKite", "path path path path text enter", "delivered", None, 0),
                 ("only", "", 0, 1, "", "path enter", "delivered", None, 0),
+                ("busy words", "", 0, 1, "What does esc to cancel do?\nMoss", "path text enter", "delivered", None, 0),
+                ("rule in the text", "", 0, 1, "Moss\n---\nKite", "path text enter", "delivered", None, 0),
                 ("turn", "", 0, 1, "Moss", "", "unsent", "picture_later", 0),
                 ("old", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("one line", "Pebble", 0, 1, "Moss", "", "unsent", "draft", 0),
@@ -239,6 +241,20 @@ class GeminiDelivery(DeliveryRig):
                         session.send("Kite", after["generation"])
                     self.assertEqual(str(caught.exception), PICTURE_LEFT)
                     self.assertEqual(box.keys, keys)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_sees_a_picture_over_every_draft(self):
+        # A draft with a rule line of its own, and the cursor on each of its rows.
+        for draft in ("Moss\n---\nKite", "Moss\nKite\nPebble"):
+            for up in range(3):
+                with self.subTest(draft=draft, up=up):
+                    gate, box = self.gemini("", draft, 1)
+                    place = box.values()
+                    place.update(cursor_x=2, cursor_y=place["cursor_y"] - up)
+                    box.values = lambda place=place: place
+                    self.assertIsNone(gate.verify_submission())
+                    self.assertTrue(gate.attached_refused)
+                    self.assertTrue(gate.status()["attached"])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_takes_no_picture_before_a_person_has_tried_it(self):

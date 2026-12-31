@@ -90,11 +90,16 @@ SIGN = "\x01"
 UPLOADS = ".user_uploaded"
 
 
+def is_edge(row):
+    """True for a rule line of the box. A draft row starts with the prompt sign or two spaces, so a `---` in it is none."""
+    return is_rule_line(row) and not row[0].isspace()
+
+
 def attached_pictures(rows, cursor_y):
     """The number in the sign over the box, 0 without a sign, or None for a sign that cannot be read. The rows of sent
     messages, `1 image(s) (...)`, stand higher and never count."""
     top = min(cursor_y, len(rows)) - 1
-    while top >= 0 and not is_rule_line(rows[top]):
+    while top >= 0 and not is_edge(rows[top]):
         top -= 1
     if top < 1:
         return 0
@@ -106,7 +111,12 @@ def attached_pictures(rows, cursor_y):
 
 def in_box(reason, rows, cursor_y):
     """True when `cursor_y` stands inside the input box, where a `media attached` sign counts."""
-    return reason in ("ready", "draft") or (reason != "dialog" and box_top(rows, cursor_y) is not None)
+    if reason in ("ready", "draft", "dialog"):
+        return reason != "dialog"
+    # The cursor can stand on any row of a draft, so the lower edge can be further down.
+    bottom = next((at for at in range(cursor_y + 1, len(rows)) if is_edge(rows[at])), None)
+    top = None if bottom is None else box_top(rows, bottom - 1)
+    return top is not None and top < cursor_y
 
 
 def upload_digest(transcript, name, uid):
@@ -159,7 +169,9 @@ class GeminiPictureSend(PictureSend):
     def look(self, off=False):
         text, state, x, y = super().look(off)
         rows = self.gate.look[1]
-        if self.gate.look[0] == "busy" or screen_busy(rows, cursor_y=y):
+        # The message in the box can hold words such as "esc to cancel", so only the rows outside the box count.
+        top = box_top(rows, y)
+        if screen_busy([*rows[:top + 1], ">", *rows[y + 1:]], cursor_y=top + 1):
             if not self.pasted and not self.attempt.reason:
                 self.attempt.reason = "picture_later"
             raise ValueError
