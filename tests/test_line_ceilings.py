@@ -1,13 +1,17 @@
 """Every program, page script and style file has at most 600 counted lines.
 
 A counted line is not blank, not only a comment and not a docstring. The files that were over the limit when the rule
-came stand in `line-ceilings.txt` with their count, and that number only goes down.
+came stand in `line-ceilings.txt` with their count, and that number only goes down. A copy without git data gets the
+same answer from a walk of its folders; the folders that are no part of the source stay out of that walk.
 """
 
 import ast
 import io
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 import tokenize
 import unittest
 from pathlib import Path
@@ -100,6 +104,30 @@ def is_held(name):
     return name.endswith((".py", ".js", ".css")) and not name.startswith(THIRD_PARTY)
 
 
+# Folder names that are no part of the source; a walk of the folders keeps them out.
+NOT_SOURCE = {"node_modules", "__pycache__"}
+
+
+def folder_names(root):
+    """The held names under `root` found by a walk of its folders, for a copy without git data."""
+    names = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if not name.startswith(".") and name not in NOT_SOURCE]
+        for name in files:
+            held = (Path(folder) / name).relative_to(root).as_posix()
+            if is_held(held):
+                names.append(held)
+    return sorted(names)
+
+
+def tracked_names(root):
+    """The held names under `root`: the tracked ones when git data is there, a walk of the folders otherwise."""
+    if (root / ".git").exists():
+        listing = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True).stdout
+        return [name for name in listing.decode("utf-8").split("\0") if is_held(name) and (root / name).is_file()]
+    return folder_names(root)
+
+
 def read_list(text):
     """`{path: number}` of the list."""
     ceilings = {}
@@ -129,15 +157,44 @@ def problems(counts, ceilings):
     return found
 
 
-@unittest.skipUnless((ROOT / ".git").exists(), "this copy has no git data")
 class LineCeilingTests(unittest.TestCase):
     def test_every_tracked_file_is_within_its_ceiling(self):
-        listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout
-        names = [name for name in listing.decode("utf-8").split("\0") if is_held(name) and (ROOT / name).is_file()]
+        names = tracked_names(ROOT)
         self.assertTrue(names)
         counts = {name: counted_lines(name, (ROOT / name).read_text(encoding="utf-8")) for name in names}
         found = problems(counts, read_list((ROOT / LIST).read_text(encoding="utf-8")))
         self.assertFalse(found, "\n" + "\n".join(found))
+
+    def test_a_copy_without_git_data_answers_as_the_same_folder_with_it(self):
+        over = "".join(f"value = {n}\n" for n in range(LIMIT + 1))
+        for what, layout, expected, red in (
+            ("a file over its ceiling", {"big.py": over}, ["big.py"], 1),
+            ("a file under node_modules", {"node_modules/big.js": over}, [], 0),
+            ("a file under a cache", {"__pycache__/big.py": over}, [], 0),
+            ("a file under a hidden folder", {".hidden/big.py": over}, [], 0),
+            ("a file git does not hold", {"README.md": "# one\n"}, [], 0),
+        ):
+            with self.subTest(what), tempfile.TemporaryDirectory() as home:
+                root = Path(home)
+                for name, text in layout.items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(text, encoding="utf-8")
+                self.assertEqual(folder_names(root), expected)
+                # No git data in this folder yet, so the dispatcher itself must take the walk.
+                self.assertEqual(tracked_names(root), expected)
+                counts = {name: counted_lines(name, (root / name).read_text(encoding="utf-8")) for name in expected}
+                self.assertEqual(len(problems(counts, {})), red)
+                if shutil.which("git"):
+                    # Without the git program only the walk half above can run; the git half needs it.
+                    # The folders that are no part of the source stand in .gitignore, as __pycache__ does here,
+                    # so git names the same files the walk does.
+                    outside = sorted({name.split("/", 1)[0] for name in layout if "/" in name})
+                    (root / ".gitignore").write_text("".join(f"{name}/\n" for name in outside), encoding="utf-8")
+                    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+                    # An empty core.excludesFile keeps a machine-wide ignore list from leaving the file unstaged.
+                    subprocess.run(["git", "-C", str(root), "-c", "core.excludesFile=", "add", "--all"],
+                                   check=True, capture_output=True)
+                    self.assertEqual(tracked_names(root), expected)
 
 
 class CounterTests(unittest.TestCase):
