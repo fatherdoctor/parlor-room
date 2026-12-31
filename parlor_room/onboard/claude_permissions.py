@@ -4,6 +4,10 @@ For Antigravity CLI, `on` writes the consent mark. For Claude Code, it also writ
 this file, run as a script. Claude Code keeps its menu usable while the hook runs. The hook shows the call to the
 permission relay of the agent's helper, and prints a decision only for an answer that came from there. Every other way
 out prints nothing, so the terminal goes on asking: nothing is allowed by a time limit or a fault.
+
+The page answers a tool with "Allow once" or "Deny", a question of the agent with an answer to each of its questions
+or "Decline", and a plan with "Approve plan" or "Keep planning". A question is shown whole or not at all. An allow of
+a plan leaves the plan mode and grants nothing more, and Claude asks before each change afterwards.
 """
 
 import os
@@ -16,6 +20,7 @@ if __name__ == "__main__":
     # print an "allow". So the package is found from this file.
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+import itertools
 import json
 import secrets
 import select
@@ -28,6 +33,7 @@ from parlor_room.masking import mask_text
 from parlor_room.onboard.member_files import locked, make_once, put, read_private
 from parlor_room.onboard.person import NoPerson, need_person
 from parlor_room.permission_relay import MAX_LINE, MAX_NAME, read_content, separated
+from parlor_room.questions import PLAN_CHOICES, QUESTION_CHOICES
 from parlor_room.transcript_file import open_transcript
 
 
@@ -40,17 +46,22 @@ WORDS = {
     "on": "Permissions are on for {name}. To use them, end this one session and start it again in the same pane with:\n"
           "  claude --continue --settings {path}\n"
           "Other sessions and your settings stay as they are.\n"
-          'The page offers "Allow once" and "Deny"; everything else stays in the terminal.',
+          'The page offers "Allow once" and "Deny" for a tool, "Send answer" and "Decline" for a question of the\n'
+          'agent, and "Approve plan" and "Keep planning" for a plan. Everything else stays in the terminal.',
     "on_agy": "Permissions are on for {name}. The page offers Allow once and Deny for supported menus.",
     "off": "Permissions are off for {name}. Its terminal asks as before.",
     "status_on": "Permissions are on for {name}.",
     "status_off": "Permissions are off for {name}.",
+    "status_old": "Questions and plans are not in the settings file of this session. Run\n"
+                  "  parlor-room permissions on {name}\nonce more, and then start the session again.",
 }
 
 SETTINGS = "permissions.json"
 MARK = "permissions.on"
 
-# Each tool that the page can show: its known fields in the order to show, with the words of the page.
+# Each tool that the page can show: its known fields in the order to show, with the words of the page. The two that are
+# not a tool permission take their entry from `questions_of` and from the plan of `context_of`, and a field that they
+# do not list gives no entry at all.
 TOOLS = {
     "Bash": {"command": "Command", "description": "Description", "timeout": "Time limit in milliseconds",
              "run_in_background": "In the background"},
@@ -60,12 +71,32 @@ TOOLS = {
     "WebFetch": {"url": "Address", "prompt": "Question about the page"},
     "WebSearch": {"query": "Search for", "mode": "Mode", "allowed_domains": "Only these sites",
                   "blocked_domains": "Not these sites"},
+    "AskUserQuestion": {"questions": "Question"},
+    "ExitPlanMode": {"plan": "Plan"},
 }
 # The strings that must be there and may be empty. The first field of each tool must be there and say something.
 TEXTS = {"Write": ("content",), "Edit": ("old_string", "new_string")}
 CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}]
 DECISIONS = {"allow": {"behavior": "allow"},
              "deny": {"behavior": "deny", "message": "A user denied this on the page of Parlor Room."}}
+# The buttons of the two tools that are not a tool permission. The relay, the page and this hook take them from the one
+# place, so an entry cannot offer a choice that the page does not know. A plan that is cut keeps its last button alone.
+ASKING, PLANNING = QUESTION_CHOICES, PLAN_CHOICES
+# An allow of a plan gives the session the mode that asks before each change, and adds no rule: nothing beyond leaving
+# the plan is granted. The card says so beside the plan, in the words of `AFTER_PLAN`.
+PLAN_MODE = {"type": "setMode", "mode": "default", "destination": "session"}
+AFTER_PLAN = "Claude asks before each change."
+DECLINED = {"behavior": "deny", "message": "A user declined to answer this question on the page of Parlor Room."}
+KEEPING = {"behavior": "deny", "message": "A user chose to keep planning on the page of Parlor Room. Go on planning."}
+# The fields of an `AskUserQuestion`, and of one of its options, that the trials of this feature list. A question that
+# holds another field gets no entry: nobody knows what the tool would do with it, and a card must be the whole question.
+# A field that is left out has a safe default: no `multiSelect` is one choice, and no description is none.
+QUESTION_KEYS = frozenset(("question", "options", "multiSelect"))
+OPTION_KEYS = frozenset(("label", "description"))
+# What a row of the transcript may hold although the hook input does not, and still be this call: the answer that the
+# terminal gave, which the input of a question gains, and a field with a safe default that the row filled in.
+NEW_KEY = "answers"
+SAFE = {"multiSelect": False}
 
 MAX_INPUT = 4 * 1024 * 1024
 MAX_ROW = 16 * 1024 * 1024
@@ -124,9 +155,22 @@ class Watch:
                 self.skip = False
 
     def same(self, name, given):
-        """A row may lack a field with a default value, and may have none that the hook input lacks."""
+        """A row may lack a field with a default value, and may hold none that the hook input lacks, unless it is the
+        answer that the terminal gave to this question."""
         return (name == self.name and isinstance(given, dict)
-                and all(key in self.input and self.input[key] == value for key, value in given.items()))
+                and all(key in self.input and self.alike(self.input[key], value) or key == NEW_KEY
+                        for key, value in given.items()))
+
+    def alike(self, mine, given):
+        """True when one side of an input stands for the other. Every key of `given` is in `mine` with a value that
+        stands for its own, or holds the safe default of a field that `mine` left out; and `mine` may hold a key that
+        `given` does not."""
+        if isinstance(mine, dict) and isinstance(given, dict):
+            return all((key in mine and self.alike(mine[key], value)) or (key not in mine and SAFE.get(key) == value)
+                       for key, value in given.items())
+        if isinstance(mine, list) and isinstance(given, list):
+            return len(mine) == len(given) and all(self.alike(one, two) for one, two in zip(mine, given))
+        return mine == given
 
     def row(self, line):
         try:
@@ -156,6 +200,8 @@ class Watch:
                 if not isinstance(block, dict):
                     continue
                 if kind == "assistant" and block.get("type") == "tool_use":
+                    # A question has no `call-started` row, so this row is what names the call. It is written before the
+                    # hook starts and still counts; the result row that comes after says who decided.
                     if isinstance(block.get("id"), str) and self.same(block.get("name"), block.get("input")):
                         self.calls.add(block["id"])
                 elif (kind == "user" and block.get("type") == "tool_result"
@@ -171,7 +217,8 @@ class Watch:
         return self.calls - self.done
 
     def happened(self):
-        """The call started or has its result: the terminal was first."""
+        """The call started or has its result: the terminal was first. An ID that ran or ended before the start is not
+        this call, so a result for it does not count."""
         self.look()
         return self.began or bool(self.ids() & self.results.keys())
 
@@ -204,12 +251,67 @@ def visible(text):
     return "".join(map(escaped, mask_text(text)))
 
 
+def questions_of(tool_input, word):
+    """The parts and the fields of an `AskUserQuestion` input, or None when it holds no entry. One field is built for
+    each question, named by its place, and the value of an option is its place in the list, so that the labels that the
+    page shows can stand for the ones that came. Two questions with one text, an option without a label, and a field
+    that the trials do not list give no entry. `word` names the part of the first question, and the rest are numbered
+    after it."""
+    questions = tool_input.get("questions")
+    if not isinstance(questions, list):
+        return None
+    parts, fields, asked = {}, [], set()
+    for place, question in enumerate(questions):
+        text = question.get("question") if isinstance(question, dict) else None
+        if (not isinstance(question, dict) or set(question) - QUESTION_KEYS or not isinstance(text, str)
+                or not text.strip() or text in asked):
+            return None
+        asked.add(text)
+        options = question.get("options")
+        if (not isinstance(options, list) or not options
+                or any(not isinstance(option, dict) or set(option) - OPTION_KEYS
+                       or not isinstance(option.get("label"), str) or not option["label"].strip()
+                       or "description" in option and not isinstance(option["description"], str)
+                       for option in options)):
+            return None
+        many = question.get("multiSelect", False)
+        if type(many) is not bool:
+            return None
+        parts[word if not parts else f"{word} {len(parts) + 1}"] = text
+        # Every question is required: Claude Code takes a half answer and goes on with the question it did not get.
+        fields.append({"name": str(place), "label": text, "type": "choices" if many else "choice", "required": True,
+                       "options": [{"value": str(one), "label": option["label"],
+                                    **({"description": option["description"]} if "description" in option else {})}
+                                   for one, option in enumerate(options)],
+                       **({"other": True} if not many else {})})
+    return parts, fields
+
+
 def context_of(name, tool_input, folder):
-    """The context as `{name of the part: raw text}`, and whether a field is one that nobody knows; or None when a
-    field that the tool needs is not there."""
+    """The parts of the context as `{name of the part: raw text}` in the order to show, and the keys of the entry
+    beside them: `cut` when a field of a tool is one that nobody knows, and `kind` with `fields` for a question or a
+    plan. None when there is no entry: a field that the tool needs is not there, or a question or a plan holds a field
+    that the trials do not list."""
+    if not isinstance(folder, str):
+        return None
+    if name == "AskUserQuestion":
+        if set(tool_input) - {"questions"}:
+            return None
+        found = questions_of(tool_input, TOOLS[name]["questions"])
+        if found is None:
+            return None
+        return {"Tool": name, **found[0], "Folder": folder}, {"kind": "question", "fields": found[1]}
+    if name == "ExitPlanMode":
+        plan = tool_input.get("plan") if set(tool_input) <= set(TOOLS[name]) else None
+        if not isinstance(plan, str) or not plan.strip():
+            return None
+        # The hook sees no mode before the plan, so it cannot say what the session was in; the card says what it is
+        # left in. It is a part, for the page draws the parts of the entry and nothing else of the hook.
+        return ({"Tool": name, TOOLS[name]["plan"]: plan, "Afterwards": AFTER_PLAN, "Folder": folder},
+                {"kind": "plan"})
     known, texts = TOOLS[name], TEXTS.get(name, ())
     first = tool_input.get(next(iter(known)))
-    if (not isinstance(first, str) or not first.strip() or not isinstance(folder, str)
+    if (not isinstance(first, str) or not first.strip()
             or not all(isinstance(tool_input.get(key), str) for key in texts)):
         return None
     unknown = [key for key in tool_input if key not in known]
@@ -225,12 +327,15 @@ def context_of(name, tool_input, folder):
             value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         parts[label] = value or "(empty)"
     parts["Folder"] = folder
-    return parts, bool(unknown)
+    return parts, {"cut": True} if unknown else {}
 
 
-def opening(request, parts, cut, lifetime):
+def opening(request, parts, cut, lifetime, fields=(), kind=None):
     """The `open` message of the relay, or None when no entry can hold the call. `cut`: the context is not exactly
-    what will run, and then the only choice is Deny."""
+    what will run, and then only the refusal stays. A question is never shortened: one that does not fit gives no entry
+    at all. `kind` is the kind of the entry, "question" or "plan", and the message names it: the relay knows the fields
+    of a question and the buttons of both tools by it, so the buttons are those of the tool."""
+    buttons = {"question": ASKING, "plan": PLANNING}.get(kind, CHOICES)
     context, raw = {}, {}
     for label, text in parts.items():
         shown, value = visible(label), visible(text)
@@ -245,10 +350,14 @@ def opening(request, parts, cut, lifetime):
 
     def message():
         return {"type": "open", "request": request, "context": context, "lifetime": lifetime,
-                "choices": CHOICES[1:] if cut else CHOICES, **({"cut": True} if cut else {})}
+                "choices": buttons[1:] if cut else buttons, **({"cut": True} if cut else {}),
+                **({"kind": kind} if kind else {}),
+                **({"fields": list(fields)} if kind == "question" else {})}
 
     if read_content(message()) is not None:
         return message()
+    if kind == "question":
+        return None  # A question is shown as it came, or not at all.
     cut = True
     full = dict(context)
     keep = {label: min(len(value), MAX_LINE) for label, value in full.items()}  # More than a line never fits.
@@ -264,6 +373,46 @@ def opening(request, parts, cut, lifetime):
         if len(shorter) < len(full[label]):
             context[label] = shorter
     return message()
+
+
+def answered_text(field, given):
+    """The answer of one question as one text: the label of the option, the labels of the ticks in the order of the
+    options joined, or the text that the user typed. None when the answer is no option of this question."""
+    options = {one["value"]: one["label"] for one in field["options"]}
+    if isinstance(given, dict):  # "Something else", with the text that the page sent.
+        typed = given.get("other")
+        return typed.strip() or None if set(given) == {"other"} and isinstance(typed, str) else None
+    wanted = given if isinstance(given, list) else [given]
+    if not wanted or any(not isinstance(one, str) or one not in options for one in wanted):
+        return None
+    chosen = set(wanted)
+    return ", ".join(label for value, label in options.items() if value in chosen)
+
+
+def decision_of(name, choice, tool_input, values=None, fields=()):
+    """The decision for an answer, or None for an answer that this tool cannot take. A question answers every one of
+    its questions, keyed by the whole question text, with the label that the page showed or with the text that the user
+    typed, and the `questions` go back as they came. A plan is left with the mode of the session that asks before each
+    change, and no rule is added: nothing beyond leaving the plan is granted."""
+    if name == "AskUserQuestion":
+        if choice == "deny":
+            return dict(DECLINED)
+        if choice != "answer" or not isinstance(values, dict) or not isinstance(fields, list):
+            return None
+        answers = {}
+        for field in fields:
+            found = answered_text(field, values.get(field["name"]))
+            if found is None:
+                return None  # A question without an answer closes the menu with none.
+            answers[field["label"]] = found
+        return {"behavior": "allow", "updatedInput": {**tool_input, "answers": answers}}
+    if name == "ExitPlanMode":
+        if choice == "allow":
+            return {"behavior": "allow", "updatedInput": dict(tool_input), "updatedPermissions": [PLAN_MODE]}
+        if choice == "deny":
+            return dict(KEEPING)
+        return None
+    return DECISIONS.get(choice)
 
 
 # The relay.
@@ -331,7 +480,8 @@ def attach(path, watch, mark, deadline):
 
 
 def answer_of(relay, request, offered, watch, mark, deadline):
-    """The page's answer as `(answer, choice)` while nothing else happened to the call, or None."""
+    """The page's answer as `(answer, choice, values)` while nothing else happened to the call, or None. `values` are
+    the fields of a question, and nothing for the other tools."""
     while time.monotonic() < deadline:
         heard = relay.hear()
         resolve = heard is not None and heard.get("type") == "resolve" and heard.get("request") == request
@@ -346,7 +496,7 @@ def answer_of(relay, request, offered, watch, mark, deadline):
                 relay.say(type="close", request=request)
             return None
         if resolve:
-            return answer, choice
+            return answer, choice, heard.get("values")
         if heard is not None and heard.get("type") in ("closed", "rejected"):
             return None
     return None
@@ -373,12 +523,14 @@ def decide(folder, source, out):
     if (not isinstance(data, dict) or data.get("hook_event_name") != "PermissionRequest" or "agent_id" in data
             or data.get("tool_name") not in tuple(TOOLS) or not isinstance(data.get("tool_input"), dict)):
         return  # A helper agent (`agent_id`) writes to another transcript.
+    name = data["tool_name"]
     mark = os.path.join(folder, MARK)
     path = data.get("transcript_path")
-    found = context_of(data["tool_name"], data["tool_input"], data.get("cwd"))
+    found = context_of(name, data["tool_input"], data.get("cwd"))
     if found is None or not isinstance(path, str) or not os.path.lexists(mark):
         return
-    watch = Watch(path, data["tool_name"], data["tool_input"])
+    parts, entry = found
+    watch = Watch(path, name, data["tool_input"])
     until = start + TRANSCRIPT_WAIT
     while True:
         session = read_private(os.path.join(folder, "session.json"))
@@ -394,7 +546,8 @@ def decide(folder, source, out):
         return
     with relay.channel:
         request, left = secrets.token_hex(16), deadline - time.monotonic() - EARLY
-        message = opening(request, *found, left) if left > 0 else None
+        message = (opening(request, parts, entry.get("cut", False), left, entry.get("fields", ()),
+                           entry.get("kind")) if left > 0 else None)
         if message is None:
             return
         relay.say(**message)
@@ -402,14 +555,17 @@ def decide(folder, source, out):
         answered = answer_of(relay, request, offered, watch, mark, deadline)
         if answered is None:
             return
-        answer, choice = answered
+        answer, choice, values = answered
+        decision = decision_of(name, choice, data["tool_input"], values, entry.get("fields", ()))
+        if decision is None:
+            return  # An answer that this tool cannot take: the terminal goes on asking.
         out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
-                                                     "decision": DECISIONS[choice]}}) + "\n")
+                                                     "decision": decision}}) + "\n")
         out.flush()
         detach()
         end = time.monotonic() + AFTER_SECONDS
         while time.monotonic() < end:
-            word = watch.outcome(choice)
+            word = watch.outcome(decision["behavior"])  # What Claude Code records is the behavior, not the button.
             if word is not None:
                 relay.say(type="result", request=request, answer=answer, outcome=word)
                 return
@@ -467,6 +623,27 @@ def turn_on(record):
     return WORDS["on"].format(name=record.name, path=shlex.quote(str(path)))
 
 
+def named_tools(record):
+    """The tools that the settings file of this agent lets the hook see, or None when it has no such hook. A session
+    that was switched on before keeps the file it was given, with the tools of that day."""
+    hooks = record.read(SETTINGS).get("hooks")
+    groups = hooks.get("PermissionRequest") if isinstance(hooks, dict) else None
+    if not isinstance(groups, list):
+        return None
+    matchers = [group.get("matcher") for group in groups if isinstance(group, dict)]
+    if not matchers or not all(isinstance(matcher, str) for matcher in matchers):
+        return None
+    return set(itertools.chain.from_iterable(matcher.split("|") for matcher in matchers))
+
+
+def status_of(record):
+    """What `permissions status` says. For Claude Code the mark is not enough: the settings file of a session that was
+    switched on before still holds the old tools, and then questions and plans need `on` once more."""
+    state = "on" if os.path.lexists(record.path(MARK)) else "off"
+    old = state == "on" and record.program == "claude" and named_tools(record) != set(TOOLS)
+    return WORDS["status_old" if old else f"status_{state}"].format(name=record.name)
+
+
 def run(args):
     from parlor_room.onboard import join  # The hook does not need it, and it loads much.
 
@@ -482,8 +659,7 @@ def run(args):
             record.path(MARK).unlink(missing_ok=True)  # A session that names the settings must still start.
             print(WORDS["off"].format(name=record.name))
         else:
-            state = "on" if os.path.lexists(record.path(MARK)) else "off"
-            print(WORDS[f"status_{state}"].format(name=record.name))
+            print(status_of(record))
         return 0
     except (join.Stop, NoPerson, ValueError, OSError) as error:
         print(error, file=sys.stderr)
