@@ -248,7 +248,8 @@ class TranscriptAdapter:
         # Until a gap between visible rows is read, the last published view still has a usable paging cursor.
         if known.view is not None and rows and any(low > rows[0][0] for low, _ in unread):
             return known.view
-        return [event for _, event in rows], unread[0][1] if unread and not unread[0][0] else None
+        # All unread parts are below the oldest row here. Paging starts at the newest one, so it skips none of them.
+        return [event for _, event in rows], unread[-1][1] if unread else None
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner

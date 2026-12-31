@@ -133,6 +133,23 @@ class FillTests(unittest.TestCase):
                     self.assertEqual(self.look(adapter)[0][-1], "message 900")
                     self.assertEqual(self.whole(adapter), [*every, "message 900"])
 
+    def test_load_earlier_skips_nothing_after_a_view_with_no_row(self):
+        # (name, messages before the first look, its other records, messages added at the end, all messages)
+        cases = (("messages far above", names(0, 20), 2 * NOISE, names(23, 24), names(0, 24)),
+                 ("no message before", [], 100 * KIB, [], names(20, 23)))
+        for provider in PROVIDERS:
+            for name, old, size, last, every in cases:
+                with self.subTest(provider=provider, case=name):
+                    adapter = self.adapter(provider, self.messages(provider, old) + self.noise(provider, size))
+                    self.assertEqual(self.look(adapter)[0], [])
+                    self.append(adapter, self.messages(provider, names(20, 23)) + self.noise(provider, NOISE)
+                                + self.messages(provider, last))
+                    first = self.look(adapter)
+                    self.assertEqual(first[0], last)
+                    self.assertEqual(self.whole(adapter, first), every)
+                    for _ in range(3):
+                        self.assertEqual(self.whole(adapter), every)
+
     def test_another_file_shows_no_row_of_the_old_one(self):
         def replaced(path, data):
             other = path.with_suffix(".new")
