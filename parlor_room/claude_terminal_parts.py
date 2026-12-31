@@ -70,7 +70,11 @@ def drawn_row(rows, y):
 
 
 class PictureSend:
-    """One locked sequence. Every wait accepts only the previous box or the expected next box."""
+    """One locked sequence. Every wait accepts only the previous box or the expected next box.
+
+    We wait through movement when confirming a change or checking for a late picture, while checks before a paste
+    or key require a steady box.
+    """
 
     def __init__(self, gate, state, deadline, attempt):
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
@@ -168,7 +172,7 @@ class PictureSend:
         fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
         until = min(self.wait_until, time.monotonic() + wait)
         while time.monotonic() < until:
-            box = self.whole_box(until)[0]
+            box = self.whole_box(until, moving=True)[0]
             if fits(box):
                 self.ours = box
                 return

@@ -312,8 +312,11 @@ test("a message that was not sent says why, and the menu can send it again", asy
       ["A picture is still in the box of the terminal. Remove it there."], 1],
     ["pictures that need a text", { send: unsent({ reason: "text_needed" }) },
       ["This agent takes no picture without a text."], 1],
-    ["a step without pictures", { send: unsent({ reason: "picture_later" }) },
-      ["Codex takes no picture in this step. Send it again in a moment."], 1],
+    ...[["codex", "Codex"], ["gemini", "Gemini"]].map(([provider, label]) =>
+      [`a step without pictures in ${label}`, {
+        send: unsent({ reason: "picture_later" }),
+        agents: sessions.map(agent => ({ ...agent, provider })),
+      }, [label], 1]),
     ["an upload that is gone", { send: refused(409, "picture_unavailable") }, ["The picture did not reach the agent. Nothing was sent."], 2],
   ]) {
     await withChat(async ({ page, emit, count, sent }) => {
