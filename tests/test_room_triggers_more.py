@@ -16,6 +16,24 @@ try:
 except ImportError:
     from test_room_triggers import ACTION_KEY, HOUR, MINUTE, NOW, ROSTER, TriggerCase
 
+from test_room_wake import WakeCase, REPEAT, STOP
+
+
+class StoppedExpiryTests(WakeCase):
+    def test_a_stop_remains_known_after_the_wake_row_is_cleared(self):
+        seq = self.say("@claude-a please look")
+        self.tick()
+        self.tick(REPEAT)
+        self.tick(STOP)
+        self.read()
+        self.acknowledge(seq)
+        self.tick()
+        self.tick(15 * MINUTE)
+        self.tick()
+        store.configure([database.room for database in store.Database.configured.values()])
+        self.tick()
+        self.assertEqual(len(self.notices()), 1)
+
 
 class ScheduledTests(TriggerCase):
     preset = "scheduled"

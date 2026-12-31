@@ -194,6 +194,12 @@ class Wake:
         row = tx.execute("SELECT state FROM wake_state WHERE trigger_id = ?", (trigger_id,)).fetchone()
         return None if row is None else row["state"]
 
+    @staticmethod
+    def was_stopped(tx, trigger_id):
+        table = tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wake_stops'").fetchone()
+        return table is not None and tx.execute("SELECT 1 FROM wake_stops WHERE trigger_id = ?",
+                                                (trigger_id,)).fetchone() is not None
+
     @classmethod
     def cancel(cls, tx, trigger_ids):
         """The trigger ended: nothing may be sent for it any more."""
@@ -254,7 +260,8 @@ class Rows:
         late = tx.execute("SELECT trigger_id, member_id, trigger_seq, source FROM reply_triggers"
                           " WHERE state = 'open' AND expires_at <= ? ORDER BY rowid", (tx.now,)).fetchall()
         # Read before `close`, which turns every wake row into `cancelled`.
-        untold = [row for row in late if row["source"] == "mention" and Wake.state(tx, row["trigger_id"]) != "stopped"]
+        untold = [row for row in late if row["source"] == "mention"
+                  and Wake.state(tx, row["trigger_id"]) != "stopped" and not Wake.was_stopped(tx, row["trigger_id"])]
         cls.close(tx, [row["trigger_id"] for row in late], "expired")
         for row in untold:
             Room.notify(tx, f"broke-off:{row['trigger_id']}",

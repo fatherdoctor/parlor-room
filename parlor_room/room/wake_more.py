@@ -131,7 +131,7 @@ class Pass:
         gets no repeat, 30 minutes after the wake. Returns the triggers with their rows as they are now."""
         from .wake import Plan, REPEAT_AFTER, Rows, STOP_AFTER
         live = Plan.kind(record) == "live"
-        stopped = False
+        stopped = []
         for trigger, row in mine:
             if row is None:
                 continue
@@ -139,9 +139,12 @@ class Pass:
             if ((row["state"] == "repeated" and age >= STOP_AFTER)
                     or (row["state"] == "sent" and not live and age >= REPEAT_AFTER)):
                 Rows.put(self.tx, trigger, "stopped", reason=None, earliest=None, at=self.now)
-                stopped = True
+                stopped.append(trigger["trigger_id"])
         if not stopped:
             return mine
+        self.tx.execute("CREATE TABLE IF NOT EXISTS wake_stops (trigger_id TEXT PRIMARY KEY)")
+        for trigger_id in stopped:
+            self.tx.execute("INSERT OR IGNORE INTO wake_stops (trigger_id) VALUES (?)", (trigger_id,))
         self.notice(record)
         return [(trigger, Rows.get(self.tx, trigger["trigger_id"])) for trigger, _ in mine]
 
