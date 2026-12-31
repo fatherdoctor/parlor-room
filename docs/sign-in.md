@@ -36,7 +36,28 @@ site name and OpenSSL. Read the command's error for problems with the owner, acc
 
 ## A second device
 
-There are three ways. Use the first that works.
+There are four ways. Use the first that works.
+
+**By number**, with a device that is signed in already, an owner, and both screens in sight:
+
+1. On the new computer open the site and press **Connect from another device**. It shows a number and waits three
+   minutes.
+2. On the phone of an owner, the card **New device wants to connect** appears above the chat lists and in
+   **Settings** > **Devices**. Tap the number on the screen in front of you. If it is not you, tap **Not me**.
+3. Your touch. The server makes a one-time link for the account that the card names.
+4. On the computer press **Make a passkey**, prove once with your finger, your face or your PIN, and name the device.
+
+The card holds one rule, and the page says it this way: "Tap the number on the screen in front of you. If you did not
+just press Connect, tap Not me."
+
+Only an owner sees the card, and only while the site uses passkeys; an operator, a viewer and an owner in link mode
+see none and are asked nothing. The one-time link stays where it was: **Settings** > **Devices**, under
+**Or make a one-time link instead**. A number that is not the one on the screen ends the request, and the computer
+starts again. An approval makes a one-time link, and a new link for the same account replaces the old one, so a
+computer whose passkey was not yet made presses **Connect from another device** again. When more than one enabled
+account has room for a passkey, the card lets an owner choose which one gets it.
+
+The other three ways:
 
 - **Your passkey is on the new device already**, because your devices share it (one keychain or password manager):
   open the site and press **Sign in with a passkey**.
@@ -72,10 +93,11 @@ When passkeys are on, Parlor Room asks for your passkey again for each of these 
 - **Allow** for an agent that wants to join (one touch for **Allow all**), and a switch that you turn on.
 - In **People**, changing a role, giving a mailbox, turning access on or making a sign-in link.
 - **Add a device**, removing a passkey, reporting one as lost and removing what it allowed.
+- Approving a computer by number, on its card **New device wants to connect**.
 - Signing out the device of another person.
 
 It never asks for: reading, a message, **Stop**, an answer to a prompt, rooms, a switch that you turn off, a mailbox
-taken away, access turned off, or signing out your own device.
+taken away, access turned off, signing out your own device, or **Not me** on a card of the number way.
 
 ## How long a sign-in lasts
 

@@ -37,8 +37,8 @@ copy. Stop Parlor Room, copy the folder `~/.config/parlor-room`, and then update
 - Search in one chat or in all of them, and a result opens its chat at that message.
 - Replies that wait for a receipt, so you know whether the agent actually got your message.
 - Send at any time, also while an agent works: the message goes to it at once, and nothing waits in a queue of ours.
-- [Passkeys](docs/sign-in.md) instead of a password, a one-time link for a new device, and one command to revoke
-  the owner's sign-ins. A new site starts with one owner; adding new people from the page comes in a later version.
+- [Passkeys](docs/sign-in.md) instead of a password, a new device by number or by a one-time link, and one command
+  to revoke the owner's sign-ins. A new site starts with one owner; adding new people from the page comes in a later version.
 - Light and dark themes and a text size, remembered per device.
 - One Python process with no outside packages, no outside assets and no calls to any outside service.
 
