@@ -515,11 +515,13 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual((self.unit.exists(), "systemctl --user disable" in text), (made or foreign, made))
                 self.assertEqual("parlor-room serve" in text, not made)
                 warns = made and lingers == "no"
-                self.assertEqual("signs out of the last session" in text, warns)
+                self.assertEqual("last Linux session" in text, warns)
                 self.assertEqual("loginctl enable-linger" in text, warns)
                 # Neither the service nor linger starts a WSL distribution, so each case says how to start the page there.
                 start = "systemctl --user start parlor-room" if made else "parlor-room serve"
-                self.assertIn(wizard.WORDS["windows"].format(site="", start=start), text)
+                self.assertEqual("Linux boots" in text, made)
+                for detail in ("same WSL distribution", "Windows sign-in", "leave it open", "parlor-room doctor", start):
+                    self.assertIn(detail, text)
                 if foreign:
                     self.assertEqual(self.unit.read_text(), "mine")
 

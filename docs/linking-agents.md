@@ -47,14 +47,14 @@ ends depends on the computer:
 Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
 `parlor-room join` then starts the helper again.
 
-**A service of your account** starts with your first Linux session and ends when you sign out of the last one, unless
-your account lingers. To keep the helper then, and to start it when Linux starts, run this once. `join` prints the line
-when it is needed:
+**A service of your account** starts with your first Linux session and stops when your last Linux session ends if linger is off.
+With linger enabled, systemd starts the helper at Linux boot and keeps it running after Linux sign-out. To enable
+linger, run the command that `join` prints.
 
     loginctl enable-linger
 
 **No user manager for your account.** This is common for an account that nobody signs in to. The helper in the
-background is gone after a restart of the computer. An administrator runs one command as root, which `join` prints with
+background is gone after Linux restarts. An administrator runs one command as root, which `join` prints with
 the name of your account; Parlor Room never asks for those rights itself:
 
     loginctl enable-linger ACCOUNT
@@ -63,16 +63,18 @@ Your account then has a service manager of its own. Run `parlor-room join` once 
 in the background and sets up the service of your account. Without an administrator, use the `@reboot` line below, which
 `join` prints here too.
 
-**No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
-it with `crontab -e`. It works only where cron is installed and starts with Linux: cron then starts the helper. Without
-cron, start the agent again after a restart, and run `parlor-room join`.
+**No systemd.** The helper is gone after Linux restarts. `join` prints a line that begins with `@reboot`. Add
+it with `crontab -e`. Cron must be installed and started at boot inside the Linux environment that runs the helper.
+Without cron, start the agent again after a Linux restart and run `parlor-room join`.
 
-**On Windows,** a Windows sign-in does not start the WSL distribution. Until the distribution runs, no service, linger
-setting or `@reboot` line in it can start the helper. After a restart, follow
-[the steps for WSL](setup-and-recovery.md#after-a-restart-of-windows-or-wsl).
+**On Windows,** open the same WSL distribution under the same Linux account after Windows or WSL restarts. Leave its
+terminal open. User services, linger and cron all need that distribution running. Follow
+[the steps for WSL](setup-and-recovery.md#after-a-restart-of-windows-or-wsl) to check the page and helper with
+`parlor-room doctor` and start the page with the service or foreground command for your setup.
 
-After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
-that ended. `parlor-room doctor` says whether the page and the helper of each running agent work.
+After updating Parlor Room, restart any user service you stopped for a helper. For a helper you stopped with
+`parlor-room leave`, run `parlor-room join` again and review the agent on the page. Check both the page and the
+helper with `parlor-room doctor`.
 
 ## Answer Claude Code's permission questions from the page
 

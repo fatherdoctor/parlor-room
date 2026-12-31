@@ -81,6 +81,20 @@ class Computer:
         return [words[2] for words in self.calls if words[1] == "--user"]
 
 
+def check_join_restart(test, folder, user, lingers, details):
+    """Run the join CLI with the selected service manager and check its restart instructions."""
+    test.agent(folder)
+    kind = units.USER if user else units.NO_MANAGER
+    with (patch.object(units, "kind", return_value=kind),
+          patch.object(units, "call", Computer(user=user, lingers=lingers))):
+        lines = test.join(folder, identifier=f"claude-{folder}", name=folder.capitalize())
+    out = "\n".join(lines)
+    for detail in (*details, "same WSL distribution", "Windows sign-in", "parlor-room doctor"):
+        test.assertIn(detail, out)
+    test.assertEqual("loginctl enable-linger" in out, user and not lingers)
+    test.assertEqual("@reboot" in out, not user)
+
+
 def start_as_unit(identifier):
     return subprocess.Popen(join.helper_command(identifier), cwd="/", env=join.helper_environment(), stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -164,11 +178,11 @@ class UnitTests(unittest.TestCase):
 
     def test_each_kind_of_computer(self):
         for name, computer, mark, shown in (
-                ("a user manager", {"user": True}, None, ["loginctl enable-linger\n", units.WINDOWS]),
-                ("a user manager that lingers", {"user": True, "lingers": True}, None, []),
+                ("a user manager", {"user": True}, None, ["loginctl enable-linger\n", "first Linux session", "last Linux session"]),
+                ("a user manager that lingers", {"user": True, "lingers": True}, None, ["Linux boots", "Linux sign-out"]),
                 ("no user manager", {"booted": True}, "nothing", ["loginctl enable-linger 'odd name'\n", "@reboot ",
-                                                                  units.CRON, units.WINDOWS]),
-                ("no service manager", {}, "nothing", ["@reboot ", units.CRON, units.WINDOWS])):
+                                                                  "cron is installed", "at boot", "parlor-room join"]),
+                ("no service manager", {}, "nothing", ["@reboot ", "cron is installed", "at boot", "parlor-room join"])):
             with self.subTest(name), patch.object(units, "account", return_value="odd name"):
                 self.account(**computer)
                 agent = self.agent()
@@ -179,10 +193,8 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual((self.mark(record), [len(found) for found in kept]), (mark, [0 if user else 1, 1]))
                 self.assertEqual((units.user_file().exists(), units.is_enabled(identifier)), (user, user))
                 self.assertEqual(say("nothing_keeps") in out, name == "no service manager")
-                self.assertEqual(units.CRON in out, "@reboot " in out)
-                if not shown:
-                    self.assertEqual(out, "")
-                for text in shown:
+                self.assertEqual("@reboot " in out, not user)
+                for text in (*shown, "same WSL distribution", "parlor-room doctor"):
                     self.assertIn(text, out)
                 # Nothing that it prints goes into a folder of the computer, and no one is told to become the account.
                 for text in ("/etc/", "runuser", "--system", "systemctl "):
@@ -216,7 +228,11 @@ class UnitTests(unittest.TestCase):
         self.computer.user = self.computer.lingers = True
         _, out = self.join(agent)
         parents, helpers = self.running(record.id)
-        self.assertEqual((parents, len(helpers), self.mark(record), out), ([], 1, None, ""))
+        self.assertEqual((parents, len(helpers), self.mark(record)), ([], 1, None))
+        self.assertIn("Linux boots", out)
+        self.assertIn("same WSL distribution", out)
+        self.assertNotIn("@reboot", out)
+        self.assertNotIn("loginctl enable-linger", out)
         self.assertNotEqual(helpers, first[1])
         self.assertTrue(units.is_enabled(record.id))
         # As an earlier version left it: the files are right, and no unit has the helper.

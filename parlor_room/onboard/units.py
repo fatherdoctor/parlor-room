@@ -37,12 +37,10 @@ CALL_SECONDS = 30
 # This folder is there when systemd runs the computer.
 BOOTED = Path("/run/systemd/system")
 ANY = "%i"  # In the unit file of the account systemd puts the ID of the agent here.
-# What the sentences of `words.py` about a restart need before they hold.
-CRON = ("That line works only where cron is installed and starts with Linux. Elsewhere, start the agent again after a "
-        "restart, and then run: parlor-room join")
-WINDOWS = ("On Windows, a sign-in does not start Linux, and linger or cron cannot do it. After a restart of Windows or of "
-           "WSL, open a terminal of the same WSL distribution and leave it open. Start the agent again there if it ended, "
-           "and check its helper with: parlor-room doctor")
+WSL = ("On Windows, open a terminal in the same WSL distribution under the same Linux account and leave it open. "
+       "Start the distribution after Windows sign-in. Its systemd services run only while WSL keeps it open.")
+WINDOWS = (WSL + " Start the agent again there if it ended, and check the page and its helper with: parlor-room doctor")
+CRON = ("Without cron, start the agent again after a Linux restart and run: parlor-room join")
 
 
 def add_arguments(commands):
@@ -192,14 +190,22 @@ def advice(what, record):
     """What `join` says about the place that keeps the helper."""
     if what == USER:
         answer = call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
-        # An account that is not signed in and does not linger is an error of `loginctl`.
-        if answer is None or "Linger=yes" in answer.stdout:
-            return []
-        return [say("no_linger", name=record.name), WINDOWS]
-    # `cron` reads a bare % as the end of the line.
-    at_reboot = say("at_reboot", line="@reboot " + with_environment(parent_command(record.id)).replace("%", "\\%"))
+        if answer is None or answer.returncode != 0:
+            return ["The helper needs a Linux session for this account unless linger is enabled.", WINDOWS]
+        if "Linger=yes" in answer.stdout:
+            return ["With linger enabled, the helper starts when Linux boots and stays up after Linux sign-out.", WINDOWS]
+        return [f"The helper of {record.name} starts with the first Linux session of this account and stops when "
+                "you sign out of the last Linux session. To start it when Linux boots and keep it after Linux sign-out, "
+                "run:\nloginctl enable-linger", WINDOWS]
+    # Cron reads a bare % as the end of the line.
+    line = "@reboot " + with_environment(parent_command(record.id)).replace("%", "\\%")
+    at_reboot = ("If cron is installed and starts inside this Linux environment at boot, add this line with "
+                 f"crontab -e:\n{line}")
     if what == ADMINISTRATOR:
-        return [say("no_user_manager", name=record.name, account=shlex.quote(account())), at_reboot, CRON, WINDOWS]
+        command = f"loginctl enable-linger {shlex.quote(account())}"
+        return [f"The helper of {record.name} runs in the background until Linux stops. To set up a user service, "
+                f"ask an administrator to run:\n{command}\nThen run parlor-room join again.",
+                at_reboot, CRON, WINDOWS]
     return [say("nothing_keeps"), at_reboot, CRON, WINDOWS]
 
 

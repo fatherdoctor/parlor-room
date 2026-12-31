@@ -277,10 +277,19 @@ class JoinTests(unittest.TestCase):
 
     # The tests.
 
+    def test_restart_advice(self):
+        from test_onboard_units import check_join_restart
+
+        for folder, user, lingers, details in (
+                ("rivet", True, True, ("Linux boots", "Linux sign-out")),
+                ("moss", True, False, ("first Linux session", "last Linux session", "loginctl enable-linger")),
+                ("kite", False, False, ("@reboot", "crontab -e", "cron is installed", "at boot", "parlor-room join"))):
+            with self.subTest(user=user, lingers=lingers):
+                check_join_restart(self, folder, user, lingers, details)
+
     def test_a_first_run_a_second_and_a_new_start(self):
         agent = self.agent("rivet")
-        # The helper runs in the background here, so `join` says what its start after a restart needs.
-        self.assertLessEqual({units.CRON, units.WINDOWS}, set(self.join()))
+        self.join()
         link = self.link("claude-rivet")
         self.assertEqual((link["asks"], link["send"], link["handle"], link["owner_process"]["pid"]),
                          ({"program": "claude", "folder": "~/rivet", "wake": True}, True, "rivet", agent.pid))

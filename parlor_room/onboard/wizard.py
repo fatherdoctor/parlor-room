@@ -35,7 +35,7 @@ from .words import say
 WORDS = {
     # The questions.
     "name": "Name of your site [{name}]: ",
-    "start": "Start Parlor Room now, and each time you sign in to this Linux account? [Y/n] ",
+    "start": "Start Parlor Room now and enable a Linux user service if available? [Y/n] ",
     "agent": 'Found: {title} in {folder}. Show it on the page as "{name}"{handle}? [Y/n/other name] ',
     "yes_or_no": "Answer y or n.",
     "bad_name": f"A name is 1 to {MAX_NAME} printable characters.",
@@ -47,20 +47,20 @@ WORDS = {
     "runs": "Parlor Room runs at {address}",
     "no_door": "The member socket {path} cannot be opened, so the page can read the agents that setup links, but it cannot "
                "write to them or wake them, and rooms do not work.",
-    "service": "It starts with the first session of this Linux account, by the file {path}\n"
+    "service": "The enabled Linux user service is in {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
     "rollback_failed": "The change to the user service could not be taken back, so its file, its start at the sign-in "
                        "and any start of it may not be as they were. Check it: systemctl --user status parlor-room",
-    "no_linger": "The page ends when a user signs out of the last session for this account. "
-                 "To keep it while Linux runs, and to start it when Linux starts, run:\nloginctl enable-linger",
+    "no_linger": "The page starts with the first Linux session of this account and stops when you sign out of the "
+                 "last Linux session. To start it when Linux boots and keep it after Linux sign-out, "
+                 "run:\nloginctl enable-linger",
+    "linger": "With linger enabled, the page starts when Linux boots and stays up after Linux sign-out.",
+    "unknown_linger": "The page needs a Linux session for this account unless linger is enabled.",
     "no_service": "This computer has no user service that can start it. After a restart, run this in a terminal that you "
                   "leave open: parlor-room serve{site}",
     "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run this in a terminal that you "
                        "leave open: parlor-room serve{site}",
-    # After each of the four above. A service or linger cannot start a WSL distribution, nor keep it running.
-    "windows": "On Windows, a sign-in does not start Linux, and a service or linger cannot do it. After a restart of "
-               "Windows or of WSL, open a terminal of the same WSL distribution and leave it open. Check the page and the "
-               "helpers of your agents there with: parlor-room doctor{site}\n"
+    "windows": units.WSL + "\nCheck the page and agent helpers with: parlor-room doctor{site}\n"
                "If the page does not run, run: {start}",
     "more": "Not asked for: {count} more. To link one, run: parlor-room join",
     "no_agent": "No agent runs yet. In the folder of your work, run: parlor-room start-agent {program}",
@@ -460,7 +460,11 @@ class Setup:
             self.tell(WORDS["service"].format(path=shlex.quote(str(service))))
             # The same look as in `units.advice`, which speaks of a helper.
             answer = units.call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
-            if answer is not None and "Linger=yes" not in answer.stdout:
+            if answer is None or answer.returncode != 0:
+                self.tell(WORDS["unknown_linger"])
+            elif "Linger=yes" in answer.stdout:
+                self.tell(WORDS["linger"])
+            else:
                 self.tell(WORDS["no_linger"])
             self.tell(WORDS["windows"].format(site="", start=f"systemctl --user start {SERVICE}"))
             return

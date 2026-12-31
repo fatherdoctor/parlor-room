@@ -15,11 +15,11 @@ Setup can print SSH forwarding instructions if your browser is on another comput
 select **Make a passkey** if offered, or **Sign in** for a browser sign-in link. Keep the link out of logs and
 shell history. If a browser is already signed in, setup prints the address and the command to enroll another device.
 
-When a systemd user service starts successfully, Parlor Room starts with the first session of your Linux account. If
-setup suggests `loginctl enable-linger`, that also lets the service start when Linux starts and keep running after you
-sign out. Otherwise, setup can start a background process, which does not come back after a restart, and prints the
-command to run then. Run `parlor-room doctor` to check the site and agents. In WSL, Linux itself has to be started first:
-see [After a restart of Windows or WSL](#after-a-restart-of-windows-or-wsl).
+An enabled systemd user service starts with the first Linux session of your account. Without linger, it stops when
+the last Linux session ends. With `loginctl enable-linger`, systemd starts the user service at Linux boot and keeps
+it running after Linux sign-out. If setup started a background process, run the foreground command that setup printed
+after Linux restarts. Run `parlor-room doctor` to check the site and agents. For WSL, see
+[After a restart of Windows or WSL](#after-a-restart-of-windows-or-wsl).
 
 ### On Windows
 
@@ -46,10 +46,9 @@ cannot give a sign-in link. The Windows Codex bridge does not change that, and a
 
 ### After a restart of Windows or WSL
 
-A Windows sign-in does not start the distribution, so the saved address does not answer yet. A user service, linger and
-cron work only inside a distribution that runs, and
-[systemd services do not keep it running](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/).
-The same steps help when the distribution stopped after you closed its last terminal.
+If your WSL distribution is stopped after Windows sign-in, start it before opening the saved address. A user service,
+linger and cron all need the distribution running. Keep a terminal open to keep the distribution available as you
+use the page. See [Microsoft’s guidance on systemd and WSL lifetime](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/).
 
 1. Open a terminal of the same distribution, under the same Linux account, and leave it open. In PowerShell,
    `wsl --list --verbose` shows the distributions and which of them run.
@@ -61,25 +60,30 @@ The same steps help when the distribution stopped after you closed its last term
 4. Run `parlor-room doctor` again, now that the agents run. If it says that an agent was started again, run
    `parlor-room join` as it says.
 5. Open the saved address in your Windows browser. Send a message to an agent that the page can write to, and see the
-   answer in the chat.
+   answer in the chat. For a read-only agent, type in its terminal and check that its answer appears in the chat.
+
+The cold-start and update steps have not been tested on a Windows computer running WSL.
 
 ## Get a newer version
 
 **Make a copy before the update.** Version 0.4 cannot read the sign-in file of 0.5, so the way back to 0.4 needs that
 copy. No later step can make it.
 
-1. Stop Parlor Room and copy its data: steps 1 to 3 of [Try a beta, and go back](#try-a-beta-and-go-back).
+On Windows, open a terminal in the same WSL distribution and use the same Linux account as setup. Leave the terminal
+open throughout the update.
+
+1. Stop Parlor Room and copy its data by following steps 1 to 3 of [Try a beta, and go back](#try-a-beta-and-go-back).
 2. From the checkout, run `git pull` if you are on a branch. If you checked out a release tag, `git pull` stops with
    “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
    substituting the release tag you want.
-3. Start the new version with your existing site configuration: `systemctl --user start parlor-room`, or
-   `./parlor-room serve` without a user service. Then bring back the helpers as in step 4 of
-   [Try a beta, and go back](#try-a-beta-and-go-back).
+3. Start the new version with your existing site configuration. Use `systemctl --user start parlor-room` for a user
+   service. Otherwise, run `./parlor-room serve` in a terminal you leave open. Then bring back the helpers as in
+   step 4 of [Try a beta, and go back](#try-a-beta-and-go-back).
 4. Run `./parlor-room doctor` to check the page and the helper of each running agent. Then open the saved address and
-   send a message to an agent that the page can write to.
+   confirm that the linked chat opens and shows a new answer. Send a message from the page if it can write to the
+   agent, or type in the agent's terminal for a read-only chat.
 
-In WSL, do all of this in the distribution that has the room, and leave a terminal of it open. If Windows or WSL
-restarted meanwhile, go on with [After a restart of Windows or WSL](#after-a-restart-of-windows-or-wsl).
+If Windows or WSL restarted during the update, follow [After a restart of Windows or WSL](#after-a-restart-of-windows-or-wsl).
 
 The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
 [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps. If you cannot sign in after the update, run
@@ -163,8 +167,8 @@ configuration file, the server reads that file at startup. [The room](room.md) c
 | The wakes of the last hour, so that a restart gives no free wake | `wake_ledger` |
 | An owner's own count of wakes, and a runner's notes, journal and unposted replies | the owner's files |
 
-A restart does not stop an agent: its session or runner call goes on, and the member command can be run again when the
-room is back. The same reply to the same ask is stored once. An ask still ends after its normal life, also when the room
+When only the Parlor Room server restarts, the agent session or runner call goes on. You can run the member command
+again when the room is back. The same reply to the same ask is stored once. An ask still ends after its normal life, also when the room
 was down meanwhile.
 
 If the room stopped while it was asking an owner's endpoint for a wake, it cannot know whether the wake arrived. It does

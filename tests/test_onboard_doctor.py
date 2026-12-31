@@ -439,13 +439,23 @@ class DoctorTests(unittest.TestCase):
             ("nothing keeps it", {"kept_by": "nothing"}, {}, [say("nothing_keeps")], 0),
             ("nothing kept it, and it ended", {"kept_by": "nothing"}, {"runs": False},
              [say("restarted", **rivet), say("nothing_keeps")], 1),
-            ("unit with no linger", {}, {"unit": True, "linger": "no"}, [say("no_linger", **rivet), units.WINDOWS], 0),
+            ("unit with no linger", {}, {"unit": True, "linger": "no"}, [], 0),
             ("unit with linger", {}, {"unit": True}, [], 0),
         ]
         for name, files, computer, expected, code in cases:
             with self.subTest(name):
                 status, lines = self.look_at(files, **computer)
-                self.assertEqual((status, faults(lines)), (code, "\n".join(expected).splitlines()))
+                notes = faults(lines)
+                expected_notes = "\n".join(expected).splitlines()
+                if computer.get("unit"):
+                    no_linger = computer.get("linger") == "no"
+                    count = 3 if no_linger else 2
+                    notes, restart = notes[:-count], "\n".join(notes[-count:])
+                    for detail in ("Linux boots", "same WSL distribution", "parlor-room doctor"):
+                        self.assertIn(detail, restart)
+                    self.assertEqual("loginctl enable-linger" in restart, no_linger)
+                    self.assertEqual("last Linux session" in restart, no_linger)
+                self.assertEqual((status, notes), (code, expected_notes))
                 for value in ("f" * 64, "e" * 32, "/work/rivet"):
                     self.assertNotIn(value, "\n".join(lines))
 
