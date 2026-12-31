@@ -127,6 +127,9 @@ for (const [source, ...addresses] of [
   // A bracket that does not pair stays out: the address ends before the first opener that no "]" closes, and before a "]".
   ['https://example.org/?q=[a', 'https://example.org/?q='], ['https://example.org/?q=[a[b', 'https://example.org/?q='],
   ['https://example.org/x]y', 'https://example.org/x'],
+  // Outside a query a bracket ends the address, and a ")" past the cut takes none of the address with it.
+  ['See https://example.org[1].', 'https://example.org'], ['https://example.org/page[1]', 'https://example.org/page'],
+  ['([https://example.org/Tide_(sea)])', 'https://example.org/Tide_(sea)'],
   ['https://[::1]:8443/x]', 'https://[::1]:8443/x'], ['<https://example.org/x>', 'https://example.org/x'],
   // None of these is one.
   ['`https://example.org`'], ['```\nhttps://example.org\n```'], ['xhttps://example.org'], ['https://'], ['https://...'], ['https:example.org'],

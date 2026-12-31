@@ -101,8 +101,12 @@ function bareAddress(text) {
   // A longer one stays text: a part of it would be another address. The limit keeps a text with many of them quick.
   if (found.length > 4000) return null;
   let end = found.length;
-  // Brackets can stand anywhere in an address, most often in a query. Each "]" needs a "[" before it, or the address ends
-  // here; an opener with no "]" leaves the rest outside. A "]" with "(" after it ends the address before its "[".
+  // Before the query only an IPv6 host has brackets: any other one ends the address, as a note "[1]" after it does.
+  const host = /^https?:\/\/(?:\[[0-9a-f:.]+\])?/i.exec(found)?.[0].length ?? 0;
+  const early = found.slice(host).search(/[?[\]]/);
+  if (early >= 0 && found[host + early] !== '?') end = host + early;
+  // In a query each "]" needs a "[" before it, or the address ends here; an opener with no "]" leaves the rest outside.
+  // A "]" with "(" after it ends the address before its "[".
   const opened = [];
   for (let i = 0; i < end; i++) {
     if (found[i] === '[') opened.push(i);
@@ -113,7 +117,9 @@ function bareAddress(text) {
     }
   }
   if (opened.length) end = Math.min(end, opened[0]);
-  let unopened = found.split(')').length - found.split('(').length;
+  // Only what the brackets left is counted: a ")" after the cut closes nothing of the address.
+  const kept = found.slice(0, end);
+  let unopened = kept.split(')').length - kept.split('(').length;
   for (; end > 0; end--) {
     if (found[end - 1] === ')' && unopened > 0) unopened--;
     else if (!/[.,;:!?'‘’“”«»…]/.test(found[end - 1])) break;
