@@ -416,12 +416,14 @@ function solidPng(width, height) {
 
 test("a room image keeps its width and caps its height at phone and desktop widths, and a tap opens it whole", async () => {
   const tall = solidPng(300, 600);
-  const rows = [own(1), message(2), own(3), own(4)];
+  const rows = [own(1), message(2), own(3), own(4), own(5)];
   const images = {
     [rows[0].id]: record(1, 300, 600),
     [rows[1].id]: record(2, 300, 600),
     [rows[2].id]: record(3, 2000, 400),
     [rows[3].id]: record(4, 120, 90),
+    // Lower than the button of a finger: it is not cut.
+    [rows[4].id]: record(5, 2000, 100),
   };
   for (const [width, height, limit] of [[390, 844, 130], [1280, 800, 192]]) {
     await withRoom(async ({ page, emit }) => {
@@ -437,7 +439,8 @@ test("a room image keeps its width and caps its height at phone and desktop widt
         ["2", capped],
         ["3", b => Math.abs(b.width / b.height - 5) < 0.05 && b.height < limit && b.width > 300],
         ["4", b => Math.abs(b.width - 120) <= 1 && Math.abs(b.height - 90) <= 1],
-      ]) assert.ok(ok(boxes[seq]), `${width} seq ${seq}: ${JSON.stringify(boxes[seq])}`);
+        ["5", b => Math.abs(b.height - b.width / 20) <= 1],
+      ])assert.ok(ok(boxes[seq]), `${width} seq ${seq}: ${JSON.stringify(boxes[seq])}`);
       await page.locator('.feed [data-seq="1"] .image-open').click();
       const full = await page.locator("dialog.image-view[open] img").boundingBox();
       assert.ok(Math.abs(full.width - 300) <= 1 && Math.abs(full.height - 600) <= 1, `${width} full: ${JSON.stringify(full)}`);
