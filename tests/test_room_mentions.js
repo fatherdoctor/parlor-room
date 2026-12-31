@@ -1,6 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The mention picker and the line that says what a message will do. The snapshot is tests/fixtures/room_snapshot.json
-// with invented changes, and no request leaves the test.
+// The mention picker, the line that says what a message will do, and what a held Enter does. The snapshot is
+// tests/fixtures/room_snapshot.json with invented changes, and no request leaves the test.
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
@@ -167,6 +167,32 @@ test("the keyboard chooses a member, and only the next Enter sends", async () =>
     await draft("");
     assert.equal(sends.length, 1);
     assert.equal(sends[0].text, "Hello @claude-a go");
+  });
+});
+
+test("a held Enter presses once: the choice in the list takes the first press, and the repeats send nothing", async () => {
+  await withRoom(async ({ page, sends, field, open, closed, draft }) => {
+    await field.focus();
+    await page.keyboard.type("Hello @");
+    await open();
+    await page.keyboard.down("Enter");
+    await draft("Hello @claude-a ");
+    await closed();
+    assert.equal(sends.length, 0, "the first press chose the member");
+    // The key is still down. Each repeat of the hold waits for a fresh press: none of them sends, and the text stays.
+    for (let count = 0; count < 3; count += 1) await page.keyboard.down("Enter");
+    await draft("Hello @claude-a ");
+    // A request that a repeat started would be here before the next press.
+    await page.waitForTimeout(200);
+    assert.deepEqual(sends, [], "the hold sends nothing");
+    await page.keyboard.up("Enter");
+    // A fresh press after the key is free sends the text once.
+    await field.focus();
+    await page.keyboard.press("Enter");
+    await draft("");
+    for (let round = 0; !sends.length && round < 200; round += 1) await page.waitForTimeout(5);
+    assert.equal(sends.length, 1, "the fresh press sends the text once");
+    assert.equal(sends[0].text, "Hello @claude-a");
   });
 });
 

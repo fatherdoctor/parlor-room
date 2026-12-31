@@ -63,6 +63,8 @@ If the conversation still shows an entry from the previous view, a draft for tha
 press. If the page cannot confirm the conversation from its entries, it says the session changed. One press of Send
 keeps the draft for the conversation now shown, and the next press sends it. The server still refuses a draft for a
 generation it no longer shows.
+When Enter is held, its repeats do not send. After a changed-conversation warning or a mention picker choice,
+release Enter and press it again to send the draft.
 
 The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
 
