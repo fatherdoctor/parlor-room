@@ -22,6 +22,7 @@ from unittest.mock import patch
 from parlor_room import link_health, passkey_verify, passkeys_command, sessions
 from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
+from parlor_room.config_store import last_good_path, restore_last_good
 from parlor_room.first_setup import new_config
 from parlor_room.onboard import doctor, member_files, permission_rule, units
 from parlor_room.onboard.find import Agent
@@ -189,6 +190,32 @@ class DoctorTests(unittest.TestCase):
                               "open_folder": {"folder": self.access}}[key]
                 self.assertEqual((status, faults(lines)),
                                  (1, [say(key, **{"site": site, **values})]))
+
+    def test_a_missing_site_with_and_without_a_saved_copy(self):
+        for explicit in (True, False):
+            for saved, verb in ((True, "check"), (False, "setup")):
+                with self.subTest(explicit=explicit, saved=saved):
+                    self.site(None)
+                    own = self.root.resolve()
+                    own.chmod(0o700)
+                    path = own / "site.json"
+                    self.config.rename(path)
+                    config = json.loads(path.read_text())
+                    config["site"]["name"] = "Juniper"
+                    copy = last_good_path(path)
+                    if saved:
+                        copy.write_text(json.dumps(config))
+                    path.unlink()
+                    before = self.files()
+                    with patch.dict(os.environ, {"PARLOR_ROOM_HOME": str(own)}):
+                        status, lines = self.doctor(*([path] if explicit else []))
+                    line, = faults(lines)
+                    self.assertEqual(status, 1)
+                    self.assertEqual(shlex.split(line.split("Run: ", 1)[1]), ["parlor-room", verb, str(path)])
+                    self.assertEqual(self.files(), before)
+                    if saved:
+                        restore_last_good(path, Settings)
+                        self.assertEqual(json.loads(path.read_text())["site"]["name"], "Juniper")
 
     def test_the_answers_at_the_sites_port(self):
         """What `ask_port` says of the port: free, ours only with a verified Parlor answer, another program's, or a

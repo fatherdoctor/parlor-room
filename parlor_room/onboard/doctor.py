@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .. import link_health, passkeys_command, registry, sessions
-from ..config_store import ConfigError, read_served_config, validated
+from ..config_store import ConfigError, last_good_path, read_served_config, validated
 from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
 from . import find, member_files, permission_rule, units
 from .paths import own_folder, site_file
@@ -354,7 +354,7 @@ def site_lines(path, site, *, implicit):
     try:
         settings = validated(read_served_config(path), sessions.Settings)
     except (FileNotFoundError, NotADirectoryError):
-        return [Line("site", say("no_site", site=site))]
+        return [Line("site", say("lost_site" if last_good_path(path).exists() else "no_site", site=site))]
     except (OSError, ConfigError):
         return [Line("site", say("bad_site", site=site or f" {shlex.quote(str(path))}"))]
     lines = [Line("site"), *port_lines(settings, path, site, implicit=implicit), *sign_in_lines(settings, site),

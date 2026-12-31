@@ -11,6 +11,8 @@ import unicodedata
 # `{site}` is empty when a command finds the configuration by default, else a blank and its quoted path.
 SENTENCES = {
     "no_site": "No site yet. Run: parlor-room setup{site}",
+    # The file is gone and its last good copy is there: setup would write a new site, and `check` names --restore.
+    "lost_site": "The site's configuration is missing, but a saved copy exists. Run: parlor-room check{site}",
     # Not in the table: "No site yet" would be wrong for a file that is there, and setup refuses such a file.
     "bad_site": "The site's configuration is not valid. Run: parlor-room check{site}",
     "server_down": "Parlor Room does not run. Run: parlor-room serve{site}",
