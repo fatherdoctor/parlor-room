@@ -250,8 +250,8 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 - the `owner_process`, when given, is a live process of the owner with those start ticks;
 - `send` is on only when the grant allows it, with a live `input_socket` of the owner. The room sets the gate's
   owner UID from the grant, never from the file;
-- `approvals` is true or false, and true only with `send` on for a Claude Code or a Gemini session;
-- a Codex registration names only an owner `read_socket`; a raw app-server socket and approvals are never linked;
+- `approvals` is true or false, and true only with `send` on for a Claude Code, Gemini, or Codex session;
+- a Codex registration uses the owner bridge at `read_socket`; a raw app-server socket is refused;
 - the ID is new: a configured session, or an earlier file in sorted order, keeps an ID that repeats.
 
 ## Input gates
@@ -307,12 +307,24 @@ A menu that leaves the empty prompt row and its rule line in place with the curs
 - no question is a known one: each permission menu refuses;
 - Escape is the only key. A text that stands in the box after it stays, and the page says so.
 
-Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
+**Answers to Codex requests.** The room reads the thread and its approval entries through the Unix socket of the
+owner bridge. The registration must enable both `send` and `approvals`. The bridge requires an explicit owner approval
+switch, enabled sends, and separate non-root accounts for the server and the agent. The command-line bridge starts
+without an approval switch.
+
+- With approvals enabled, the owner adapter subscribes only during an active turn and unsubscribes when it ends.
+  The bridge checks the switch on each snapshot and answer. When it sees the switch go off, it closes the provider
+  connection and leaves the next connection unsubscribed while the switch is off.
+- A command with a proposed rule offers **Allow once** and **Deny**. Requests for additional permissions stay in the
+  terminal. Windows pipe links and rooms have no browser approvals.
+- An answer must come from the registered server account and name the current connection generation. The room
+  also checks its write switch. If the bridge reply is lost, the answer is marked uncertain and is never retried
+  automatically.
 
 **Codex permissions.** An operator can change the permissions of an idle Codex session to a profile that Codex lists and allows. The change is for the next turns, and it leaves the approval policy as it is.
 
 - **Wider or not.** The order is read only, workspace, full access. A profile of the user's own has no known order, so each change to it or from it counts as wider, and it counts as full access; the question before the change says that what it allows is not known here.
-- **The present permissions.** Codex tells them only to a client that joined the thread. Parlor Room does not join: it is not proven that the approval requests of a joined thread always stay with the terminal, and a resume can load a closed thread again. It uses a report (`thread/settings/updated`) that the owner's endpoint forwards on the same connection, and forgets it when that connection ends and with each change of the permissions: a report that comes before the answer to a change does not count. Without a report the page says **Not known**, and every choice counts as wider.
+- **The present permissions.** Parlor Room uses a report (`thread/settings/updated`) that the owner's endpoint forwards on the same connection, and forgets it when that connection ends and with each change of the permissions: a report that comes before the answer to a change does not count. Without a report the page says **Not known**, and every choice counts as wider.
 - **The second question.** The page asks before each change of the permissions, and the server refuses each one whose request is not confirmed, also a narrower one. Another client can change the permissions while its report is still on the way, so what Parlor Room knows as wider is for the page to show, and no check rests on it. An offer from before a reported change, or for another session, is refused. `confirmed` is what the page says: it is no proof that a person read the question.
 - **Approval requests.** Reading the list and changing a setting never answer one. A request that Parlor Room reads on its own connection during the checks before a change stops that change with `busy`, also where approvals are off on the page. This is no promise about every request: one that is still on the way, or that Codex sends only to the terminal, is not seen. There only the state of the thread and of its last turn, as Codex gives them right before the change, can stop it.
 - **The record.** The `session_setting` audit record has the outcome as `code` and, when a change went out and Codex did not refuse it, the name of the profile as `permissions`. A name with other characters than letters, digits, `.`, `_`, `-` and a first `:`, or with more than 63 of them, is left out.
