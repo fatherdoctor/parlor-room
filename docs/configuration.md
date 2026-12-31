@@ -62,7 +62,7 @@ The path is absolute. The file has this shape:
 |---|---|
 | `families` | The key is the provider of a session: `claude`, `codex` or `gemini`. Another one is left out |
 | `read_at` | When the numbers were read, in seconds since 1970. After two hours the page says their age |
-| `meters` | At most 8, in the order of the sheet. The first one with the window `week` fills the ring, so put the limit first that matters most |
+| `meters` | At most 8, in the order of the sheet. The first one with the window `week` fills the ring, so put the limit first that matters most. Without a `week` meter, the first meter fills the ring. Without any meter there is no ring |
 | `label` | 1 to 40 printable characters |
 | `window` | `week` or `5h` |
 | `used` | A whole number from 0 to 100. The ring is amber above 80 and red above 95. It is also red when a `5h` meter is above 95 |

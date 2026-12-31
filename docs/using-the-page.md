@@ -181,7 +181,8 @@ give starts a new file, and the damaged one stays beside it as `.trophies.failed
 
 In a one-on-one chat a ring with a number can stand in the head. It fills with the part of the week's limit that the
 agent's family has used: in the main color, amber above 80 %, red above 95 %. It is also red while the limit of the
-last 5 hours is nearly used up. Select it for **Limits**, with one row for each limit and the time of its reset.
+last 5 hours is nearly used up. When the family has no limit of the week, the ring shows its first limit instead, and
+its label names that limit. Select it for **Limits**, with one row for each limit and the time of its reset.
 Numbers that are older than two hours say their age. The ring is there only when the operator names a file with these
 numbers ([Configuration](configuration.md#usage)).
 
