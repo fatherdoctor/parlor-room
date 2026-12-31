@@ -564,6 +564,8 @@ class TranscriptAdapter:
         elif result.get("reason") == "ended":
             # The page shows the words of a MessageError and puts the text back into the field.
             raise MessageError(ENDED)
+        elif result.get("reason") == "attached":
+            raise MessageError(PICTURE_LEFT)
         else:
             raise ValueError("The operator input gate did not accept the message")
         if message_id:

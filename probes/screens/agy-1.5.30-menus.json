@@ -21,6 +21,7 @@
     {"words": "No, cancel", "answer": "deny"}
    ],
    "footer": ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"],
+   "other_keys": ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review"],
    "least_columns": 80
   },
   "create_file": {
@@ -35,6 +36,7 @@
     {"words": "No, deny creation", "answer": "deny"}
    ],
    "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel"],
+   "other_keys": ["  ↑/↓ Navigate · f full diff · ctrl+r Review"],
    "least_columns": 80
   },
   "edit_file": {
