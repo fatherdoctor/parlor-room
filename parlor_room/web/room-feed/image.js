@@ -180,7 +180,7 @@ export function MessageImage({ image, roomId, senderName }) {
           setAttempt(attempt + 1);
         }}>Load again</button></figcaption>`}
       ${open && html`<${LargePicture} src=${src} alt=${alt} width=${image.width} height=${image.height}
-        onClose=${() => setOpen(false)} />`}
+        missing="The image did not load. Close this view and try again." onClose=${() => setOpen(false)} />`}
     </figure>
   `;
 }
