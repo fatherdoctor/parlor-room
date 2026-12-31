@@ -15,6 +15,8 @@ const test = (name, fn) => runTest(name, chromium ? {} : { skip: "Playwright is 
 const origin = "http://localhost";
 const session = { id: "test-session", label: "Test session", send: true };
 const ready = { status: "Ready", send: true, generation: "test-generation", events: [] };
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
+const pictureId = `5f${"1".padStart(30, "0")}`;
 
 const { declarations, moduleScript, serveApp } = require("./web_source.js");
 
@@ -46,20 +48,31 @@ async function openPage(browser, width = 390) {
     }, { once: true });
   });
   const sends = [];
+  const pictureGets = [];
   await page.route(`${origin}/**`, route => {
-    const file = new URL(route.request().url()).pathname;
+    const request = route.request();
+    const url = new URL(request.url());
+    const file = url.pathname;
     if (file === "/api/sessions") return route.fulfill({ json: { sessions: [session, { ...session, id: "second", label: "Second" }] } });
+    if (file === "/api/picture") {
+      if (request.method() === "POST") {
+        return route.fulfill({ json: { id: pictureId, origin: "person", type: "image/png", size: png.length,
+          width: 1, height: 1, sha256: "ab".repeat(32), caption: "", removed: false } });
+      }
+      pictureGets.push(url.searchParams.get("id"));
+      return route.fulfill({ contentType: "image/png", body: png });
+    }
     if (["/api/send", "/api/control"].includes(file)) {
       // Each message has an ID of its own, which the server repeats with its word on the delivery.
-      const { id, ...body } = route.request().postDataJSON();
-      if (file === "/api/send") assert.match(id, /^[a-f0-9]{32}$/);
+      const { id, ...body } = request.postDataJSON();
+      if (file === "/api/send") assert.match(id ?? body.submission, /^[a-f0-9]{32}$/);
       return sends.push({ file, body, route });
     }
     return serveApp(route, file);
   });
   await page.goto(`${origin}/#s=${session.id}`); // Of two chats none opens by itself.
   await page.waitForFunction(() => window.testStream);
-  return { page, sends, input: page.locator("#message") };
+  return { page, sends, pictureGets, input: page.locator("#message") };
 }
 
 async function field(page) {
@@ -530,3 +543,87 @@ for (const width of [390, 1280]) {
     }
   });
 }
+
+test("failed text and picture messages stay where sent, keep scroll, selection and loaded pictures, and Send again moves to the end", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const { page, sends, pictureGets, input } = await openPage(browser, 1280);
+    const emit = events => page.evaluate(snapshot => window.testEmit("snapshot", snapshot),
+      { ...ready, pictures: true, submissions: [], events });
+    const old = Array.from({ length: 30 }, (_, index) => ({ id: `m${index}`, kind: "message", role: "assistant",
+      text: `Reply ${index}`, timestamp: 1797724800 }));
+    const later = ["n1", "n2", "n3"].map((id, index) => ({ id, kind: "message", role: "assistant",
+      text: "A long answer.\n\n".repeat(40), timestamp: 1797724801 + index,
+      ...(id === "n2" ? { pictures: [{ id: pictureId, width: 80, height: 60, removed: false }] } : {}) }));
+    const order = () => page.locator("#events .message").evaluateAll(nodes => nodes.slice(-7).map(node =>
+      node.dataset.messageId.startsWith("sent-") ? node.querySelector(".copy").textContent : node.dataset.messageId));
+    const again = page.locator(".receipt .again");
+    const wanted = ["m29", "Only words", "Maybe arrived", "Look at this", "n1", "n2", "n3"];
+
+    await emit(old);
+    await input.fill("Only words");
+    await page.locator("#send").click();
+    await waitForSends(sends, 1);
+    await sends[0].route.fulfill({ status: 409, json: { error: "refused" } });
+    await again.waitFor();
+    assert.ok(await page.locator("#history").evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight) < 4,
+      "the end stays in view");
+
+    await input.fill("Maybe arrived");
+    await page.locator("#send").click();
+    await waitForSends(sends, 2);
+    await sends[1].route.fulfill({ status: 503 });
+    await page.waitForFunction(() => document.querySelectorAll(".receipt .again").length === 2);
+
+    const opened = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Add a picture" }).click();
+    await (await opened).setFiles({ name: "picture-1.png", mimeType: "image/png", buffer: png });
+    await page.locator('.composer-pictures li:not([aria-busy="true"]) canvas').waitFor();
+    await input.fill("Look at this");
+    await page.locator("#send").click();
+    await waitForSends(sends, 3);
+    await emit([...old, ...later]);
+    assert.deepEqual(await order(), ["m29", "Only words", "Maybe arrived", "n1", "n2", "n3", "Look at this"],
+      "a message on its way stays at the end");
+
+    const reading = page.locator('[data-message-id="n2"]');
+    await reading.evaluate(node => node.scrollIntoView());
+    await page.waitForFunction(() => document.querySelector('[data-message-id="n2"] img')?.naturalWidth > 0);
+    assert.equal(pictureGets.length, 1);
+    const { y } = await reading.boundingBox();
+    await reading.locator(".copy").evaluate(node => {
+      const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 14);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    assert.equal(await page.evaluate(() => String(getSelection())), "A long answer.");
+
+    await sends[2].route.fulfill({ json: { ok: true, state: "unsent" } });
+    await page.waitForFunction(() => document.querySelectorAll(".receipt .again").length === 3);
+    assert.deepEqual(await order(), wanted);
+    assert.ok(Math.abs((await reading.boundingBox()).y - y) <= 1, "the text in sight does not move");
+    assert.equal(await page.evaluate(() => String(getSelection())), "A long answer.", "the selection stays");
+    assert.equal(pictureGets.length, 1, "loaded pictures are not fetched again");
+
+    await page.reload();
+    await page.waitForFunction(() => window.testStream);
+    await emit([...old, ...later]);
+    await page.waitForFunction(() => document.querySelectorAll(".receipt .again").length === 3);
+    assert.deepEqual(await order(), wanted);
+
+    await page.locator(".message").filter({ hasText: "Maybe arrived" }).locator(".receipt .again").click();
+    const menu = page.getByRole("dialog", { name: "Not sure it arrived" });
+    await menu.waitFor();
+    await menu.getByRole("menuitem", { name: "Send again" }).click();
+    await waitForSends(sends, 4);
+    await sends[3].route.fulfill({ json: { ok: true, delivery: "confirmed" } });
+    await page.waitForFunction(() => document.querySelectorAll(".receipt .again").length === 2);
+    assert.deepEqual(await order(), ["m29", "Only words", "Look at this", "n1", "n2", "n3", "Maybe arrived"]);
+  } finally {
+    await browser.close();
+  }
+});
