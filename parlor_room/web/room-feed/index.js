@@ -400,14 +400,18 @@ function KindEntry() {
 }
 
 // The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+N".
-function MembersEntry() {
-  const compact = usePlaces() !== Infinity;
-  const entry = activeRoom(getState());
-  if (!entry || !compact) return null;
+// The button follows the page while the menu is open: a phone can turn. With no room open there is nothing to follow, so
+// the entry itself holds no hook.
+function MembersButton({ roomId }) {
+  if (usePlaces() === Infinity) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     document.getElementById("open-menu").focus();
-    setRoomUi("listing", entry.id, true);
+    setRoomUi("listing", roomId, true);
   }}>Members</button>`;
+}
+function MembersEntry() {
+  const entry = activeRoom(getState());
+  return entry && html`<${MembersButton} roomId=${entry.id} />`;
 }
 
 // True when the room has no message to show, and no earlier page that could have one.

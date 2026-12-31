@@ -195,4 +195,17 @@
   }
   .events { gap: .35rem; padding-block: .25rem; }
   .events, .conversation-footer, .status-row:not(.visually-hidden) { width: 100%; }
+
+  /* menu/menu.css and messages/bubble.css ask only for the width, and a phone on its side is as wide as their wide page. So
+     this takes back what they change: no row of facts, a whole bubble for the own message, and the time in its last line. */
+  .conversation-footer .composer-context { display: none; }
+  .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    justify-self: stretch;
+    max-inline-size: none;
+    padding: .5rem .625rem;
+  }
+  .stamp { inset-block-end: .5rem; inset-inline-end: .625rem; }
+  .message[data-role="operator"]:not(:has(> .receipt)) .stamp { inset-inline-end: .625rem; }
+  .stamp[data-place="line"] { visibility: visible; }
+  .message .stamp[data-place="tap"] { inset-block-end: -.55rem; border-color: var(--line); background: var(--panel); }
 }

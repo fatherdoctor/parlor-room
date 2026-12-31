@@ -393,6 +393,10 @@
   color: var(--muted);
 }
 
+/* The corners of a bubble in a group room are the same on every page, also on a phone on its side (messages/bubble.css). */
+[data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: 4px 14px 14px; }
+[data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { border-radius: 14px 4px 14px 14px; }
+
 /* On a phone a message is a bubble. */
 @media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; margin: 7px 0 0 9px; }
@@ -431,8 +435,6 @@
 @media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 1.625rem; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 1.625rem; margin-block-end: .1875rem; padding-inline-start: 2.125rem; }
-  [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: 4px 14px 14px; }
-  [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { border-radius: 14px 4px 14px 14px; }
   /* The space of the bubble and its line. */
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] > .face { margin: calc(.5rem + 1px) calc(.875rem + 1px) 0; }
   /* The plain line is made for the page and is hard to see on a bubble. */
