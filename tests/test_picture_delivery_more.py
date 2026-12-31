@@ -13,7 +13,9 @@ import test_owner_gate as scratch
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
 from parlor_room import pictures
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
+from parlor_room.messages import MessageError
 from parlor_room.sessions import Session
+from parlor_room.transcript import PICTURE_LEFT
 
 
 class MediaBox(terminal.FakeTerminal):
@@ -78,6 +80,8 @@ class MediaBox(terminal.FakeTerminal):
                 self.keys.append("path")
                 self.paths.append(data)
                 self.count += {"never": 0, "double": 2}.get(self.mode, 1)
+                if self.mode == "stops_busy":
+                    self.mode = "turn"
             else:
                 self.keys.append("text")
                 self.draft += data
@@ -164,7 +168,9 @@ class GeminiDelivery(DeliveryRig):
                 ("one", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("four", "", 0, 4, "Moss\nKite", "path path path path text enter", "delivered", None, 0),
                 ("only", "", 0, 1, "", "path enter", "delivered", None, 0),
-                ("turn", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
+                ("busy words", "", 0, 1, "What does esc to cancel do?\nMoss", "path text enter", "delivered", None, 0),
+                ("rule in the text", "", 0, 1, "Moss\n---\nKite", "path text enter", "delivered", None, 0),
+                ("turn", "", 0, 1, "Moss", "", "unsent", "picture_later", 0),
                 ("old", "", 0, 1, "Moss", "path text enter", "delivered", None, 0),
                 ("one line", "Pebble", 0, 1, "Moss", "", "unsent", "draft", 0),
                 ("two lines", "Pebble\nJuniper", 0, 1, "Moss", "", "unsent", "draft", 0),
@@ -187,6 +193,95 @@ class GeminiDelivery(DeliveryRig):
                     adapter = self.gemini_session(gate, gate.endpoint).adapter
                     with patch.object(adapter, "exchange", side_effect=lambda *args, **kwargs: gate.status()):
                         self.assertIn("Remove it there", adapter.snapshot()["status"])
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_gate_table(self):
+        # One table for idle, busy, a draft and an attached picture, with text only and with a picture,
+        # plus one row for a picture send that stops in the middle while a picture is attached.
+        cases = (
+            ("idle", "", "", 0, "text", ["text", "enter"], "confirmed", None),
+            ("idle", "", "", 0, "picture", ["path", "text", "enter"], "delivered", None),
+            ("busy", "turn", "", 0, "text", ["text", "enter"], "confirmed", None),
+            ("busy", "turn", "", 0, "picture", [], "unsent", "picture_later"),
+            ("draft", "", "Pebble", 0, "text", ["text", "enter"], "pending", None),
+            ("draft", "", "Pebble", 0, "picture", [], "unsent", "draft"),
+            ("attached", "", "", 1, "text", [], "refused", PICTURE_LEFT),
+            ("attached", "", "", 1, "picture", [], "unsent", "attached"),
+            ("stops in middle", "stops_busy", "", 0, "picture", ["path"], "unsent", "attached"),
+        )
+        for label, mode, draft, attached, kind, keys, outcome, reason in cases:
+            with self.subTest(label=label, kind=kind):
+                gate, box = self.gemini(mode, draft, attached)
+                gate.send_seconds = 0.2
+                if kind == "text":
+                    gate.pictures_tried = False
+                self.serve(gate.endpoint, GeminiHandler, gate=gate)
+                session = self.gemini_session(gate, gate.endpoint)
+                snap = session.read()
+                if attached:
+                    self.assertEqual(snap["status"], PICTURE_LEFT)
+                if kind == "text":
+                    if outcome == "refused":
+                        with self.assertRaises(MessageError) as caught:
+                            session.send("Moss", snap["generation"])
+                        self.assertEqual(str(caught.exception), reason)
+                    else:
+                        self.assertEqual(session.send("Moss", snap["generation"]), outcome)
+                else:
+                    record = self.store.save("rivet", "kite", value(), PNG, "image/png")
+                    answer = session.send_pictures(self.store, "kite", "Moss", snap["generation"], value(),
+                                                   [record["id"]])
+                    self.assertEqual((answer["state"], answer.get("reason")), (outcome, reason))
+                self.assertEqual(box.keys, keys)
+                if mode == "stops_busy":
+                    session.refreshed = 0
+                    after = session.read()
+                    self.assertEqual(after["status"], PICTURE_LEFT)
+                    with self.assertRaises(MessageError) as caught:
+                        session.send("Kite", after["generation"])
+                    self.assertEqual(str(caught.exception), PICTURE_LEFT)
+                    self.assertEqual(box.keys, keys)
+
+        gate, box = self.gemini("", count=1)
+
+        def failed_capture(command, *args, **kwargs):
+            if command == "capture-pane":
+                raise OSError("capture failed")
+            return box.call(command, *args, **kwargs)
+
+        info = gate.transcript.stat()
+        request = {"type": "send", "text": "Kite", "owner_generation": gate.generation,
+                   "transcript": f"{info.st_dev}:{info.st_ino}"}
+        with patch.object(gate, "call", side_effect=failed_capture):
+            self.assertFalse(gate.send(request, gate.caller_uid))
+        self.assertEqual(box.keys, [])
+
+        # The new attachment row moves the prompt down after tmux reports the cursor.
+        box.count = 0
+
+        def redraw(command, *args, **kwargs):
+            if command == "capture-pane":
+                box.count = 1
+            return box.call(command, *args, **kwargs)
+
+        with patch.object(gate, "call", side_effect=redraw):
+            self.assertFalse(gate.send(request, gate.caller_uid))
+        self.assertEqual(box.keys, [])
+        self.assertTrue(gate.attached_refused)
+
+    @unittest.skipUnless(os.getuid(), "unprivileged gate")
+    def test_gemini_sees_a_picture_over_every_draft(self):
+        # A draft with a rule line of its own, and the cursor on each of its rows.
+        for draft in ("Moss\n---\nKite", "Moss\nKite\nPebble"):
+            for up in range(3):
+                with self.subTest(draft=draft, up=up):
+                    gate, box = self.gemini("", draft, 1)
+                    place = box.values()
+                    place.update(cursor_x=2, cursor_y=place["cursor_y"] - up)
+                    box.values = lambda place=place: place
+                    self.assertIsNone(gate.verify_submission())
+                    self.assertTrue(gate.attached_refused)
+                    self.assertTrue(gate.status()["attached"])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_gemini_takes_no_picture_before_a_person_has_tried_it(self):

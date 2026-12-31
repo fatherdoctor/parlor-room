@@ -17,7 +17,7 @@ from .messages import TERMINAL_MULTILINE, typed_text, validate_message
 from .snapshot import session_context
 from .terminal_gate import DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate
-from .terminal_readiness import is_rule_line, picture_box, plain_rows, queued_messages
+from .terminal_readiness import box_top, is_rule_line, picture_box, plain_rows, queued_messages, screen_busy
 from .transcript import (
     HistoryScan, MAX_ASKED, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt,
     complete_lines_backwards, gemini_media_names, gemini_message_id, gemini_user_text, line_feeds, new_place, recorded_time,
@@ -90,11 +90,16 @@ SIGN = "\x01"
 UPLOADS = ".user_uploaded"
 
 
+def is_edge(row):
+    """True for a rule line of the box. A draft row starts with the prompt sign or two spaces, so a `---` in it is none."""
+    return is_rule_line(row) and not row[0].isspace()
+
+
 def attached_pictures(rows, cursor_y):
     """The number in the sign over the box, 0 without a sign, or None for a sign that cannot be read. The rows of sent
     messages, `1 image(s) (...)`, stand higher and never count."""
     top = min(cursor_y, len(rows)) - 1
-    while top >= 0 and not is_rule_line(rows[top]):
+    while top >= 0 and not is_edge(rows[top]):
         top -= 1
     if top < 1:
         return 0
@@ -102,6 +107,16 @@ def attached_pictures(rows, cursor_y):
     if found:
         return int(found[1])
     return None if "media attached" in rows[top - 1] else 0
+
+
+def in_box(reason, rows, cursor_y):
+    """True when `cursor_y` stands inside the input box, where a `media attached` sign counts."""
+    if reason in ("ready", "draft", "dialog"):
+        return reason != "dialog"
+    # The cursor can stand on any row of a draft, so the lower edge can be further down.
+    bottom = next((at for at in range(cursor_y + 1, len(rows)) if is_edge(rows[at])), None)
+    top = None if bottom is None else box_top(rows, bottom - 1)
+    return top is not None and top < cursor_y
 
 
 def upload_digest(transcript, name, uid):
@@ -153,7 +168,14 @@ class GeminiPictureSend(PictureSend):
 
     def look(self, off=False):
         text, state, x, y = super().look(off)
-        count = attached_pictures(self.gate.look[1], y)
+        rows = self.gate.look[1]
+        # The message in the box can hold words such as "esc to cancel", so only the rows outside the box count.
+        top = box_top(rows, y)
+        if screen_busy([*rows[:top + 1], ">", *rows[y + 1:]], cursor_y=top + 1):
+            if not self.pasted and not self.attempt.reason:
+                self.attempt.reason = "picture_later"
+            raise ValueError
+        count = attached_pictures(rows, y)
         if count is None:
             raise ValueError
         return SIGN * count + text, state, x, y
@@ -167,7 +189,7 @@ class GeminiPictureSend(PictureSend):
         try:
             box = self.look()[0]
         except ValueError:
-            if self.gate.look and self.gate.look[0] == "draft":
+            if not attempt.reason and self.gate.look and self.gate.look[0] == "draft":
                 attempt.reason = "draft"
             raise
         if box:
@@ -182,17 +204,25 @@ class GeminiPictureSend(PictureSend):
                 self.paste(message, {self.ours + message})
             return self.enter(message)
         finally:
-            if attempt.state == "unsent":
-                self.cleanup()
+            if attempt.state == "unsent" and self.pasted:
+                try:
+                    self.cleanup()
+                finally:
+                    if self.pasted:
+                        with contextlib.suppress(Exception):
+                            if self.gate.program() == self.state[2]:
+                                attempt.reason = "attached"
 
     def cleanup(self):
-        """One guarded Ctrl+U when the box holds exactly what this send typed, and a look after it. No other key."""
+        """One guarded Ctrl+U when the box holds text that this send typed, and a look after it. No other key."""
         box = self.look()[0]
         if not box:
+            self.pasted = False
             return
         self.attempt.reason = self.left(box)
-        if self.ours and self.guarded("C-u"):
+        if self.ours and self.ours.strip(SIGN) and self.guarded("C-u"):
             self.expect(("",), (self.ours, SIGN * self.ours.count(SIGN)))
+            self.pasted = False
             self.attempt.reason = ""
 
     # The sends without a receipt.
@@ -356,6 +386,7 @@ class GeminiGate(RegisteredGate):
     # The text of the message box before a number went out, while the digit can still stand in the box.
     digit_left = None
     draft_refused = False  # the last send met such a box
+    attached_refused = False  # the last send met a `media attached` row over the box
 
     def __init__(self, config):
         if config.get("provider") != "gemini":
@@ -528,18 +559,37 @@ class GeminiGate(RegisteredGate):
 
     # The send.
 
+    def has_attached(self, look=None):
+        """True when the look shows a `media attached` row directly over the input box."""
+        look = self.look if look is None else look
+        if look is None:
+            return False
+        reason, rows, _, y, steady = look
+        if in_box(reason, rows, y) and attached_pictures(rows, y) != 0:
+            return True
+        # A new attachment can move the prompt between the cursor read and the capture.
+        # On a moving screen also check the visible prompt independently of that cursor.
+        return not steady and any(
+            rows[at].startswith((">", "❯")) and is_edge(rows[at - 1]) and attached_pictures(rows, at) != 0
+            for at in range(2, len(rows)))
+
     def verify_submission(self):
-        """The state of `Gate.verify_submission`, and None while the look says `dialog`. No person has tried a
-        paste into the menus of `agy`, so the gate takes no text and no key on such a screen. The look is the one
-        that this send makes, under the input lock: a screen of an earlier request proves nothing.
+        """The state of `Gate.verify_submission`, and None while the look says `dialog` or shows attached media.
+        No person has tried a paste into the menus of `agy`, so the gate takes no text and no key on such a screen,
+        and a leftover picture must never go out with another message. The look is the one that this send makes,
+        under the input lock: a screen of an earlier request proves nothing.
 
         After a number of `MenuAnswers` the digit can stand in the box, and a message would be glued to it. Until a
         look shows the box empty, or as it was before the number, a send is refused as `draft`."""
+        self.draft_refused = self.attached_refused = False
         state = super().verify_submission()
         if state is None:
             return None
         reason, _ = self.inspect()
-        if reason == "dialog":
+        if reason == "dialog" or not self.look:
+            return None
+        if self.has_attached():
+            self.attached_refused = True
             return None
         if self.digit_left is not None:
             if self.message_box() not in ("", self.digit_left):
@@ -575,10 +625,20 @@ class GeminiGate(RegisteredGate):
                 attempt.reason = "busy"
                 return
             with held:
-                state = self.verify_submission()
                 # A relink on trial takes one plain line and no other key.
-                if (state is None or self.trial.word is not None
-                        or request.get("owner_generation") != self.generation):
+                if request.get("owner_generation") != self.generation or self.trial.word is not None:
+                    return
+                state = self.verify_submission()
+                if request.get("owner_generation") != self.generation or self.trial.word is not None:
+                    return
+                if state is None:
+                    if self.attached_refused:
+                        attempt.reason = "attached"
+                    elif self.draft_refused:
+                        attempt.reason = "draft"
+                    return
+                if self.look and self.look[0] == "busy":
+                    attempt.reason = "picture_later"
                     return
                 if (request.get("transcript") == NEW
                         and (os.path.lexists(self.transcript) or not new_place(self.transcript, self.uid))):
@@ -668,7 +728,10 @@ class GeminiGate(RegisteredGate):
 
     def classify_screen(self, lines, cursor_x, cursor_y):
         self.last_row = next((row for row in reversed(lines) if row.strip()), "")
-        return super().classify_screen(lines, cursor_x, cursor_y)
+        reason = super().classify_screen(lines, cursor_x, cursor_y)
+        if in_box(reason, lines, cursor_y) and attached_pictures(lines, cursor_y) != 0:
+            return "draft"
+        return reason
 
     def status(self):
         self.last_row = ""
@@ -678,7 +741,7 @@ class GeminiGate(RegisteredGate):
         result["controls"] = self.controls()
         result["pictures"] = self.pictures_tried
         result["files"] = self.files_tried
-        if self.pictures_tried and self.look and attached_pictures(self.look[1], self.look[3]):
+        if self.has_attached():
             result["attached"] = True
         result["turn"] = None
         if result["phase"] == "busy":

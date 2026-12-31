@@ -433,12 +433,13 @@ class TranscriptAdapter:
                         # It blocks nothing: a message still sends, and the question stays open. A question
                         # with a Stop to offer is named also when the word of its screen is `busy`.
                         status = "A question is open in the terminal."
-                    elif gate.get("attached") is True and phase != "busy":
+                    elif gate.get("attached") is True:
                         status = PICTURE_LEFT
                     else:
                         status = "Working" if phase == "busy" else "Connected"
                 else:
-                    status = {
+                    status = (PICTURE_LEFT if gate.get("attached") is True
+                              and gate.get("reason") in ("draft", "busy", "ready") else {
                         "terminal_attached": "Terminal attached. Send from there or detach it.",
                         "off": "Browser input is off.",
                         "draft": "The terminal has a draft.",
@@ -446,7 +447,7 @@ class TranscriptAdapter:
                         "busy": "Working",
                         "unknown": "Terminal state is unknown. Send from the terminal.",
                         "unavailable": "Terminal unavailable.",
-                    }.get(gate.get("reason"), status)
+                    }.get(gate.get("reason"), status))
                     if gate.get("reason") == "unknown" and self.provider == "gemini":
                         status += " " + str(gate.get("detail") or "The reviewed Gemini screen could not be verified.")
             except TimeoutError:
@@ -615,6 +616,10 @@ class TranscriptAdapter:
         elif result.get("reason") == "ended":
             # The page shows the words of a MessageError and puts the text back into the field.
             raise MessageError(ENDED)
+        elif result.get("reason") == "attached":
+            raise MessageError(PICTURE_LEFT)
+        elif result.get("reason") == "draft":
+            raise MessageError("The terminal has a draft.")
         else:
             raise ValueError("The operator input gate did not accept the message")
         if message_id:

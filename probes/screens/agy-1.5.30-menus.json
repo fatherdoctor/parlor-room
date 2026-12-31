@@ -20,7 +20,13 @@
     {"words": "Yes, and always allow for commands that start with '{start}' (Persist to settings.json)"},
     {"words": "No, cancel", "answer": "deny"}
    ],
-   "footer": ["  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"],
+   "footer": [
+    [
+     "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+     "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review"
+    ],
+    "esc to cancel"
+   ],
    "least_columns": 80
   },
   "create_file": {
@@ -34,7 +40,13 @@
     {"words": "Yes, allow creation", "answer": "allow"},
     {"words": "No, deny creation", "answer": "deny"}
    ],
-   "footer": ["  ↑/↓ Navigate · f full diff", "esc to cancel"],
+   "footer": [
+    [
+     "  ↑/↓ Navigate · f full diff",
+     "  ↑/↓ Navigate · f full diff · ctrl+r Review"
+    ],
+    "esc to cancel"
+   ],
    "least_columns": 80
   },
   "edit_file": {

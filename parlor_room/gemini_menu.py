@@ -63,6 +63,14 @@ def load_menus(version, folder=SCREENS):
             if (len(allow) != 1 or len(deny) != 1 or not deny[0].startswith("No, ")
                     or any(word in allow[0] for word in ("always", "Persist"))):
                 return None
+            footer = menu["footer"]
+            if not isinstance(footer, list) or len(footer) != 2:
+                return None
+            keys, left = footer
+            key_rows = [keys] if isinstance(keys, str) else keys
+            if (not isinstance(left, str) or not left or not isinstance(key_rows, list) or not key_rows
+                    or not all(isinstance(row, str) and row for row in key_rows)):
+                return None
         return listed
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -88,7 +96,8 @@ def read_menu(rows, columns, listed):
     body = rows[rule + 1:]
     top = ["", *menu["above_thing"]]
     keys, left = menu["footer"]
-    if (body[:len(top)] != top or body[-3:-1] != ["", keys]
+    key_rows = (keys,) if isinstance(keys, str) else tuple(keys)
+    if (body[:len(top)] != top or len(body) < len(top) + 3 or body[-3] != "" or body[-2] not in key_rows
             or not footer_fits(body[-1], left, columns, listed)):
         return None
     body = body[len(top):-3]
