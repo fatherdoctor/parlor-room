@@ -175,7 +175,11 @@ class GeminiPictureSend(PictureSend):
         count = attached_pictures(self.gate.look[1], y)
         if count is None:
             raise ValueError
-        return SIGN * count + text, state, x, y
+        box = SIGN * count + text
+        # The guarded key waits with input off before this last look. A record can arrive during that wait.
+        if off and self.content and box == self.ours:
+            self.keep_before_enter()
+        return box, state, x, y
 
     @staticmethod
     def left(box):
@@ -241,24 +245,32 @@ class GeminiPictureSend(PictureSend):
             self.place.delete(self.file)
 
     def enter(self, message):
-        self.content = {"text": pictures.digest(message),
-                        "pictures": [digest.hex() for _, digest in self.attempt.files]}
+        content = {"text": pictures.digest(message),
+                   "pictures": [digest.hex() for _, digest in self.attempt.files]}
         size = self.size()
         if size is not None and self.request["transcript"] == NEW:
             return False
         size = size or 0
         # A record from before this Enter belongs to an earlier send. What comes behind `size` can be of this one.
-        self.settle(self.group_of(self.content), size)
+        self.settle(self.group_of(content), size)
         if self.request["transcript"] == NEW and self.generation != NEW:
             return False
-        current = {"id": self.request["submission"], "start": size, "time": time.time(),
-                   "generation": self.generation, **self.content}
-        self.keep([*self.kept(), current])
+        self.content = content
         try:
             return self.guarded("Enter")
         finally:
             if self.attempt.state == "unsent":
-                self.keep([row for row in self.kept() if row["id"] != current["id"]])
+                self.content = {}  # The guarded Ctrl+U in cleanup also looks with input off.
+                self.keep([row for row in self.kept() if row["id"] != self.request["submission"]])
+
+    def keep_before_enter(self):
+        rows = self.kept()
+        size = self.size()
+        if (size is None) != (self.request["transcript"] == NEW):
+            raise ValueError("The transcript changed before Enter")
+        rows.append({"id": self.request["submission"], "start": size or 0, "time": time.time(),
+                     "generation": self.generation, **self.content})
+        self.keep(rows)
 
     def settle_all(self):
         """`settle` for every open send of this conversation."""

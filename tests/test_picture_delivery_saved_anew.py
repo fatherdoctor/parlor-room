@@ -50,6 +50,24 @@ class SavedAnew(DeliveryRig):
         self.record(box)
         self.assertEqual(self.receipts(gate, submission), {submission: "step-1"})
 
+    def test_record_during_the_final_box_check_is_too_early(self):
+        gate, box = self.chat()
+        submission = value()
+
+        def call(*args, **kwargs):
+            result = box.call(*args, **kwargs)
+            if result == b"frozen":
+                self.assertEqual(box.entered, [])
+                self.record(box, 2)
+            return result
+
+        gate.call = call
+        self.assertEqual(self.send(gate, shades(1), "Moss", submission)["state"], "unsure")
+        self.assertEqual(box.entered, [(1, "Moss")])
+        self.assertEqual(self.receipts(gate, submission), {})
+        self.record(box)
+        self.assertEqual(self.receipts(gate, submission), {submission: "step-2"})
+
     def test_a_record_from_before_the_enter_proves_nothing(self):
         gate, box = self.chat()
         submission = value()
