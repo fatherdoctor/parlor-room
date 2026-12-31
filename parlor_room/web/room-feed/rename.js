@@ -56,6 +56,10 @@ function offerFor(name, present, taken) {
 
 const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";
 
+// A name as the server compares it (chat_name_key in site_config.py). One that is missing gives "", which fits nobody.
+const nameKey = name => (text(name) ?? "").normalize("NFKC").toLowerCase().replace(/^[@ ]+/, "");
+
+// `others` and `removed` are the members of the open room, and both are empty in a dialog that is not of a room.
 function refusal(error, values = {}, others = [], removed = []) {
   // Outside agents of a shared room have no local profile here and do not cause local name conflicts.
   const roster = [...others.filter(other => other.site !== "outside"), ...removed];
@@ -73,8 +77,19 @@ function refusal(error, values = {}, others = [], removed = []) {
     return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
   }
   const [field, note] = REFUSED[error.error] ?? ["", failed(error)];
-  // These refusals carry no holder ID, and the conflict can be in another room.
-  return { field, note };
+  // These two refusals carry no holder. A member of the open room that has the name is one, since the server refuses a name
+  // for any of them. Without such a member the holder is not known here, for example one in another room: the note names nobody.
+  const asked = nameKey({ name_taken: values.name, handle_taken: handle }[error.error]);
+  const holder = asked && roster.find(other => [other.label, other.handle, other.profile?.name].some(name => nameKey(name) === asked));
+  if (!holder) return { field, note };
+  const name = memberName(holder);
+  const who = `${name}${text(holder.handle) ? ` (@${holder.handle})` : ""}`;
+  // No dialog changes the label, so to bring the agent back does not free that one.
+  if (nameKey(holder.label) === asked) {
+    return { field, note: `This is the standard name of ${who}, and stays its own.${removed.includes(holder)
+      ? ` ${name} is out of this room, and still has the name when you bring it back from Agents.` : ""} Choose another one.` };
+  }
+  return { field, note: `${who} has this name.${bringBack(holder, name)} You can change it in ${name}'s Name and icon dialog, or choose another one.` };
 }
 
 // The old handles of a member, each with the button that frees it. `free(handle)` asks the server.
@@ -249,7 +264,8 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
       await save(values);
     } catch (error) {
       sent.current = false;
-      setRefused(refusal(error, values, others, out));
+      // Only the dialog of a room passes `removed`. The members of the chat list are of many rooms, so none is named there.
+      setRefused(Array.isArray(removed) ? refusal(error, values, others, out) : refusal(error, values));
       return;
     }
     dialog.current?.close();
