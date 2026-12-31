@@ -197,38 +197,56 @@ class TranscriptAdapter:
             return False
 
     def with_messages(self, source, info, events, earlier):
-        """The view of a Codex rollout with the older messages that it has room for. A view with fewer than
-        MIN_MESSAGES messages is given as it is the first time; each later look reads one more bounded pass back,
-        until the view has that many or the history ends. The rows of the tail all stay. Of the older rows the
-        steps give way, so that the messages fit within MAX_EVENTS rows; the cursor is before all of them."""
-        known = self.before
+        """The view of a transcript: the rows of its tail, and with fewer than MIN_MESSAGES messages also older ones.
+        The rows of the last view stay, with no new read. The first view is given as it is; each later look reads
+        one more bounded pass, within what the tail left of MAX_HISTORY_SCAN: first what came between the last view
+        and this tail, then further back until the messages are enough or the history ends.
+
+        The view gets no longer than the last one or MAX_EVENTS rows: the oldest rows go and the cursor follows them.
+        When a message would be missed, the oldest steps give way instead. The rows of the tail all stay."""
+        known, edge = self.before, cursor_place(earlier or 0)[0]
+        tail = [(known.places[event["id"]], event) for event in events]
+        # The end of the newest whole record. The next look goes on from there.
+        upto = next((stop + 1 for _, stop in known.records), edge)
         wanted = MIN_MESSAGES - sum(event["kind"] == "message" for event in events)
-        back, known.back = known.back, None
-        if wanted <= 0 or earlier is None:
-            return events, earlier
-        if back is None:
-            known.back = [earlier]
-            return events, earlier
-        # The older rows of the last view: the middle of an ID is the place of the record (`parsed`).
-        edge, shown = cursor_place(earlier)[0], {event["id"] for event in events}
-        rows = [row for row in known.view[0] if int(row["id"].split(":")[1]) < edge and row["id"] not in shown]
-        cursor, missing = back[0], wanted - sum(row["kind"] == "message" for row in rows)
-        if cursor is not None and cursor_place(cursor)[0] > edge:
-            # The tail goes further back than the last look read.
-            cursor = earlier
-        if cursor is not None and missing > 0:
-            end, before, _ = cursor_place(cursor)
-            more = self.scan_back(source, info, end, True, before, missing)
-            rows, cursor = more[0] + rows, None if isinstance(more, Unsupported) else more[1]
-        room, kept = max(0, MAX_EVENTS - len(events) - wanted), []
-        for row in reversed(rows):
-            if row["kind"] == "message":
-                kept.append(row)
-            elif room:
-                kept.append(row)
-                room -= 1
-        known.back = [cursor]
-        return kept[::-1] + events, cursor
+        rows, unread = tail, [(0, earlier)] if earlier else []
+        if wanted > 0 and earlier and known.rows is not None:
+            shown = {event["id"] for event in events}
+            older = [row for row in known.rows if row[0] < edge and row[1]["id"] not in shown]
+            missing = wanted - sum(event["kind"] == "message" for _, event in older)
+            room = max(MAX_EVENTS, len(known.rows)) - len(events)
+            # The tail can go further back than the last look read.
+            unread = [(low, cursor if cursor_place(cursor)[0] <= edge else earlier)
+                      for low, cursor in known.unread if low < edge]
+            if edge > known.upto:
+                unread.append((known.upto, earlier))
+            # A pass with less than one record left to read would not get on.
+            if (unread and (unread[-1][0] or missing > 0)
+                    and known.spent + 2 * MARK + MAX_TAIL + 2 < MAX_HISTORY_SCAN):
+                low, cursor = unread.pop()
+                end, before, _ = cursor_place(cursor)
+                found, cursor = self.scan_back(source, info, end, True, before, 0 if low else missing)
+                older = [(known.places[event["id"]], event) for event in found
+                         if known.places[event["id"]] >= low] + older
+                if cursor and cursor_place(cursor)[0] > low:
+                    unread.append((low, cursor))
+            kept = []
+            for place, event in sorted(older, key=lambda row: row[0])[::-1]:
+                if event["id"] in shown:
+                    continue
+                if wanted <= 0 and len(kept) >= room and place != kept[-1][0]:
+                    unread = [(0, kept[-1][0]), *(part for part in unread if part[0] > kept[-1][0])]
+                    break
+                shown.add(event["id"])
+                kept.append((place, event))
+                wanted -= event["kind"] == "message"
+            steps = [event["id"] for _, event in kept[::-1] if event["kind"] != "message"]
+            gone = steps[:max(0, len(kept) - room)]
+            rows = [row for row in kept[::-1] if row[1]["id"] not in gone] + tail
+        known.rows, known.unread, known.upto = rows, unread, upto
+        self.picture_messages = known.named = {**known.named, **self.picture_messages}
+        # Copies: the session writes its own fields into the events of a snapshot.
+        return [event.copy() for _, event in rows], unread[0][1] if unread and not unread[0][0] else None
 
     def stop_token(self, gate, phase):
         """The token of the turn that the gate offers to stop, or None. One token for one pair of turn and owner

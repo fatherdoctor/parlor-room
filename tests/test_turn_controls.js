@@ -350,6 +350,33 @@ kindEnv.suspendConnection();
 assert.equal(rooms["side table"].connection, "disconnected");
 console.log("The active entry's kind picks a session's or a room's stream.");
 
+// A read that found no row, with more to read above it, never takes the rows of the same conversation off the page.
+{
+  const ids = list => Array.from(list ?? [], item => item.id);
+  const shownRows = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  for (const [name, older, next, rows, above, cursor] of [
+    ["nothing found, more to read", undefined, { events: [], earlier: "low" }, ["a", "b", "c"], [], "top"],
+    ["nothing found below loaded rows", [{ id: "0" }], { events: [], earlier: "low" }, ["a", "b", "c"], ["0"], "top"],
+    ["nothing found, nothing to read", undefined, { events: [], earlier: null }, [], [], null],
+    ["another conversation", undefined, { events: [], earlier: "low", generation: "g2" }, [], [], "low"],
+    ["rows found", undefined, { events: [{ id: "c" }], earlier: "low" }, ["c"], [], "low"],
+    ["a row that gave way below one that stays", [{ id: "0" }], { events: [{ id: "a" }, { id: "c" }], earlier: "low" },
+      ["a", "c"], ["0"], "top"],
+    ["rows that left at the top", [{ id: "0" }], { events: [{ id: "c" }], earlier: "low" }, ["c"], ["0", "a", "b"], "top"],
+  ]) {
+    const state = { draft: "", events: [], pending: [], resolved: new Set() };
+    vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "suspendConnection", "connectSession"])
+      + "\nconnectSession();", { ...kindEnv, active: { id: "codex", kind: "session" }, states: new Map([["codex", state]]) });
+    const say = change => opened.at(-1).listeners.snapshot({ data: JSON.stringify({ status: "Connected", send: true,
+      generation: "g1", ...change }) });
+    say({ events: shownRows, earlier: "top" });
+    state.older = older;
+    say(next);
+    assert.deepEqual([ids(state.events), ids(state.older), state.earlier], [rows, above, cursor], name);
+  }
+  console.log("A read that found nothing yet leaves the conversation on the page.");
+}
+
 // A touch in another tab ends the old cookie a moment before the browser has the new one: a 401 is asked again.
 (async () => {
   for (const [refusals, signIns] of [[1, 0], [2, 1]]) {
