@@ -1,7 +1,7 @@
 // The exchange page of a shared room (docs/designs/v05-exchange-room.md, section 7, tasks 25 and 26): the entry of the
-// room menu and the people it opens, the banner and the sentence of each refusal of the exchange API, and the mark of
-// an own message. Every name, site and text is invented, every request stays inside this
-// file, and no test connects to a remote host.
+// room menu and the people it opens, the Settings section, the banner and the sentence of each refusal of the exchange
+// API, and the mark of an own message. Every name, site and text is invented, every request stays inside this file, and
+// no test connects to a remote host.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -221,6 +221,38 @@ test("the menu entry opens the people of the open shared room, and a private roo
   assert.ok(dialog.textContent.includes("Juniper"), "the agent of the partner stands in it");
   assert.ok(dialog.textContent.includes("Pebble"), "the agent of this site stands in it");
   assert.deepEqual(asked, ["/api/exchange/status", "/api/exchange/members"], "the people of that room are read");
+});
+
+test("Settings says where the exchange is managed while the site has a shared room, and draws nothing without one", async () => {
+  const chats = await openChat();
+  const { useSlot, html, render } = await openPage();
+  const [setting] = useSlot("settings");
+  assert.ok(setting, "Settings holds the exchange section");
+  const host = place();
+  render(html`<${setting} />`, host);
+
+  const localRoom = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
+  const sharedRoom = { id: ROOM, label: "Annex", kind: "room", form: "group", room_kind: "shared" };
+  const cases = [
+    ["no rooms", [], false],
+    ["a site with only a local room", [localRoom], false],
+    ["a site with a shared room", [localRoom, sharedRoom], true],
+  ];
+  for (const [step, rows, drawn] of cases) {
+    chats.sessions.update(() => rows);
+    await settle();
+    assert.equal(host.firstChild !== null, drawn, step);
+    if (drawn) {
+      assert.equal(host.all(node => node.localName === "h3")[0]?.textContent, "Exchange", step);
+      assert.equal(
+        host.all(node => node.localName === "p")[0]?.textContent,
+        "The exchange of this site is managed in the menu of each shared room, under Exchange.",
+        step,
+      );
+    }
+  }
+  render(null, host);
+  await settle();
 });
 
 test("an own message in a shared room has the open mark, and no sentence stands in a bubble", async () => {

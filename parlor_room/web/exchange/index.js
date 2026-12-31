@@ -92,8 +92,7 @@ function ExchangeSetting() {
   if (!useStore(hasShared)) return null;
   return html`
     <h3>Exchange</h3>
-    <p class="dialog-note">The exchange of this site is managed in the menu of each shared room, under
-      <strong>Exchange</strong>.</p>
+    <p class="dialog-note">The exchange of this site is managed in the menu of each shared room, under <strong>Exchange</strong>.</p>
   `;
 }
 
