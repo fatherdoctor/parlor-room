@@ -476,7 +476,7 @@ test("bubbles with one, three and a removed picture, and a picture of the agent 
   const step = id => ({ id, kind: "tool", role: "system", text: "Read a file", summary: "Read", timestamp: 1797724800 });
   await withChat(async ({ page, emit }) => {
     await emit(snapshot({ events: [first,
-      event("e2", "user", "One", { pictures: [shown(1, 1600, 800)] }),
+      event("e2", "user", "One", { pictures: [shown(1, 320, 160)] }),
       event("e3", "user", "Three", { pictures: [shown(2), shown(3), shown(4)] }),
       event("e4", "user", "Gone", { pictures: [{ ...shown(5), removed: true }] }),
       step("s1"), step("s2"),
@@ -550,6 +550,28 @@ test("a tap opens the large view; the button, Escape and the back key close it a
       assert.equal(new URL(page.url()).hash, "#s=rivet", name);
     }
   });
+});
+
+test("a picture keeps its width and caps its height, and a tap opens it whole", async () => {
+  const tall = png(300, 600, COLORS[0]);
+  const items = [first, ...[["e-tall", [shown(1, 300, 600)]], ["e-wide", [shown(2, 1600, 400)]], ["e-tiny", [shown(3, 120, 90)]],
+    ["e-four", [4, 5, 6, 7].map(n => shown(n, 300, 600))]].map(([id, pictures]) => event(id, "user", id, { pictures })),
+    { id: "p-tall", kind: "picture", role: "system", text: "Agent", timestamp: 1797724800, pictures: [shown(8, 300, 600)] }];
+  for (const [width, height, limit] of [[390, 844, 130], [1280, 800, 192]]) {
+    await withChat(async ({ page, emit }) => {
+      await emit(snapshot({ events: items }));
+      const boxes = await page.locator("#events .message[data-message-id]").evaluateAll(rows => Object.fromEntries(rows.map(row => [
+        row.dataset.messageId, [...row.querySelectorAll(".picture-open")].map(b => ({ ...b.getBoundingClientRect().toJSON(), fit: getComputedStyle(b.querySelector("img")).objectFit }))])));
+      const capped = ([b]) => Math.abs(b.width - 176) <= 1 && Math.abs(b.height - limit) <= 1 && b.fit === "cover";
+      for (const [id, ok] of [["e-tall", capped], ["p-tall", capped],
+        ["e-wide", ([b]) => Math.abs(b.width / b.height - 4) < 0.05 && b.height < limit && b.width > 300],
+        ["e-tiny", ([b]) => Math.abs(b.width - 120) <= 1 && Math.abs(b.height - 90) <= 1],
+        ["e-four", list => list.length === 4 && list.every(b => Math.abs(b.height - limit) <= 1 && b.fit === "cover")]]) assert.ok(ok(boxes[id]), `${width} ${id}: ${JSON.stringify(boxes[id])}`);
+      await page.locator('[data-message-id="e-tall"] .picture-open').click();
+      const full = await page.locator("dialog.image-view[open] img").boundingBox();
+      assert.ok(Math.abs(full.width - 300) <= 1 && Math.abs(full.height - 600) <= 1, `${width} full: ${JSON.stringify(full)}`);
+    }, { viewport: { width, height }, picture: route => route.fulfill({ contentType: "image/png", body: tall }) });
+  }
 });
 
 // --- The chats and the sign-in ---

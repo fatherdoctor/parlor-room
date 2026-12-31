@@ -1,27 +1,38 @@
 /* The image of a message and of a draft. */
 
-/* The width comes from the stored size and the height from the ratio, so the place is there before the image is.
-   image.js sets --image-ratio (width / height); with it the limit of the height is a limit of the width. */
+/* The width comes from the stored size (up to the bubble and the 22rem line), and only the height is capped (12rem on a wide
+   page, a third of the screen width on a phone), so a taller image keeps its width and crops from the middle without moving
+   the feed when it loads. image.js sets --image-ratio and --image-width. */
 .room .image {
-  --image-limit: min(100%, calc(22rem * var(--image-ratio, 1)));
+  --image-max-height: 12rem;
+  max-inline-size: 100%;
   margin: .5rem 0 0;
+}
+@media (max-width: 44rem) {
+  .room .image { --image-max-height: calc(100vw / 3); }
 }
 .room .image > p, .room .image figcaption { margin: 0; color: var(--muted); }
 .room .image-open {
   display: block;
+  position: relative;
   min-width: 2.75rem;
-  max-width: var(--image-limit);
+  inline-size: min(var(--image-width, 100%), 22rem * var(--image-ratio, 1));
+  max-inline-size: 100%;
+  max-block-size: var(--image-max-height);
   padding: 0;
+  overflow: hidden;
   border: 0;
   background: none;
-}
-/* The stored ratio also holds after the load: a file with another one must not move the feed. */
-.image-open img {
-  display: block;
-  max-width: var(--image-limit);
-  height: auto;
   aspect-ratio: var(--image-ratio, auto);
-  object-fit: contain;
+}
+/* The stored place holds before and after the load: a file with another ratio must not move the feed. */
+.image-open img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
 }
 
 .room-dialog.image-view { width: fit-content; max-width: calc(100% - var(--gaps)); }

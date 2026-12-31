@@ -169,7 +169,7 @@ export function MessageImage({ image, roomId, senderName }) {
   // starts to load at the moment it gets the address.
   return html`
     <figure class="image" data-failed=${failed ? "true" : undefined}
-      style=${{ "--image-ratio": String(image.width / image.height) }}>
+      style=${{ "--image-ratio": String(image.width / image.height), "--image-width": `${image.width}px` }}>
       <button type="button" class="image-open" aria-haspopup="dialog" title="Open at full size" onClick=${() => setOpen(true)}>
         <img key=${attempt} loading="lazy" decoding="async" width=${image.width} height=${image.height} alt=${alt}
           src=${src} onLoad=${() => setFailed(false)} onError=${() => setFailed(true)} />
