@@ -423,6 +423,30 @@ test("after a reload or a new start of the server the page looks the submission 
   }
 });
 
+test("editing a message of pictures alone keeps their order and the uncertain receipt", async () => {
+  await withChat(async ({ page, emit, count, sent }) => {
+    await emit(snapshot());
+    await add(page, 2);
+    await press(page);
+    await word(page, "Not sure").waitFor();
+    await again(page).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    await until(async () => await page.locator(".composer-pictures canvas").count() === 2, "the restored pictures");
+    assert.equal(await field(page).inputValue(), "");
+    assert.equal(await word(page, "Not sure").count(), 1);
+    assert.deepEqual([count("upload"), count("send")], [2, 1]);
+    await press(page);
+    await word(page, "Received").waitFor({ state: "attached" });
+    assert.deepEqual(sent().map(body => [body.text, body.pictures]), [
+      ["", [record(1).id, record(2).id]],
+      ["", [record(3).id, record(4).id]],
+    ]);
+    const widths = await page.evaluate(() => window.uploads.map(picture => picture.width));
+    assert.deepEqual(widths, [80, 100, 80, 100]);
+    assert.equal(await word(page, "Not sure").count(), 1);
+  }, { send: (route, count) => count === 1 ? route.fulfill({ status: 500 }) : delivered(route) });
+});
+
 test("a reload during the upload keeps the text, and a press brings it back into the box", async () => {
   await withChat(async ({ page, emit, ready, count }) => {
     await emit(snapshot());

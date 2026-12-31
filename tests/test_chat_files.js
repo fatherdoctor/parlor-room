@@ -256,6 +256,55 @@ if (require.main === module) {
     assert.deepEqual(presses, ["sent-1", "sent-3"], "each press goes to the row it stands on");
   });
 
+  test("editing a failed file keeps the question and attachment for an explicit send", async () => {
+    const question = "Which bed needs water?";
+    for (const situation of ["empty draft", "occupied draft", "reload"]) {
+      await withChat(async ({ page, emit, ready, count, sent }) => {
+        const options = page.getByRole("button", { name: /Check options/ });
+        const menu = page.locator("dialog.member-menu[open]");
+        const edit = async () => {
+          await options.click();
+          await menu.getByRole("menuitem", { name: "Edit" }).click();
+          assert.deepEqual([count("upload"), count("send")], [1, 1], situation);
+        };
+        await emit(snapshot());
+        await field(page).fill(question);
+        await add(page, text("notes.txt"));
+        await press(page);
+        await options.waitFor();
+        if (situation === "occupied draft") {
+          await add(page, text("other.txt"));
+          await edit();
+          await menu.getByRole("status").filter({ hasText: /draft/ }).waitFor();
+          await review(page).getByText("other.txt", { exact: true }).waitFor();
+          assert.equal(await options.count(), 1);
+          await page.keyboard.press("Escape");
+          await review(page).getByRole("button", { name: "Remove the file" }).click();
+        }
+        if (situation === "reload") {
+          await page.reload();
+          await ready("rivet");
+          await emit(snapshot());
+        }
+        await edit();
+        if (situation === "reload") {
+          await menu.getByRole("status").filter({ hasText: /add.*file/i }).waitFor();
+          assert.equal(await field(page).inputValue(), "");
+          await menu.getByRole("menuitem", { name: "Send again" }).click();
+        } else {
+          await options.waitFor({ state: "detached" });
+          assert.equal(await field(page).inputValue(), question);
+          await review(page).getByText("notes.txt", { exact: true }).waitFor();
+          await press(page);
+        }
+        await menu.waitFor({ state: "detached" });
+        await until(() => count("send") === 2, "the explicit send");
+        assert.equal(count("upload"), 1);
+        assert.deepEqual(sent().map(body => [body.text, body.file]), [[question, hexId(1)], [question, hexId(1)]]);
+      }, { send: (route, count) => count === 1 ? route.fulfill({ json: { state: "unsent" } }) : delivered(route) });
+    }
+  });
+
   test("Edit and Remove handle the local row and draft without sending", async () => {
     const { fixture, withRoom } = require("./test_room_feed.js");
     const refusal = route => route.fulfill({ status: 409, json: { error: "other" } });

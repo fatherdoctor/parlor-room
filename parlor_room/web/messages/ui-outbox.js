@@ -10,6 +10,7 @@
 // keeps it, and one ID is one send for ever. `repeats` is then the ID of the uncertain submission that this one sends once more.
 // Such a message has its attachments (`attached`): each goes to the server first, and the message then names it.
 import { browserSession } from "../lib/device-prefs.js";
+import { newPictureId } from "../lib/pictures.js";
 
 // The agent has the message, and its row says so until the transcript shows it.
 export const QUEUED = "Queued: Codex reads it after this step";
@@ -105,7 +106,8 @@ export function restoreOutbox(state, snapshot) {
     // The reload ended the request, so its answer is lost. A message that had to wait for it never left.
     Object.assign(copy, { mark: item.mark, at: item.at, messageId: item.messageId });
     if (item.delivery === "unsent" && item.line === NOT_REPEATED) settle(copy, "unsent", NOT_REPEATED);
-    else if (picturesLost(copy)) settle(copy, "unsent", lostLine(copy));
+    // Missing attachment bytes say nothing about a request that may have reached the agent.
+    else if (picturesLost(copy) && item.stage !== "asked" && item.delivery !== "unsure") settle(copy, "unsent", lostLine(copy));
     else if (item.stage === "queued" || item.stage === "uploading") settle(copy, "unsent");
     else if (item.stage === "asked" && !attached(copy).length) {
       settle(copy, item.delivery === "delivered" ? "delivered" : "unsure", item.line, "asked");
@@ -191,6 +193,13 @@ export function doubtChange(copy, words) {
 export const picturesLost = copy => attached(copy).some(item => !item.file && !item.id);
 
 export const lostLine = copy => copy.file ? FILE_LOST : PICTURE_LOST;
+
+// An uncertain send can still own its uploads. An edited draft needs uploads of its own.
+export function draftAttachments(copy) {
+  const local = item => copy.delivery === "unsure" || copy.repeats
+    ? { ...item, clientId: newPictureId(), id: null, at: 0 } : { ...item };
+  return { draftFile: copy.file ? local(copy.file) : null, draftPictures: (copy.pictures ?? []).map(local) };
+}
 
 // What the line says when a message with pictures was not sent. `answer` is the one of the server, if there is one.
 export function pictureLine(answer) {

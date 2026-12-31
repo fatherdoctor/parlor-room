@@ -11,8 +11,8 @@ import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
   CHANGE_DOUBT, NOT_SEEN, NOT_SEEN_BACK, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES,
-  addToOutbox, askFor, attached, canChange, doubtChange, editReference, picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox,
-  sendOnceMore, settle,
+  addToOutbox, askFor, attached, canChange, doubtChange, draftAttachments, editReference, lostLine, picturesLost,
+  NOT_REPEATED, reconcileOutbox, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -405,15 +405,17 @@ async function put(session, state, copy) {
 // may want it as one line. It goes back into the box with that sentence, and its row goes.
 // A box that already holds a new draft, a waiting file or pictures keeps them, and the message then stays a row that
 // was not sent. The text keeps the generation it was sent with: a session that changed since asks the person again.
-function backToBox(session, state, copy, sentence) {
+function backToBox(session, state, copy, sentence, attachments) {
   const shown = active?.id === session.id;
   if ((shown ? message.value : state.draft ?? "").trim()) return false;
   if (state.draftFile || state.draftPictures?.length) return false;
-  state.outbox = state.outbox.filter(item => item !== copy);
+  if (attachments) Object.assign(state, attachments, { pictureNote: "" });
   state.draft = copy.text;
   state.draftGeneration = copy.generation ?? state.generation ?? state.lastGeneration;
   if (shown) message.value = copy.text;
   state.feedback = sentence ? { text: sentence, error: true } : null;
+  // A snapshot can still confirm the first submission while its attachments are being edited.
+  if (!(copy.delivery === "unsure" && attachments)) state.outbox = state.outbox.filter(item => item !== copy);
   return true;
 }
 
@@ -437,8 +439,20 @@ function sendAgain(state, copy, action = "send") {
   if (states.get(active?.id) !== state || !state.outbox?.includes(copy)
     || !["unsent", "unsure"].includes(copy.delivery) || copy.line === NOT_REPEATED) return;
   if (action === "edit") {
-    const lost = picturesLost(copy) ? `The ${copy.file ? "file" : "picture"} is lost.${copy.text.trim() ? " Add it again." : ""}` : "";
-    if (message.value || !backToBox(active, state, copy, lost)) return "Send or clear your draft first.";
+    if (message.value || state.draftFile || state.draftPictures?.length || state.fileRefusal) {
+      return "Send or clear your draft first.";
+    }
+    const items = attached(copy);
+    if (items.some(item => !item.file)) {
+      if (items.some(item => item.file || item.id) || !copy.text.trim() || copy.delivery === "unsure") {
+        return `To edit this message, start a new draft and add the ${copy.file ? "file" : "pictures"} again.`;
+      }
+      backToBox(active, state, copy, `${lostLine(copy)} Add it again.`);
+    } else {
+      const attachments = items.length ? draftAttachments(copy) : undefined;
+      const warning = attachments && copy.delivery === "unsure" ? `${NOT_SEEN}. Check the conversation before sending again.` : "";
+      backToBox(active, state, copy, warning, attachments);
+    }
   } else if (action === "remove") {
     state.outbox = state.outbox.filter(item => item !== copy);
   } else {
