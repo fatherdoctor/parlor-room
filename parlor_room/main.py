@@ -1,6 +1,7 @@
 """Open Parlor Room without starting a provider process."""
 
 import argparse
+import errno
 import ipaddress
 import os
 import shlex
@@ -345,9 +346,16 @@ def main(argv=None):
                 listeners.enter_context(service.running(settings))
             except (OSError, ValueError) as exc:
                 parser.exit(1, f"parlor-room: The room does not start: {exc}\n")
-        servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots,
-                                                  history_limits, uploads))
-                   for address in settings.binds]
+        try:
+            servers = [listeners.enter_context(Server(settings, address, connections, streams, client_slots,
+                                                      history_limits, uploads))
+                       for address in settings.binds]
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            # The exit leaves through the ExitStack, which closes the listeners and the room that did open.
+            parser.exit(1, f"parlor-room: Port {settings.port} is already in use. "
+                           f"Run: parlor-room doctor {shlex.quote(str(args.config))}\n")
         for server in servers:
             server.tls = tls
         for server in servers[1:]:
