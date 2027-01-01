@@ -133,10 +133,17 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
     border-radius: .75rem;
     box-shadow: 0 1.5rem 4rem var(--shadow);
   }
-  dialog.desktop-window.settings-dialog { width: min(57.5rem, calc(100% - 2rem)); height: min(40rem, calc(var(--visible-height, 100vh) - 2rem)); padding: 0; overflow: hidden; }
   dialog.desktop-window.desktop-compact { width: min(34rem, calc(100% - 2rem)); padding: 1.5rem; }
   dialog.desktop-window.desktop-question { width: min(27.5rem, calc(100% - 2rem)); padding: 1.5rem; }
   .desktop-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .5rem; }
+  .device-link-window h3 { margin: 0 0 1rem; }
+  .device-link-window .desktop-actions { margin-block-start: 1rem; }
+  .device-add :is(.device-link-window .secondary, .show-current-link) { margin-inline-start: 0; }
+}
+/* Settings with its sections at the left. A phone held sideways is wide too, and keeps the one list with Done (PHONE in
+   lib/phone.js). */
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
+  dialog.desktop-window.settings-dialog { width: min(57.5rem, calc(100% - 2rem)); height: min(40rem, calc(var(--visible-height, 100vh) - 2rem)); padding: 0; overflow: hidden; }
   .settings-dialog[open] { display: grid; grid-template-columns: minmax(12rem, 13.5rem) minmax(0, 1fr); }
   .settings-sidebar { overflow: auto; padding: 1.25rem .65rem; background: var(--raised); border-inline-end: 1px solid var(--line); }
   .settings-sidebar h2 { margin: 0 .65rem 1rem; font-size: 1rem; }
@@ -153,22 +160,22 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
   .settings-sections > .settings-section[data-selected] { display: block; }
   .settings-section h3 { font-size: 1.125rem; }
   .settings-main :is(.secondary, .primary) { font-size: .875rem; }
-  .device-link-window h3 { margin: 0 0 1rem; }
-  .device-link-window .desktop-actions { margin-block-start: 1rem; }
-  .device-add :is(.device-link-window .secondary, .show-current-link) { margin-inline-start: 0; }
   .settings-close { display: none; }
   .desktop-window-close { display: block; float: inline-end; margin: -.4rem -.8rem 0 .5rem; }
   .desktop-window-close button { min-width: 2.75rem; min-height: 2.75rem; border: 0; background: transparent; color: var(--muted); font-size: 1.5rem; cursor: pointer; }
 }
 @media (min-width: 44.0625rem) and (any-pointer: coarse) {
+  .device-link-window button { min-height: 44px; min-width: 44px; }
+}
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) and (any-pointer: coarse) {
   dialog.desktop-window.settings-dialog { width: min(53.75rem, calc(100% - 2rem)); height: min(37.5rem, calc(var(--visible-height, 100vh) - 2rem)); }
-  .settings-nav button, .device-link-window button { min-height: 44px; min-width: 44px; }
+  .settings-nav button { min-height: 44px; min-width: 44px; }
   .settings-section :is(.account > summary, .color-set) { min-block-size: 44px; }
   .settings-section .account > summary { padding-block: .6rem; }
 }
 
 .display-choices { display: none; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   dialog.desktop-panel {
     position: fixed; inset: auto; margin: 0;
     max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
