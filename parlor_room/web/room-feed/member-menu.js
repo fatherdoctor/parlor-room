@@ -8,13 +8,17 @@ import { Face, formalName, memberName, providerWords, stateWords } from "./membe
 import { loadRenameStyle } from "./rename.js";
 
 const NUDGED = {
-  sent: "Asked to look.", busy: "Busy. It gets the message when it is done.", nothing: "It has read everything.",
+  sent: "Asked to look.", busy: "Busy. It gets the message when it is done.",
+  nothing: "It has no open ask to be reminded of. A new message with its @ name asks it.",
   later: "Asked a moment ago. Try again soon.",
 };
+const NO_WAKE = "It cannot be woken now. Look at its chat.";
 // What the endpoint of the agent said afterwards: the answer of a nudge comes before anybody asked it.
-const REFUSED = {
-  off: "Its wakes are switched off.", unavailable: "It cannot be woken now. Look at its chat.",
-  unknown: "It cannot be woken now. Look at its chat.",
+const REFUSED = { off: "Its wakes are switched off.", unavailable: NO_WAKE, unknown: NO_WAKE };
+// Why the server refused the nudge itself, by the status and the word of its answer.
+const NOT_NUDGED = {
+  "409 muted": "Muted: it gets no nudge.", "409 room_paused": "The room is paused. No agent gets a nudge.",
+  "409 member_paused": "This agent is paused. It gets no nudge.", "503 unavailable": NO_WAKE,
 };
 const FAILED = "This did not work. Try again.";
 
@@ -24,7 +28,7 @@ export async function changeMember(action, roomId, memberId, extra) {
     return { answer: await request(`/api/room/${action}`, { room: roomId, member: memberId, ...extra }) };
   } catch (error) {
     if (error.status === 404) return { note: "Not available yet." };
-    return { note: action === "nudge" && error.status === 409 ? "Muted: it gets no nudge." : FAILED };
+    return { note: action === "nudge" && NOT_NUDGED[`${error.status} ${error.error}`] || FAILED };
   }
 }
 
