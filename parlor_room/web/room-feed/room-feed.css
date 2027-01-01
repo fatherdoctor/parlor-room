@@ -102,6 +102,21 @@
   padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
+.feed > .date-line {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  margin-block: 1rem .5rem;
+  color: var(--muted);
+  font-size: .8125rem;
+  white-space: nowrap;
+}
+.date-line::before, .date-line::after {
+  content: "";
+  flex: 1 1 0;
+  block-size: 1px;
+  background: var(--line);
+}
 .room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
 /* The small gap has no room for the delivery sign, so the last message of a group shows it for those before it. A message
    that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. In a shared room each
