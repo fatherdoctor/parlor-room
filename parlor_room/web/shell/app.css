@@ -163,7 +163,8 @@ button:focus-visible { outline-offset: calc(1px - var(--tap-edge)); }
   background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
 
-/* A picture opened from a room or an agent chat. It is dark in every look, so nothing around it competes with it. */
+/* A picture opened from a room or an agent chat. It is dark in every look, so nothing around it competes with it. Its colors
+   are mixed from black and white and are no tokens, because a scheme or a look must not change them. */
 dialog.image-view:modal {
   position: fixed;
   inset: 0;
@@ -177,7 +178,7 @@ dialog.image-view:modal {
   padding: 0;
   overflow: hidden;
   overscroll-behavior: contain;
-  background: #101010;
+  background: color-mix(in srgb, black 94%, white);
   color: white;
 }
 .image-stage {
@@ -210,7 +211,7 @@ dialog.image-view:modal {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: rgb(0 0 0 / 60%);
+  background: color-mix(in srgb, black 60%, transparent);
   color: white;
 }
 .image-view .image-close:focus-visible { outline: 2px solid white; outline-offset: -4px; }

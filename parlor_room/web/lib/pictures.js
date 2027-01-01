@@ -259,7 +259,13 @@ function pictureControls(view, stage) {
       const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
       zoom(pose.scale * Math.exp(-event.deltaY * units / 400), point(event));
     },
+    // The focus stays on the close button. Outside the dialog, the keys below would not reach it.
+    mousedown(event) {
+      event.preventDefault();
+    },
     keydown(event) {
+      // These belong to the browser: the zoom of the page, and Alt with an arrow to go back.
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
       switch (event.key) {
         case "+": zoom(pose.scale * 1.25, center); break;
         case "-": zoom(pose.scale / 1.25, center); break;

@@ -202,11 +202,15 @@ test("the room viewer fits the window and keeps zoom and movement on the picture
         assert.equal(await view.getByRole("heading").count(), 0);
         const surface = await view.evaluate(node => {
           const style = getComputedStyle(node);
+          // Drawn, because the browser can write a mixed color in more than one form.
+          const pen = document.createElement("canvas").getContext("2d");
+          pen.fillStyle = style.backgroundColor;
+          pen.fillRect(0, 0, 1, 1);
           return { edge: [style.borderTopWidth, style.borderRadius, style.padding, style.margin].map(parseFloat),
-            shade: style.backgroundColor.match(/\d+/g).map(Number) };
+            shade: [...pen.getImageData(0, 0, 1, 1).data] };
         });
         assert.deepEqual(surface.edge, [0, 0, 0, 0]);
-        assert.ok(surface.shade.length === 3 && surface.shade.every(channel => channel < 32));
+        assert.ok(surface.shade[3] === 255 && surface.shade.slice(0, 3).every(channel => channel < 32), String(surface.shade));
         const button = await close.boundingBox();
         assert.deepEqual([button.width, button.height], [44, 44]);
         assert.ok(button.y >= 0 && button.y <= 16 && width - button.x - button.width <= 16);
@@ -264,6 +268,8 @@ test("the room viewer fits the window and keeps zoom and movement on the picture
     await page.keyboard.press("+");
     near((await image.boundingBox()).width, start.width * 1.25);
     await page.keyboard.press("ArrowRight");
+    near((await image.boundingBox()).x, -208);
+    await page.keyboard.press("Control+0");
     near((await image.boundingBox()).x, -208);
     await page.keyboard.press("-");
     assert.deepEqual(await image.boundingBox(), start);
