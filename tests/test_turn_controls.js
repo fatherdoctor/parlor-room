@@ -389,12 +389,6 @@ console.log("The active entry's kind picks a session's or a room's stream.");
     ["a row that gave way below one that stays", [{ id: "0" }], { events: [{ id: "a" }, { id: "c" }], earlier: "low" },
       ["a", "c"], ["0"], "top"],
     ["rows that left at the top", [{ id: "0" }], { events: [{ id: "c" }], earlier: "low" }, ["c"], ["0", "a", "b"], "top"],
-    // Below loaded rows, a read with no row of the page can leave a hole: "Load earlier" starts again from it.
-    ["no shared row, more to read", [{ id: "0" }], { events: [{ id: "x" }], earlier: "low" }, ["x"], [], "low"],
-    ["one shared row", [{ id: "0" }], { events: [{ id: "c" }, { id: "x" }], earlier: "low" }, ["c", "x"],
-      ["0", "a", "b"], "top"],
-    ["no shared row, nothing to read", [{ id: "0" }], { events: [{ id: "x" }], earlier: null }, ["x"],
-      ["0", "a", "b", "c"], "top"],
   ]) {
     const state = { draft: "", events: [], pending: [], resolved: new Set() };
     vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "suspendConnection", "connectSession"])
@@ -408,6 +402,74 @@ console.log("The active entry's kind picks a session's or a room's stream.");
   }
   console.log("A read that found nothing yet leaves the conversation on the page.");
 }
+
+// Resume with overlapping rows or a replacement window, then read as far back as the start.
+(async () => {
+  const rows = ids => ids.map(id => ({ id, kind: "message", role: "user", text: String(id) }));
+  for (const [name, loadedCursor, pending, live, cursor, resumed, pages, complete] of [
+    ["overlap", 3, false, [4, 5, 6], 4, [3, 4, 5, 6], [[3, [1, 2], null]], [1, 2, 3, 4, 5, 6]],
+    ["gap after reaching the start", null, false, [8, 9], 8, [8, 9],
+      [[8, [5, 6, 7], 5], [5, [1, 2, 3, 4], null]], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
+    ["gap with a request pending", 3, true, [8, 9], 8, [8, 9],
+      [[8, [5, 6, 7], 5], [5, [1, 2, 3, 4], null]], [1, 2, 3, 4, 5, 6, 7, 8, 9]],
+    ["complete replacement", null, false, [8, 9], null, [8, 9], [], [8, 9]],
+  ]) {
+    const state = { draft: "", events: [], pending: [], resolved: new Set() };
+    const requests = [];
+    let displayed;
+    const env = {
+      ...kindEnv, active: { id: "codex", kind: "session" }, states: new Map([["codex", state]]),
+      URLSearchParams, conversationHistory: { scrollHeight: 100, scrollTop: 0 },
+      reconcileOutbox() {}, renderSessionStatus() {},
+      setNotice(text) { assert.fail(text); },
+      renderEvents(view) {
+        displayed = Array.from([...(view.older ?? []), ...view.events], item => item.id);
+      },
+      request(url) { return new Promise(resolve => requests.push({ url, resolve })); },
+    };
+    vm.runInNewContext(declarations(["STALL_MS", "STALE_DRAFT", "writeRoom", "suspendConnection", "connectSession",
+      "loadEarlier"]) + "\nconnectSession();", env);
+    const snapshot = (events, earlier) => opened.at(-1).listeners.snapshot({ data: JSON.stringify({
+      status: "Connected", generation: "g1", events: rows(events), earlier,
+    }) });
+    const answer = async (loading, before, events, earlier) => {
+      const request = requests.shift();
+      assert.equal(request?.url, `/api/history?session=codex&generation=g1&before=${before}`, name);
+      request.resolve({ events: rows(events), earlier });
+      await loading;
+    };
+
+    const reachedStart = loadedCursor === null;
+    snapshot([4, 5], 4);
+    await answer(env.loadEarlier(state), 4, reachedStart ? [1, 2, 3] : [3], loadedCursor);
+    const outstanding = pending ? env.loadEarlier(state) : null;
+    const stale = pending ? requests.shift() : null;
+
+    env.suspendConnection();
+    env.connectSession();
+    snapshot(live, cursor);
+    assert.deepEqual(displayed, resumed, name);
+
+    for (const [before, events, earlier] of pages) {
+      const loading = env.loadEarlier(state);
+      if (stale && before === cursor) {
+        assert.equal(stale.url, "/api/history?session=codex&generation=g1&before=3", name);
+        stale.resolve({ events: rows([1, 2]), earlier: null });
+        await outstanding;
+        assert.deepEqual(displayed, resumed, name);
+        const duplicate = env.loadEarlier(state);
+        assert.equal(requests.length, 1, name);
+        await duplicate;
+      }
+      await answer(loading, before, events, earlier);
+    }
+    assert.deepEqual(displayed, complete, name);
+    const atStart = env.loadEarlier(state);
+    assert.equal(requests.length, 0, name);
+    await atStart;
+  }
+  console.log("Resuming a chat keeps its history contiguous.");
+})().catch(error => { console.error(error); process.exitCode = 1; });
 
 // A touch in another tab ends the old cookie a moment before the browser has the new one: a 401 is asked again.
 (async () => {
