@@ -160,7 +160,7 @@ class AnswerTests(unittest.TestCase):
         self.server = os.geteuid() + 1
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.enterContext(patch("parlor_room.terminal_owner.foreground_in_pane", return_value=True))
-        self.enterContext(patch("parlor_room.gemini_terminal.peer_uid", lambda channel: self.server))
+        self.enterContext(patch("parlor_room.gemini_terminal.peer_identity", lambda channel: (os.getpid(), self.server)))
         self.version = self.enterContext(patch("parlor_room.gemini_terminal.process_version", return_value=KNOWN))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="menu-", dir="/tmp"))).resolve()
         native = self.enterContext(contextlib.closing(socket.socket(socket.AF_UNIX)))

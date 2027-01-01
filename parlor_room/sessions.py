@@ -496,10 +496,15 @@ class Session:
             value = event.get("id")
             if value in native:
                 users[value] = native[value]
-            elif self.provider == "claude" and event.get("tool_result") and pictures.is_name(event.get("call_id")):
+            elif self.provider in ("claude", "gemini") and event.get("tool_result") and pictures.is_name(event.get("call_id")):
                 match = re.search(r"^Shown in the chat: ([a-f0-9]{32})(?: [^\n]*)?$", event["text"], re.M)
                 if match:
-                    calls[value] = (event["call_id"], match[1])
+                    call = event["call_id"]
+                    if self.provider == "gemini":
+                        from .gemini_terminal import picture_call
+
+                        call = picture_call(self.adapter.path, self.adapter.before.key, call)
+                    calls[value] = (call, match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
             messages = set(users.values()) | {call for call, _ in calls.values()} | cleared
@@ -539,7 +544,13 @@ class Session:
                 if not rows and receipt and left and (call, receipt) not in self.failed_pictures:
                     left -= 1
                     try:
-                        data, caption = self.adapter.picture(receipt, call)
+                        if self.provider == "gemini":
+                            if not self.adapter.input_socket:
+                                continue
+                            reply = self.adapter.exchange({"type": "picture", "picture": receipt, "call": call}, timeout=2)
+                            data, caption = reply["data"], reply["caption"]
+                        else:
+                            data, caption = self.adapter.picture(receipt, call)
                         if self.provider == "codex":
                             rows = [keep_item(store, self.id, event, receipt, data, caption)]
                         else:

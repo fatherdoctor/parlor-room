@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import pictures, terminal_owner
 from .audit import audit
-from .claude_terminal import ClaudeGate, PictureSend
+from .claude_terminal import ClaudeGate, PictureSend, ShowGate
 from .latest_turn import NO_TURN, LatestTurn
 from .messages import TERMINAL_MULTILINE, typed_text, validate_message
 from .room import image_check
@@ -370,13 +370,14 @@ class GeminiPictureSend(PictureSend):
             time.sleep(0.1)
 
 
-class GeminiGate(RegisteredGate):
+class GeminiGate(ShowGate):
     default_modal_markers = ("upgrade to antigravity cli", "allow?", "allow once?", "do you want to proceed?")
     # Tried with a real `agy` 1.5.30: 20 of 20 pictures arrived, idle and while it worked, also two at once and a JPEG.
     # A Gemini chat takes one to four pictures with a text, and a picture without a text is refused; while Gemini works
     # the page says "Gemini takes no picture in this step. Send it again in a moment." This stays the quick switch: a
     # person sets it to `False` to turn pictures off again, and the gate then refuses such a send.
     pictures_tried = True
+    show_tried = True  # agy 1.5.30 records run_command before its child finishes.
     # Nobody has tried a file with a real `agy`: whether it reads the file that the line names. Until a person has, the
     # page offers no file for Gemini, and the gate keeps none.
     files_tried = False
@@ -416,6 +417,31 @@ class GeminiGate(RegisteredGate):
                                for item in prefixes)):
                 raise ValueError("Interrupt history needs reviewed record prefixes")
             self.interrupt_prefixes = tuple(prefixes)
+
+        if hasattr(self, "helper") and not hasattr(self, "wake"):
+            self.announce()
+
+    def show_calls(self, lines, info):
+        from .gemini_terminal import scan_show
+
+        return scan_show(self, lines, info)
+
+    def show_caller(self, pid, uid, process):
+        from .room.members import Identity
+
+        agent = process["pid"]
+        if pid == agent or not super().show_caller(pid, uid, process):
+            return False
+        # A nested session can address the outer socket directly, skipping command discovery.
+        owner = pictures.Owner()
+        for _ in range(Identity.WALK_STEPS):
+            if pid == agent:
+                return True
+            current = terminal_owner.process_identity(pid, uid)
+            if current is None or owner.gate(pid) is not None:
+                return False
+            pid = current[0]
+        return False
 
     # The transcript
 

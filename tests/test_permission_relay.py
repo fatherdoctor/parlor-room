@@ -117,7 +117,7 @@ class RelayTests(unittest.TestCase):
         for stand_in in (patch("parlor_room.terminal_owner.foreground_in_pane", return_value=True),
                          patch("parlor_room.audit._STRICT_FIELDS", True),
                          patch("parlor_room.claude_terminal.peer_identity", lambda channel: (os.getpid(), self.peer)),
-                         patch("parlor_room.gemini_terminal.peer_uid", lambda channel: self.peer)):
+                         patch("parlor_room.gemini_terminal.peer_identity", lambda channel: (os.getpid(), self.peer))):
             self.enterContext(stand_in)
 
     def config(self, kind, root, caller):

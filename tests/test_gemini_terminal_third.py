@@ -470,7 +470,7 @@ class GeminiGateMoreTests(base.GeminiGateCase, unittest.TestCase):
         turn = self.start_turn()
         with redirect_stderr(StringIO()) as log:
             # Wrong peer UID is rejected without sending a reply and audited.
-            with patch("parlor_room.gemini_terminal.peer_uid", return_value=os.geteuid() + 1):
+            with patch("parlor_room.gemini_terminal.peer_identity", return_value=(os.getpid(), os.geteuid() + 1)):
                 try:
                     self.assertEqual(ask({"type": "status"}), b"")
                 except (ConnectionResetError, BrokenPipeError):
