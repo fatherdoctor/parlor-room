@@ -349,6 +349,23 @@ class Pictures:
                     found[message] = row["message_id"]
         return found
 
+    def use_recorded(self, session, events, users):
+        """Put the recorded ID in the place of the one that this server made: the gate of Gemini can read the same
+        transcript by another path, and the path is a part of the ID. `users` maps an event to its message."""
+        found = self.recorded(session, {users[event["id"]]: event.get("timestamp")
+                                        for event in events if event.get("id") in users})
+        users.update({value: found.get(message, message) for value, message in users.items()})
+
+    def take_late(self, adapter, recent, most):
+        """Ask the gate of Gemini about at most `most` uncertain sends: only its account can compare the pictures. True
+        for news."""
+        unsure = [row["id"] for row in recent if row["state"] == "unsure"][:most]
+        found = adapter.late_receipts(unsure) if unsure else {}
+        for submission, message in found.items():
+            with suppress(Refusal):
+                self.end(submission, "delivered", message)
+        return bool(found)
+
     def visible(self, session, messages):
         if not self.exists():
             return [], {}
@@ -478,7 +495,14 @@ class Pictures:
             return state
 
 
-_lists, _lists_guard = WeakKeyDictionary(), threading.Lock()
+def without_notices(events, users, prompts, attached):
+    """The events without the line "Image not shown" of each message in `prompts` that has its pictures."""
+    return [event for event in events
+            if not (event.get("kind") == "notice" and (message := users.get(event.get("id"))) in prompts
+                    and ("person", message) in attached)]
+
+
+_lists, _lists_guard =WeakKeyDictionary(), threading.Lock()
 
 
 def of(access):
