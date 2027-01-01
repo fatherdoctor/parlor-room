@@ -269,7 +269,9 @@ test("on a phone each offered field has its own target on the bar, and one tap o
         await page.close();
       }
 
-      const { page, emit, context, send, asked } = await openWithOffers(browser, view, OFFERS);
+      // The report names the chosen model as the offer does.
+      const offered = { ...OFFERS, model: { id: "m", choices: [OFFERS.model.choices[0], { id: "claude-opus-5-6", label: "<b>Example 2</b>" }] } };
+      const { page, emit, context, send, asked } = await openWithOffers(browser, view, offered);
       const bar = page.locator(".phone-context");
       const dialog = page.locator("#details-dialog");
       const rows = page.locator("#connection-details");
@@ -292,7 +294,7 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       // The choice goes out; the value waits for the snapshot of the provider, then shows short as on the bar.
       await send(rows.getByRole("button", { name: "<b>Example 2</b>" }));
       await rows.getByText("Asked the session.").waitFor();
-      assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "example-2", confirmed: false }]);
+      assert.deepEqual(await asked(), [{ session: "demo", field: "model", offer: "m", choice: "claude-opus-5-6", confirmed: false }]);
       assert.equal(await model.textContent(), "example-1", "the session has not said it");
       await emit({ context: { ...context, model: "claude-opus-5-6" } });
       await rows.getByText("Now: claude-opus-5-6").waitFor();
@@ -328,11 +330,11 @@ test("on a phone each offered field has its own target on the bar, and one tap o
       await rows.getByText("Asked the session.").waitFor();
       assert.deepEqual((await asked()).at(-1),
         { session: "demo", field: "permission_mode", offer: "p", choice: "open", confirmed: true });
-      await emit({ setting_offers: { model: OFFERS.model } });
+      await emit({ setting_offers: { model: offered.model } });
       assert.equal(await rows.locator(".live-setting-options").count(), 0, "withdrawing the offer closes the list");
       assert.equal(await rows.locator('[data-field="permission_mode"] [role="status"]').textContent(),
         "Asked the session. Waiting for its answer.");
-      await emit({ context: { ...context, permission_mode: "open" }, setting_offers: OFFERS });
+      await emit({ context: { ...context, permission_mode: "open" }, setting_offers: offered });
       await rows.getByText("Now: open").waitFor();
       assert.equal(await permissions.textContent(), "open");
       await page.getByRole("button", { name: "Done" }).click();
