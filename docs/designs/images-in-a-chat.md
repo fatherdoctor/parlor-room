@@ -99,7 +99,7 @@ device. Then the file is opened below the folder of the store: a plain file of t
 the record. Else `404`.
 
 ## 4. From the agent to the person
-**(a) `parlor-room show FILE "caption"`**, run by Claude. **The owner is fixed when the receipt is issued, never at a first look:**
+**(a) `parlor-room show FILE "caption"`** works in all three programs. **Claude Code and Gemini bind the receipt at the gate when the command runs.**
 
 1. The command asks the gate of its session over the owner's socket. The gate takes the process of the caller from the socket, not from its words, and it
    must descend from the agent process of **this** gate (the walk of the room's members [code: `members.Identity`]). Two sessions of one account are two processes.
@@ -110,8 +110,20 @@ the record. Else `404`.
 4. The server sees this line in the answer of a call, and asks **the gate of that session** for the ID **and** the ID of that call. The gate gives the bytes only when
    both are those of the receipt. The server keeps the picture with session, call and direction. **No side opens a path that a transcript names.**
 
-The line in another session, another call or a printed file shows nothing. One rule lets the command pass with no question: `Bash(parlor-room show:*)`. For Codex and
-Gemini there is no `show` yet: the sandbox of Codex denies the write [trial], and its commands share one process for all its threads.
+The line in another session, another call or a printed file shows nothing. The gate checks the caller before and after
+reading the end of the record. It refuses an incomplete last line or an oversized record.
+
+- **Claude Code 2.1.355** pairs the assistant’s `tool_use.id` with `tool_result.tool_use_id`. One rule lets the
+  command pass with no question, `Bash(parlor-room show:*)`.
+- **Gemini (agy 1.5.30)** starts a shell below agy [trial]. A nearer registered agent rules out this gate.
+  After the latest `USER_INPUT`, the model’s completed `PLANNER_RESPONSE` lists `run_command` in `tool_calls`
+  with a JSON-quoted `args.CommandLine`. The first result is the next step, then one per call in order.
+  The matching `GENERIC` step must be absent or `RUNNING`. The receipt names the registered transcript
+  (path digest, device and inode) and that result step. A `SYSTEM_MESSAGE` can wake the same turn.
+- **Codex** shares a process across threads. The command needs write access to the account’s picture
+  folder and leaves a receipt there without a thread. The bridge binds it once to the linked thread and item
+  when a completed `commandExecution` (saved as `CommandExecution`) ran just `parlor-room show`, succeeded
+  and printed only that line. Environment variables choose this route and prove no thread identity.
 
 **(b) Without a new habit**
 
@@ -119,8 +131,8 @@ Gemini there is no `show` yet: the sandbox of Codex denies the write [trial], an
 |---|---|---|
 | Claude, a file tool | **Nothing.** The program knows a tool `SendUserFile`, but a plain terminal session does not have it [trial] | (a) is the way |
 | Claude reads a picture | The bytes are in the transcript | The row says "Image not shown". It is Claude's look, not a message |
-| Codex makes a picture | An item `imageGeneration` with the PNG in `result`, in the event and in the history [trial] | Drawn like (a), from the bytes of `result`, bound to its thread and item. `savedPath` is not used |
-| Gemini makes a picture | A link to a JPEG file in the answer [trial] | The link stays text |
+| Codex makes a picture | 0.179.0 uses `imageGeneration` (saved as `ImageGeneration`). The 0.180.0 record uses `Extension` with `kind: image_gen.generation` | The reader takes the bytes in `result` of a successful item and binds them to its thread and item ID. A saved path alone gives “Picture made” |
+| Gemini makes a picture (agy 1.5.30) | The image generator returns a JPEG path in a `SYSTEM_MESSAGE` [trial] | Gemini can run (a) on that file in the same turn. A link alone stays text |
 
 ## 5. Keeping, and the limits
 | | The room [code] | A chat |

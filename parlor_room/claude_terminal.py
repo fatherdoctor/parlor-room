@@ -100,7 +100,93 @@ def turn_prompt(row):
     return False
 
 
-class ClaudeGate(RegisteredGate):
+class ShowGate(RegisteredGate):
+    """The command and its receipt are the same for both terminal programs."""
+
+    show_tried = True
+
+    def show_caller(self, pid, uid, process):
+        from .room.members import Identity
+
+        return Identity.descends(pid, uid, process)
+
+    def relinked(self):
+        """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
+        the socket of the new process."""
+        super().relinked()
+        if getattr(self, "announced", False):
+            self.announce()
+
+    def picture_session(self):
+        # A tmux tag can be shared by several agents. The endpoint belongs to just this gate.
+        member = getattr(getattr(self, "helper", None), "id", None)
+        return pictures.digest(json.dumps([str(self.endpoint), self.session_id, member]))
+
+    def announce(self):
+        if not self.show_tried:
+            return
+        self.announced = True
+        with contextlib.suppress(OSError, ValueError):
+            owner = pictures.Owner()
+            owner.place.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            folder = pictures.OwnPlace(owner.place.path / "gates", owner.place.path)
+            name = f"{self.owner_pid}.json"
+            data = json.dumps({"socket": str(self.endpoint)}).encode()
+            if owner.gate(self.owner_pid) != data:
+                folder.write(name, data)
+
+    @staticmethod
+    def show_lines(source, info):
+        # The open call stands in the end of the transcript, because the agent waits for this command:
+        # only the last SHOW_TAIL bytes are read, and an open call older than them does not count. They
+        # are read line by line, because a cut record must refuse here, not be skipped.
+        start = max(0, info.st_size - SHOW_TAIL)
+        source.seek(start)
+        if start > 0:
+            # The end can start inside a record; the first piece of a cut line is no whole line.
+            source.readline()
+        while line := source.readline(MAX_RECORD + 1):
+            # A last line without its end can hold a second open call, so it refuses; a record over
+            # MAX_RECORD refuses too.
+            if len(line) > MAX_RECORD or not line.endswith(b"\n"):
+                raise ValueError("Incomplete or oversized transcript record")
+            yield line
+
+    def show(self, request, stream, pid, uid):
+        size = request.get("size")
+        process = {"pid": self.owner_pid, "start_ticks": self.owner_ticks}
+        if (not self.show_tried or uid != self.uid or not self.owner_current() or not self.show_caller(pid, uid, process)
+                or type(size) is not int or not 0 < size <= pictures.SHOW_BYTES
+                or not isinstance(request.get("caption"), str)):
+            return {"accepted": False}
+        data = stream.read(size)
+        if len(data) != size:
+            return {"accepted": False}
+        if hasattr(self, "helper"):
+            with getattr(self, "turnstile", contextlib.nullcontext()):
+                self.helper.keep_up()
+        with self.open_transcript(None) as source:
+            info = os.fstat(source.fileno())
+            if info.st_uid != self.uid:
+                return {"accepted": False}
+            try:
+                calls = self.show_calls(self.show_lines(source, info), info)
+            except ValueError:
+                return {"accepted": False}
+        if (len(calls) != 1 or (self.owner_pid, self.owner_ticks) != (process["pid"], process["start_ticks"])
+                or not self.owner_current() or not self.show_caller(pid, uid, process)):
+            return {"accepted": False, "reason": "Run it alone"}
+        caption = pictures.one_line(request["caption"])
+        try:
+            value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
+        except pictures.Refusal as error:
+            if error.error != pictures.OWNER_FULL:
+                raise
+            return {"accepted": False, "reason": pictures.OWNER_FULL}
+        return {"accepted": True, "picture": value, "caption": caption}
+
+
+class ClaudeGate(ShowGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
     # The guards of a send name the cursor, and the output of a turn moves it.
     looks = 8
@@ -150,13 +236,6 @@ class ClaudeGate(RegisteredGate):
             # `search` did this already for the process that it took. A second time changes nothing.
             ClaudeGate.relinked(self)
         return found
-
-    def relinked(self):
-        """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
-        the socket of the new process."""
-        super().relinked()
-        if getattr(self, "announced", False):
-            self.announce()
 
     def verify_submission(self):
         """The state of `RegisteredGate.verify_submission`, and None while a Claude menu is open."""
@@ -359,83 +438,28 @@ class ClaudeGate(RegisteredGate):
             result["permissions"] = True
         return result
 
-    def picture_session(self):
-        # A tmux tag can be shared by several agents. The endpoint belongs to just this gate.
-        member = getattr(getattr(self, "helper", None), "id", None)
-        return pictures.digest(json.dumps([str(self.endpoint), self.session_id, member]))
-
-    def announce(self):
-        self.announced = True
-        with contextlib.suppress(OSError, ValueError):
-            owner = pictures.Owner()
-            owner.place.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            folder = pictures.OwnPlace(owner.place.path / "gates", owner.place.path)
-            name = f"{self.owner_pid}.json"
-            data = json.dumps({"socket": str(self.endpoint)}).encode()
-            if owner.gate(self.owner_pid) != data:
-                folder.write(name, data)
-
-    def show(self, request, stream, pid, uid):
-        from .room.members import Identity
-
-        size = request.get("size")
-        process = {"pid": self.owner_pid, "start_ticks": self.owner_ticks}
-        if (uid != self.uid or not self.owner_current() or not Identity.descends(pid, uid, process)
-                or type(size) is not int or not 0 < size <= pictures.SHOW_BYTES
-                or not isinstance(request.get("caption"), str)):
-            return {"accepted": False}
-        data = stream.read(size)
-        if len(data) != size:
-            return {"accepted": False}
-        if hasattr(self, "helper"):
-            with self.turnstile:
-                self.helper.keep_up()
+    def show_calls(self, lines, info):
         calls = {}
-        with self.open_transcript(None) as source:
-            info = os.fstat(source.fileno())
-            if info.st_uid != self.uid:
-                return {"accepted": False}
-            # The open call stands in the end of the transcript, because the agent waits for this command:
-            # only the last SHOW_TAIL bytes are read, and an open call older than them does not count. They
-            # are read line by line, because a cut record must refuse here, not be skipped.
-            start = max(0, info.st_size - SHOW_TAIL)
-            source.seek(start)
-            if start > 0:
-                # The end can start inside a record; the first piece of a cut line is no whole line.
-                source.readline()
-            while line := source.readline(MAX_RECORD + 1):
-                # A last line without its end can hold a second open call, so it refuses; a record over
-                # MAX_RECORD refuses too.
-                if len(line) > MAX_RECORD or not line.endswith(b"\n"):
-                    return {"accepted": False}
-                if b'"tool_use"' not in line and b'"tool_result"' not in line:
+        for line in lines:
+            if b'"tool_use"' not in line and b'"tool_result"' not in line:
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or claude_hidden(row):
+                continue
+            message = row.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            for block in content if isinstance(content, list) else ():
+                if not isinstance(block, dict):
                     continue
-                row = json.loads(line)
-                if not isinstance(row, dict) or claude_hidden(row):
-                    continue
-                message = row.get("message")
-                content = message.get("content") if isinstance(message, dict) else None
-                for block in content if isinstance(content, list) else ():
-                    if not isinstance(block, dict):
-                        continue
-                    if row.get("type") == "user" and block.get("type") == "tool_result":
-                        calls.pop(block.get("tool_use_id"), None)
-                    elif row.get("type") == "assistant" and block.get("type") == "tool_use":
-                        inputs = block.get("input")
-                        command = inputs.get("command") if isinstance(inputs, dict) else None
-                        if (isinstance(command, str) and re.search(r"(?:^|[\s/])parlor-room\s+show(?:\s|$)", command)
-                                and pictures.is_name(block.get("id"))):
-                            calls[block["id"]] = True
-        if len(calls) != 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
-            return {"accepted": False, "reason": "Run it alone"}
-        caption = pictures.one_line(request["caption"])
-        try:
-            value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
-        except pictures.Refusal as error:
-            if error.error != pictures.OWNER_FULL:
-                raise
-            return {"accepted": False, "reason": pictures.OWNER_FULL}
-        return {"accepted": True, "picture": value, "caption": caption}
+                if row.get("type") == "user" and block.get("type") == "tool_result":
+                    calls.pop(block.get("tool_use_id"), None)
+                elif row.get("type") == "assistant" and block.get("type") == "tool_use":
+                    inputs = block.get("input")
+                    command = inputs.get("command") if isinstance(inputs, dict) else None
+                    if (isinstance(command, str) and re.search(r"(?:^|[\s/])parlor-room\s+show(?:\s|$)", command)
+                            and pictures.is_name(block.get("id"))):
+                        calls[block["id"]] = True
+        return calls
 
     def send_pictures(self, request, uid, records):
         if uid != self.caller_uid:

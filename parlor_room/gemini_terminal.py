@@ -44,7 +44,7 @@ from .gemini_terminal_parts import (
     TURN_FOOTER, TURN_ID, UNSUPPORTED, UPLOADS, GeminiGate, GeminiPictureSend, attached_pictures, footer_context,
     row_notice_text, turn_id_for_row, upload_digest,
 )
-from .local_socket import clear_socket, peer_uid, unix_server
+from .local_socket import clear_socket, peer_identity, unix_server
 from .messages import MAX_JSON, TERMINAL_MULTILINE, typed_text, validate_message
 from .permission_relay import APPLIED, GONE, UNCERTAIN, VERBS as PERMISSION_VERBS, InnerProducer, permission_reply
 from .pictures import owner_sweeps
@@ -54,7 +54,8 @@ from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import is_rule_line, picture_box, plain_rows, queued_messages
 from .transcript import (
     HistoryScan, MAX_ASKED, MAX_FOLLOWED, MAX_HISTORY_SCAN, MAX_TAIL, NEW, RECEIPT_CLOCK_MARGIN, Receipt,
-    complete_lines_backwards, gemini_media_names, gemini_message_id, gemini_user_text, line_feeds, new_place, recorded_time,
+    complete_lines_backwards, gemini_argument, gemini_media_names, gemini_message_id, gemini_user_text, line_feeds,
+    new_place, recorded_time,
 )
 
 
@@ -383,12 +384,61 @@ class MenuAnswers:
         return UNCERTAIN
 
 
+def picture_call(path, identity, step):
+    """Use the file scope of gemini_message_id for a tool result, which is never a user message."""
+    device, inode = identity
+    return f"{pictures.digest(str(path))[:16]}:{device}:{inode}:{step}"
+
+
+def scan_show(gate, lines, info):
+    """agy numbers results by position in the planner response. A wake stays in the same user turn."""
+    from .codex_adapter_parts import show_command
+
+    calls = set()
+    turn = None
+    for line in lines:
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError
+        step = row.get("step_index")
+        kind = row.get("type")
+        if kind == "USER_INPUT" or gate.interrupted(row):
+            calls.clear()
+            turn = turn_id_for_row(row) if row.get("status") != "CANCELED" else None
+            continue
+        if turn is None or kind == "SYSTEM_MESSAGE":
+            continue
+        if type(step) is not int or step < 0:
+            raise ValueError
+        if step in calls:
+            if kind != "GENERIC" or row.get("source") != "MODEL":
+                raise ValueError
+            if row.get("status") != "RUNNING":
+                calls.remove(step)
+        if kind != "PLANNER_RESPONSE" or row.get("source") != "MODEL" or row.get("status") != "DONE":
+            continue
+        tools = row.get("tool_calls", [])
+        if not isinstance(tools, list):
+            raise ValueError
+        for number, tool in enumerate(tools, step + 1):
+            if not isinstance(tool, dict) or tool.get("name") != "run_command":
+                continue
+            args = tool.get("args")
+            command = gemini_argument(args.get("CommandLine")) if isinstance(args, dict) else None
+            if isinstance(command, str) and show_command(command):
+                if number in calls:
+                    raise ValueError
+                calls.add(number)
+    return [picture_call(gate.transcript, (info.st_dev, info.st_ino), f"step-{number}") for number in calls]
+
+
 class GeminiHandler(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(0.5)
-        uid = peer_uid(self.request)
+        pid, uid = peer_identity(self.request)
+        body = b""
         gate = self.server.gate
-        if uid != gate.caller_uid:
+        if uid not in (gate.caller_uid, gate.uid):
             audit("gate_request", "peer_refused")
             return
         action, outcome, request_id = "gate_request", "invalid", None
@@ -399,21 +449,29 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                 line = stream.readline(MAX_JSON + 1)
                 request = json.loads(line) if len(line) <= MAX_JSON and line.endswith(b"\n") else None
                 kind = request.get("type") if isinstance(request, dict) else None
-                if kind == "send_pictures":
-                    # Broken pictures leave None, and the send is refused below under the ID of the request.
+                if (not isinstance(request, dict) or not isinstance(request.get("id"), str)
+                        or not re.fullmatch(r"[a-f0-9]{32}", request["id"])):
+                    raise ValueError
+                request_id = request["id"]
+                if kind == "show":
+                    action = "gate_show"
+                    reply = gate.show(request, stream, pid, uid)
+                    outcome = "accepted" if reply["accepted"] else "refused"
+                elif uid != gate.caller_uid:
+                    return
+                elif kind == "picture":
+                    body, caption = pictures.redeem(request.get("picture"), gate.picture_session(), request.get("call"))
+                    reply = {"accepted": True, "size": len(body), "caption": caption}
+                    action = None
+                elif kind == "send_pictures":
                     with contextlib.suppress(OSError, ValueError):
                         records = pictures.receive(stream, request.get("pictures"))
-                elif kind == "put_file":
-                    with contextlib.suppress(OSError, ValueError):
-                        data = files.receive(stream, request.get("file"))
-            if (isinstance(request, dict) and isinstance(request.get("id"), str)
-                    and re.fullmatch(r"[a-f0-9]{32}", request["id"])):
-                request_id = request["id"]
-                if kind == "send_pictures":
                     action = "gate_send"
                     reply = gate.send_pictures(request, uid, records) if records else {"state": "unsent"}
                     outcome = reply["state"]
                 elif kind == "put_file":
+                    with contextlib.suppress(OSError, ValueError):
+                        data = files.receive(stream, request.get("file"))
                     action = "gate_file"
                     reply = gate.put_file(request, uid, data) if data else {"accepted": False}
                     outcome = "accepted" if reply["accepted"] else "refused"
@@ -448,13 +506,13 @@ class GeminiHandler(socketserver.BaseRequestHandler):
         except AgentEnded:
             reply = {"accepted": False, "reason": "ended"}
             outcome = "refused"
-        except (OSError, RuntimeError, ValueError, KeyError, RecursionError, pictures.Refusal,
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError, pictures.Refusal,
                 subprocess.SubprocessError):
             outcome = "error"
         if action:
             audit(action, outcome)
         try:
-            self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n")
+            self.request.sendall(json.dumps({"id": request_id, **reply}).encode() + b"\n" + body)
         except OSError:
             pass
 
@@ -463,6 +521,8 @@ def serve(gate):
     clear_socket(gate.endpoint)
     with unix_server(gate.endpoint, GeminiHandler) as server:
         server.gate = gate
+        if isinstance(gate, GeminiGate):
+            gate.announce()
         server.service_actions = owner_sweeps()
         try:
             server.serve_forever()
