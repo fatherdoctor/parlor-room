@@ -240,6 +240,31 @@ class Pictures:
                                         origin="agent", device="", client_id=receipt, message_id=call, place=place,
                                         caption=one_line(caption)))
 
+    def replace_generated(self, session, call, receipt, data):
+        """Keep the latest generated picture for a session and item, or clear it."""
+        if not is_name(session) or not is_name(call) or not is_id(receipt):
+            raise Refusal(422, "invalid_message")
+        image, clean = cleaned(data, SHOW_BYTES) if data is not None else (None, None)
+        with self.transaction() as work:
+            conflict = work.execute("SELECT 1 FROM pictures WHERE origin = 'agent' AND client_id = ?"
+                                    " AND (session != ? OR message_id != ?)", (receipt, session, call)).fetchone()
+            if conflict:
+                raise Refusal(409, "picture_conflict")
+            rows = work.execute("SELECT * FROM pictures WHERE origin = 'agent' AND session = ? AND message_id = ?",
+                                (session, call)).fetchall()
+            if clean is not None and len(rows) == 1 and (
+                    rows[0]["client_id"] == receipt and rows[0]["sha256"] == hashlib.sha256(clean).hexdigest()):
+                # The same picture once more. One that was removed for its age stays away, as in `save_shown`.
+                return self.repeated(rows[0])
+            self.remove(work, [row for row in rows if row["removed_at"] is None])
+            work.execute("DELETE FROM pictures WHERE origin = 'agent' AND session = ? AND message_id = ?",
+                         (session, call))
+            if clean is None:
+                return None
+            self.make_room(work, len(clean))
+            return self.record(self.add(work, clean, image.type, image.width, image.height, session=session,
+                                        origin="agent", device="", client_id=receipt, message_id=call, place=0))
+
     def open(self, session, picture_id, device):
         """The record and the bytes of one picture, for a page of this device that shows this session. A picture with a
         message is for every device; one without is only for the device that sent it."""

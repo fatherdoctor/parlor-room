@@ -19,7 +19,7 @@ from .access import Access
 # `sessions_parts.py`, and the names below moved whole to that file. They stay here so that every name of this
 # module still imports from it, as it did before the split.
 from .codex_adapter import CodexAdapter
-from .codex_adapter_third import MAX_HANDLES, Superseded, unlocked
+from .codex_adapter_third import MAX_HANDLES, NO_PICTURE, Superseded, unlocked
 from .codex_read_bridge import CodexBridgeAdapter
 from .onboard import powers
 from .registry import Registry, parse_grants
@@ -434,7 +434,7 @@ class Session:
 
     def keep_generated(self, item, data):
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]
-        return self.picture_store.save_shown(self.id, item, receipt, data, "")
+        return self.picture_store.replace_generated(self.id, item, receipt, data)
 
     def take_late(self, store, recent):
         """Ask the gate of Gemini about the uncertain sends: only its account can compare the pictures. True for news."""
@@ -482,11 +482,14 @@ class Session:
 
     def decorate_pictures(self, result, history):
         store = self.picture_store
+        events = result.get("events", [])
+        # The mark of the adapter never reaches the page, also without a list.
+        cleared = {event.get("id") for event in events if event.pop(NO_PICTURE, False)}
         if store is None:
             return
-        events = result.get("events", [])
         native = getattr(self.adapter, "picture_messages", {})
         generated = getattr(self.adapter, "generated", {})
+        cleared -= generated.keys()  # A receipt is newer than a mark that it comes with.
         calls = {}
         users = {}
         for event in events:
@@ -505,8 +508,11 @@ class Session:
                     calls[value] = (event["call_id"], match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
-            messages = set(users.values()) | {call for call, _ in calls.values()}
+            messages = set(users.values()) | {call for call, _ in calls.values()} | cleared
             recent, attached = store.visible(self.id, messages)
+            for item in cleared:
+                if ("agent", item) in attached:
+                    self.keep_generated(item, None)
             if self.provider == "gemini" and not history and self.take_late(store, recent):
                 recent, attached = store.visible(self.id, messages)
         except pictures.Refusal:
@@ -531,14 +537,16 @@ class Session:
                     event["message_id"] = users[value]
             elif value in calls:
                 call, receipt = calls[value]
+                # Codex on this account writes its picture straight into the list and gives no receipt. Over the link, a
+                # new receipt for the same item says that a later picture took the place of the kept one.
                 rows = [row for row in attached.get(("agent", call), [])
-                        if self.provider == "codex" or row["client_id"] == receipt]
+                        if receipt is None or row["client_id"] == receipt]
                 if not rows and receipt and left and (call, receipt) not in self.failed_pictures:
                     left -= 1
                     try:
                         data, caption = self.adapter.picture(receipt, call)
                         if self.provider == "codex":
-                            rows = [self.keep_generated(call, data)]
+                            rows = [store.replace_generated(self.id, call, receipt, data)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
                     except pictures.Refusal:
