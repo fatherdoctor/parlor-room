@@ -343,7 +343,7 @@ export const RECEIPT_WAIT_MS = 60000;
 const DECISION_LINES = {
   taken: { text: "Decision sent.", error: false },
   closed: { text: "Too late: this question closed before your answer came. Nothing changed.", error: false },
-  off: { text: "Answers from this page are off.", error: true },
+  off: { text: "Answers from this page are off. Nothing was sent.", error: true },
   unsure: { text: CHECKING, error: true },
 };
 
