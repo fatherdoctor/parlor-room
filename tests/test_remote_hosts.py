@@ -147,7 +147,7 @@ class MalformedTests(Base):
         return base
 
     def cases(self):
-        good_host = {HOST: self.host_row()}
+        self.host_row()          # the call of the row that stood here stays on its own: its value was never read
         return (
             ("not json", b"{"),
             ("empty file", b""),

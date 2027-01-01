@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import exchange_fakes as fakes
-from parlor_room.exchange import keys, outbox, records, roster
+from parlor_room.exchange import keys, records, roster
 from parlor_room.room import members, store
 from parlor_room.room.pipeline import Refusal
 from parlor_room.room.roster import Handles

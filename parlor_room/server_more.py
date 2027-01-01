@@ -68,4 +68,4 @@ class SignIn:
 
 
 # At the end: server.py imports the names above, so this module can also be the first of the two to be imported.
-from . import server  # noqa: E402
+from . import server
