@@ -41,6 +41,7 @@ function useTalk() {
   useEffect(() => {
     const observer = new MutationObserver(() => redraw(count => count + 1));
     observer.observe(events, { childList: true, attributes: true, attributeFilter: ["data-working"] });
+    redraw(count => count + 1);
     return () => observer.disconnect();
   }, []);
   return useStore(({ chats, activeId }) => chats?.[activeId]) ?? null;
