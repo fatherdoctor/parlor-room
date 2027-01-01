@@ -176,7 +176,7 @@ function openStop() {
       page.answer = { resolve, reject };
     }),
   };
-  vm.runInNewContext(declarations(["renderTurnControls", "STOP_WAIT_MS", "turnIsOver", "judgeStop", "stopTurn"]), env);
+  vm.runInNewContext(declarations(["WRITE_OFF", "renderTurnControls", "STOP_WAIT_MS", "turnIsOver", "judgeStop", "stopTurn"]), env);
   page.button = env.stopButton;
   page.press = () => env.stopTurn();
   page.see = change => { Object.assign(state, change); env.renderFooter(); };
@@ -185,7 +185,7 @@ function openStop() {
 }
 
 const taken = page => page.answer.resolve({ ok: true });
-const refused = error => page => page.answer.reject({ status: 422, error });
+const refused = (status, error) => page => page.answer.reject({ status, error });
 const lost = page => page.answer.reject(new TypeError("Failed to fetch"));
 const sees = change => page => page.see({ connection: "connected", ...change });
 const same = sees({});
@@ -211,8 +211,13 @@ const verdicts = [
   ["the stream breaks", [taken, breaks, waits], /^Stopping/],
   ["it is back, and the turn is gone", [taken, breaks, waits, over], /^Stopped/],
   ["it is back, and the turn still works", [taken, breaks, waits, same], /still works/],
+  ["writing is off", [refused(409, "write_off")], /writing.*off/i],
+  ["conflict while the turn runs", [refused(409)], /stop.*not taken/i],
+  ["conflict followed by the end of the turn", [refused(409), over], /turn ended/i],
+  ["the session is gone", [refused(404)], /stop.*not taken/i],
+  ["the server failed", [refused(503), over], /no answer/i],
   ["the answer is lost", [lost, waits, over], /no answer/],
-  ...sentences.map(sentence => [`422: ${sentence}`, [refused(sentence), waits, over],
+  ...sentences.map(sentence => [`422: ${sentence}`, [refused(422, sentence), waits, over],
     { test: line => line === sentence }]),
 ];
 (async () => {
@@ -229,6 +234,7 @@ const verdicts = [
     }
     assert.equal(page.sent, 1, `${name}: one press for one token`);
     const shown = page.state.feedback?.text ?? "";
+    assert.equal(/no answer/i.test(shown), steps.includes(lost) || name === "the server failed", name);
     assert.ok(line.test(shown), `${name}: ${shown}`);
     if (steps.includes(another)) assert.equal(page.button.disabled, false, `${name}: the new turn can be stopped`);
   }
