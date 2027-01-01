@@ -98,6 +98,9 @@ export function sessionStatus(state, label) {
   if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
     return ["working", "Working"];
   }
+  // The words of parlor_room/codex_adapter.py for a saved history that it cannot read. Messages can still be sent, so the
+  // composer says nothing about it: the row under the last message must. An open approval and a running turn come first.
+  if (state.status === "This Codex version is not supported yet.") return ["offline", words()];
   if (state.canSend && state.status === "Connected") return ["ready", "Ready for a message"];
   return ["ready", state.status ? words() : "Connected"];
 }
