@@ -415,7 +415,9 @@ def _status(self):
     self._context = session_context({"model": thread.get("model"), "effort": thread.get("reasoningEffort")})
     self._cwd = thread.get("cwd")
     status = thread.get("status")
-    return status.get("type") if isinstance(status, dict) else None
+    kind = status.get("type") if isinstance(status, dict) else None
+    # A failed turn leaves the thread ready for the next message.
+    return "idle" if kind == "systemError" else kind
 
 
 def _turn_rows(self, limit):
