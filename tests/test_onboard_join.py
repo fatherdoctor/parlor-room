@@ -32,7 +32,8 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, claude_permissions, find, join, member_files, paths, permission_rule, start_agent, units
+from parlor_room.onboard import (allow_api, claude_permissions, find, join, member_files, paths, permission_rule, rule_prompt,
+                                 start_agent, units)
 from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
@@ -528,6 +529,8 @@ class JoinTests(unittest.TestCase):
                 self.assertEqual((record.path("write.enabled").exists(), record.path("wake.enabled").exists()), (write, wake))
                 self.assertNotIn("page_decides", record.read("helper.json"))
                 self.assertEqual(self.powers("claude-rivet"), ("asks", False, False))
+                # Nobody types in the pane of the next run, so its question about the instructions has its answer.
+                member_files.put(record.path(rule_prompt.ANSWER), {"answer": rule_prompt.NO})
 
     def test_a_join_to_another_site_leaves_no_link_behind(self):
         self.agent("rivet")

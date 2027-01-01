@@ -111,6 +111,9 @@ SENTENCES = {
     "rules_damaged": "Parlor could not safely edit {path}. Check its size, encoding and format.",
     "rules_failed": "Parlor could not finish updating {path}. Check the file and the agent's private folder.",
     "rules_question": "Add Parlor instructions for this folder?",
+    "rules_prompt": "{question} Type yes or no, or press Enter to decide later: ",
+    "rules_lost": "The Parlor instructions or allowance of {name} were not found in {path}. "
+                  "To review them again, run: parlor-room join {short} --review-rules",
     "rules_notice": "Other sessions in this folder may use these instructions. Project files may be shared. "
                     "Start a new session to pick up the change. No keeps the link.",
     "rules_yes": "Yes, add",
