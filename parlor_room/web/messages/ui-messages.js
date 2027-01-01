@@ -215,12 +215,14 @@ function dayLineRows(nodes, items, from) {
   // The item each drawn row starts at.
   const starts = [];
   for (let index = 0; index < items.length;) {
-    const start = index;
+    let start = index;
     if (!isStep(items[index])) index++;
     else {
-      let drawn = false;
-      for (; items[index] && isStep(items[index]); index++) if (!folded.has(items[index])) drawn = true;
-      if (!drawn) continue;
+      start = -1;
+      for (; items[index] && isStep(items[index]); index++) {
+        if (start === -1 && !folded.has(items[index])) start = index;
+      }
+      if (start === -1) continue;
     }
     starts.push(start);
   }

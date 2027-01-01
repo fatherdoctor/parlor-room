@@ -247,8 +247,16 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
       },
       [["line", labelOf(day1)], ["activity"], ["message", "m1"], ["line", labelOf(day2)], ["message", "m2"]]],
     ["a row without a time belongs to the day of the row before it",
-      state => { state.events = [chatMsg("e1", utc(2026, 12, 30, 23, 0))]; state.outbox = [waitingCopy(day1)]; draw(state); },
-      [["line", labelOf(utc(2026, 12, 30, 23, 0))], ["message", "e1"], ["message", "sent-1"]]],
+      state => { state.events = [chatMsg("e1", day1), chatMsg("e2", null), chatMsg("e3", day1 + 60)]; draw(state); },
+      [["line", labelOf(day1)], ["message", "e1"], ["message", "e2"], ["message", "e3"]]],
+    ["a hidden result before a visible step does not set its day",
+      state => {
+        state.events = [{ id: "p1", kind: "peer", role: "system", direction: "sent", call_id: "c1", timestamp: day0 },
+          chatMsg("e1", day0), { id: "r1", kind: "tool", role: "system", tool_result: true, call_id: "c1", timestamp: day1 },
+          toolMsg("t1", day2)];
+        draw(state);
+      },
+      [["line", labelOf(day0)], ["activity"], ["message", "e1"], ["line", labelOf(day2)], ["activity"]]],
     ["a waiting message stays below all lines and gets none of its own",
       state => {
         state.events = [chatMsg("e1", utc(2026, 12, 30, 23, 0))]; state.outbox = [waitingCopy(day1)]; draw(state);
@@ -654,6 +662,25 @@ browserTest("Earlier messages in the chat moves the day line above the first row
       assert.deepEqual(starts, ["e39", "e40", "e45"], "one line per day, moved above the first row of the day");
       const after = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
       assert.ok(Math.abs(after - before) <= 2, "reader keeps place");
+
+      // Open the same rows as a search window and load its earlier page.
+      await page.evaluate(async rows => {
+        const { getState } = await import("/core/store.js");
+        const { renderEvents } = await import("/messages/ui-messages.js");
+        const state = getState().chats.kite;
+        state.found = { events: rows, earlier: "e50", week: false };
+        renderEvents(state);
+      }, live);
+      await page.locator(".history").evaluate(node => { node.scrollTop = 0; });
+      const winBefore = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
+      await page.locator(".events .load-earlier").click();
+      await page.locator('.events [data-message-id="e39"]').waitFor({ state: "attached" });
+      assert.deepEqual(await page.locator(".events .date-line").allTextContents(),
+        ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
+      const winStarts = await page.locator(".events > .date-line + .message").evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
+      assert.deepEqual(winStarts, ["e39", "e40", "e45"]);
+      const winAfter = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
+      assert.ok(Math.abs(winAfter - winBefore) <= 2, "reader keeps place in the search window");
     }, {
       history: () => ({
         events: [
