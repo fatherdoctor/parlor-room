@@ -26,14 +26,21 @@ from .terminal_gate_parts import (
     SIZE_FORMAT, VIM_BADGES, AgentEnded, DeliveryUnconfirmed, Handler, owner_sweeps, rows_condition, serve,
 )
 from .terminal_readiness import (
-    classify_terminal, is_rule_line, on_empty_prompt, on_question, plain_rows, screen_busy,
+    claude_menu, classify_terminal, is_rule_line, on_empty_prompt, on_question, plain_rows, screen_busy,
 )
 from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
+
+
+# The pause before a guarded command looks at the pane again, in seconds.
+LOOK_PAUSE = 0.03
 
 
 class Gate(GateScreen):
     tag_option = "@parlor_room_probe"
     default_modal_markers = ()
+    # How many looks one paste, or one Enter, may take (`press_guarded`). More than one only for a guard that names
+    # the cursor.
+    looks = 1
     # One send, from the first look to the receipt in the transcript.
     send_seconds = 2.7
     # True for a gate whose helper looks for the session by the clock: `status` then only reads. It takes no other
@@ -73,6 +80,7 @@ class Gate(GateScreen):
         # The last look at a registered pane: `(reason, rows, cursor_x, cursor_y, steady)`, or None. `steady`
         # says that all pane fields, the cursor too, were equal before and after the capture.
         self.look = None
+        self.cursor_steady = False
         # After an Escape: what `clear_returned` compares, once.
         self.pressed = None
         self.clear_wait = CLEAR_WAIT
@@ -188,6 +196,7 @@ class Gate(GateScreen):
         `status_read_only` it searches for no other process, and it reads the switch through `status_switch`."""
         self.phase = None
         self.look = None
+        self.cursor_steady = False
         rediscovered = False
         find_again = (lambda: False) if status and self.status_read_only else self.find_again
         if not self.owner_current():
@@ -243,6 +252,7 @@ class Gate(GateScreen):
             reason = self.classify_screen(lines, pane["cursor_x"], pane["cursor_y"])
             self.phase = {"ready": "idle", "busy": "busy"}.get(reason)
             self.look = (reason, lines, pane["cursor_x"], pane["cursor_y"], after == marker)
+            self.cursor_steady = after.split(":")[8:10] == marker.split(":")[8:10]
             return reason, state
         if marker != after or not self.owner_current():
             return "unknown", None
@@ -414,6 +424,60 @@ class Gate(GateScreen):
         """The error for a pasted text that got no Enter."""
         return AgentEnded() if self.agent_ended() else DeliveryUnconfirmed()
 
+    def paste_guard(self, state):
+        """Check the pane once more after `load-buffer` and return `(pane_format, marker)` for the paste guard, or None."""
+        if self.inspect(for_send=True) != ("ready", state):
+            return None
+        return (INPUT_FORMAT if self.registered else PANE_FORMAT), state[0]
+
+    def enter_guard(self, state, deadline):
+        """Check the pane once more after the paste and return `(pane_format, marker)` for the guard of Enter, or None.
+
+        tmux knows only the name in front, and a script that runs the agent has the name of its shell. So the living
+        process is checked here, directly before Enter. The paste itself moves the cursor and the history, so only
+        the first 4 fields still hold."""
+        if self.registered and not self.unchanged(state, deadline):
+            return None
+        return INPUT_FORMAT, ":".join(state[0].split(":")[:4])
+
+    def moved(self):
+        """True when a guard gave None only because the cursor moved during its look."""
+        return False
+
+    def press_guarded(self, guard, name, command, word, deadline, *, before=None):
+        """Run `command` in the one tmux command that first compares the pane with the look of `guard()`. True when it
+        ran, and False when nothing was typed. An answer that nobody can read is `DeliveryUnconfirmed`.
+
+        A guard that names the cursor can fail in a normal turn, because output moves the composer. So the gate
+        looks again up to `looks` times, and the guard judges each new screen. `before` is called once, right before
+        the first command that can type."""
+        for turn in range(self.looks):
+            if turn:
+                if time.monotonic() + LOOK_PAUSE >= deadline:
+                    return False
+                time.sleep(LOOK_PAUSE)
+            found = guard()
+            if found is None:
+                if self.moved():
+                    continue
+                return False
+            timeout = self.remaining(deadline)
+            if before is not None:
+                before()
+                before = None
+            try:
+                # One tmux command checks the program in front and types, with no wait between the two.
+                result = self.call("if-shell", "-F", "-t", self.pane, self.pane_condition(*found, name),
+                                   f"{command} ; display-message -p {word}",
+                                   "display-message -p stale", timeout=timeout).strip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise DeliveryUnconfirmed from exc
+            if result == word.encode():
+                return True
+            if result != b"stale":
+                raise DeliveryUnconfirmed
+        return False
+
     def paste(self, message, state, deadline):
         """Paste the text, look at the program and its process again, then press Enter. False or `AgentEnded`
         before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
@@ -422,48 +486,25 @@ class Gate(GateScreen):
         Raw paste (`-r`) preserves LF even when tmux emits no bracketed paste marks. A text of one line has no LF
         and keeps the plain command. Enter stays a separate key after the program check."""
         flags = "-p -r" if "\n" in message else "-p"
-        marker = state[0]
-        pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
         # program is the one that stands behind the armed screen, which the look below compares again.
         name = state[2] if self.registered else self.program()
         buffer = f"parlor-room-probe-{os.getpid()}"
         self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
         try:
-            if self.inspect(for_send=True) != ("ready", state):
-                return self.refused()
-            timeout = self.remaining(deadline)
-            self.before_paste()
-            try:
-                # One tmux command checks the program in front and pastes, with no wait between the two.
-                condition = self.pane_condition(pane_format, marker, name)
-                result = self.call("if-shell", "-F", "-t", self.pane, condition,
-                                   f"paste-buffer {flags} -b {buffer} -t {self.pane} ; display-message -p pasted",
-                                   "display-message -p stale", timeout=timeout).strip()
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise DeliveryUnconfirmed from exc
-            if result == b"stale":
+            if not self.press_guarded(lambda: self.paste_guard(state), name,
+                                      f"paste-buffer {flags} -b {buffer} -t {self.pane}", "pasted", deadline,
+                                      before=self.before_paste):
                 self.nothing_pasted()
                 return self.refused()
-            if result != b"pasted":
-                raise DeliveryUnconfirmed
-            # tmux knows only the name in front, and a script that runs the agent has the name of its shell. So
-            # the living process is checked here, directly before Enter.
-            if self.registered and not self.unchanged(state, deadline):
-                raise self.not_submitted()
-            # The paste itself moves the cursor and the history, so only the first 4 fields still hold.
-            condition = self.pane_condition(INPUT_FORMAT, ":".join(marker.split(":")[:4]), name)
             try:
-                result = self.call("if-shell", "-F", "-t", self.pane, condition,
-                                   f"send-keys -t {self.pane} Enter ; display-message -p sent",
-                                   "display-message -p stale", timeout=self.remaining(deadline)).strip()
+                entered = self.press_guarded(lambda: self.enter_guard(state, deadline), name,
+                                             f"send-keys -t {self.pane} Enter", "sent", deadline)
             except (OSError, subprocess.SubprocessError) as exc:
-                # Enter may have arrived, so this is never `AgentEnded`.
+                # The text is typed, so no failure from here on may read as a refusal.
                 raise DeliveryUnconfirmed from exc
-            if result == b"stale":
+            if not entered:
                 raise self.not_submitted()
-            if result != b"sent":
-                raise DeliveryUnconfirmed
             return True
         finally:
             try:

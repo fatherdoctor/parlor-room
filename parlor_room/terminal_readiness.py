@@ -331,11 +331,15 @@ def classify_terminal(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=
             is_empty = ((line in empty_rows or stripped in stripped_empty)
                         and (prompt_cursor_x is None or cursor_x == prompt_cursor_x))
         if not is_empty:
+            if claude_menu(rows, cursor_x, cursor_y) is not None:
+                return "busy" if screen_busy(rows) else "dialog"
             return "draft"
     else:
         if not line.startswith(PROMPT_PREFIXES):
             return "busy" if screen_busy(rows) else "unknown"
         if stripped not in PROMPT_PREFIXES or cursor_x > len(stripped) + 1:
+            if claude_menu(rows, cursor_x, cursor_y) is not None:
+                return "busy" if screen_busy(rows) else "dialog"
             return "draft"
 
     if screen_busy(rows, cursor_y=cursor_y):
@@ -370,90 +374,266 @@ def on_empty_prompt(rows, cursor_x, cursor_y, *, empty_rows=None, prompt_cursor_
 
 
 # A question of Claude Code that Stop may answer with Escape (docs/designs/stop-a-turn.md, section 4, step 2, and
-# the results for 2.1.356). The last row names the keys; the choices stand under the question.
+# the results for 2.1.356 and 2.1.358). The last row names the keys; the choices stand under the question.
 QUESTION_END = "esc to cancel"
 QUESTION_KEYS = ("tab to amend", "enter to confirm", "enter to select")
 QUESTION_HEAD = "Do you want to"
 # A question of the agent itself has free text for its question. Its head row, under the rule line, reads
-# " Ask · Color", and its last row holds this key.
+# " Ask · Color" (one question) or " Ask  Note   Cover   Submit" (several questions).
 OWN_QUESTION_KEY = "enter to select"
 OWN_QUESTION_SIGN = " · "
-# The row "Do you want to …" can go over more rows in a narrow pane.
+MULTI_QUESTION_HEAD = re.compile(r"^(?:←\s+)?Ask\s+\S.*\s+(?:[☐☑☒✓✔]\s+)?Submit(?:\s+→)?$")
+SUBMIT_HEADS = ("Ready to submit your answers?", "Submit your answers?")
+PLAN_HEADS = ("Would you like to proceed?", "Ready to code?")
+PLAN_FOOTER = "ctrl+g to edit"
+PLAN_HINTS = (
+    "yes, and use auto mode",
+    "manually approve edits",
+    "tell claude what to change",
+    "approve with this feedback",
+    "keep planning",
+    "yes, and accept edits",
+    "yes, clear context",
+)
+# The row "Do you want to …" or "Would you like to proceed?" can go over more rows in a narrow pane.
 QUESTION_HEAD_ROWS = 3
 CHOICE_SIGN = "❯"
 # A choice from the column of the sign on: the sign or a blank, a blank, and "N. text".
 CHOICE = re.compile(r"[❯ ] (?P<number>[1-9][0-9]{0,2})\. \S")
+NUMBERED_LINE = re.compile(r"^(?P<indent> *)(?P<mark>[❯ ]) (?P<number>[1-9][0-9]{0,2})\. \S")
+CHECKBOX_LINE = re.compile(r"^(?P<indent> *)(?P<mark>[❯ ]) (?:\[[ xX✓✔]\]|[☐☑☒✓✔]) \S")
+NUMBERED_TICK = re.compile(r"[❯ ] [1-9][0-9]{0,2}\. (?:\[[ xX✓✔]\]|[☐☑☒✓✔])")
+ACTION_LINE = re.compile(r"^(?P<indent> *)(?P<mark>[❯ ]) (?:Submit(?:\s+\w+){0,2}|Next)\s*$")
+SUBMIT_CHOICE = re.compile(r"[❯ ] [1-9][0-9]{0,2}\. (?:Submit|Next)\b", re.IGNORECASE)
+OTHER_LINE = re.compile(r"^(?P<indent> *)(?P<mark>[❯ ]) (?:Type something else|Other)\b")
 
 
-def on_question(rows, cursor_x, cursor_y):
-    """True when the screen shows a question of Claude Code that one Escape answers with no.
-
-    All of this must hold, and in doubt the answer is False:
-    - the last row that is not blank ends in "esc to cancel" and holds "tab to amend", "enter to confirm" or
-      "enter to select";
-    - the cursor stands on the sign of a row "❯ N. text" above that row. The rows around it are one list: each
-      choice starts in the same column, the numbers go from 1 up with no gap, a further row of a choice has its
-      text right of the numbers, and no other row has the sign. Only blank rows stand between the list and the
-      last row;
-    - right above the first choice stands a row that starts with "Do you want to" (the question can go over
-      `QUESTION_HEAD_ROWS` rows), with a rule line somewhere above it; or, only with "enter to select", the first
-      row under the nearest rule line above holds " · ": the head of a question of the agent itself;
-    - every row from that rule line on can be read.
-
-    The words of a question in a reply, or in a message in the box, do not pass: the cursor of a composer stands
-    on no "❯ N." row, and a rule line and a footer stand under it. A menu that a person opened (`/model`), and
-    the trust question of a new folder, have the list and the last row, but neither head.
-    """
-    if (not isinstance(rows, (list, tuple)) or not all(isinstance(row, str) for row in rows)
-            or type(cursor_x) is not int or cursor_x < 0 or type(cursor_y) is not int or cursor_y < 0):
-        return False
-    end = next((at for at in range(len(rows) - 1, -1, -1) if rows[at].strip()), None)
-    if end is None or cursor_y >= end:
-        return False
-    foot = rows[end].rstrip()
-    if not foot.endswith(QUESTION_END) or not any(key in foot for key in QUESTION_KEYS):
-        return False
-
-    def choice(at):
-        """The number of the choice that starts in row `at`, or None."""
-        row = rows[at]
-        found = None if row[:cursor_x].strip(" ") else CHOICE.match(row, cursor_x)
-        return int(found["number"]) if found else None
-
-    def further(at):
-        """True for a further row of a choice."""
-        row = rows[at]
-        return bool(row.strip()) and not row[:cursor_x + 3].strip(" ")
-
-    if rows[cursor_y][cursor_x:cursor_x + 1] != CHOICE_SIGN or choice(cursor_y) is None:
-        return False
-    first = last = cursor_y
-    while first > 0 and (choice(first - 1) is not None or further(first - 1)):
-        first -= 1
-    while last + 1 < end and (choice(last + 1) is not None or further(last + 1)):
-        last += 1
-    numbers = [number for number in map(choice, range(first, last + 1)) if number is not None]
-    if (choice(first) != 1 or len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1))
-            or [at for at in range(first, last + 1) if rows[at][cursor_x:cursor_x + 1] == CHOICE_SIGN] != [cursor_y]
-            or any(row.strip() for row in rows[last + 1:end])):
-        return False
-
-    rule = None
+def _head_above(rows, first, prefixes):
+    """Find a heading row within `QUESTION_HEAD_ROWS` non-blank rows above `first`, before any rule line."""
     head = first
     while (head > 0 and first - head < QUESTION_HEAD_ROWS and rows[head - 1].strip()
            and not is_rule_line(rows[head - 1])):
         head -= 1
-        if rows[head].lstrip(" ").startswith(QUESTION_HEAD):
-            rule = next((at for at in range(head - 1, -1, -1) if is_rule_line(rows[at])), None)
+        stripped = rows[head].lstrip(" ")
+        if any(stripped.startswith(prefix) for prefix in prefixes):
+            return head
+    return None
+
+
+def _parse_numbered_list(rows, last, action):
+    """Parse a numbered choice list ending at `last` (with optional trailing `action`).
+
+    Returns `(first, sign_col, chosen_y, has_ticks, has_submit)` or `None`.
+    """
+    scan = last
+    while scan >= 0 and rows[scan].strip() and not NUMBERED_LINE.match(rows[scan]):
+        scan -= 1
+    if scan < 0 or not rows[scan].strip():
+        return None
+    found = NUMBERED_LINE.match(rows[scan])
+    sign_col = len(found["indent"])
+    if action is not None and action[1] != sign_col:
+        return None
+
+    def choice(at):
+        row = rows[at]
+        matched = None if row[:sign_col].strip(" ") else CHOICE.match(row, sign_col)
+        return int(matched["number"]) if matched else None
+
+    def further(at):
+        row = rows[at]
+        return bool(row.strip()) and not row[:sign_col + 3].strip(" ")
+
+    if not all(further(at) for at in range(scan + 1, last + 1)):
+        return None
+    first = scan
+    while first > 0:
+        if choice(first - 1) is not None or further(first - 1):
+            first -= 1
+        elif first >= 2 and not rows[first - 1].strip() and SUBMIT_CHOICE.match(rows[first], sign_col):
+            # A multi-select Submit row can sit after one blank row below the last option.
+            prev = first - 2
+            while prev > 0 and further(prev):
+                prev -= 1
+            if choice(prev) == choice(first) - 1:
+                first = prev
+            else:
+                break
+        else:
             break
-    if rule is None and OWN_QUESTION_KEY in foot:
-        above = next((at for at in range(first - 1, -1, -1) if is_rule_line(rows[at])), None)
-        under = None if above is None else next((at for at in range(above + 1, first) if rows[at].strip()), None)
-        if under is not None and OWN_QUESTION_SIGN in rows[under]:
-            rule = above
-    if rule is None:
+    numbers = [number for number in map(choice, range(first, last + 1)) if number is not None]
+    if choice(first) != 1 or len(numbers) < 2 or numbers != list(range(1, len(numbers) + 1)):
+        return None
+    marked = [at for at in range(first, last + 1) if rows[at][sign_col:sign_col + 1] == CHOICE_SIGN]
+    if action is not None and action[2]:
+        marked.append(action[0])
+    if len(marked) != 1:
+        return None
+    has_ticks = any(NUMBERED_TICK.match(rows[at], sign_col) for at in range(first, last + 1))
+    has_submit = action is not None or bool(SUBMIT_CHOICE.match(rows[scan], sign_col))
+    return first, sign_col, marked[0], has_ticks, has_submit
+
+
+def _parse_checkbox_list(rows, last, action):
+    """Parse an unnumbered checkbox list (`[ ] ...`, `☐ ...`) ending at `last` (with optional trailing `action`).
+
+    Returns `(first, sign_col, chosen_y, True, has_submit)` or `None`.
+    """
+    scan = last
+    while scan >= 0 and rows[scan].strip() and not (CHECKBOX_LINE.match(rows[scan]) or OTHER_LINE.match(rows[scan])):
+        scan -= 1
+    if scan < 0 or not rows[scan].strip():
+        return None
+    found = CHECKBOX_LINE.match(rows[scan]) or OTHER_LINE.match(rows[scan])
+    sign_col = len(found["indent"])
+    if action is not None and action[1] != sign_col:
+        return None
+
+    def item(at):
+        row = rows[at]
+        if row[:sign_col].strip(" "):
+            return None
+        matched = CHECKBOX_LINE.match(row) or OTHER_LINE.match(row)
+        return matched if matched and len(matched["indent"]) == sign_col else None
+
+    def further(at):
+        row = rows[at]
+        return bool(row.strip()) and not row[:sign_col + 3].strip(" ")
+
+    if not all(further(at) for at in range(scan + 1, last + 1)):
+        return None
+    first = scan
+    while first > 0 and (item(first - 1) is not None or further(first - 1)):
+        first -= 1
+    boxes = [at for at in range(first, last + 1)
+             if (matched := CHECKBOX_LINE.match(rows[at])) and len(matched["indent"]) == sign_col]
+    if len(boxes) < 2 or boxes[0] != first:
+        return None
+    marked = [at for at in range(first, last + 1) if rows[at][sign_col:sign_col + 1] == CHOICE_SIGN]
+    if action is not None and action[2]:
+        marked.append(action[0])
+    if len(marked) != 1:
+        return None
+    return first, sign_col, marked[0], True, action is not None
+
+
+def _claude_menu_match(rows):
+    """Find a Claude question, multi-select, multi-question, plan, or permission menu at the bottom of `rows`.
+
+    Returns `(kind, sign_col, chosen_y)` where `kind` is `"permission"`, `"question"`, or `"plan"`, or `None`.
+    """
+    if not isinstance(rows, (list, tuple)) or not all(isinstance(row, str) for row in rows):
+        return None
+    end = next((at for at in range(len(rows) - 1, -1, -1) if rows[at].strip()), None)
+    if end is None:
+        return None
+    foot_start = end
+    foot = rows[end].rstrip()
+    if not foot.endswith(QUESTION_END):
+        return None
+    if PLAN_FOOTER not in foot.casefold() and end > 0 and PLAN_FOOTER in rows[end - 1].casefold():
+        foot_start = end - 1
+        foot = rows[end - 1].rstrip() + " " + foot.lstrip()
+    foot_folded = foot.casefold()
+
+    last = next((at for at in range(foot_start - 1, -1, -1) if rows[at].strip()), None)
+    if last is None:
+        return None
+    action = None
+    found_action = ACTION_LINE.match(rows[last])
+    if found_action:
+        action = (last, len(found_action["indent"]), found_action["mark"] == CHOICE_SIGN)
+        last = next((at for at in range(last - 1, -1, -1) if rows[at].strip() and not is_rule_line(rows[at])), None)
+        if last is None:
+            return None
+
+    parsed = _parse_numbered_list(rows, last, action) or _parse_checkbox_list(rows, last, action)
+    if parsed is None:
+        return None
+    first, sign_col, chosen_y, has_ticks, has_submit = parsed
+
+    if action is None:
+        plan_head = _head_above(rows, first, PLAN_HEADS)
+        if plan_head is not None:
+            body = "\n".join(rows[first:last + 1]).casefold()
+            if (PLAN_FOOTER in foot_folded
+                    or (any(key in foot_folded for key in QUESTION_KEYS)
+                        and any(hint in body for hint in PLAN_HINTS))):
+                rule = next((at for at in range(plan_head - 1, -1, -1) if is_rule_line(rows[at])), None)
+                start = plan_head if rule is None else rule
+                if all(row == "" or _line(row) for row in rows[start:end + 1]):
+                    return "plan", sign_col, chosen_y
+
+    if action is None and not has_ticks and any(key in foot_folded for key in QUESTION_KEYS):
+        perm_head = _head_above(rows, first, (QUESTION_HEAD,))
+        if perm_head is not None:
+            rule = next((at for at in range(perm_head - 1, -1, -1) if is_rule_line(rows[at])), None)
+            if rule is not None and all(row == "" or _line(row) for row in rows[rule:end + 1]):
+                return "permission", sign_col, chosen_y
+
+    above = next((at for at in range(first - 1, -1, -1) if is_rule_line(rows[at])), None)
+    floor = (above + 1) if above is not None else 0
+    under = next((at for at in range(floor, first) if rows[at].strip()), None)
+    head_at, multi, single = None, False, False
+    if above is not None and under is not None:
+        head_row = rows[under]
+        if MULTI_QUESTION_HEAD.match(head_row.strip()):
+            head_at, multi = under, True
+        elif OWN_QUESTION_SIGN in head_row:
+            head_at, single = under, True
+    if head_at is None:
+        for at in range(first - 1, max(floor, first - 16) - 1, -1):
+            row = rows[at]
+            if MULTI_QUESTION_HEAD.match(row.strip()):
+                head_at, multi = at, True
+                break
+            if first - at <= 6 and row.lstrip(" ").startswith("Ask" + OWN_QUESTION_SIGN):
+                head_at, single = at, True
+                break
+    if head_at is not None:
+        if multi:
+            footer_ok = any(key in foot_folded for key in ("enter to select", "enter to confirm", "space to toggle"))
+        elif single:
+            footer_ok = (OWN_QUESTION_KEY in foot_folded or "space to toggle" in foot_folded
+                         or ("enter to confirm" in foot_folded and (has_ticks or has_submit)))
+        else:
+            footer_ok = False
+        if footer_ok:
+            start = head_at if above is None else above
+            if all(row == "" or _line(row) for row in rows[start:end + 1]):
+                return "question", sign_col, chosen_y
+
+    submit_head = _head_above(rows, first, SUBMIT_HEADS)
+    if submit_head is not None and any(key in foot_folded for key in ("enter to select", "enter to confirm")):
+        start = submit_head if above is None else above
+        if all(row == "" or _line(row) for row in rows[start:end + 1]):
+            return "question", sign_col, chosen_y
+
+    return None
+
+
+def claude_menu(rows, cursor_x=None, cursor_y=None):
+    """The kind of Claude interactive menu open at the bottom of `rows` (`"question"` or `"plan"`), or `None`.
+
+    Recognizes single questions, multi-select questions, multi-question tabs (including the Submit page),
+    and plan approval menus. A quoted menu in a reply above a composer returns `None`.
+    """
+    if cursor_x is not None and cursor_y is not None and on_empty_prompt(rows, cursor_x, cursor_y):
+        return None
+    found = _claude_menu_match(rows)
+    return found[0] if found is not None and found[0] in ("question", "plan") else None
+
+
+def on_question(rows, cursor_x, cursor_y):
+    """True when the screen shows a question or plan menu of Claude Code that one Escape answers with no.
+
+    The cursor must stand on the `❯` sign of the chosen row so `press_stop` can bind Escape to that cursor.
+    The words of a question in a reply, `/model`, and the trust prompt of a new folder return False.
+    """
+    if type(cursor_x) is not int or cursor_x < 0 or type(cursor_y) is not int or cursor_y < 0:
         return False
-    return all(row == "" or _line(row) for row in rows[rule:end + 1])
+    found = _claude_menu_match(rows)
+    return found is not None and (cursor_x, cursor_y) == (found[1], found[2])
 
 
 # The words of two screens of Claude Code that still draw an empty box: a menu that lost its keys to a text in
@@ -462,8 +642,10 @@ OPEN_DIALOG_WORDS = ("send or clear your message to answer", "claude has a quest
 
 
 def has_dialog_word(rows, modal_markers=()):
-    """True when a row holds a known dialog word: the default ones, those of T3, or one of `modal_markers`."""
+    """True when a row holds a known dialog word or an open Claude menu stands at the bottom."""
     rows = without_helpers(rows)
+    if claude_menu(rows) is not None:
+        return True
     busy = {phrase.casefold() for phrase in BUSY_PHRASES}
     words = [marker.casefold() for marker in (*DEFAULT_MODAL_MARKERS, *OPEN_DIALOG_WORDS, *modal_markers)
              if isinstance(marker, str) and marker.strip() and marker.strip().casefold() not in busy]
@@ -486,6 +668,8 @@ def open_for_wake(rows, cursor_x, cursor_y, *, modal_markers=(), empty_rows=None
     """
     if (not isinstance(rows, (list, tuple)) or type(cursor_x) is not int or type(cursor_y) is not int
             or type(band) is not int or band > 0):
+        return False
+    if claude_menu(rows, cursor_x, cursor_y) is not None:
         return False
     if not on_empty_prompt(rows, cursor_x, cursor_y, empty_rows=empty_rows, prompt_cursor_x=prompt_cursor_x):
         return False
