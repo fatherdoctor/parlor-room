@@ -18,9 +18,6 @@ from parlor_room.onboard import agent_rules, doctor, find, join, member_files, p
 from test_onboard_join import OWN_VARIABLES
 
 
-PROCESS = {"pid": 20, "start_ticks": 200}  # An invented one, by which `doctor` finds the record of its agent.
-
-
 @unittest.skipUnless(os.name == "posix", "requires POSIX folders")
 class RulePromptTests(unittest.TestCase):
     def setUp(self):
@@ -28,6 +25,8 @@ class RulePromptTests(unittest.TestCase):
         environ = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
         self.enterContext(patch.dict(os.environ, {**environ, "HOME": str(self.root)}, clear=True))
         member_files.agents_folder().mkdir(mode=0o700, parents=True)
+        # By ID an invented process, by which `doctor` finds the record of its agent. No two agents share one.
+        self.processes = {}
         # No helper runs here, and no server answers `leave`.
         for name in ("end_helper", "end_running", "ask"):
             self.enterContext(patch.object(join, name, return_value=None))
@@ -43,6 +42,7 @@ class RulePromptTests(unittest.TestCase):
             folder.mkdir(mode=0o700)
             member_files.put(folder / "agent.json", {"id": identifier, "program": program, "name": f"{agent} {name}",
                                                      "folder": str(self.work)})
+            self.processes[identifier] = {"pid": 20 + len(self.processes), "start_ticks": 200}
             self.agents[agent] = next(record for record in member_files.records() if record.id == identifier)
 
     def files(self):
@@ -53,7 +53,7 @@ class RulePromptTests(unittest.TestCase):
         link = self.root / f"{record.id}.json"
         link.write_text("{}")
         member_files.put(record.path("helper.json"), {"id": record.id, "link": str(link), "page_decides": True})
-        member_files.put(record.path("member.json"), {"owner_process": PROCESS})
+        member_files.put(record.path("member.json"), {"owner_process": self.processes[record.id]})
         member_files.make_once(record.path("token"), "x" * 40 + "\n")
         return record
 
@@ -87,7 +87,8 @@ class RulePromptTests(unittest.TestCase):
     def doctor(self):
         """`(exit status, output)` of `doctor` for Rivet alone; the checks of the site and the link are left out."""
         record = self.agents["Rivet"]
-        agent = find.Agent(record.program, PROCESS["pid"], PROCESS["start_ticks"], record.work, "Rivet", None,
+        process = self.processes[record.id]
+        agent = find.Agent(record.program, process["pid"], process["start_ticks"], record.work, "Rivet", None,
                            find.NOT_NAMED, None, None, None, True)
         with (patch.object(doctor, "site_lines", return_value=[]), patch.object(doctor, "unit_lines", return_value=[]),
               patch.object(doctor, "running_lines", return_value=[]), patch.object(doctor, "agent_lines", return_value=[]),
