@@ -106,6 +106,14 @@ function FileBox({ file }) {
   `;
 }
 
+// The command that showed a picture, folded below its caption. As in a line of steps, its words are text and never markup.
+function StepBox({ title, text }) {
+  return html`<details class="file-box">
+    <summary class="file-head">${title}</summary>
+    <pre tabindex="0" aria-label="Text of the step">${text}</pre>
+  </details>`;
+}
+
 // The browser skips the content of a settled row that is out of sight (messages.css). It does so only after the row was laid
 // out once and its height is known: with a guess the list would change its height, and the text would move below the reader.
 // `data-measured` says that the height is there.
@@ -193,7 +201,8 @@ function WaitingChange({ item: { change, editor, busy } }) {
 }
 
 // `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp`, `file` and `pictures`, and then the
-// `session` of its pictures. The text of a `picture` is its caption, and never markup. A message that the user
+// `session` of its pictures. The text of a `picture` is its caption, and never markup. One that a command of Codex showed
+// has the title of that step in `summary` and its words in `step`. A message that the user
 // sent in this page can have `delivery` and a status `line` (ui-outbox.js). Failed sends can also have options, and one that
 // waits in the queue has `change` while it can be edited or removed there.
 export function MessageRow({ item }) {
@@ -239,6 +248,7 @@ export function MessageRow({ item }) {
         from=${role === "user" ? "you" : "the agent"} />` : null}
       ${item.kind === "picture" ? html`<div class="copy">${text}</div>`
         : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`}
+      ${item.kind === "picture" && item.step ? html`<${StepBox} title=${item.summary} text=${item.step} />` : null}
       ${item.file ? html`<${FileBox} file=${item.file} />` : null}
     </${Bubble}>
   `;

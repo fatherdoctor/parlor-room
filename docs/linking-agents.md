@@ -630,8 +630,9 @@ folder to the writable roots of Codex, or name a folder inside them with `PARLOR
 and for Codex alike. Which permission the pinned Codex offers for this write has not been tried with a real Codex
 for this card: the release trial must see it.
 
-The page shows the picture in the place of the command's row. The caption of a Codex picture is kept with it in the
-agent account and does not reach the page yet.
+The page shows the picture with its caption at the row of the command, and the command stands folded below the
+caption. The server keeps its own copy of both, so they stay when the bridge starts again. After 30 days the row says
+"Picture removed" and keeps the caption.
 
 A Codex thread that the server reads directly, with no bridge, does not bind pictures yet.
 

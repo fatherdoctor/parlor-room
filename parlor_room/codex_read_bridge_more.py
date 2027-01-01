@@ -77,6 +77,52 @@ def decision_reply(adapter, request):
     return {"accepted": True}
 
 
+# The pictures of the items of a Codex chat, for `Session.decorate_pictures`. A picture that Codex made has a row of its
+# own; one that Codex showed with `parlor-room show` belongs to the step of that command.
+
+
+def is_step(event):
+    """True for a command or another tool step. The live row of a picture that Codex made is a tool row too, but it
+    has no `summary`."""
+    return event.get("kind") == "tool" and bool(event.get("summary"))
+
+
+def codex_items(events, generated):
+    """The person's messages, and the items that can have a picture with the receipt of the bridge. Every step is among
+    these, with None when the bridge names none: the server can keep its picture from before."""
+    users, calls = {}, {}
+    for event in events:
+        value = event.get("id")
+        if event.get("role") == "user":
+            users[value] = value
+        elif value in generated or is_step(event):
+            calls[value] = (value, generated.get(value))
+    return users, calls
+
+
+def item_receipt(session, item):
+    """The receipt of the server's own row for an item: the same one after every restart."""
+    return pictures.digest(json.dumps([session, item]))[:32]
+
+
+def keep_item(store, session, event, receipt, data, caption):
+    """Keep the picture that the bridge gave for this item. A later picture that Codex made takes the place of the
+    first one and has no caption; a step has one picture for good."""
+    item = event["id"]
+    if is_step(event):
+        return store.save_shown(session, item, item_receipt(session, item), data, caption)
+    return store.replace_generated(session, item, receipt, data)
+
+
+def picture_row(event, caption):
+    """Make this row the one of its picture: the text is the caption. The row of a Codex command keeps its title in
+    `summary` and its words in `step`, so that the page still shows the command there."""
+    title = event.pop("summary", None)
+    if title and event["kind"] == "tool" and not event.get("tool_result"):
+        event.update(summary=title, step=event["text"])
+    event.update(kind="picture", text=caption)
+
+
 class CodexBridgeAdapter:
     multiline = True
     queued_input = True

@@ -250,6 +250,20 @@ console.log("A peer row does not start a user turn. A reply has no buttons.");
 
 // --- The chip below a reply, and the number of helpers in the working line: the fixtures stand above. ---
 if (!process.env.BASELINE_APP) {
+// A picture that a command of Codex showed, and one that Codex made. The first has its command in the same row.
+const command = "parlor-room show shelf.png '<b>The shelf</b>'";
+const pictureRow = more => ({ kind: "picture", role: "system", timestamp: at, pictures: [{ width: 4, height: 3, removed: true }], ...more });
+const pictureRows = sandbox.eventRows([pictureRow({ id: "call-1", text: "The shelf", summary: "Command", step: command }),
+  pictureRow({ id: "made-1", text: "" })]);
+assert.deepEqual(plain(pictureRows.map(row => row.dataset.messageId)), ["call-1", "made-1"], "each picture has one row");
+const [withCommand, alone] = pictureRows.map(row => row.children[0].children);
+const fold = withCommand.find(child => child.tag === "details");
+assert.deepEqual(withCommand.slice(0, 2).map(textOf), ["Picture removed", "The shelf"]);
+assert.ok(fold && !fold.open, "the command is folded");
+assert.deepEqual(plain(fold.children.map(textOf)), ["Command", command], "the command is text");
+assert.equal(alone.some(child => child.tag === "details"), false, "a made picture has no command");
+console.log("A shown picture has its caption and its folded command in one row.");
+
 const chipCases = [
   ["one reply, one chip, both sides", finishedTurn, { latest: true }, [["r1", 140, 12, [["src/notes/alpha.js", 140, 12]]]]],
   ["a side of zero is left out", [askOf("u1"), toolCall("c1", "Write"), resultOf("c1", [change("a.js", 5, 0)]), answerOf("r1")], { latest: true },
