@@ -280,7 +280,7 @@ export async function putAttached(session, state, copy) {
     if (atMenu) {
       settle(copy, "sent", "", "queued");
       copy.mark = newPictureId();
-      state.answerPending = true;
+      state.answerPending = state.menuWait = true;
     } else {
       settle(copy, known, known === "unsent" ? unsentLine(copy, answer) : answer?.queued === true ? QUEUED : "");
     }

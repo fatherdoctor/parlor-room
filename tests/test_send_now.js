@@ -149,6 +149,16 @@ async function testClaudeMenuWaiting() {
     // Array.from of this realm: the outbox is an array of the vm context, and a strict comparison sees that.
     assert.deepEqual(Array.from(state.outbox, copy => copy.stage), ["queued", "queued", "queued"], kind);
 
+    // A snapshot that cannot send is not the end of the menu: a person scrolls the terminal, or it does not answer.
+    const unread = async () => {
+      Object.assign(state, { canSend: false, status: "Terminal state is unknown. Send from the terminal.", answerPending: false });
+      env.renderFooter();
+      await new Promise(resolve => setImmediate(resolve));
+      state.canSend = true;
+    };
+    await unread();
+    assert.equal(attempts.length, 0, `${kind}: nothing sent while the terminal cannot be read`);
+
     // Closing the menu drains all waiting messages in order through the existing outbox path.
     state.status = closedStatus;
     state.controls = closedStatus === "Working" ? { active: true, stop: "stop-mark" } : null;
@@ -203,7 +213,9 @@ async function testClaudeMenuWaiting() {
     env.sendMessage();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([attempts.length, state.outbox[0].stage], [1, "queued"], `${kind} short menu: waits`);
-    state.answerPending = false;
+    await unread();
+    assert.equal(attempts.length, 1, `${kind} short menu: waits while the terminal cannot be read`);
+    state.status = "Connected";
     env.renderFooter();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([attempts.length, state.outbox[0].delivery], [2, "delivered"], `${kind} short menu: goes`);
@@ -246,6 +258,9 @@ async function testClaudeMenuWaiting() {
         await new Promise(resolve => setImmediate(resolve));
         state.status = closedStatus;
       }
+      await unread();
+      assert.equal(attempts.length, 1, `${label}: nothing goes while the terminal cannot be read`);
+      state.status = closedStatus;
       // The heartbeat.
       state.answerPending = false;
       env.renderFooter();

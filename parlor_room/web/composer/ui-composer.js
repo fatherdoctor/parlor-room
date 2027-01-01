@@ -244,6 +244,8 @@ export function renderFooter() {
   const answeredHere = !state.pending?.length && state.resolved?.size > 0;
   // The terminal can report a dialog independently of the permission cards.
   const menuOpen = /^Claude has a (?:question|plan) open\./.test(state.status ?? "");
+  // From a menu on, also one that only an answer named, until a snapshot without one can send (mayTakeNext).
+  state.menuWait = menuOpen || Boolean(state.menuWait && (!state.canSend || state.answerPending));
   const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
   const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
@@ -364,7 +366,11 @@ function showOwnMessage(state) {
 
 // Some sessions take no message before the last one is confirmed. What the stream brings after
 // an open answer says so: a snapshot, or a heartbeat when nothing changed.
-const mayTakeNext = state => !state.answerPending && !/^Claude has a (?:question|plan) open\./.test(state.status ?? "") && (state.canSend || state.delivery !== "pending");
+function mayTakeNext(state) {
+  if (state.answerPending || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")) return false;
+  // After a menu a snapshot that cannot send says nothing of its end: the terminal is scrolled, slow or away.
+  return state.canSend || (!state.menuWait && state.delivery !== "pending");
+}
 
 // Sends the waiting messages one after the other, so that they keep their order. Nothing is ever sent again by itself.
 async function emptyOutbox(session, state) {
@@ -419,7 +425,7 @@ async function put(session, state, copy) {
       settle(copy, "sent", "", "queued");
       // Only a snapshot changes the status. A menu that closed before the next one leaves no word of its end, so a
       // status written here could hold the message for good. The next heartbeat lets it try again.
-      state.answerPending = true;
+      state.answerPending = state.menuWait = true;
       return;
     }
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, text)) return;
