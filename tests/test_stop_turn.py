@@ -156,9 +156,9 @@ class RefusalTests(StopCase):
         def locked(self):
             self.enterContext(self.gate.lock())
 
-        screen = lambda rows: lambda self: self.show(rows)  # noqa: E731
-        box = lambda **values: lambda self: [setattr(self.terminal, *item) for item in values.items()]  # noqa: E731
-        both = lambda *steps: lambda self: [step(self) for step in steps]  # noqa: E731
+        screen = lambda rows: lambda self: self.show(rows)
+        box = lambda **values: lambda self: [setattr(self.terminal, *item) for item in values.items()]
+        both = lambda *steps: lambda self: [step(self) for step in steps]
         known = screen(QUESTIONS["a new file"][1])
         # name, what happens before the request, the request's changes, the word, whether the page was offered Stop.
         cases = (
