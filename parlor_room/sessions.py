@@ -21,6 +21,7 @@ from .access import Access
 from .codex_adapter import CodexAdapter
 from .codex_adapter_third import MAX_HANDLES, NO_PICTURE, Superseded, unlocked
 from .codex_read_bridge import CodexBridgeAdapter
+from .codex_read_bridge_more import codex_items, is_step, item_receipt, keep_item, picture_row
 from .onboard import powers
 from .registry import Registry, parse_grants
 from .sessions_parts import (ADAPTERS, PRIVATE_NETS, SNAPSHOT_WAIT_SECONDS, WORKING_SECONDS, _remote_views_lock,
@@ -433,8 +434,7 @@ class Session:
         return answer
 
     def keep_generated(self, item, data):
-        receipt = pictures.digest(json.dumps([self.id, item]))[:32]
-        return self.picture_store.replace_generated(self.id, item, receipt, data)
+        return self.picture_store.replace_generated(self.id, item, item_receipt(self.id, item), data)
 
     def take_late(self, store, recent):
         """Ask the gate of Gemini about the uncertain sends: only its account can compare the pictures. True for news."""
@@ -490,17 +490,11 @@ class Session:
         native = getattr(self.adapter, "picture_messages", {})
         generated = getattr(self.adapter, "generated", {})
         cleared -= generated.keys()  # A receipt is newer than a mark that it comes with.
-        calls = {}
-        users = {}
+        users, calls = codex_items(events, generated) if self.provider == "codex" else ({}, {})
         for event in events:
             event.pop("pictures", None)
             value = event.get("id")
-            if self.provider == "codex":
-                if event.get("role") == "user":
-                    users[value] = value
-                elif value in generated:
-                    calls[value] = (value, generated[value])
-            elif value in native:
+            if value in native:
                 users[value] = native[value]
             elif self.provider == "claude" and event.get("tool_result") and pictures.is_name(event.get("call_id")):
                 match = re.search(r"^Shown in the chat: ([a-f0-9]{32})(?: [^\n]*)?$", event["text"], re.M)
@@ -537,16 +531,18 @@ class Session:
                     event["message_id"] = users[value]
             elif value in calls:
                 call, receipt = calls[value]
+                step = self.provider == "codex" and is_step(event)
                 # Codex on this account writes its picture straight into the list and gives no receipt. Over the link, a
-                # new receipt for the same item says that a later picture took the place of the kept one.
+                # new receipt for the same item says that a later picture took the place of the kept one. A step has one
+                # picture for good, so what the server keeps for it needs no bridge.
                 rows = [row for row in attached.get(("agent", call), [])
-                        if receipt is None or row["client_id"] == receipt]
+                        if step or receipt is None or row["client_id"] == receipt]
                 if not rows and receipt and left and (call, receipt) not in self.failed_pictures:
                     left -= 1
                     try:
                         data, caption = self.adapter.picture(receipt, call)
                         if self.provider == "codex":
-                            rows = [store.replace_generated(self.id, call, receipt, data)]
+                            rows = [keep_item(store, self.id, event, receipt, data, caption)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
                     except pictures.Refusal:
@@ -555,6 +551,9 @@ class Session:
                         # The next snapshot retries when the gate fails to return a usable reply.
                         pass
                 if rows:
+                    if step:
+                        shown.append(event)
+                        event = picture_row(event)
                     event.update(kind="picture", text=rows[0]["caption"])
                     event.pop("summary", None)
             if rows:
