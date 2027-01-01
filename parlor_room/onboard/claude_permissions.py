@@ -33,7 +33,7 @@ from parlor_room.local_socket import peer_uid
 from parlor_room.masking import mask_text
 from parlor_room.onboard.member_files import locked, make_once, put, read_private
 from parlor_room.onboard.person import NoPerson, need_person
-from parlor_room.permission_relay import MAX_LINE, MAX_NAME, read_content, separated
+from parlor_room.permission_relay import MAX_ENTRY, MAX_FORM, MAX_LINE, MAX_NAME, read_content, separated
 from parlor_room.questions import PLAN_CHOICES, QUESTION_CHOICES
 from parlor_room.transcript_file import open_transcript
 
@@ -370,7 +370,8 @@ def opening(request, parts, cut, lifetime, fields=(), kind=None):
         return None  # A question is shown as it came, or not at all.
     cut = True
     full = dict(context)
-    keep = {label: min(len(value), MAX_LINE) for label, value in full.items()}  # More than a line never fits.
+    limit = MAX_FORM if kind else MAX_ENTRY
+    keep = {label: min(len(value), limit) for label, value in full.items()}
     while read_content(message()) is None:
         label = max((label for label in keep if keep[label]), key=lambda label: len(json.dumps(context[label])),
                     default=None)

@@ -36,7 +36,7 @@ let browser;
 before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH }); });
 after(() => browser?.close());
 
-async function open(id, viewport = { width: 1280, height: 800 }, more = {}) {
+async function open(id, viewport = { width: 1280, height: 800 }, more = {}, entries = sessions) {
   const page = await browser.newPage({ viewport, ...more });
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
@@ -53,7 +53,7 @@ async function open(id, viewport = { width: 1280, height: 800 }, more = {}) {
   const decisions = [];
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
-    if (file === "/api/sessions") return route.fulfill({ json: { sessions } });
+    if (file === "/api/sessions") return route.fulfill({ json: { sessions: entries } });
     // Each decision stays open until the test answers it.
     if (file === "/api/decision") return decisions.push({ body: route.request().postDataJSON(), route });
     return serveApp(route, file);
@@ -118,8 +118,11 @@ test("each word has its closed line, which opens with a click and with Enter", a
   const markup = "<img src=x onerror=\"window.ran = true\"> **bold**";
   await emit([], { events: talk, answered: [line("w1", "allowed", 110, { short: markup, summary: markup }),
     line("w2", "denied", 120, { cut: true }), line("w3", "expired", 130), line("w4", "unsure", 140)] });
-  assert.deepEqual(await heads(page).allTextContents(), [`Allowed once: ${markup}`, "Denied: git push",
-    "Expired: git push", "Not sure it arrived: git push"]);
+  const labels = await heads(page).allTextContents();
+  assert.deepEqual(labels.slice(0, 2), [`Allowed once: ${markup}`, "Denied: git push"]);
+  assert.match(labels[2], /time.*over.*nothing.*allowed/i);
+  assert.match(labels[3], /not known.*counted/i);
+  assert.equal(await answers(page).locator("button").count(), 0);
   assert.equal(await answers(page).locator(".answered-body").filter({ visible: true }).count(), 0);
   for (const head of await heads(page).all()) assert.ok((await head.boundingBox()).height >= 44);
   assert.equal(await page.locator("#events > .activity, #events > .answered[data-message-id]").count(), 0);
@@ -130,7 +133,7 @@ test("each word has its closed line, which opens with a click and with Enter", a
   assert.deepEqual(await answers(page).evaluateAll(nodes => nodes.map(node => [node.open,
     node.querySelector(".approval-cut")?.textContent ?? "", node.querySelector(".answered-note")?.textContent ?? ""])), [
     [true, "", ""], [true, "Not all of it is shown here.", ""],
-    [true, "", "Nobody answered here in time. The question was left to the terminal."],
+    [true, "", ""],
     [true, "", "Look in the terminal."]]);
   assert.equal(await answers(page).first().locator(".answered-summary").textContent(), markup);
   assert.deepEqual(await answers(page).first().locator(".approval-text").allTextContents(), ["git push origin demo"]);
@@ -246,3 +249,70 @@ for (const [view, viewport, options] of [
     await page.close();
   });
 }
+
+test("only a live expired Claude prompt can stop and send a single new message", async () => {
+  const controls = { active: true, stop: "turn" };
+  for (const [name, provider, word, stop, count] of [
+    ["stopped", "claude", "expired", true, 1], ["refused", "claude", "expired", true, 0],
+    ["timeout", "claude", "expired", true, 0], ["new turn", "claude", "expired", true, 0],
+    ["no stop", "claude", "expired", false, 0], ["uncertain", "claude", "unsure", true, 0],
+    ["automatic", "gemini", "expired", true, 0], ["viewer", "claude", "expired", true, 0],
+    ["old", "claude", "expired", true, 0], ["unseen", "claude", "expired", true, 0],
+    ["different prompt", "claude", "expired", true, 0],
+  ]) {
+    const entries = name === "viewer" ? sessions.map(row => ({ ...row, send: false, approvals: false })) : sessions;
+    const { page, emit, notice } = await open(provider, undefined, {}, entries);
+    const calls = [];
+    let finishStop;
+    const stopWait = new Promise(resolve => { finishStop = resolve; });
+    await page.route("**/api/{control,send}", async route => {
+      const call = route.request().postDataJSON();
+      calls.push(call);
+      if (name === "new turn" && call.action === "stop") await stopWait;
+      return route.fulfill(name === "refused" ? { status: 409, json: {} } : { json: { ok: true } });
+    });
+    await page.clock.install();
+    const answered = [line("last", word, Math.floor(Date.now() / 1000))];
+    if (name === "old") await emit([], { answered });
+    const waiting = { answered, status: OPEN, controls: stop ? controls : null };
+    if (!["old", "unseen"].includes(name)) {
+      await emit([{ ...questions[provider], id: name === "different prompt" ? "other" : "last" }],
+        { controls: waiting.controls });
+    }
+    await emit([], waiting);
+    const ask = notice.locator("button");
+    if (!stop || ["uncertain", "automatic", "viewer", "old", "unseen", "different prompt"].includes(name)) {
+      assert.equal(await ask.count(), 0, name);
+    } else {
+      const response = page.waitForResponse("**/api/control");
+      await ask.evaluate(button => { button.click(); button.click(); });
+      if (name === "new turn") {
+        await emit([], { ...waiting, controls: { ...controls, stop: "next" } });
+        await emit([], { answered, phase: "idle" });
+      }
+      finishStop();
+      await response;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+      await emit([], waiting);
+      assert.deepEqual(calls.map(call => call.action), ["stop"], name);
+      if (name === "timeout") {
+        await page.clock.fastForward(4000);
+        await page.evaluate(() => window.testEmit("heartbeat", {}));
+        await page.clock.fastForward(4100);
+      }
+      if (!count) assert.match(await notice.innerText(), /nothing.*sent/i, name);
+      await emit([], { answered });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+      assert.equal(calls.length, 1, name);
+      const sent = count && page.waitForRequest("**/api/send");
+      await emit([], { answered, phase: "idle" });
+      await emit([], { answered, phase: "idle" });
+      if (sent) await sent;
+      assert.equal(calls.length, count + 1, name);
+      if (count) {
+        assert.equal(calls[1].text, "Nobody answered your last question in time. Please ask it again.", name);
+      }
+    }
+    await page.close();
+  }
+});
