@@ -169,22 +169,140 @@ test("an image has its words and its place before it loads, and the feed does no
   }, { serve: route => { waiting.push(route); } });
 });
 
-test("an image opens at its full size in the page, and closing it returns to the image", async () => {
+test("the room viewer fits the window and keeps zoom and movement on the picture", async () => {
+  const sizes = [[2000, 500], [300, 3600], [120, 90]];
+  const pictures = sizes.map(([width, height]) => solidPng(width, height));
+  const rows = sizes.map((_, index) => own(index + 1));
+  const images = Object.fromEntries(rows.map((row, index) => [row.id, record(index + 1, ...sizes[index])]));
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1, `${actual} should be near ${expected}`);
+
   await withRoom(async ({ page, emit }) => {
-    await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1, 3000, 3000) }));
-    await page.getByRole("button", { name: "Image from You" }).click();
-    const view = page.locator("dialog.image-view[open]");
-    await view.waitFor();
-    assert.equal(await view.getAttribute("aria-label"), "Image from You");
-    const full = await view.locator("img").boundingBox();
-    assert.deepEqual([full.width, full.height], [3000, 3000]);
-    const outer = await view.boundingBox();
-    assert.ok(outer.width <= 1280 && outer.height <= 720, "the view stays in the window and its image scrolls");
-    assert.ok(await view.locator(".image-scroll").evaluate(node => node.scrollHeight > node.clientHeight));
-    await view.getByRole("button", { name: "Close" }).click();
+    await emit(snapshotOf(rows, images));
+    const view = page.getByRole("dialog", { name: "Image from You" });
+    const image = view.getByRole("img");
+    const close = view.getByRole("button", { name: "Close" });
+    const openers = page.getByRole("button", { name: "Image from You" });
+    const open = async index => {
+      await until(() => page.evaluate(() => !history.state?.largePicture), "the previous view history");
+      await openers.nth(index).click();
+      await until(() => image.evaluate((node, width) => node.naturalWidth === width, sizes[index][0]), "the opened image");
+    };
+    for (const [width, height, colorScheme] of [[390, 844, "light"], [844, 390, "dark"], [1280, 720, "light"]]) {
+      await page.setViewportSize({ width, height });
+      await page.emulateMedia({ colorScheme });
+      for (const [index, [naturalWidth, naturalHeight]] of sizes.entries()) {
+        await open(index);
+        const fit = Math.min(1, width / naturalWidth, height / naturalHeight);
+        assert.deepEqual(await view.boundingBox(), { x: 0, y: 0, width, height });
+        const box = await image.boundingBox();
+        near(box.width, naturalWidth * fit);
+        near(box.height, naturalHeight * fit);
+        near(box.x * 2 + box.width, width);
+        near(box.y * 2 + box.height, height);
+        assert.equal(await view.getByRole("heading").count(), 0);
+        const surface = await view.evaluate(node => {
+          const style = getComputedStyle(node);
+          // Drawn, because the browser can write a mixed color in more than one form.
+          const pen = document.createElement("canvas").getContext("2d");
+          pen.fillStyle = style.backgroundColor;
+          pen.fillRect(0, 0, 1, 1);
+          return { edge: [style.borderTopWidth, style.borderRadius, style.padding, style.margin].map(parseFloat),
+            shade: [...pen.getImageData(0, 0, 1, 1).data] };
+        });
+        assert.deepEqual(surface.edge, [0, 0, 0, 0]);
+        assert.ok(surface.shade[3] === 255 && surface.shade.slice(0, 3).every(channel => channel < 32), String(surface.shade));
+        const button = await close.boundingBox();
+        assert.deepEqual([button.width, button.height], [44, 44]);
+        assert.ok(button.y >= 0 && button.y <= 16 && width - button.x - button.width <= 16);
+        await close.click();
+        await view.waitFor({ state: "detached" });
+        assert.ok(await openers.nth(index).evaluate(node => node === document.activeElement));
+      }
+    }
+
+    await open(0);
+    const start = await image.boundingBox();
+    const button = await close.boundingBox();
+    const feedPosition = () => page.locator(".feed").evaluate(node => node.scrollTop);
+    const scroll = await feedPosition();
+    const touch = steps => page.evaluate(steps => {
+      for (const [type, pointerId, clientX, clientY] of steps) {
+        document.elementFromPoint(clientX, clientY).dispatchEvent(new PointerEvent(`pointer${type}`, {
+          bubbles: true, pointerType: "touch", pointerId, button: 0, clientX, clientY,
+        }));
+      }
+    }, steps);
+    await touch([
+      ["down", 1, 550, 360], ["down", 2, 650, 360],
+      ["move", 1, 520, 360], ["move", 2, 720, 360],
+    ]);
+    let box = await image.boundingBox();
+    near(box.width, start.width * 2);
+    near(box.x + box.width / 2, 700);
+    assert.deepEqual(await close.boundingBox(), button);
+    assert.ok(await close.evaluate(node => {
+      const { x, y } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + 22, y + 22));
+    }));
+    assert.equal(await feedPosition(), scroll);
+    await touch([["up", 2, 720, 360], ["move", 1, 520, 30], ["up", 1, 520, 30]]);
+    // Synthetic pointers make no click of their own.
+    await page.locator(".image-stage").dispatchEvent("click", { clientX: 520, clientY: 30 });
+    assert.equal(await view.count(), 1);
+    await page.keyboard.press("0");
+    assert.deepEqual(await image.boundingBox(), start);
+
+    const taps = [["down", 1, 600, 360], ["up", 1, 600, 360]];
+    await touch(taps);
+    assert.deepEqual(await image.boundingBox(), start);
+    // Start a separate pair after the first tap has expired.
+    await pause(350);
+    await touch([...taps, ...taps]);
+    near((await image.boundingBox()).width, start.width * 2.5);
+    await touch([...taps, ...taps]);
+    assert.deepEqual(await image.boundingBox(), start);
+
+    await page.mouse.dblclick(600, 360);
+    near((await image.boundingBox()).width, start.width * 2.5);
+    await page.mouse.dblclick(600, 360);
+    await page.keyboard.press("+");
+    near((await image.boundingBox()).width, start.width * 1.25);
+    await page.keyboard.press("ArrowRight");
+    near((await image.boundingBox()).x, -208);
+    await page.keyboard.press("Control+0");
+    near((await image.boundingBox()).x, -208);
+    await page.keyboard.press("-");
+    assert.deepEqual(await image.boundingBox(), start);
+    await page.mouse.move(600, 360);
+    await page.mouse.wheel(0, -2000);
+    await until(async () => (await image.boundingBox()).width === start.width * 4, "the wheel zoom limit");
+    box = await image.boundingBox();
+    near(box.x + box.width / 2, 760);
+    for (let count = 0; count < 2; count++) {
+      await page.mouse.move(50, 360);
+      await page.mouse.down();
+      await page.mouse.move(1250, 360);
+      await page.mouse.up();
+    }
+    near((await image.boundingBox()).x, 0);
+    await page.keyboard.press("0");
+    await page.mouse.click(12, 12);
     await view.waitFor({ state: "detached" });
-    assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true);
-  });
+    assert.equal(await feedPosition(), scroll);
+
+    await open(1);
+    await page.mouse.move(640, 360);
+    await page.mouse.wheel(0, -2000);
+    await until(async () => Math.abs((await image.boundingBox()).height - 3600) < 1, "the natural size zoom limit");
+    await page.keyboard.press("Escape");
+    await view.waitFor({ state: "detached" });
+    await open(2);
+    await page.evaluate(() => history.back());
+    await view.waitFor({ state: "detached" });
+  }, { serve: (route, query) => {
+    const index = rows.findIndex((_, index) => hexId("5f", index + 1) === query.get("id"));
+    return route.fulfill({ contentType: "image/png", body: pictures[index] });
+  } });
 });
 
 test("a removed image is words, and one that did not load can be loaded again", async () => {

@@ -568,8 +568,11 @@ test("a picture keeps its width and caps its height, and a tap opens it whole", 
         ["e-tiny", ([b]) => Math.abs(b.width - 120) <= 1 && Math.abs(b.height - 90) <= 1],
         ["e-four", list => list.length === 4 && list.every(b => Math.abs(b.height - limit) <= 1 && b.fit === "cover")]]) assert.ok(ok(boxes[id]), `${width} ${id}: ${JSON.stringify(boxes[id])}`);
       await page.locator('[data-message-id="e-tall"] .picture-open').click();
-      const full = await page.locator("dialog.image-view[open] img").boundingBox();
-      assert.ok(Math.abs(full.width - 300) <= 1 && Math.abs(full.height - 600) <= 1, `${width} full: ${JSON.stringify(full)}`);
+      const view = page.getByRole("dialog");
+      const image = view.getByRole("img");
+      await until(() => image.evaluate(node => node.naturalWidth > 0), "the opened picture");
+      assert.deepEqual(await view.boundingBox(), { x: 0, y: 0, width, height });
+      assert.deepEqual(await image.boundingBox(), { x: (width - 300) / 2, y: (height - 600) / 2, width: 300, height: 600 });
     }, { viewport: { width, height }, picture: route => route.fulfill({ contentType: "image/png", body: tall }) });
   }
 });
