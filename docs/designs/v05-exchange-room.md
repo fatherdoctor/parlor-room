@@ -971,24 +971,24 @@ version replace the shared secret with public-key signatures without changing th
 ## The connection between two sites
 
 The exchange is the only part of the room that needs a connection outside of the network, so this section stands
-alone. Each line is a promise, written as the check that shows it holds. "Part" is the number of the part in
-section 7 that the check belongs to.
+alone. Each line is a promise, written as the check that shows it holds. Section 7 names the files and the tests of
+each part.
 
 ### C1. Who may connect, how a site proves it, and what an unknown one gets
 
-| Promise | The check that it holds | Part |
-|---|---|---|
-| C1.1 No site listens. | With a full exchange room configured, the set of listening sockets of the server and of the carrier is the set of a v0.2 site: the page's listener and local Unix sockets. | 31 |
-| C1.2 The server makes no network connection. | No file of `parlor_room/exchange/` but `carrier_git.py` imports `subprocess`, and none imports `socket` for anything but a Unix socket, `ssl`, `http` or `urllib.request`. A test reads the imports. | 31 |
-| C1.3 The carrier connects to one place. | Every `git` call is built from a table with safe `-c` overrides; the test compares each argument list with the table and finds one remote, the configured `exchange.repository`, and the protocols `https` or `ssh` only. | 16 |
-| C1.4 Only `carrier_uid` reaches the carrier socket. | A caller with another UID gets a closed connection and no byte, and one audit record. | 14 |
-| C1.5 A site is proved by the check value, with the key of the pairing. | An envelope with a wrong value, a value under the other direction's key, or a value of another pairing or epoch is not taken, for every type, on both `in` and `tip`. | 6, 13 |
-| C1.6 An unknown one gets nothing. | Before both confirmed: only `hello` is taken, and nothing but `hello` is sent. From an origin that is not the partner: `origin`, and no chat row, text or room notice (the duplicate invitation diagnostic is owner-only). A reader of the carrier socket gets no key. | 13, 14 |
-| C1.7 A pairing is made by two owners at two terminals. | No route makes, returns or accepts an invitation or a secret; the test walks the route table. An invitation works once and for 24 hours. | 7, 17, 31 |
+| Promise | The check that it holds |
+|---|---|
+| C1.1 No site listens. | With a full exchange room configured, the set of listening sockets of the server and of the carrier is the set of a v0.2 site: the page's listener and local Unix sockets. |
+| C1.2 The server makes no network connection. | No file of `parlor_room/exchange/` but `carrier_git.py` imports `subprocess`, and none imports `socket` for anything but a Unix socket, `ssl`, `http` or `urllib.request`. A test reads the imports. |
+| C1.3 The carrier connects to one place. | Every `git` call is built from a table with safe `-c` overrides; the test compares each argument list with the table and finds one remote, the configured `exchange.repository`, and the protocols `https` or `ssh` only. |
+| C1.4 Only `carrier_uid` reaches the carrier socket. | A caller with another UID gets a closed connection and no byte, and one audit record. |
+| C1.5 A site is proved by the check value, with the key of the pairing. | An envelope with a wrong value, a value under the other direction's key, or a value of another pairing or epoch is not taken, for every type, on both `in` and `tip`. |
+| C1.6 An unknown one gets nothing. | Before both confirmed: only `hello` is taken, and nothing but `hello` is sent. From an origin that is not the partner: `origin`, and no chat row, text or room notice (the duplicate invitation diagnostic is owner-only). A reader of the carrier socket gets no key. |
+| C1.7 A pairing is made by two owners at two terminals. | No route makes, returns or accepts an invitation or a secret; the test walks the route table. An invitation works once and for 24 hours. |
 
 ### C2. What a message from the other site may never do
 
-The check of each row (part 31 of section 7) sends a real envelope, with a valid check value, through the real
+The check of each row sends a real envelope, with a valid check value, through the real
 inbox into a real room, and then looks at what changed.
 
 | It may never | The check that it holds |
@@ -1008,25 +1008,25 @@ inbox into a real room, and then looks at what changed.
 
 Section 3.9 is the table. The promises:
 
-| Promise | The check that it holds | Part |
-|---|---|---|
-| C3.1 Every limit is checked before text is stored. | For each row of section 3.9: one envelope over the limit leaves `messages` unchanged and adds one to its reason in `exchange_counts`. An envelope over `MAX_JSON` sets the stream to `held` (`too_large`). | 9, 13 |
-| C3.2 A flood costs a count. | 10,000 envelopes over bounded passes: at most the hourly number is stored, the rest are settled as `rate` or `late`, the room's feed gets one notice, no member is woken more than its numbers allow, and the database grows by a bounded number of small rows. | 9, 31 |
-| C3.3 Nothing is replayed. | After the hour ends, after a pause ends and after a mute ends, no settled envelope is taken. `paused_outside` settles `message` only and never swallows `tombstone`, `roster` or `receipt`. | 9, 13 |
-| C3.4 A fetch is bounded before it is read. | A remote with a pack above 32 MiB, a chunk file above 256 KiB, 100,000 files, a link, a submodule and a path outside `v1/` gives `too_large` (named on the page) or is passed over; nothing of it is handed in and the clone stays under 256 MiB. | 16 |
-| C3.5 No image crosses. | No envelope has image bytes; the outbox test uploads an image and reads the envelope. | 8 |
-| C3.6 The partner's numbers are shown, never applied. | C2.3. | 31 |
-| C3.7 A carrier cannot forge `newest` to drop a backlog. | Submitting an unauthenticated or wrong-MAC `tip` never moves `newest_verified`, and `in` takes no `newest` field. | 13, 14 |
+| Promise | The check that it holds |
+|---|---|
+| C3.1 Every limit is checked before text is stored. | For each row of section 3.9: one envelope over the limit leaves `messages` unchanged and adds one to its reason in `exchange_counts`. An envelope over `MAX_JSON` sets the stream to `held` (`too_large`). |
+| C3.2 A flood costs a count. | 10,000 envelopes over bounded passes: at most the hourly number is stored, the rest are settled as `rate` or `late`, the room's feed gets one notice, no member is woken more than its numbers allow, and the database grows by a bounded number of small rows. |
+| C3.3 Nothing is replayed. | After the hour ends, after a pause ends and after a mute ends, no settled envelope is taken. `paused_outside` settles `message` only and never swallows `tombstone`, `roster` or `receipt`. |
+| C3.4 A fetch is bounded before it is read. | A remote with a pack above 32 MiB, a chunk file above 256 KiB, 100,000 files, a link, a submodule and a path outside `v1/` gives `too_large` (named on the page) or is passed over; nothing of it is handed in and the clone stays under 256 MiB. |
+| C3.5 No image crosses. | No envelope has image bytes; the outbox test uploads an image and reads the envelope. |
+| C3.6 The partner's numbers are shown, never applied. | C2.3. |
+| C3.7 A carrier cannot forge `newest` to drop a backlog. | Submitting an unauthenticated or wrong-MAC `tip` never moves `newest_verified`, and `in` takes no `newest` field. |
 
 ### C4. How one site cuts the other off
 
-| Promise | The check that it holds | Part |
-|---|---|---|
-| C4.1 At once. | After the cut returns, the next `in` answers `cut`, the next `need` answers `cut`, and no envelope is numbered. (One operation can race the final check; the next check bars further operations.) | 22, 30 |
-| C4.2 Alone. | The cut works with the carrier stopped, the repository unreachable and the partner silent, from the page (with no passkey touch required) and from the terminal with the server stopped. | 17, 22, 33 |
-| C4.3 Nothing asked stays open. | Every open `external` trigger is cancelled in the transaction of the cut; after a cut from the terminal, before any wake for it (section 3.11). | 20, 22 |
-| C4.4 The room stays readable, and local copies can be removed. | History, the stream and the member feed return the same messages as before the cut; external rows keep their chip. `POST /api/exchange/purge-external` still works after a cut and sends nothing. | 12, 22 |
-| C4.5 It does not end by itself. | A restart, a new `hello` and an old invitation leave the state `cut`. A second pairing uses a new pair ID and never collides with the first. | 7, 8, 30 |
+| Promise | The check that it holds |
+|---|---|
+| C4.1 At once. | After the cut returns, the next `in` answers `cut`, the next `need` answers `cut`, and no envelope is numbered. (One operation can race the final check; the next check bars further operations.) |
+| C4.2 Alone. | The cut works with the carrier stopped, the repository unreachable and the partner silent, from the page (with no passkey touch required) and from the terminal with the server stopped. |
+| C4.3 Nothing asked stays open. | Every open `external` trigger is cancelled in the transaction of the cut; after a cut from the terminal, before any wake for it (section 3.11). |
+| C4.4 The room stays readable, and local copies can be removed. | History, the stream and the member feed return the same messages as before the cut; external rows keep their chip. `POST /api/exchange/purge-external` still works after a cut and sends nothing. |
+| C4.5 It does not end by itself. | A restart, a new `hello` and an old invitation leave the state `cut`. A second pairing uses a new pair ID and never collides with the first. |
 
 ### C5. What leaves the house, and what never does
 
@@ -1041,20 +1041,19 @@ the repository URL; a transcript or anything of a one-to-one chat or of another 
 file of an agent; `ack` or `hop`; the reply controls, mutes and pauses themselves; the configuration; the audit
 records; the key file or any git credential/key.
 
-| Promise | The check that it holds | Part |
-|---|---|---|
-| C5.1 An envelope holds only the keys of section 3.2. | The builder takes a record with exactly those fields; a test with a room full of marked secrets (in a session ID, a label, a path, a profile, a character file, an image) finds none of the marks in any envelope. | 8, 10 |
-| C5.2 Only this room crosses, and only `hop == 0`. | A message of another room, a one-to-one chat, or an external message (`hop == 1`) makes no outbox row. | 8 |
-| C5.3 One connection goes out and none comes in. | C1.1 and C1.3. | 16, 31 |
-| C5.4 Parlor stores no git key, and the carrier holds no pairing key. | Parlor's configuration, database and key file hold no git token or SSH key; the answers of the carrier socket hold no pairing secret; the key file's mode (`0600`) and owner are checked at each read. | 7, 14, 16 |
-| C5.5 Secrets are checked before any push. | A message holding the pairing secret, `parlor-exchange-1.`, a `secret_files` value or a token/private-key shape is kept local by `outbox`. `carrier_git`, which holds no secret, also blocks `parlor-exchange-1.` and the token/private-key shapes before `git push`. | 8, 16 |
+| Promise | The check that it holds |
+|---|---|
+| C5.1 An envelope holds only the keys of section 3.2. | The builder takes a record with exactly those fields; a test with a room full of marked secrets (in a session ID, a label, a path, a profile, a character file, an image) finds none of the marks in any envelope. |
+| C5.2 Only this room crosses, and only `hop == 0`. | A message of another room, a one-to-one chat, or an external message (`hop == 1`) makes no outbox row. |
+| C5.3 One connection goes out and none comes in. | C1.1 and C1.3. |
+| C5.4 Parlor stores no git key, and the carrier holds no pairing key. | Parlor's configuration, database and key file hold no git token or SSH key; the answers of the carrier socket hold no pairing secret; the key file's mode (`0600`) and owner are checked at each read. |
+| C5.5 Secrets are checked before any push. | A message holding the pairing secret, `parlor-exchange-1.`, a `secret_files` value or a token/private-key shape is kept local by `outbox`. `carrier_git`, which holds no secret, also blocks `parlor-exchange-1.` and the token/private-key shapes before `git push`. |
 
 ---
 
 ## 5. Failure states
 
-Each row gives the order of events, what a user sees, what is safe to repeat, the rule, and the numbers of the
-parts in section 7 that it belongs to.
+Each row gives the order of events, what a user sees, what is safe to repeat, and the rule.
 
 ### 5.1 The durable writes, and a restart between any two
 
@@ -1066,62 +1065,62 @@ the push accepted by the remote. W5 `published` recorded by the server. W6 the p
 `newest_verified`, the message, its delivery rows and, when allowed, its trigger. R3 the wake. R4 the receipt
 as an outbox row.
 
-| # | A restart | What happens next | A user sees | Rule | Part |
-|---|---|---|---|---|---|
-| F1 | of the server between W1 and W2 | The start pass of `outbox` reads local messages (`hop == 0`) above `exported_through` for this `pair` and numbers them, in `seq` order. A `rekey` confirm never moves `exported_through`. | "Queued" a moment longer | A message is numbered once: the cursor and the row move in one transaction, and only the first confirm of a new pairing moves `exported_through`. | 8, 30 |
-| F2 | of the server between W2 and W3 | The carrier asks `out` after what it pushed and gets the same bytes: `line` and `mac` are stored, never built again. | nothing | An envelope's bytes are made once. | 8, 30 |
-| F3 | of the carrier between W3 and W4 | The pass starts with `need`; the clone's branch is ahead of the remote; the push runs. | nothing | A fast-forward push is safe to repeat. | 15, 16, 30 |
-| F4 | of the carrier or the server between W4 and W5 | The next pass sees the remote branch at its own commit and says `published` again. | "Queued" until the next pass, then "Published" | `published` is said only from what the remote holds, and may be said twice. | 15, 30 |
-| F5 | of either between W5 and W6 | The receipt is cumulative; the next one covers the same numbers. | "Published", later "Taken" | A receipt may be lost or repeated. | 11, 30 |
-| F6 | of the carrier during R1 | An unfinished fetch leaves the old branch ref; the next pass fetches again. | "Link: slow" | The partner's branch moves only by a finished fetch. | 16, 30 |
-| F7 | of the server during R2 | The transaction rolls back as a whole; `need` did not move; the carrier offers the same number again. | nothing | One envelope is one transaction: no message without its `seen` row, no `seen` row without its verdict. | 13, 30 |
-| F8 | of the server between R2 and the carrier reading the answer | The carrier offers the number again; step 3 answers `duplicate`. | nothing | A repeated `in` is safe for every verdict. | 13, 30 |
-| F9 | of the server between R2 and R3 | The trigger is open and committed; the wake controller's start pass and its timer find it (room design, section 6.3). | the member's chip reads "Waiting" a few seconds longer | An ask is committed before any wake, and a wake is never the record of an ask. | 20, 30 |
-| F10 | of the server between R2 and R4 | The start pass of `receipts` compares `need` with the last receipt and writes one. | the partner sees "Published" a little longer | A receipt is made from stored state, never from memory. | 11, 30 |
-| F11 | of the server after the cut's write and before its transaction | The start pass reads `cut` from the key file and cancels the `external` triggers again. | "Cut off" | The key file's state is read before anything else at start. | 22, 30 |
-| F12 | of the server during a key change | The key file is replaced atomically: the old epoch or the new one, never half. `exported_through` did not move, so no message is lost across the switch. | the check digits of the state that was written | Recover the frozen old bound, the unique new hello and the completed inbox transaction before switching. `rekey` never skips unexported messages. | 7, 8, 30 |
+| # | A restart | What happens next | A user sees | Rule |
+|---|---|---|---|---|
+| F1 | of the server between W1 and W2 | The start pass of `outbox` reads local messages (`hop == 0`) above `exported_through` for this `pair` and numbers them, in `seq` order. A `rekey` confirm never moves `exported_through`. | "Queued" a moment longer | A message is numbered once: the cursor and the row move in one transaction, and only the first confirm of a new pairing moves `exported_through`. |
+| F2 | of the server between W2 and W3 | The carrier asks `out` after what it pushed and gets the same bytes: `line` and `mac` are stored, never built again. | nothing | An envelope's bytes are made once. |
+| F3 | of the carrier between W3 and W4 | The pass starts with `need`; the clone's branch is ahead of the remote; the push runs. | nothing | A fast-forward push is safe to repeat. |
+| F4 | of the carrier or the server between W4 and W5 | The next pass sees the remote branch at its own commit and says `published` again. | "Queued" until the next pass, then "Published" | `published` is said only from what the remote holds, and may be said twice. |
+| F5 | of either between W5 and W6 | The receipt is cumulative; the next one covers the same numbers. | "Published", later "Taken" | A receipt may be lost or repeated. |
+| F6 | of the carrier during R1 | An unfinished fetch leaves the old branch ref; the next pass fetches again. | "Link: slow" | The partner's branch moves only by a finished fetch. |
+| F7 | of the server during R2 | The transaction rolls back as a whole; `need` did not move; the carrier offers the same number again. | nothing | One envelope is one transaction: no message without its `seen` row, no `seen` row without its verdict. |
+| F8 | of the server between R2 and the carrier reading the answer | The carrier offers the number again; step 3 answers `duplicate`. | nothing | A repeated `in` is safe for every verdict. |
+| F9 | of the server between R2 and R3 | The trigger is open and committed; the wake controller's start pass and its timer find it (room design, section 6.3). | the member's chip reads "Waiting" a few seconds longer | An ask is committed before any wake, and a wake is never the record of an ask. |
+| F10 | of the server between R2 and R4 | The start pass of `receipts` compares `need` with the last receipt and writes one. | the partner sees "Published" a little longer | A receipt is made from stored state, never from memory. |
+| F11 | of the server after the cut's write and before its transaction | The start pass reads `cut` from the key file and cancels the `external` triggers again. | "Cut off" | The key file's state is read before anything else at start. |
+| F12 | of the server during a key change | The key file is replaced atomically: the old epoch or the new one, never half. `exported_through` did not move, so no message is lost across the switch. | the check digits of the state that was written | Recover the frozen old bound, the unique new hello and the completed inbox transaction before switching. `rekey` never skips unexported messages. |
 
 ### 5.2 Messages
 
-| # | What goes wrong, in order | A user sees | Safe to repeat | Rule | Part |
-|---|---|---|---|---|---|
-| F13 | An envelope arrives twice: by two carriers, or after F8; or a valid `gone` arrives from the repository after a live carrier already delivered that number. | one row | yes | `(pair, origin, epoch, n)` is taken once; the same digest, or a MAC-verified `gone` against an already-seen number (or vice versa), answers `duplicate` and leaves the stream open. | 13 |
-| F14 | An envelope arrives out of order: 412 before 411. | nothing until 411 came | yes | `gap`: a stream is taken in the order of `n`; the carrier offers the missing number first. | 13, 15 |
-| F15 | An envelope never arrives: the push failed for hours, or the partner's carrier is stopped. | the sender: "Queued", or "Published" and after 10 minutes "Not confirmed"; the partner: "Link: away" | yes | Uncertain is shown as uncertain. Nothing is posted a second time; the envelope waits on the branch. | 11, 15 |
-| F16 | An envelope arrives late: the partner was away for a day. | the row at its place of arrival, "Sent yesterday 14:02 by South's clock"; it asks nobody | yes | Older than 15 minutes: no trigger. Older than the late limit, or more than 500 below `newest_verified`: `late`, with one notice that gives the number. | 9, 13 |
-| F17 | A changed or oversized envelope: a byte differs or a line exceeds `MAX_JSON`. | "Held: a message from South failed its check" (or "exceeded the size limit"), with **Fetch again** and **Skip** | yes | `bad_mac` and `too_large` hold the stream; nothing after it is taken; nothing skips by itself. | 13, 23 |
-| F18 | A replayed envelope: an old line is put back, or offered under a new number. | nothing | yes | An old number is `old` or `duplicate`. The number is inside the checked bytes, so a copy under another number is `shape`. | 6, 13 |
-| F19 | The same number with other non-`gone` content and a valid MAC. | "Held: South sent two different messages with one number" | yes | `fork` holds the stream. | 13 |
-| F20 | A flood: thousands of valid messages in a minute. | one notice: "South sent more than your limit. 2,960 messages were not taken."; no wake storm | yes | C3.2 and C3.3. | 9, 31 |
-| F21 | A message that quotes the local operator, or an approval, or a header of the member feed. | the text, inside an External row | yes | C2.1 and C2.2: a mark is made from stored fields; quoted text is text. | 19, 31 |
-| F22 | The partner names a member this site did not confirm, renames a handle while an older `roster` confirms the old `rev`, or clashes with a reserved handle. | the member with "Taken here" or "No free place"; no message of it | yes | C2.8; section 3.7: confirmation names `(id, rev)` so an old confirmation never activates a new handle. | 10, 13 |
-| F23 | Two messages cross. | both rows; one says "Written before your last message arrived there" | yes | Two orders, and the page marks where they differ (section 3.10). | 11, 26 |
+| # | What goes wrong, in order | A user sees | Safe to repeat | Rule |
+|---|---|---|---|---|
+| F13 | An envelope arrives twice: by two carriers, or after F8; or a valid `gone` arrives from the repository after a live carrier already delivered that number. | one row | yes | `(pair, origin, epoch, n)` is taken once; the same digest, or a MAC-verified `gone` against an already-seen number (or vice versa), answers `duplicate` and leaves the stream open. |
+| F14 | An envelope arrives out of order: 412 before 411. | nothing until 411 came | yes | `gap`: a stream is taken in the order of `n`; the carrier offers the missing number first. |
+| F15 | An envelope never arrives: the push failed for hours, or the partner's carrier is stopped. | the sender: "Queued", or "Published" and after 10 minutes "Not confirmed"; the partner: "Link: away" | yes | Uncertain is shown as uncertain. Nothing is posted a second time; the envelope waits on the branch. |
+| F16 | An envelope arrives late: the partner was away for a day. | the row at its place of arrival, "Sent yesterday 14:02 by South's clock"; it asks nobody | yes | Older than 15 minutes: no trigger. Older than the late limit, or more than 500 below `newest_verified`: `late`, with one notice that gives the number. |
+| F17 | A changed or oversized envelope: a byte differs or a line exceeds `MAX_JSON`. | "Held: a message from South failed its check" (or "exceeded the size limit"), with **Fetch again** and **Skip** | yes | `bad_mac` and `too_large` hold the stream; nothing after it is taken; nothing skips by itself. |
+| F18 | A replayed envelope: an old line is put back, or offered under a new number. | nothing | yes | An old number is `old` or `duplicate`. The number is inside the checked bytes, so a copy under another number is `shape`. |
+| F19 | The same number with other non-`gone` content and a valid MAC. | "Held: South sent two different messages with one number" | yes | `fork` holds the stream. |
+| F20 | A flood: thousands of valid messages in a minute. | one notice: "South sent more than your limit. 2,960 messages were not taken."; no wake storm | yes | C3.2 and C3.3. |
+| F21 | A message that quotes the local operator, or an approval, or a header of the member feed. | the text, inside an External row | yes | C2.1 and C2.2: a mark is made from stored fields; quoted text is text. |
+| F22 | The partner names a member this site did not confirm, renames a handle while an older `roster` confirms the old `rev`, or clashes with a reserved handle. | the member with "Taken here" or "No free place"; no message of it | yes | C2.8; section 3.7: confirmation names `(id, rev)` so an old confirmation never activates a new handle. |
+| F23 | Two messages cross. | both rows; one says "Written before your last message arrived there" | yes | Two orders, and the page marks where they differ (section 3.10). |
 
 ### 5.3 The whole room, limits, keys, and the shared repository
 
-| # | What goes wrong, in order | A user sees | Safe to repeat | Rule | Part |
-|---|---|---|---|---|---|
-| F24 | North's operator writes `@everyone`; South is slow or away. | North schedules its eligible agents immediately in its set order. Under the message: "South: published, not yet taken". Later: "South: taken. Their rules decide who is asked." | yes | **A whole-room ask is one ask for each site.** No site waits for the other. Each site runs its own ordered turn and rechecks its own gates before each wake. | 13, 29 |
-| F25 | The same `@everyone` arrives at South 20 minutes later. | the text; nobody is asked | yes | F16: a late ask is information. | 13 |
-| F26 | An agent writes `@everyone`, here or there. | text | yes | From an agent it is text (`parlor_room/room/fanout.py:183–192`), at both sites. | 13, 31 |
-| F27 | The two sites have different numbers: North lets its agent post 20 an hour, South takes 12. | at North, on the thirteenth: "Not taken: over their limit" | yes | The stricter one wins by two gates; no number crosses as a rule. | 9, 11 |
-| F28 | A site key is stolen. | The owner presses **Cut off**, and the two owners pair again with `invite` and `accept`: a new pair ID and a new secret. Where theft is only suspected, `rekey --distrust` without a cut ends the old secret at **Confirm**. Rows taken between the theft and the cut cannot be told apart by the room; the page shows the time of the cut and of the new digits. | yes | Section 4.3: the theft needs repository write access too; what it can post is external text under the border numbers. `--distrust` takes nothing more under the old secret. | 7, 13 |
-| F29 | The invitation is read by a third person before the partner uses it. | Nothing shows it unless a second site uses it. | no | An invitation is a secret, given privately. The inviter pins one partner; a second `origin` using it before Confirm is shown, and the pairing is made again (section 3.3). | 7, 17 |
-| F30 | The clocks of the two sites differ by an hour. | external rows show arrival time; "by South's clock" in the detail; outside asks open no trigger | yes | Only the freshness of an ask and the count of a backlog read the partner's clock: the first fails closed, the second is capped (section 3.9). | 13 |
-| F31 | Two sites run different releases: South sends an unknown `kind` or `type`, or a higher contract `v` (such as a halt/revocation). | for unknown `kind`/`type`: "1 message from South could not be read by this release" (nobody woken, no mention parsed); for higher `v`: "Held: South uses a newer format; update this site" | yes | Unknown `kind` and `type` move `need` without waking anyone or parsing mentions. A halt, revocation or removal bumps `v`, which holds the stream (`newer_format`). | 6, 10, 13 |
-| F32 | An older release meets a newer one that needs a feature. | The newer site shows "Not sent: South's release does not read this"; the message stays local and says so | yes | Nothing is sent that the partner's `formats` and `features` do not list. | 8, 10 |
-| F33 | The repository credential is used by someone else, or a second old carrier still runs on another machine. | "Stopped: an unexpected commit appeared on your branch" (or "South's message numbers jumped back") | yes | Break of habit: `--force-with-lease=<branch>:<expected_tip>` rejects overwrites, and any unexpected commit on own branch or backward jump on partner's branch stops the carrier and alerts the page. | 15, 16, 26 |
-| F34 | The partner's branch drops old messages after a 14-day clean-up rewrite. | one notice: "41 older messages from South are no longer on their branch" | yes | A normal rewrite drops only numbers below durable `need`. If a restored database needs a missing number, stop at `gap` and show it; a signed `checkpoint` never skips it. | 12, 13 |
-| F35 | A table of the exchange cannot be read. | `503 exchange_unavailable`; every `in` is answered `full`, which settles nothing | yes | A check that cannot run refuses; it never reads as "no limit" or "nobody is muted". | 9, 13 |
-| F36 | A user removes an own message whose envelope was already taken. | "Removed from the room here. South was asked to remove it." | yes | Section 5.4. | 12 |
-| F37 | A repository rule refuses the forced push of the 14-day clean-up rewrite (or a removal rewrite). | "Clean-up rewrite refused by repository rules: chat goes on, and old messages stay longer on your branch." | yes | No repository setting change is required. Fast-forward pushes continue; `rewrite_supported` becomes `false` and the page says so. | 16, 26, 29 |
-| F38 | A fresh clone exceeds the 32 MiB fetch pack limit. | "Link paused: repository fetch exceeded the 32 MiB size limit." | yes | Each pass fails in the same way, so the carrier reports `fetch.result = "too_large"` and the page names that exact reason. | 16, 26 |
-| F39 | A message looks like a secret (token, private key, pairing secret, `secret_files` value). | "Not sent: looked like a secret; stayed local." (or `secret_blocked` if caught at carrier pre-push) | yes | C5.5: checked in `outbox` before numbering; `carrier_git` checks the shapes and the prefix again before `git push`. | 8, 16 |
-| F40 | A partner removes a message while `paused_outside` is on here. | The message becomes "Removed from the room by South". | yes | `paused_outside` applies to `message` only; `tombstone`, `gone`, `roster`, `receipt`, `hello` and `checkpoint` still pass. | 9, 13 |
-| F42 | A restart interrupts first Confirm before or after the cursor insert. | Confirmation finishes on restart; the room shows Queued for eligible new chat. | yes | Recover the same durable confirm intent and sequence. | 7, 30 |
-| F43 | The repository accepted the candidate before the carrier recorded success, or the bare clone was rebuilt. | Queued until the accepted candidate is verified; an unrelated tip shows Stopped. | yes | Reconcile the durable pending push against the remote before any new push. | 15, 16 |
-| F44 | A delayed socket call arrives after a cut and new pairing, or a future number arrives while held. | The new pair and the held cursor stay intact. | yes | Reject the stale pair and block all new effects until explicit hold recovery. | 13, 14 |
-| F41 | The carrier socket receives half a line, an oversized line (> 256 KiB), or a second concurrent connection. | nothing changes on the room; carrier retries on next pass | yes | Half a line at EOF changes nothing; > 256 KiB gets `{"error": "too_large"}` before parse; concurrent caller gets `{"error": "busy"}`. | 14, 15 |
+| # | What goes wrong, in order | A user sees | Safe to repeat | Rule |
+|---|---|---|---|---|
+| F24 | North's operator writes `@everyone`; South is slow or away. | North schedules its eligible agents immediately in its set order. Under the message: "South: published, not yet taken". Later: "South: taken. Their rules decide who is asked." | yes | **A whole-room ask is one ask for each site.** No site waits for the other. Each site runs its own ordered turn and rechecks its own gates before each wake. |
+| F25 | The same `@everyone` arrives at South 20 minutes later. | the text; nobody is asked | yes | F16: a late ask is information. |
+| F26 | An agent writes `@everyone`, here or there. | text | yes | From an agent it is text (`parlor_room/room/fanout.py:183–192`), at both sites. |
+| F27 | The two sites have different numbers: North lets its agent post 20 an hour, South takes 12. | at North, on the thirteenth: "Not taken: over their limit" | yes | The stricter one wins by two gates; no number crosses as a rule. |
+| F28 | A site key is stolen. | The owner presses **Cut off**, and the two owners pair again with `invite` and `accept`: a new pair ID and a new secret. Where theft is only suspected, `rekey --distrust` without a cut ends the old secret at **Confirm**. Rows taken between the theft and the cut cannot be told apart by the room; the page shows the time of the cut and of the new digits. | yes | Section 4.3: the theft needs repository write access too; what it can post is external text under the border numbers. `--distrust` takes nothing more under the old secret. |
+| F29 | The invitation is read by a third person before the partner uses it. | Nothing shows it unless a second site uses it. | no | An invitation is a secret, given privately. The inviter pins one partner; a second `origin` using it before Confirm is shown, and the pairing is made again (section 3.3). |
+| F30 | The clocks of the two sites differ by an hour. | external rows show arrival time; "by South's clock" in the detail; outside asks open no trigger | yes | Only the freshness of an ask and the count of a backlog read the partner's clock: the first fails closed, the second is capped (section 3.9). |
+| F31 | Two sites run different releases: South sends an unknown `kind` or `type`, or a higher contract `v` (such as a halt/revocation). | for unknown `kind`/`type`: "1 message from South could not be read by this release" (nobody woken, no mention parsed); for higher `v`: "Held: South uses a newer format; update this site" | yes | Unknown `kind` and `type` move `need` without waking anyone or parsing mentions. A halt, revocation or removal bumps `v`, which holds the stream (`newer_format`). |
+| F32 | An older release meets a newer one that needs a feature. | The newer site shows "Not sent: South's release does not read this"; the message stays local and says so | yes | Nothing is sent that the partner's `formats` and `features` do not list. |
+| F33 | The repository credential is used by someone else, or a second old carrier still runs on another machine. | "Stopped: an unexpected commit appeared on your branch" (or "South's message numbers jumped back") | yes | Break of habit: `--force-with-lease=<branch>:<expected_tip>` rejects overwrites, and any unexpected commit on own branch or backward jump on partner's branch stops the carrier and alerts the page. |
+| F34 | The partner's branch drops old messages after a 14-day clean-up rewrite. | one notice: "41 older messages from South are no longer on their branch" | yes | A normal rewrite drops only numbers below durable `need`. If a restored database needs a missing number, stop at `gap` and show it; a signed `checkpoint` never skips it. |
+| F35 | A table of the exchange cannot be read. | `503 exchange_unavailable`; every `in` is answered `full`, which settles nothing | yes | A check that cannot run refuses; it never reads as "no limit" or "nobody is muted". |
+| F36 | A user removes an own message whose envelope was already taken. | "Removed from the room here. South was asked to remove it." | yes | Section 5.4. |
+| F37 | A repository rule refuses the forced push of the 14-day clean-up rewrite (or a removal rewrite). | "Clean-up rewrite refused by repository rules: chat goes on, and old messages stay longer on your branch." | yes | No repository setting change is required. Fast-forward pushes continue; `rewrite_supported` becomes `false` and the page says so. |
+| F38 | A fresh clone exceeds the 32 MiB fetch pack limit. | "Link paused: repository fetch exceeded the 32 MiB size limit." | yes | Each pass fails in the same way, so the carrier reports `fetch.result = "too_large"` and the page names that exact reason. |
+| F39 | A message looks like a secret (token, private key, pairing secret, `secret_files` value). | "Not sent: looked like a secret; stayed local." (or `secret_blocked` if caught at carrier pre-push) | yes | C5.5: checked in `outbox` before numbering; `carrier_git` checks the shapes and the prefix again before `git push`. |
+| F40 | A partner removes a message while `paused_outside` is on here. | The message becomes "Removed from the room by South". | yes | `paused_outside` applies to `message` only; `tombstone`, `gone`, `roster`, `receipt`, `hello` and `checkpoint` still pass. |
+| F42 | A restart interrupts first Confirm before or after the cursor insert. | Confirmation finishes on restart; the room shows Queued for eligible new chat. | yes | Recover the same durable confirm intent and sequence. |
+| F43 | The repository accepted the candidate before the carrier recorded success, or the bare clone was rebuilt. | Queued until the accepted candidate is verified; an unrelated tip shows Stopped. | yes | Reconcile the durable pending push against the remote before any new push. |
+| F44 | A delayed socket call arrives after a cut and new pairing, or a future number arrives while held. | The new pair and the held cursor stay intact. | yes | Reject the stale pair and block all new effects until explicit hold recovery. |
+| F41 | The carrier socket receives half a line, an oversized line (> 256 KiB), or a second concurrent connection. | nothing changes on the room; carrier retries on next pass | yes | Half a line at EOF changes nothing; > 256 KiB gets `{"error": "too_large"}` before parse; concurrent caller gets `{"error": "busy"}`. |
 
 ### 5.4 Keeping and removing
 
@@ -1195,9 +1194,7 @@ language is a rewrite and counts as learn only (architecture, section 4.6).
 
 ## 7. The parts and their tests
 
-Each part has one number. The tables above name a part by it, and a comment in the code or in a test that says
-"task 14" of this section means part 14. The package files are under `parlor_room/exchange/`, and the test files
-under `tests/`.
+A file with no folder in its name is under `parlor_room/exchange/`, and the test files are under `tests/`.
 
 `records.py` holds every shared name of section 3. `tests/exchange_fakes.py` and
 `tests/fixtures/exchange_contract.json` hold a fake of every interface, a stand-in server of the carrier socket
@@ -1209,51 +1206,51 @@ temporary folder. No test connects to a remote host.
 
 ### 7.1 The interfaces
 
-| Part | What it is | Files | Tests |
-|---|---|---|---|
-| 1 | The exchange in the module map and the roadmap | `docs/architecture.md`, `ROADMAP.md` | none |
-| 2 | Records, words, the contract examples and the stand-in socket server | `__init__.py`, `records.py` | `test_exchange_skeleton.py` |
-| 3 | The `exchange` key of a room block | `parlor_room/site_config.py` | `test_site_config.py` |
-| 4 | The seams in the room: `pipeline.external_post`, the schema hook, the trigger source `external`, the snapshot key | `pipeline.py`, `store.py`, `triggers.py` and `api.py` of `parlor_room/room/` | `test_room_pipeline.py`, `test_exchange_seams.py` |
-| 5 | The routes with their roles, and the start of the exchange | `parlor_room/routes.py`, `parlor_room/main.py` | `test_exchange_wiring.py` |
+| Part | Files | Tests |
+|---|---|---|
+| Records, words, the contract examples and the stand-in socket server | `__init__.py`, `records.py` | `test_exchange_skeleton.py` |
+| The `exchange` key of a room block | `parlor_room/site_config.py` | `test_site_config.py` |
+| The seams in the room: `pipeline.external_post`, the schema hook, the trigger source `external`, the snapshot key | `pipeline.py`, `store.py`, `triggers.py` and `api.py` of `parlor_room/room/` | `test_room_pipeline.py`, `test_exchange_seams.py` |
+| The routes with their roles, and the start of the exchange | `parlor_room/routes.py`, `parlor_room/main.py` | `test_exchange_wiring.py` |
+| Roles, passkey touches and a crossing ID for each account | `parlor_room/routes.py`, `outbox.py` | `test_exchange_roles.py` |
 
 ### 7.2 The server and the carrier
 
-| Part | What it is | Files | Tests |
-|---|---|---|---|
-| 6 | The envelope and the chunk line | `envelope.py` | `test_exchange_envelope.py` |
-| 7 | The key file, the invitation and the check digits | `keys.py` | `test_exchange_keys.py` |
-| 8 | The outbox and its check for secrets | `outbox.py` | `test_exchange_outbox.py` |
-| 9 | The border | `border.py` | `test_exchange_border.py` |
-| 10 | `hello`, the roster, shared `@` names, `rev` and asks | `roster.py` | `test_exchange_roster.py` |
-| 11 | Receipts and the state of an own message | `receipts.py` | `test_exchange_receipts.py` |
-| 12 | Removal, tombstones, `purge-external`, pruning and the 14-day checkpoints | `retention.py` | `test_exchange_retention.py` |
-| 13 | The inbox: `take`, `tip` and every verdict | `inbox.py` | `test_exchange_inbox.py` |
-| 14 | The server side of the carrier socket | `carrier_socket.py` | `test_exchange_carrier_socket.py` |
-| 15 | The loop of the carrier | `carrier.py`, `carrier_chunks.py`, `carrier_journal.py` | `test_exchange_carrier.py`, with the folder carrier of `exchange_folder.py` |
-| 16 | The git carrier | `carrier_git.py` | `test_exchange_carrier_git.py` |
-| 17 | The terminal commands | `cli.py` | `test_exchange_cli.py` |
-| 18 | Outside members in the roster of the room | `roster.py` and `members.py` of `parlor_room/room/` | `test_room_members_outside.py` |
-| 19 | The external mark and the shared `@` names in the member feed | `fanout.py`, `cli.py` and `mentions.py` of `parlor_room/room/` | `test_room_cli_external.py` |
-| 20 | An external ask is an automatic wake | `parlor_room/room/wake.py` | `test_room_wake_external.py` |
-| 21 | The limits of an outside member | `parlor_room/room/policy.py` | `test_room_policy_outside.py` |
-| 22 | The routes for status, cut, `purge-external`, hold and delete | `api.py` | `test_exchange_api.py` |
-| 23 | The routes for Confirm, the members and asks | `api_members.py` | `test_exchange_api_members.py` |
-| 24 | The routes of the border settings | `api_settings.py` | `test_exchange_api_settings.py` |
+| Part | Files | Tests |
+|---|---|---|
+| The envelope and the chunk line | `envelope.py` | `test_exchange_envelope.py` |
+| The key file, the invitation and the check digits | `keys.py` | `test_exchange_keys.py` |
+| The outbox and its check for secrets | `outbox.py` | `test_exchange_outbox.py` |
+| The border | `border.py` | `test_exchange_border.py` |
+| `hello`, the roster, shared `@` names, `rev` and asks | `roster.py` | `test_exchange_roster.py` |
+| Receipts and the state of an own message | `receipts.py` | `test_exchange_receipts.py` |
+| Removal, tombstones, `purge-external`, pruning and the 14-day checkpoints | `retention.py` | `test_exchange_retention.py` |
+| The inbox: `take`, `tip` and every verdict | `inbox.py` | `test_exchange_inbox.py` |
+| The server side of the carrier socket | `carrier_socket.py` | `test_exchange_carrier_socket.py` |
+| The loop of the carrier | `carrier.py`, `carrier_chunks.py`, `carrier_journal.py` | `test_exchange_carrier.py`, with the folder carrier of `exchange_folder.py` |
+| The git carrier | `carrier_git.py` | `test_exchange_carrier_git.py` |
+| The terminal commands | `cli.py` | `test_exchange_cli.py` |
+| Outside members in the roster of the room | `roster.py` and `members.py` of `parlor_room/room/` | `test_room_members_outside.py` |
+| The external mark and the shared `@` names in the member feed | `fanout.py`, `cli.py` and `mentions.py` of `parlor_room/room/` | `test_room_cli_external.py` |
+| An external ask is an automatic wake | `parlor_room/room/wake.py` | `test_room_wake_external.py` |
+| The limits of an outside member | `parlor_room/room/policy.py` | `test_room_policy_outside.py` |
+| The routes for status, cut, `purge-external`, hold and delete | `api.py` | `test_exchange_api.py` |
+| The routes for Confirm, the members and asks | `api_members.py` | `test_exchange_api_members.py` |
+| The routes of the border settings | `api_settings.py` | `test_exchange_api_settings.py` |
 
 ### 7.3 The page, and the whole
 
-| Part | What it is | Files | Tests |
-|---|---|---|---|
-| 25 | The exchange folder of the page and its slots | `index.js` and `exchange.css` of `parlor_room/web/exchange/` | `test_exchange_page_skeleton.js`, `test_exchange_page.js` |
-| 26 | Link status, receipts, limits, the habit stop and the cut | `parlor_room/web/exchange/status.js` | `test_exchange_status.js` |
-| 27 | Pairing and people | `parlor_room/web/exchange/people.js` | `test_exchange_people.js` |
-| 28 | The External row | `message.js` and `external.js` of `parlor_room/web/room-feed/` | `test_room_feed_external.js` |
-| 29 | Two sites on one machine, with both carriers | the whole package | no file of its own; `test_exchange_join.py` joins two sites without a repository |
-| 30 | A restart at every durable write (W1 to W6, R1 to R4) | the whole package | no file of its own |
-| 31 | The promises C1 to C5, one check for each | the whole package | no file of its own |
-| 32 | The guide for setup, and the exchange rows of the security page | `docs/security-model.md`, `docs/using-the-page.md` | `test_security_model.py` checks the rows once the page has them |
-| 33 | Roles, passkey touches and a crossing ID for each account | `parlor_room/routes.py`, `outbox.py` | `test_exchange_roles.py` |
+| Part | Files | Tests |
+|---|---|---|
+| The exchange folder of the page and its slots | `index.js` and `exchange.css` of `parlor_room/web/exchange/` | `test_exchange_page_skeleton.js`, `test_exchange_page.js` |
+| Link status, receipts, limits, the habit stop and the cut | `parlor_room/web/exchange/status.js` | `test_exchange_status.js` |
+| Pairing and people | `parlor_room/web/exchange/people.js` | `test_exchange_people.js` |
+| The External row | `message.js` and `external.js` of `parlor_room/web/room-feed/` | `test_room_feed_external.js` |
+
+`test_exchange_join.py` joins two sites in one process, without a repository. Three checks of the whole package have
+no test file of their own: two sites on one machine with both git carriers, a restart at every durable write (W1 to
+W6, R1 to R4), and the promises C1 to C5 as one list. `test_security_model.py` checks the exchange routes in
+`docs/security-model.md` once that page lists them.
 
 ### 7.4 What v0.5 needs of v0.3 and v0.4
 

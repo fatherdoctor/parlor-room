@@ -1,5 +1,5 @@
-"""Task 19 of the exchange design (section 7): the external mark and the short `@handle` in the member feed and in
-the mention parser.
+"""The external mark and the short `@handle` in the member feed and in the mention parser
+(docs/designs/v05-exchange-room.md, section 3.8).
 
 The feed runs over the real store in a temporary folder, with the pairing of a real key file that is made at run
 time, the roster statement of the contract fixture and the envelopes of `tests/exchange_fakes.py`. The member

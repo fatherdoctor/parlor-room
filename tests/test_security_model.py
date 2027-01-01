@@ -21,8 +21,8 @@ class SecurityModelTests(unittest.TestCase):
         self.assertEqual(len(rows), len(listed), "a route is listed twice")
         expected = {key: (routes.permission_role(row) or "none", routes.permission_touch(row))
                     for key, row in routes.PERMISSIONS.items()}
-        # The page gets all rows of the exchange room together, in the last task of its design (section 7, task 32).
-        # Until then it has none of them; with the first one, every one must be there and right.
+        # The page gets all rows of the exchange room together. Until then it has none of them; with the first one,
+        # every one must be there and right.
         exchange = {(method, path) for method, path, _ in records.ROUTES}
         if not exchange & set(listed):
             expected = {key: row for key, row in expected.items() if key not in exchange}
