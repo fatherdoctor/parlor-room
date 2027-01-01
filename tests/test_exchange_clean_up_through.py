@@ -120,7 +120,7 @@ class CleanUpThroughTests(JoinTests):
                     self.carrier_pass("south")
                 for _ in range(TALK_DAYS):
                     self.day(not stays)
-                # What holds after the card: every old line left the branch, also the ones no receipt named.
+                # What holds after the clean-up: every old line left the branch, also the ones no receipt named.
                 self.assertEqual(self.envelopes(BYTES), [], name)
                 if stays:
                     self.assertNotEqual(self.envelopes(STAYS), [], name)

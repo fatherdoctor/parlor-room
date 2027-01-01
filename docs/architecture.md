@@ -210,7 +210,7 @@ the request payload. On Windows, `windows_pipe.py` achieves the same kernel-enfo
 
 ### 3.6 How a message reaches an agent
 
-The owner of the project decided this rule. A change of it needs the owner's decision first.
+These rules are fixed: a feature does not change them on its own.
 
 1. **Send types the message into the agent's own session at once, and presses Enter.** It is the same as text that
    the owner types in that terminal (`terminal_gate.py`, `Gate.send` and `Gate.paste`). The server converts CR LF to LF and expands tabs to four spaces.

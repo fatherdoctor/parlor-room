@@ -1,4 +1,4 @@
-"""The git carrier (docs/designs/v05-exchange-room.md, section 7, task 16), on the installed `git`.
+"""The git carrier (docs/designs/v05-exchange-room.md, section 3.10), on the installed `git`.
 
 Every repository is a bare one in a temporary folder, with its own home and its own settings of git. The carrier
 gets an ssh address, and the settings of the test home name the ssh program, as a person's may: a script that
@@ -25,7 +25,7 @@ try:
 except ModuleNotFoundError as error:
     if error.name != "parlor_room.exchange.carrier":
         raise                   # it is there, and broken
-    loop = None                 # another task builds it
+    loop = None                 # the module is not there
 
 
 URL = "ssh://git@git.example.org/both/record.git"
