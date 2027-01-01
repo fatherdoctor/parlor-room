@@ -119,6 +119,8 @@ takes it only from the server's account. No verb of the member socket, no room r
 | A tool runs that ignores the interruption | "Could not stop" after 8 seconds. The reason: "It still works." |
 | Vim mode | In INSERT, Escape changes only the mode, and the turn goes on (S6). A badge refuses. In NORMAL one Escape stops, and a paste still arrives as text |
 
+A refusal before the gate (409 or 404) says writing is off for `write_off` (409), or says the stop was not taken and changes to "The turn ended." when the page sees that turn end.
+
 A refusal is a sentence on the page (`MessageError`, 422). An answer that is lost is "Could not stop: no answer", and the
 stream still shows the truth.
 

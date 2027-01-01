@@ -183,6 +183,10 @@ function turnIsOver({ controls, canSend, status }, token) {
 // `state.stopPress` is the last press: its token, `given` once the server took it, and the line of a failed one.
 function judgeStop(state) {
   const press = state.stopPress;
+  if (press?.refusal && state.feedback === press.refusal && state.connection === "connected"
+    && turnIsOver(state, press.token)) {
+    state.feedback = { text: "The turn ended.", error: true };
+  }
   if (!press?.given) return;
   press.timer ??= setTimeout(() => {
     press.late = true;
@@ -216,12 +220,15 @@ async function stopTurn() {
     press.given = true;
   } catch (error) {
     if (error.status === 401) return accessRequired();
-    // A 422 brings the whole sentence for the person. After it, and after no answer, the page judges nothing more.
-    state.feedback = {
-      text: error.status === 422 && typeof error.error === "string" ? error.error
-        : "Could not stop: no answer. Look at the session.",
-      error: true,
-    };
+    if (error.status === 409 && error.error === "write_off") {
+      state.feedback = { text: WRITE_OFF, error: true };
+    } else if (error.status === 422 && typeof error.error === "string") {
+      state.feedback = { text: error.error, error: true };
+    } else if (error.status >= 400 && error.status < 500) {
+      state.feedback = press.refusal = { text: "The stop was not taken.", error: true };
+    } else {
+      state.feedback = { text: "Could not stop: no answer. Look at the session.", error: true };
+    }
   } finally {
     state.controlPending = false;
     if (active?.id === session.id) renderFooter();
