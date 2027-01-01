@@ -8,7 +8,7 @@ import { DateLine, dayLabel, dayOf } from "../room-feed/feed.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { eventRows } from "./rows.js";
 import { didNotArrive, reconcileOutbox, rowsInOrder } from "./ui-outbox.js";
-import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, peerResults, shownChips } from "./transcript-view.js";
+import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, shownChips } from "./transcript-view.js";
 
 
 // The selected entry, read from the store. sessions/ui-sessions.js owns and writes it.
@@ -206,59 +206,28 @@ function readingPlace() {
   };
 }
 
-// The date lines between the days of the chat, as in a room (room-feed/feed.js shares dayOf, dayLabel and DateLine):
-// the line before the first row of each day, whatever the row is — a message, a line of steps or a note. A row without
-// a time belongs to the day of the row before it, and one day has one line. `nodes` are the drawn rows and `items` the
-// rows they stand for; the walk is the one the rows make (rows.js eventRows): a message and its chip, or one line of
-// steps. `from` is the item the first node stands for; the days above it stand under lines the list already shows.
-function dayLineRows(nodes, items, from) {
-  const paired = peerResults(items);
-  const folded = new Set(paired.values());
-  // The item each drawn row starts at.
-  const starts = [];
-  for (let index = 0; index < items.length;) {
-    let start = index;
-    if (!isStep(items[index])) index++;
-    else {
-      start = -1;
-      for (; items[index] && isStep(items[index]); index++) {
-        if (start === -1 && !folded.has(items[index])) start = index;
-      }
-      if (start === -1) continue;
-    }
-    starts.push(start);
-  }
-  // The days whose lines the list already shows above the rows it draws again.
+// The date lines of the chat, drawn anew once the rows and the answered lines are placed: one before the first row of
+// each day, whatever it is. A row without a time (also a waiting message) stays with the row before it.
+function drawDayLines(list, rows, answered) {
+  if (!list.insertBefore) return;  // The stand-in list of a page test.
+  const times = new Map(rows.map(item => [String(item.id), item.timestamp]));
+  for (const line of Array.isArray(answered) ? answered : []) times.set(`answered-${line?.id}`, line?.at);
+  for (const old of [...list.children]) if (old.classList?.contains("date-line")) old.remove();
   const seen = new Set();
-  for (const start of starts) {
-    if (start >= from) break;
-    const day = dayOf(items[start].timestamp);
-    if (day !== null) seen.add(day);
+  for (const node of [...list.children]) {
+    // A line of steps has the time of its first step.
+    const stamp = times.get(node.dataset?.messageId ?? node.dataset?.answered
+      ?? node.querySelector?.("[data-activity-id]")?.dataset.activityId);
+    const day = dayOf(stamp);
+    if (day === null || seen.has(day)) continue;
+    seen.add(day);
+    const host = document.createElement("div");
+    render(html`<${DateLine} day=${day} label=${dayLabel(stamp)} />`, host);
+    list.insertBefore(host.firstChild, node);
   }
-  let next = starts.findIndex(start => start >= from);
-  if (next === -1) return nodes;
-  const lines = [];
-  for (const node of nodes) {
-    if (node.classList?.contains("message") || node.classList?.contains("activity")) {
-      const item = items[starts[next]];
-      const day = dayOf(item.timestamp);
-      if (day !== null && !seen.has(day)) {
-        seen.add(day);
-        const host = document.createElement("div");
-        render(html`<${DateLine} day=${day} label=${dayLabel(item.timestamp)} />`, host);
-        lines.push(host.firstChild);
-      }
-      next++;
-    }
-    lines.push(node);
-  }
-  return lines;
 }
 
 export function renderEvents(state, resetScroll = false) {
-  // The date lines between the days of the chat (dayLineRows below). The page tests run this function without the rest
-  // of the module; the rows then stand without lines.
-  const withLines = typeof dayLineRows === "function" ? dayLineRows : drawn => drawn;
   // `found` is a window of older messages around a search result (search/open.js). It is drawn in place of the live
   // list, and drawn again only when it changes itself: the live data goes on underneath and does not move it.
   const found = state.found;
@@ -352,17 +321,10 @@ export function renderEvents(state, resetScroll = false) {
         row.dataset.currentTurn = "false";
       }
     }
-    if (tail) {
-      // The date line of the group of steps goes with the group when it is drawn again. An answered line can stand
-      // between them; the line of a row before them is not the group's, and it stays.
-      let above = tail.previousElementSibling;
-      while (above?.classList?.contains("answered")) above = above.previousElementSibling;
-      if (above?.classList?.contains("date-line")) above.remove();
-      tail.remove();
-    }
-    events.append(...withLines(eventRows(rows, activityStates, from, drawing), rows, from));
+    tail?.remove();
+    events.append(...eventRows(rows, activityStates, from, drawing));
   } else if (rows.length) {
-    const drawn = withLines(eventRows(rows, activityStates, 0, drawing), rows, 0);
+    const drawn = eventRows(rows, activityStates, 0, drawing);
     const next = previous.some(item => item.pictures?.length || item.file || item.change)
       ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
@@ -408,6 +370,8 @@ export function renderEvents(state, resetScroll = false) {
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
   placeAnswered?.(rows, view.answered, Boolean(view.earlier));
+  // The page tests run this function without the date lines.
+  if (typeof drawDayLines === "function") drawDayLines(events, rows, view.answered);
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
   conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;

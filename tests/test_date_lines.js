@@ -287,6 +287,13 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
         state.events.push(toolMsg("t2", day1 + 60)); draw(state);  // the second step joins the group, which is drawn again
       },
       [["line", labelOf(day1)], ["activity"]]],
+    ["an answered line is a row of its day: under that day's line, which it can have alone",
+      state => {
+        globalThis.ResizeObserver = class { observe() {} };
+        const line = (id, at) => ({ id, at, word: "allowed", summary: "Run it?", short: "Run it?", parts: [{ name: "Command", text: "ls" }] });
+        state.events = [chatMsg("e1", day0), chatMsg("e2", day2)]; state.answered = [line("a1", day0 + 60), line("a2", day1)]; draw(state);
+      },
+      [["line", labelOf(day0)], ["message", "e1"], ["answered"], ["line", labelOf(day1)], ["answered"], ["line", labelOf(day2)], ["message", "e2"]]],
   ];
 
   for (const [label, script, expected] of cases) {
