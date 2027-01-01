@@ -55,6 +55,8 @@ from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON
 from . import cli, pipeline
 from .pipeline import Decision, PostContext, Refusal
+# Some names of these imports (`hashlib`, `hmac`, `re`, `terminal_owner`, `MAX_MESSAGE`, `Principal` and the three limits)
+# are used only in members_parts.py now. They stay here so that every name of this module can still be imported from it.
 from .members_parts import Identity, Request
 # A test reads `RUNNER_CALL_SECONDS` from this module.
 from .roster import RUNNER_CALL_SECONDS, Handles, Profiles, Removal, Roster, Site  # noqa: F401

@@ -31,13 +31,13 @@ from dataclasses import dataclass
 from ..local_socket import peer_uid
 from ..messages import MAX_JSON, MAX_MESSAGE
 from ..onboard import member_files
-# The names of the other file, also those that only the callers of this one use.
+# Every name of the other file, also those that only the callers of this one use.
 from .cli_parts import (  # noqa: F401
     LOCAL_HEADER, NOTES_LINE, PREFIX, SHARED_HEADER, NoAnswer, Refused, RoomNeeded, _checked, _handle, _header,
     _in_room, _is_local, _item, _items, _key, _label, _notes, _one_line, _person_new, _ref, _trigger, _utc, _waiting,
     _whole, action_key, clean_body, render, reply_id,
 )
-# The image part lies in the more module, which reads `_receive_image` from this one.
+# The image part lies in the more module; this module still gives each of its names.
 from .cli_more import (_ImageFolder, _image_folder, _receive_image, fetch_image)  # noqa: F401
 
 
