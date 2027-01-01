@@ -1,5 +1,6 @@
 """The Antigravity CLI tests of test_picture_delivery.py, split so that each file stays under 1,000 lines."""
 
+import hashlib
 import json
 import os
 import unittest
@@ -12,11 +13,12 @@ import test_gemini_terminal as gemini_terminal
 import test_owner_gate as scratch
 from picture_delivery_rig import PNG, DeliveryRig, batch, picture, shades, value
 from test_picture_delivery_third import MovingPane, check_moving_panes
+from test_room_images import JPEG
 from parlor_room import pictures
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.messages import MessageError
 from parlor_room.sessions import Session
-from parlor_room.transcript import PICTURE_LEFT
+from parlor_room.transcript import PICTURE_LEFT, gemini_message_id
 
 
 class MediaBox(terminal.FakeTerminal):
@@ -50,7 +52,8 @@ class MediaBox(terminal.FakeTerminal):
         names = [value() + ".png" for _ in paths]
         for path, name in zip(paths, names):
             (self.uploads / name).write_bytes(Path(path).read_bytes())
-        media = [{"mime_type": "image/png", **({"uri": f"file:///elsewhere/{name}"} if name else {})}
+        media = [{"mime_type": "image/jpeg" if name and name.endswith(".jpg") else "image/png",
+                  **({"uri": f"file:///elsewhere/{name}"} if name else {})}
                  for name in self.change(self.uploads, names)]
         row = {"step_index": len(self.transcript.read_text().splitlines()) + 1, "source": "USER_EXPLICIT",
                "type": "USER_INPUT", "created_at": datetime.now(timezone.utc).isoformat(), "media": media,
@@ -324,9 +327,16 @@ class GeminiDelivery(DeliveryRig):
         self.assertEqual((self.send(gate, batch())["state"], box.keys), ("unsent", []))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_gemini_receipt_needs_the_same_bytes_in_their_order(self):
-        def other(folder, names):
-            (folder / names[0]).write_bytes(picture(9))
+    def test_gemini_receipt_requires_an_image_for_each_attachment(self):
+        def jpeg(folder, names):
+            original = folder / names[0]
+            converted = original.with_suffix(".jpg")
+            converted.write_bytes(JPEG)
+            original.unlink()
+            return [converted.name, *names[1:]]
+
+        def non_image(folder, names):
+            (folder / names[0]).write_bytes(b"Moss")
             return names
 
         def gone(folder, names):
@@ -340,12 +350,15 @@ class GeminiDelivery(DeliveryRig):
 
         for name, change, state in (
                 ("the same bytes", lambda folder, names: names, "delivered"),
-                ("other bytes", other, "unsure"),
-                ("another order", lambda folder, names: names[::-1], "unsure"),
+                ("smaller JPEG", jpeg, "delivered"),
+                ("another order", lambda folder, names: names[::-1], "delivered"),
+                ("a non-image", non_image, "unsure"),
                 ("a copy that is gone", gone, "unsure"),
                 ("a link in the folder", link, "unsure"),
                 ("no name at all", lambda folder, names: [None] * len(names), "unsure"),
-                ("one more", lambda folder, names: [*names, names[0]], "unsure")):
+                ("one fewer", lambda folder, names: names[:-1], "unsure"),
+                ("one more", lambda folder, names: [*names, names[0]], "unsure"),
+                ("before Enter", lambda folder, names: names, "unsure")):
             with self.subTest(name):
                 gate, box = self.gemini()
                 # A send of an earlier row that stayed open must not decide this one.
@@ -356,12 +369,17 @@ class GeminiDelivery(DeliveryRig):
                 box.uploads = gate.transcript.parents[2] / ".user_uploaded"
                 box.uploads.mkdir()
                 box.change = change
+                if name == "before Enter":
+                    path = self.root / "Kite.png"
+                    path.write_bytes(PNG)
+                    box.write_record([path, path], "Moss")
+                    box.mode = "silent"
                 gate.picture_seconds = 1.5
                 answer = self.send(gate, shades(1, 2))
                 self.assertEqual((answer["state"], box.keys), (state, ["path", "path", "text", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
-    def test_gemini_second_send_of_the_same_pictures(self):
+    def test_gemini_sends_with_the_same_text_and_picture_count(self):
         for early, states in ((True, ("delivered", "delivered")), (False, ("unsure", "unsure"))):
             with self.subTest(early=early):
                 text = "early" if early else "late"
@@ -372,13 +390,20 @@ class GeminiDelivery(DeliveryRig):
                 path = self.root / "Pebble.png"
                 path.write_bytes(picture(1))
                 if early:
+                    # Restore the kept row as written by beta 5 before starting the next gate.
+                    kept, = (self.owner / "gemini").glob("*.json")
+                    rows = json.loads(kept.read_text())
+                    rows[0].pop("picture_count", None)
+                    rows[0]["pictures"] = [hashlib.sha256(path.read_bytes()).hexdigest()]
+                    kept.write_text(json.dumps(rows))
                     box.write_record([path], text)
                 # A new gate: the open send is known from the disk.
                 gate, box = self.gemini()
                 gate.picture_seconds = 1.5
-                self.assertEqual(self.send(gate, shades(1), text, second)["state"], states[1])
+                self.assertEqual(self.send(gate, shades(2), text, second)["state"], states[1])
                 self.assertEqual(box.keys, ["path", "text", "enter"])
-                answers = [self.send(gate, shades(1), text, submission) for submission in (first, second)]
+                answers = [self.send(gate, shades(shade), text, submission)
+                           for shade, submission in ((1, first), (2, second))]
                 self.assertEqual(tuple(answer["state"] for answer in answers), states)
                 self.assertEqual(box.keys, ["path", "text", "enter"])
                 if early:
@@ -392,7 +417,9 @@ class GeminiDelivery(DeliveryRig):
                 self.assertEqual(gate.picture_receipts(request), {}, "one step written twice is one message")
                 box.write_record([path], text)
                 found = gate.picture_receipts(request)
-                self.assertEqual((set(found), len(set(found.values()))), ({first, second}, 2))
+                latest = gate.transcript.read_text().splitlines()[-1]
+                self.assertEqual(found, {first: gemini_message_id(gate.transcript, json.loads(last), info),
+                                         second: gemini_message_id(gate.transcript, json.loads(latest), info)})
                 self.assertEqual(box.keys, ["path", "text", "enter"])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")

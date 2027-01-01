@@ -529,11 +529,14 @@ presses one guarded Ctrl+U, and when a picture stays, it presses nothing more. W
 page says "A picture is still in the box of the terminal. Remove it there.", and the next send with pictures is
 refused. A send of text alone does not look at the box, so it takes along what stands there, as it does with a draft.
 
-`delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
-an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came
-before its Enter or both records are there. While the page is open, the server asks the helper about its uncertain
-sends, so a record that comes late still turns them into `delivered`; asking presses no key. The helper keeps the open sends for 30 days in the folder `gemini` of its
-picture folder.
+The gate checks the pasted pictures in the box before pressing Enter. For `delivered`, Gemini must record the
+matching text and picture count after that Enter, and every name must refer to an image owned by the account in
+this conversation's upload folder. Gemini can save a PNG as a JPEG and the receipt still counts.
+
+Open sends with the same text and picture count are matched in order, oldest record to oldest send, even when the
+pictures differ. If there are fewer records than sends, they stay `unsure`. While the page is open, the server asks
+the helper about uncertain sends, so late receipts can still mark them `delivered`. Asking presses no key. The helper
+keeps open sends for 30 days in the `gemini` folder of its picture folder and can still read older rows with digests.
 
 ## Send files to an agent
 
