@@ -2198,7 +2198,10 @@ holds the member's wake limits across its rooms; the owner's stamp file holds th
   touch rules of v0.1. Long press stays text selection.
 
 ---
-## 10. Related references
+## 10. Scope and related references
+
+The v0.2 release covers the local room. Shared rooms and outside members belong to v0.5.
+Image uploads are for operator messages, and the handoff cap is at most five per operator message.
 
 The [architecture](../architecture.md#10-the-room-design-what-it-adds-to-this-page) summarizes the design.
 The [source index](../sources/index.md) records related implementations and their licenses.

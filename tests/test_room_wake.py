@@ -148,7 +148,7 @@ class WakeCase(unittest.TestCase):
         return self.reply_answer
 
     def handoff(self, tx, consumed_trigger_id, stored, deliveries):
-        """As design task 43 will: one handoff trigger for each member that the reply names."""
+        """Open one handoff trigger for each member that the reply names."""
         sender = store.get(tx, stored.seq)["sender_id"]
         opened = (triggers.open(tx, delivery.member_id, stored.seq, sender, "handoff")
                   for delivery in deliveries if delivery.mentioned)
