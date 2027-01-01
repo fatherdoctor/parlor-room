@@ -17,6 +17,7 @@ from .masking import mask_text
 from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text, validate_message
 from .snapshot import (SHORTENED, DecisionRefused, Snapshot, file_changes, line_count, session_context, shown_answer,
                        transcript_detail)
+from .terminal_gate_more import CLAUDE_MENU_STATUS, terminal_status
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_more import (
     CODEX_FORMAT, CODEX_VERSION, GEMINI_PERMISSION_CHOICES, MARK, MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_EVENTS,
@@ -443,34 +444,14 @@ class TranscriptAdapter:
                 if self.provider == "gemini":
                     # Its transcript does not hold these fields.
                     self.context = session_context(gate.get("context"))
-                can_send = gate.get("ready") is True
+                menu = gate.get("menu") if self.provider == "claude" and gate.get("menu") in ("question", "plan") else None
+                can_send = gate.get("ready") is True or menu is not None
                 self.pictures = gate.get("pictures") is True
                 self.files = gate.get("files") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
-                if can_send:
-                    if gate.get("reason") == "dialog" or (stop and gate.get("question") is True):
-                        # It blocks nothing: a message still sends, and the question stays open. A question
-                        # with a Stop to offer is named also when the word of its screen is `busy`.
-                        status = "A question is open in the terminal."
-                    elif gate.get("attached") is True:
-                        status = PICTURE_LEFT
-                    else:
-                        status = "Working" if phase == "busy" else "Connected"
-                else:
-                    status = (PICTURE_LEFT if gate.get("attached") is True
-                              and gate.get("reason") in ("draft", "busy", "ready") else {
-                        "terminal_attached": "Terminal attached. Send from there or detach it.",
-                        "off": "Browser input is off.",
-                        "draft": "The terminal has a draft.",
-                        "dialog": "Respond to the dialog in the terminal.",
-                        "busy": "Working",
-                        "unknown": "Terminal state is unknown. Send from the terminal.",
-                        "unavailable": "Terminal unavailable.",
-                    }.get(gate.get("reason"), status))
-                    if gate.get("reason") == "unknown" and self.provider == "gemini":
-                        status += " " + str(gate.get("detail") or "The reviewed Gemini screen could not be verified.")
+                status = terminal_status(gate, menu, can_send, phase, stop, status, self.provider, PICTURE_LEFT)
             except TimeoutError:
                 gate = None
                 status = "Terminal status is slow."
@@ -611,9 +592,13 @@ class TranscriptAdapter:
             submission, records = batch
             headers, body = media.packet(records)
             try:
-                return self.exchange({"type": "send_pictures", "transcript": self.generation, "text": message,
+                reply = self.exchange({"type": "send_pictures", "transcript": self.generation, "text": message,
                                       "owner_generation": self.owner_generation, "submission": submission,
                                       "pictures": headers}, timeout=9, body=body)
+                if (self.provider == "claude" and reply.get("state") == "unsent"
+                        and reply.get("reason") in ("question", "plan")):
+                    return {**reply, "reason": "picture_later"}
+                return reply
             except GateUnreachable:
                 return {"state": "unsent"}
             except (OSError, RuntimeError, ValueError):
@@ -639,6 +624,8 @@ class TranscriptAdapter:
             raise MessageError(ENDED)
         elif result.get("reason") == "attached":
             raise MessageError(PICTURE_LEFT)
+        elif self.provider == "claude" and result.get("reason") in ("question", "plan"):
+            raise MessageError(CLAUDE_MENU_STATUS[result["reason"]])
         elif result.get("reason") == "draft":
             raise MessageError("The terminal has a draft.")
         else:

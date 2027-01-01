@@ -1,6 +1,39 @@
 """The part of the terminal gate that reads the last look: screen hints, the Stop test and the menu keys."""
 
 
+CLAUDE_MENU_STATUS = {kind: f"Claude has a {kind} open. Your message goes when it is answered."
+                      for kind in ("question", "plan")}
+
+
+def terminal_status(gate, menu, can_send, phase, stop, status, provider, picture_left):
+    """Describe the terminal state in the session snapshot."""
+    if menu is not None:
+        status = CLAUDE_MENU_STATUS[menu] + (" Stop says no and ends the turn." if stop else "")
+    elif can_send:
+        if gate.get("reason") == "dialog" or (stop and gate.get("question") is True):
+            # It blocks nothing: a message still sends, and the question stays open. A question
+            # with a Stop to offer is named also when the word of its screen is `busy`.
+            status = "A question is open in the terminal."
+        elif gate.get("attached") is True:
+            status = picture_left
+        else:
+            status = "Working" if phase == "busy" else "Connected"
+    else:
+        status = (picture_left if gate.get("attached") is True
+                  and gate.get("reason") in ("draft", "busy", "ready") else {
+            "terminal_attached": "Terminal attached. Send from there or detach it.",
+            "off": "Browser input is off.",
+            "draft": "The terminal has a draft.",
+            "dialog": "Respond to the dialog in the terminal.",
+            "busy": "Working",
+            "unknown": "Terminal state is unknown. Send from the terminal.",
+            "unavailable": "Terminal unavailable.",
+        }.get(gate.get("reason"), status))
+        if gate.get("reason") == "unknown" and provider == "gemini":
+            status += " " + str(gate.get("detail") or "The reviewed Gemini screen could not be verified.")
+    return status
+
+
 class GateScreen:
     """Methods of `terminal_gate.Gate`, which is the only class that inherits them. They use what `Gate` sets and
     defines: `automatic`, `look`, `pane`, `call`, `pane_condition` and `remaining`. None of them reads the clock."""
@@ -39,6 +72,15 @@ class GateScreen:
         )
 
     # Stop
+
+    def open_menu(self):
+        """The kind of Claude menu open in the last look (`"question"` or `"plan"`), or None."""
+        if self.look is None:
+            return None
+        from . import terminal_gate
+
+        _, lines, cursor_x, cursor_y, _ = self.look
+        return terminal_gate.claude_menu(lines, cursor_x, cursor_y)
 
     def at_question(self):
         """True when the last look shows a question of Claude Code that Escape answers with no (`on_question`).
