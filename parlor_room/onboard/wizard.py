@@ -35,7 +35,7 @@ from .words import say
 WORDS = {
     # The questions.
     "name": "Name of your site [{name}]: ",
-    "start": "Start Parlor Room now, and each time you sign in to this computer? [Y/n] ",
+    "start": "Start Parlor Room now, and each time you sign in to this Linux system? [Y/n] ",
     "agent": 'Found: {title} in {folder}. Show it on the page as "{name}"{handle}? [Y/n/other name] ',
     "yes_or_no": "Answer y or n.",
     "bad_name": f"A name is 1 to {MAX_NAME} printable characters.",
@@ -47,14 +47,16 @@ WORDS = {
     "runs": "Parlor Room runs at {address}",
     "no_door": "The member socket {path} cannot be opened, so the page can read the agents that setup links, but it cannot "
                "write to them or wake them, and rooms do not work.",
-    "service": "It starts each time you sign in, by the file {path}\n"
+    "service": "It starts each time you sign in to this Linux system, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
     "rollback_failed": "The change to the user service could not be taken back, so its file, its start at the sign-in "
                        "and any start of it may not be as they were. Check it: systemctl --user status parlor-room",
     "no_linger": "The page ends when a user signs out of the last session for this account. "
-                 "To keep it, also after a restart of this computer, run:\nloginctl enable-linger",
-    "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
-    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run: parlor-room serve{site}",
+                 "To keep it while this Linux system runs, and to start it with the system, run:\nloginctl enable-linger",
+    "no_service": "This Linux system has no user service that can start it. After a restart, run this and leave its "
+                  "terminal open: parlor-room serve{site}",
+    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run this and leave its "
+                       "terminal open: parlor-room serve{site}",
     "more": "Not asked for: {count} more. To link one, run: parlor-room join",
     "no_agent": "No agent runs yet. In the folder of your work, run: parlor-room start-agent {program}",
     "other_account": "Agents of another account: see docs/linking-agents.md",
@@ -431,6 +433,8 @@ class Setup:
                     raise join.Stop(doctor.UNCHECKED_PORT.format(port=self.settings.port))
                 raise join.Stop(WORDS["port_held"].format(port=self.settings.port))
             self.start_server()
+            if units.on_wsl():
+                self.tell(units.WSL_NOTE)
         self.tell(WORDS["runs"].format(address=self.address() or f"port {self.settings.port}"))
         return True
 

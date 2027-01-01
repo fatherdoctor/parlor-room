@@ -5,7 +5,8 @@ A person runs a command in this process, or in a pane of its own when the comman
 its child. Every name is invented, and only processes with the home folder of the test are looked at.
 
 This file is also the program of the helper (`--helper ID`) and of a command outside this process (`--run ...`).
-`ChosenWordTests` and `TakeBackRuleTests` stand in `test_onboard_join_more.py`.
+`ChosenWordTests` and `TakeBackRuleTests` stand in `test_onboard_join_more.py`, and `SocketFolderTests` in
+`test_onboard_join_parts.py`.
 """
 
 import contextlib
@@ -94,6 +95,19 @@ def prepared():
               sys.executable, "-B", str(FILE), "--run", "unit", identifier, "--keep"]),
           patch.object(join, "helper_command", lambda identifier: [sys.executable, "-B", str(FILE), "--helper", identifier])):
         yield
+
+
+def user_manager(identifier, lingers):
+    """In the place of `units.call`: a user manager that starts the stand-in for the helper of this agent."""
+    def call(_program, *words):
+        if "enable" in words:
+            link = units.enabled_link(identifier)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.touch()
+            subprocess.Popen(join.helper_command(identifier), cwd="/", env=join.helper_environment(), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return SimpleNamespace(returncode=0, stdout=f"Linger={'yes' if lingers else 'no'}\n")
+    return call
 
 
 def serve_as_helper(identifier):
@@ -296,6 +310,41 @@ class JoinTests(unittest.TestCase):
         after = self.link(record.id)
         self.assertEqual((after["token_sha256"], after["owner_process"]["pid"]), (link["token_sha256"], again.pid))
         self.assertEqual(len(member_files.records()), 1)
+
+    def test_what_join_says_of_a_restart_and_the_chat_after_one(self):
+        """For each way to keep the helper, on Linux and on WSL: what must run after a restart. Then the server and the
+        helper end, as at an update, and one more `join` gives the agent its chat again with no new Allow."""
+        self.agent("rivet")
+        self.join()
+        name = "claude-rivet"
+        self.tap("allow", name, handle="rivet", write=True, wake=True)
+        # With this file there, the end of the test would ask the real user manager.
+        self.addCleanup(units.user_file().unlink, missing_ok=True)
+        for keeper, kind, lingers, asks_linger, names_cron in (
+                ("a service with linger", units.USER, True, False, False),
+                ("a service without linger", units.USER, False, True, False),
+                ("in the background", units.NO_MANAGER, False, False, True)):
+            for wsl in (False, True):
+                with (self.subTest(keeper, wsl=wsl), patch.object(units, "kind", return_value=kind),
+                      patch.object(units, "on_wsl", return_value=wsl),
+                      patch.object(units, "call", user_manager(name, lingers))):
+                    code, out, err = self.run_command("join")
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(
+                        ("loginctl enable-linger" in out, any(line.startswith("@reboot ") for line in out),
+                         units.CRON_NOTE in out, units.WSL_NOTE in out), (asks_linger, names_cron, names_cron, wsl), out)
+                    # Linger starts nothing from Windows.
+                    self.assertEqual(say("no_linger", name="Rivet") in "\n".join(out), asks_linger and not wsl)
+
+                    link = self.link(name)
+                    self.server.close()
+                    join.end_running(name)
+                    self.assertEqual(join.helpers(name), [])
+                    self.server.enter_context(service.running(self.settings))
+                    code, _, err = self.run_command("join")
+                    self.assertEqual((code, len(join.helpers(name)), self.link(name), self.powers(name)),
+                                     (0, 1, link, ("allowed", True, True)), err)
+                    self.assertIn("ok: Rivet, rooms", self.run_command("doctor")[1])
 
     def test_a_run_goes_on_after_one_that_broke_off(self):
         self.agent("rivet")
@@ -603,105 +652,6 @@ class JoinTests(unittest.TestCase):
         self.end(agent)
         self.agent("rivet")
         self.assertIn(say("restarted", **rivet), self.run_command("doctor")[1])
-
-
-@unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "requires an unprivileged account")
-class SocketFolderTests(unittest.TestCase):
-    """The folder of the sockets that `join` chooses, for a Claude link that can offer page permissions: the room
-    for the producer socket of the hook, the longest path of the link, must fit. A folder of the grant that cannot
-    hold it gives way to a shorter one that the grant covers; the folder of a `--site` link is the one the person
-    named, so there `join` stops. Each failure names the too-long path and the cure."""
-
-    LONG, SHORT = 85, 40  # the lengths of the folders below; the producer name adds eleven more bytes
-
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="socket-", dir="/tmp"))).resolve()
-
-    def folder(self, length):
-        """A folder of exactly `length` characters, owned by this account and no one else."""
-        path = self.root / ("f" * (length - len(str(self.root)) - 1))
-        path.mkdir(mode=0o700, exist_ok=True)
-        return path
-
-    def choose(self, program, offset, first, roots, identifier):
-        """The folder that `Join.sockets_folder` chooses: the default socket folder and the links lie in the folder
-        of `first` characters, and each of `roots` is a further folder of the grant."""
-        first, roots = self.folder(first), [self.folder(length) for length in roots]
-        uid = os.geteuid() + offset
-        grant = registry.Grant({"uid": uid, "dir": str(first), "providers": ["claude", "gemini"],
-                                "roots": [str(folder) for folder in [first, *roots]], "max_sessions": 4, "send": True})
-        agent = find.Agent(program, os.getpid(), 1, str(self.root), "Rivet", str(self.root / "c.jsonl"),
-                           None, None, "%1", None, True)
-        joined = join.Join(agent, [], join.Place(first, str(first / "member"), uid, grant))
-        joined.record = member_files.Record(first, identifier, program, "Rivet", str(self.root))
-        with patch.object(join, "socket_folder", return_value=first):
-            return joined.sockets_folder()
-
-    def test_the_folder_holds_the_whole_producer_path(self):
-        cases = (
-            # the name, the program, the account of the page, the first folder, further roots, the ID, what fits
-            ("the producer path fits", "claude", 1, self.SHORT, [], "claude-rivet", self.SHORT),
-            ("a shorter eligible folder comes after a long one", "claude", 1, self.LONG, [self.SHORT],
-             "claude-rivet", self.SHORT),
-            ("no folder fits the producer path", "claude", 1, self.LONG, [], "claude-rivet", None),
-            ("a non-Claude link at the same base path length", "gemini", 1, self.LONG, [], "gemini-rivet", self.LONG),
-            ("a Claude link of the same account", "claude", 0, self.LONG, [], "claude-rivet", self.LONG),
-        )
-        for name, program, offset, first, roots, identifier, wanted in cases:
-            with self.subTest(name):
-                if wanted is None:
-                    with self.assertRaises(join.Stop) as stopped:
-                        self.choose(program, offset, first, roots, identifier)
-                    text = str(stopped.exception)
-                    self.assertIn(str(self.folder(self.LONG) / "claude-rivet-write-permission"), text)
-                    self.assertIn("shorter", text)
-                else:
-                    self.assertEqual(self.choose(program, offset, first, roots, identifier), self.folder(wanted))
-
-    def test_the_site_folder_holds_the_whole_producer_path(self):
-        """The `--site` link of a Claude agent whose page is another account is the one that really binds the
-        producer socket, and its folder is the one the person named: no grant gives a shorter one to fall back on.
-        When the producer path does not fit, `join` stops and names the path and the cure; a link that cannot offer
-        page permissions keeps its folder as it is."""
-        cases = (
-            # the name, the program, the account of the page, the folder length, what happens
-            ("the producer path fits", "claude", 1, self.SHORT, self.SHORT),
-            ("the folder is too long for the producer path", "claude", 1, self.LONG, None),
-            ("a non-Claude link at the same base path length", "gemini", 1, self.LONG, self.LONG),
-            ("a Claude link of the same account", "claude", 0, self.LONG, self.LONG),
-        )
-        for name, program, offset, length, wanted in cases:
-            with self.subTest(name):
-                folder = self.folder(length)
-                agent = find.Agent(program, os.getpid(), 1, str(self.root), "Rivet", str(self.root / "c.jsonl"),
-                                   None, None, "%1", None, True)
-                joined = join.Join(agent, [], join.Place(folder, str(self.root / "member"), os.geteuid() + offset,
-                                                         page_decides=False))
-                joined.record = member_files.Record(folder, f"{program}-rivet", program, "Rivet", str(self.root))
-                if wanted is None:
-                    with self.assertRaises(join.Stop) as stopped:
-                        joined.sockets_folder()
-                    text = str(stopped.exception)
-                    self.assertIn(str(self.folder(self.LONG) / "claude-rivet-write-permission"), text)
-                    self.assertIn("shorter", text)
-                else:
-                    self.assertEqual(joined.sockets_folder(), folder)
-
-    def test_permissions_on_names_a_producer_path_that_is_too_long(self):
-        """The same limit for a link already on disk: `permissions on` refuses, names the path and the shorter
-        folder, and writes nothing."""
-        record = member_files.Record(self.root / "agent", "claude-rivet", "claude", "Rivet", str(self.root))
-        record.folder.mkdir(mode=0o700)
-        member_files.put(record.path("session.json"), {"caller_uid": os.geteuid() + 1,
-                                                       "gate_socket": str(self.folder(self.LONG) / "claude-rivet-write")})
-        member_files.put(record.path("helper.json"), {"link": str(self.root / "claude-rivet.json")})
-        with self.assertRaises(ValueError) as refused:
-            claude_permissions.turn_on(record)
-        text = str(refused.exception)
-        self.assertIn(str(self.folder(self.LONG) / "claude-rivet-write-permission"), text)
-        self.assertIn("shorter", text)
-        self.assertFalse(record.path(PERMISSIONS_MARK).exists())
-        self.assertFalse(record.path(claude_permissions.SETTINGS).exists())
 
 
 if __name__ == "__main__":

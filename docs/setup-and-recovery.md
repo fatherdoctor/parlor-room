@@ -15,9 +15,16 @@ Setup can print SSH forwarding instructions if your browser is on another comput
 select **Make a passkey** if offered, or **Sign in** for a browser sign-in link. Keep the link out of logs and
 shell history. If a browser is already signed in, setup prints the address and the command to enroll another device.
 
-When a systemd user service starts successfully, Parlor Room starts at sign-in. If setup suggests
-`loginctl enable-linger`, that also lets the service start at boot and keep running after sign-out. Otherwise,
-setup can start a background process and prints the restart command. Run `parlor-room doctor` to check the site and agents.
+What must run for the page to be there again after a restart depends on what setup could start:
+
+| Setup started | After a restart of the Linux system |
+| --- | --- |
+| A systemd user service, and your account lingers | The page starts with the Linux system. |
+| A systemd user service without linger | The page starts when you sign in to Linux, and ends when you sign out of the last session. Run `loginctl enable-linger` once to change that. |
+| A process in the background | Nothing starts the page. Run `parlor-room serve` in a terminal and leave it open. |
+
+Run `parlor-room doctor` to check the page, the agents and their helpers. It names the command for what does not run.
+On Windows, the Linux system is the WSL distribution, and [it must run first](#after-a-restart-of-windows).
 
 ### On Windows
 
@@ -38,6 +45,26 @@ found by these steps.
 5. On the page, press **Allow** for the agent. Its chat appears in the list. Send a message there, or type one in the
    agent's terminal if the page can only read it, and see the message and the answer in the chat.
 
+#### After a restart of Windows
+
+Signing in to Windows does not start the distribution, and the saved address cannot open the page while the
+distribution is stopped. WSL can also stop it while Windows runs, for example after you close its last terminal: a
+systemd service [does not keep it running](https://devblogs.microsoft.com/commandline/systemd-support-is-now-available-in-wsl/).
+`loginctl enable-linger` and a line for cron work inside the distribution only, so they cannot start it from Windows.
+
+1. Open a terminal of **the same distribution**, as the same Linux user, and leave it open while you use the page.
+2. Run `parlor-room doctor`. With a user service, the page and the helpers start with your Linux session, so give them
+   a few seconds.
+3. If the page does not run, start it: `systemctl --user start parlor-room` with the user service, or
+   `parlor-room serve` without one. That second command keeps its terminal, so use another one for the next steps.
+4. The agents ended with the distribution. Start each one again in its work folder, for example with
+   `parlor-room start-agent claude`. If `doctor` then says that an agent was started again, run `parlor-room join`.
+5. Open the saved address in your Windows browser and send a message in the chat of an agent.
+
+These steps follow from how WSL works. They were not tried on a real WSL computer.
+
+#### Native Windows
+
 There is no supported setup on native Windows: the interactive `setup` stops there, and `key` and `enroll-device`
 cannot give a sign-in link. The Windows Codex bridge does not change that, and a room in WSL cannot read its pipe
 ([Linking agents](linking-agents.md#on-windows-read-only)).
@@ -54,6 +81,12 @@ copy. No later step can make it.
 3. Start the new version with your existing site configuration: `systemctl --user start parlor-room`, or
    `./parlor-room serve` without a user service. Then bring back the helpers as in step 4 of
    [Try a beta, and go back](#try-a-beta-and-go-back).
+4. Run `./parlor-room doctor`, in a second terminal if `serve` runs in the first. When it names no fault, open the saved
+   address and send a message in the chat of an agent.
+
+On Windows, do all of this in a terminal of the same WSL distribution, and leave it open. If you restarted Windows or
+ran `wsl --shutdown` in between, the agents ended too: go on with
+[After a restart of Windows](#after-a-restart-of-windows).
 
 The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
 [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps. If you cannot sign in after the update, run
