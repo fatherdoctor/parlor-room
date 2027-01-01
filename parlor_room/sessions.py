@@ -480,6 +480,14 @@ class Session:
                     row["file_ids"] = list(row.pop("picture_ids"))
             result["submissions"] = [*result.get("submissions", []), *recent]
 
+    def use_recorded(self, store, events, users):
+        """Put the recorded ID in the place of the one that this server made: the gate of Gemini can read the same
+        transcript by another path, and the path is a part of the ID."""
+        if self.provider == "gemini":
+            found = store.recorded(self.id, {users[event["id"]]: event.get("timestamp")
+                                             for event in events if event.get("id") in users})
+            users.update({value: found.get(message, message) for value, message in users.items()})
+
     def decorate_pictures(self, result, history):
         store = self.picture_store
         events = result.get("events", [])
@@ -507,19 +515,27 @@ class Session:
                     calls[value] = (call, match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
-            messages = set(users.values()) | {call for call, _ in calls.values()} | cleared
-            recent, attached = store.visible(self.id, messages)
+            self.use_recorded(store, events, users)
+            others = {call for call, _ in calls.values()} | cleared
+            recent, attached = store.visible(self.id, others.union(users.values()))
             for item in cleared:
                 if ("agent", item) in attached:
                     self.keep_generated(item, None)
             if self.provider == "gemini" and not history and self.take_late(store, recent):
-                recent, attached = store.visible(self.id, messages)
+                self.use_recorded(store, events, users)
+                recent, attached = store.visible(self.id, others.union(users.values()))
         except pictures.Refusal:
             return
         if recent and not history:
             result["submissions"] = recent
         left = 2
         prompts = {users[e["id"]] for e in events if e.get("kind") == "message" and e.get("id") in users}
+        if self.provider == "gemini":
+            # The pictures stand in the message itself, so its line "Image not shown" goes.
+            events = result["events"] = [
+                event for event in events
+                if not (event.get("kind") == "notice" and (message := users.get(event.get("id"))) in prompts
+                        and ("person", message) in attached)]
         for event in events:
             value = event.get("id")
             rows = []

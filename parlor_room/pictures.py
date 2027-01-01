@@ -43,6 +43,7 @@ from .room.pipeline import Refusal
 DATABASE_NAME = "pictures.sqlite"
 UPLOAD_LIMIT, UPLOAD_WINDOW = 20, 600
 TOTAL_BYTES = 1024 * MIB
+SAME_FILE_SECONDS = 600  # between a submission and its entry, when only the file and the step are equal
 
 
 class Pictures:
@@ -323,6 +324,30 @@ class Pictures:
                     with suppress(Refusal):
                         self.end(submission, "delivered", message)
                     break
+
+    def recorded(self, session, messages):
+        """The recorded ID for each message of a Gemini session that is recorded, also under another path of its file.
+
+        `messages` maps an ID to the time of its entry, or to None. Without the full ID, all behind the first colon
+        (device, inode and step) must be equal. A later file can get the same inode, so that match also needs a
+        submission within `SAME_FILE_SECONDS` of the entry; the nearest one counts."""
+        found = {}
+        if not messages or not self.exists():
+            return found
+        with self.transaction() as work:
+            for message, stamp in messages.items():
+                row = work.execute("SELECT message_id FROM submissions WHERE session = ? AND message_id = ?",
+                                   (session, message)).fetchone()
+                _, colon, tail = message.partition(":")
+                if row is None and colon and stamp is not None:
+                    row = work.execute(
+                        "SELECT message_id FROM submissions WHERE session = ? AND instr(message_id, ':') > 0"
+                        " AND substr(message_id, instr(message_id, ':') + 1) = ? AND ABS(created_at - ?) <= ?"
+                        " ORDER BY ABS(created_at - ?) LIMIT 1",
+                        (session, tail, stamp, SAME_FILE_SECONDS, stamp)).fetchone()
+                if row is not None:
+                    found[message] = row["message_id"]
+        return found
 
     def visible(self, session, messages):
         if not self.exists():
