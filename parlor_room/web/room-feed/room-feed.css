@@ -126,6 +126,7 @@
   font-size: .8125rem;
   line-height: 1.3;
   text-align: center;
+  user-select: none;
 }
 .date-line::before,
 .date-line::after {

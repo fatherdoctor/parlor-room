@@ -295,34 +295,6 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
     assert.deepEqual(shapeOf(), expected, label);
   }
 
-  // A line is no message: no buttons, nothing that counts a row, and a screen reader reads the date once.
-  byId.get("events").replaceChildren();
-  draw(live({ events: [chatMsg("e1", day1)] }));
-  const line = byId.get("events").children[0];
-  assert.ok(line.classList.contains("date-line"));
-  assert.equal(line.getAttribute("role"), "separator");
-  assert.equal(line.getAttribute("aria-label"), labelOf(day1));
-  assert.equal(line.firstElementChild.getAttribute("aria-hidden"), "true");
-  assert.equal(line.dataset.messageId, undefined);
-  assert.equal(line.dataset.activityId, undefined);
-  const buttons = [];
-  const walk = node => { for (const child of node.children) { if (typeof child !== "string") { if (child.tag === "button") buttons.push(child); walk(child); } } };
-  walk(line);
-  assert.deepEqual(buttons, [], "no button in the line");
-});
-
-// The chat draws the room's own line: feed.js exports DateLine, and it says the day once to a screen reader.
-test("the shared DateLine draws the separator both pages use", async () => {
-  const { DateLine } = await load("feed.js");
-  const { html, render } = await import(pathToFileURL(path.join(web, "vendor/preact-htm.js")).href);
-  const host = document.createElement("div");
-  render(html`<${DateLine} day="2026-12-30" label="Wednesday, 12/30/2026" />`, host);
-  const line = host.firstChild;
-  assert.ok(line.classList.contains("date-line"));
-  assert.equal(line.getAttribute("role"), "separator");
-  assert.equal(line.getAttribute("aria-label"), "Wednesday, 12/30/2026");
-  assert.equal(line.firstElementChild.getAttribute("aria-hidden"), "true");
-  assert.equal(line.textContent, "Wednesday, 12/30/2026");
 });
 
 // --- Browser checks ---
@@ -627,6 +599,9 @@ for (const [width, height] of [[390, 844], [1280, 720]]) {
 
         assert.deepEqual(await page.locator(".events .date-line").allTextContents(),
           ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
+        const lines = page.locator(".events > .date-line");
+        assert.equal(await lines.locator("button").count(), 0);
+        assert.equal(await page.locator(".events > .date-line:is([data-message-id], [data-activity-id], [tabindex])").count(), 0);
         assert.deepEqual(await a11yOf(page, PLACES.chat), [
           { role: "separator", label: "Tuesday, 12/29/2026", visibleChildHidden: "true", unhiddenText: "" },
           { role: "separator", label: "Wednesday, 12/30/2026", visibleChildHidden: "true", unhiddenText: "" },
@@ -648,39 +623,34 @@ browserTest("Earlier messages in the chat moves the day line above the first row
     // above e45, the first row of that day.
     const live = Array.from({ length: 24 }, (_, index) => chatMsg(`e${50 + index}`, utc(2026, 12, 31, 20, index), index % 2 ? "assistant" : "user"));
     await withChat(async ({ page, emit }) => {
-      await emit(chatSnapshot(live, { earlier: "e50" }));
-      await page.locator('.events [data-message-id="e61"]').waitFor();
-      assert.deepEqual(await page.locator(".events .date-line").allTextContents(), ["Thursday, 12/31/2026"]);
-
-      await page.locator(".history").evaluate(node => { node.scrollTop = 0; });
-      const before = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
-      await page.locator(".events .load-earlier").click();
-      await page.locator('.events [data-message-id="e39"]').waitFor({ state: "attached" });
-      assert.deepEqual(await page.locator(".events .date-line").allTextContents(),
-        ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
-      const starts = await page.locator(".events > .date-line + .message").evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
-      assert.deepEqual(starts, ["e39", "e40", "e45"], "one line per day, moved above the first row of the day");
-      const after = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
-      assert.ok(Math.abs(after - before) <= 2, "reader keeps place");
-
-      // Open the same rows as a search window and load its earlier page.
-      await page.evaluate(async rows => {
-        const { getState } = await import("/core/store.js");
-        const { renderEvents } = await import("/messages/ui-messages.js");
-        const state = getState().chats.kite;
-        state.found = { events: rows, earlier: "e50", week: false };
-        renderEvents(state);
-      }, live);
-      await page.locator(".history").evaluate(node => { node.scrollTop = 0; });
-      const winBefore = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
-      await page.locator(".events .load-earlier").click();
-      await page.locator('.events [data-message-id="e39"]').waitFor({ state: "attached" });
-      assert.deepEqual(await page.locator(".events .date-line").allTextContents(),
-        ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
-      const winStarts = await page.locator(".events > .date-line + .message").evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
-      assert.deepEqual(winStarts, ["e39", "e40", "e45"]);
-      const winAfter = await page.locator('.events [data-message-id="e50"]').evaluate(node => node.getBoundingClientRect().top);
-      assert.ok(Math.abs(winAfter - winBefore) <= 2, "reader keeps place in the search window");
+      const views = [
+        ["live chat", () => emit(chatSnapshot(live, { earlier: "e50" }))],
+        ["search window", () => page.evaluate(async rows => {
+          const { getState } = await import("/core/store.js");
+          const { renderEvents } = await import("/messages/ui-messages.js");
+          const state = getState().chats.kite;
+          state.found = { events: rows, earlier: "e50", week: false };
+          renderEvents(state);
+        }, live)],
+      ];
+      for (const [view, open] of views) {
+        await open();
+        await page.locator('.events [data-message-id="e61"]').waitFor();
+        const lines = page.locator(".events > .date-line");
+        assert.deepEqual(await lines.allTextContents(), ["Thursday, 12/31/2026"], view);
+        await page.locator(".history").evaluate(node => { node.scrollTop = 0; });
+        const first = page.locator('.events [data-message-id="e50"]');
+        const top = node => node.getBoundingClientRect().top;
+        const before = await first.evaluate(top);
+        await page.locator(".events .load-earlier").click();
+        await page.locator('.events [data-message-id="e39"]').waitFor({ state: "attached" });
+        const starts = await page.locator(".events > .date-line + .message")
+          .evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
+        assert.deepEqual(starts, ["e39", "e40", "e45"], view);
+        assert.deepEqual(await lines.allTextContents(),
+          ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"], view);
+        assert.ok(Math.abs(await first.evaluate(top) - before) <= 2, view);
+      }
     }, {
       history: () => ({
         events: [

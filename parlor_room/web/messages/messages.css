@@ -56,7 +56,7 @@
    of a running turn is needed. Never the list itself.
    Such a row is cut at its edges. So a row with something over its edge is left out: the delivery mark, and the time while a
    tap, a swipe, the pointer or the keyboard shows it (bubble.css). */
-.history:not(:focus-visible) > .events:not([data-times]) > .message[data-measured]:not(:nth-last-child(-n+20), :has(> .receipt), .show-actions, :hover, :focus-within) {
+.history:not(:focus-visible) > .events:not([data-times]) > .message[data-measured]:not(:nth-last-child(-n+20 of :not(.date-line)), :has(> .receipt), .show-actions, :hover, :focus-within) {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
   contain-intrinsic-height: auto var(--row-height, 120px);

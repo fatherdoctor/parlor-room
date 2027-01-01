@@ -169,7 +169,7 @@ function saveMessageSelection(selection, next) {
 // The rows of `next` with a picture, a file or a waiting message that did not change are those of the page: a new one would
 // load its picture again, would close the fold of its file, and would take the focus out of its editor.
 function keepPictureRows(next, previous, rows) {
-  const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
+  const old = new Map([...events.querySelectorAll(":scope > .message[data-message-id]")].map(row => [row.dataset.messageId, row]));
   const before = new Map(previous.map(item => [item.id, item]));
   const same = new Set(rows.filter(item => (item.pictures?.length || item.file || item.change) && before.has(item.id)
     && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
@@ -200,7 +200,9 @@ function readingPlace() {
   return () => {
     const now = places();
     const kept = seen.find(({ id }) => now.has(id));
-    if (kept) conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+    if (!kept) return false;
+    conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+    return true;
   };
 }
 
@@ -490,12 +492,14 @@ async function loadEarlier(state) {
     list.earlier = page.earlier;
     list.week = page.week === true;  // The history ends at the seven days and not at the start of the conversation.
     reconcileOutbox(state);
+    list.loadingEarlier = undefined;
     if (active?.id === id) {
+      const restore = typeof readingPlace === "function" ? readingPlace() : null;
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;
       renderEvents(state);
       renderSessionStatus(state, active.label);
-      conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
+      if (!restore?.()) conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
     }
   } catch {
     if (current() && active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
@@ -520,7 +524,7 @@ export function initReplyActions() {
   events.addEventListener("pointerdown", event => {
     suppressTap = false;
     if (!phone.matches || !event.isPrimary || event.button !== 0 ||
-        event.target.closest("button, a, pre, textarea") || !getSelection().isCollapsed) return;
+        event.target.closest("button, a, pre, textarea, .date-line") || !getSelection().isCollapsed) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
   });
   events.addEventListener("pointermove", event => {
@@ -559,7 +563,7 @@ export function initReplyActions() {
       event.preventDefault();
       return;
     }
-    if (phone.matches && !event.target.closest("button, a, summary, textarea") && getSelection().isCollapsed) {
+    if (phone.matches && !event.target.closest("button, a, summary, textarea, .date-line") && getSelection().isCollapsed) {
       toggleActions(event.target.closest(".message"));
     }
   }, true);
