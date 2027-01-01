@@ -1,13 +1,18 @@
-"""A picture that Codex showed, from the command to the record that the page gets: the real command as a child process, the
-real bridge on its socket and the real session of the server.
+"""A picture that Codex showed, from the command to the record that the page gets: the real command in a shell, the real
+bridge of a registered thread on its socket and the real session of the server.
 
-All threads and records are invented, and every picture is made when the test runs."""
+Only Codex itself is played: `Linked.execute` runs the words of a command for its thread, and saves the finished item with
+the same words and with the status and the output of that process. All threads are invented, and every picture is made
+when the test runs."""
 
 import base64
 import os
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -16,14 +21,43 @@ from unittest.mock import patch
 from parlor_room import codex_read_bridge as bridge
 from parlor_room import pictures
 from parlor_room.sessions import Session
+from test_codex_adapter import ScriptedWebSocket
 from test_room_images import png
-from test_show_codex import COMMAND, SHOWN, Chat
+from test_show_codex import COMMAND, ROOT, SHOWN, Chat
 from test_transcript_codex import event
 
 CAPTION = "The shelf"
 STEP = ("tool", COMMAND, [])
 PICTURE = ("picture", CAPTION, [png(1)])
 REMOVED = ("picture", CAPTION, ["removed"])
+
+
+class Linked(Chat):
+    """A chat whose bridge is opened from the registration of its thread, and whose commands run."""
+
+    def start(self):
+        self.stop()
+        wire = ScriptedWebSocket(None)
+        wire.return_thread, wire.settings, wire.status = self.thread, {"path": str(self.path)}, "idle"
+        registration = {"thread": self.thread, "app_socket": str(self.case.home / "app.sock"),
+                        "read_socket": str(self.endpoint), "caller_uid": os.geteuid()}
+        self.server = bridge.open_bridge(registration, send_switch=lambda: True)
+        self.server.adapter._open = lambda: wire
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
+        self.worker.start()
+
+    def execute(self, name, words):
+        """Run the words in a shell for this thread and save the finished item; what the process printed."""
+        command = ["/bin/bash", "-c", words]
+        programs = os.pathsep.join((str(ROOT), str(Path(sys.executable).parent), os.environ.get("PATH", os.defpath)))
+        done = subprocess.run(command, cwd=self.case.home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=30,
+                              env={**os.environ, "PATH": programs, "CODEX_THREAD_ID": self.thread,
+                                   "PYTHONDONTWRITEBYTECODE": "1"})
+        self.record(event("item_completed", thread_id=self.thread, turn_id="turn-1", item={
+            "type": "CommandExecution", "id": name, "command": command, "exit_code": done.returncode,
+            "status": "failed" if done.returncode else "completed", "aggregated_output": done.stdout}))
+        return done.stdout
 
 
 @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid() > 0,
@@ -38,14 +72,15 @@ class ShowCodexPageTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home),
                                                   pictures.FOLDER_VARIABLE: str(self.own)}))
         self.store = pictures.Pictures(self.home)
-        self.rivet, self.moss = [Chat(self, name, number) for number, name in enumerate(("rivet", "moss"), 7)]
+        self.rivet, self.moss = [Linked(self, name, number) for number, name in enumerate(("rivet", "moss"), 7)]
         for chat in (self.rivet, self.moss):
             self.addCleanup(chat.stop)
-        done = self.rivet.show(png(1), caption=CAPTION)
-        self.assertTrue(SHOWN.fullmatch(done.stdout), done.stderr)
-        self.rivet.record(self.rivet.command("call-1", COMMAND, done.stdout))
-        self.moss.record(self.moss.said("note", done.stdout.strip()),
-                         self.moss.command("call-1", "cat note.txt", done.stdout))
+        (self.home / "shelf.png").write_bytes(png(1))
+        line = self.rivet.execute("call-1", COMMAND)
+        self.assertTrue(SHOWN.fullmatch(line), line)
+        (self.home / "note.txt").write_text(line, encoding="utf-8")
+        self.moss.record(self.moss.said("note", line.strip()))
+        self.assertEqual(self.moss.execute("call-1", "cat note.txt"), line)
 
     def page(self, chat):
         """Each row that the page gets: its kind, its words and the bytes of its pictures; and the IDs of the pictures."""
