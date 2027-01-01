@@ -206,18 +206,24 @@ function readingPlace() {
   };
 }
 
-// The date lines of the chat, drawn anew once the rows and the answered lines are placed: one before the first row of
-// each day, whatever it is. A row without a time (also a waiting message) stays with the row before it.
-function drawDayLines(list, rows, answered) {
-  if (!list.insertBefore) return;  // The stand-in list of a page test.
-  const times = new Map(rows.map(item => [String(item.id), item.timestamp]));
-  for (const line of Array.isArray(answered) ? answered : []) times.set(`answered-${line?.id}`, line?.at);
-  for (const old of [...list.children]) if (old.classList?.contains("date-line")) old.remove();
+// Place answered requests against the rows the reader sees. An activity group has the time of its first visible
+// step, and waiting messages follow every answered request. Then date the resulting rows in their displayed order.
+function placeDatedRows(list, rows, outbox, answered, earlier, placeAnswered) {
+  for (const old of [...list.children]) if (old.classList.contains("date-line")) old.remove();
+  const byId = new Map(rows.map(item => [String(item.id), item]));
+  const rowId = node => node.dataset.messageId ?? node.querySelector("[data-activity-id]")?.dataset.activityId;
+  const visible = [...list.children].map(rowId).map(id => byId.get(id)).filter(Boolean);
+  const waiting = new Set((outbox ?? []).map(copy => copy.id));
+  // Project each activity group to one row so placement cannot split it or use the time of a hidden step.
+  const timedRows = visible.map(item => ({
+    id: item.id, role: "assistant", timestamp: waiting.has(item.id) && !didNotArrive(item) ? Infinity : item.timestamp,
+  }));
+  placeAnswered?.(timedRows, answered, earlier);
+  const answers = new Map((Array.isArray(answered) ? answered : []).map(line => [`answered-${line?.id}`, line?.at]));
   const seen = new Set();
   for (const node of [...list.children]) {
-    // A line of steps has the time of its first step.
-    const stamp = times.get(node.dataset?.messageId ?? node.dataset?.answered
-      ?? node.querySelector?.("[data-activity-id]")?.dataset.activityId);
+    const stamp = node.dataset.answered === undefined
+      ? byId.get(rowId(node))?.timestamp : answers.get(node.dataset.answered);
     const day = dayOf(stamp);
     if (day === null || seen.has(day)) continue;
     seen.add(day);
@@ -279,7 +285,14 @@ export function renderEvents(state, resetScroll = false) {
   if (append && (kept(displayedActivity.chips) !== kept(chips)
       || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
   const backToPlace = !append && sameView && !toEnd && [...previous, ...rows].some(didNotArrive) ? readingPlace() : null;
-  const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
+  let tail = null;
+  if (append && from < previous.length) {
+    let last = events.lastElementChild;
+    while (last && ["answered", "date-line", "newest"].some(name => last.classList.contains(name))) {
+      last = last.previousElementSibling;
+    }
+    if (last?.classList.contains("activity")) tail = last;
+  }
   // The message of a search result keeps its mark, and the focus, when its row is built again (search/open.js).
   const marked = sameView ? events.querySelector("[data-found]") : null;
   const markedFocus = Boolean(marked) && document.activeElement === marked;
@@ -369,14 +382,10 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
-  // Waiting outbox messages stay at the end, below every answered line and every date line.
-  const waiting = new Set((view.outbox ?? []).map(copy => copy.id));
-  const timedRows = waiting.size
-    ? rows.map(item => item.timestamp === undefined && waiting.has(item.id) && !didNotArrive(item) ? { ...item, timestamp: Infinity } : item)
-    : rows;
-  placeAnswered?.(timedRows, view.answered, Boolean(view.earlier));
-  // The page tests run this function without the date lines.
-  if (typeof drawDayLines === "function") drawDayLines(events, rows, view.answered);
+  // Some page tests use a stand-in list without DOM insertion.
+  if (typeof placeDatedRows === "function" && events.insertBefore) {
+    placeDatedRows(events, rows, view.outbox, view.answered, Boolean(view.earlier), placeAnswered);
+  }
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
   conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;

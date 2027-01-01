@@ -193,6 +193,17 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
         state.events = [chatMsg("e1", day0), chatMsg("e2", day2)]; state.answered = [line("a1", day0 + 60), line("a2", day1)]; draw(state);
       },
       [["line", labelOf(day0)], ["message", "e1"], ["answered"], ["line", labelOf(day1)], ["answered"], ["line", labelOf(day2)], ["message", "e2"]]],
+    ["a later answer follows an older activity group even when its steps span midnight",
+      state => {
+        globalThis.ResizeObserver = class { observe() {} unobserve() {} };
+        state.events = [toolMsg("t1", day0), toolMsg("t2", day1 + 60)];
+        state.answered = [{ id: "a1", at: day1, word: "allowed", summary: "Run it?", short: "Run it?",
+          parts: [{ name: "Command", text: "ls" }] }];
+        draw(state);
+        state.events.push(toolMsg("t3", day1 + 120));
+        draw(state);
+      },
+      [["line", labelOf(day0)], ["activity"], ["line", labelOf(day1)], ["answered"]]],
     ["a waiting message stays below an answered line and its later day's date line",
       state => {
         globalThis.ResizeObserver = class { observe() {} unobserve() {} };
