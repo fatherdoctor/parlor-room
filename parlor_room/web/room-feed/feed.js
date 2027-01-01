@@ -156,6 +156,38 @@ export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 // kind that this page does not know.
 export const isShown = item => item.kind === "message" || item.kind === "notice" || isNote(item);
 
+// --- Date lines between days ---
+
+const DAY_LABEL = Object.freeze({ weekday: "long", year: "numeric", month: "numeric", day: "numeric" });
+const DAY_STAMP = Object.freeze({ year: "numeric", month: "2-digit", day: "2-digit" });
+const defaultDayLabel = new Intl.DateTimeFormat(undefined, DAY_LABEL);
+
+function validDate(stamp) {
+  if (!Number.isSafeInteger(stamp) || stamp <= 0) return null;
+  const date = new Date(stamp * 1000);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+// The calendar day of `stamp` (seconds) in `timeZone` (or the device's own zone), as "YYYY-MM-DD", or null.
+export function dayOf(stamp, timeZone) {
+  const date = validDate(stamp);
+  if (!date) return null;
+  if (!timeZone) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { ...DAY_STAMP, timeZone })
+    .formatToParts(date).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+// The weekday and date in the browser's language (or `locale`), with a four-digit year, e.g. "Wednesday, 12/30/2026".
+export function dayLabel(stamp, { locale, timeZone } = {}) {
+  const date = validDate(stamp);
+  if (!date) return null;
+  if (locale === undefined && timeZone === undefined) return defaultDayLabel.format(date);
+  return new Intl.DateTimeFormat(locale, { ...DAY_LABEL, ...(timeZone ? { timeZone } : {}) }).format(date);
+}
+
 // A sender who left the room still has an identity.
 function sameAuthor(before, item) {
   return Boolean(before) && before.role === item.role && item.role !== "system" && before.sender_id === item.sender_id;
@@ -167,12 +199,40 @@ function recipientOf(item) {
   return first ?? (item.to_person === true ? "operator" : null);
 }
 
-export function sameGroup(before, item) {
+export function sameGroup(before, item, timeZone) {
+  const day = dayOf(before?.timestamp, timeZone);
   return sameAuthor(before, item)
-    && Number.isSafeInteger(before.timestamp) && before.timestamp > 0
-    && Number.isSafeInteger(item.timestamp) && item.timestamp > 0
+    && day !== null && day === dayOf(item.timestamp, timeZone)
     && Math.abs(item.timestamp - before.timestamp) <= 5 * 60
     && recipientOf(before) === recipientOf(item);
+}
+
+// The date line before each shown item, and whether the item continues the group before it.
+// Items that `isShown` hides leave no date line and break no group.
+export function feedEntries(items, { grouped = true, locale, timeZone } = {}) {
+  const shown = (Array.isArray(items) ? items : []).filter(isShown);
+  const format = locale === undefined && timeZone === undefined ? undefined : { locale, timeZone };
+  let lastDay = null;
+  // An unsent post can still stand at the end after newer messages arrive.
+  const seen = new Set();
+  return shown.map((item, index) => {
+    const day = dayOf(item.timestamp, timeZone);
+    let dateLine = null;
+    if (day !== null && !seen.has(day)) {
+      seen.add(day);
+      dateLine = {
+        id: `date-${day}`,
+        day,
+        label: dayLabel(item.timestamp, format),
+      };
+    }
+    const before = shown[index - 1];
+    const follows = day === lastDay && (grouped
+      ? sameGroup(before, item, timeZone)
+      : sameAuthor(before, item));
+    lastDay = day;
+    return { item, dateLine, follows };
+  });
 }
 
 // --- The list ---
@@ -218,6 +278,12 @@ function EmptyRoom({ members, about, direct, everybody, onChoose }) {
   `;
 }
 
+// The date line before the first shown message of a day. The inner span hides the text from the accessibility tree so a
+// screen reader reads the separator's label once.
+function DateLine({ day, label }) {
+  return html`<div class="date-line" role="separator" aria-label=${label} data-day=${day}><span aria-hidden="true">${label}</span></div>`;
+}
+
 const NO_POSTS = Object.freeze([]);
 
 // `writes` is false for a person who only reads. `everybody` is true where the "@" is there and no name is needed.
@@ -237,10 +303,8 @@ export function Feed({ roomId, snapshot, members, about, direct, grouped, everyb
     ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
       sender_id: account ?? "operator", timestamp: post.at,
       mentions: (grouped ? askedBy(post.text, members).named : members).map(member => member.id) } }))];
-  // Use the rows in view, so a page, a removed row or a confirmed post can change either neighbor.
-  const follows = rows.map(({ item }, index) => grouped
-    ? sameGroup(rows[index - 1]?.item, item)
-    : sameAuthor(rows[index - 1]?.item, item));
+  // Use the rows in view, so a page, a removed row or a confirmed post can change either neighbor or its day line.
+  const entries = feedEntries(rows.map(({ item }) => item), { grouped });
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -252,7 +316,14 @@ export function Feed({ roomId, snapshot, members, about, direct, grouped, everyb
   // The window that the last draw showed. A reader who leaves a window goes to the live end.
   const shownPast = useRef(null);
   const left = shownPast.current !== null && !past;
-  const follow = left || !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
+  // Earlier messages added above a short list still keep the reader's place rather than jumping to the end.
+  const shownSpan = useRef(null);
+  const firstSeq = messages[0]?.seq ?? null;
+  const lastSeq = messages.at(-1)?.seq ?? null;
+  const prepended = !past && !left && Boolean(shownSpan.current) && feed?.generation === shownSpan.current.generation
+    && firstSeq !== null && shownSpan.current.first !== null && firstSeq < shownSpan.current.first
+    && lastSeq === shownSpan.current.last;
+  const follow = !prepended && (left || !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look));
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
   const arrivals = past || follow || seen === null ? 0 : messages.filter(item => item.seq > seen && !isNote(item)).length;
 
@@ -277,6 +348,7 @@ export function Feed({ roomId, snapshot, members, about, direct, grouped, everyb
     const before = shownPast.current;
     shownPast.current = past;
     if (!feed) return;
+    shownSpan.current = past ? null : { generation: feed.generation, first: firstSeq, last: lastSeq };
     opened.current = true;
     const sent = newest !== undefined && newest !== sentHere.current;
     sentHere.current = newest ?? sentHere.current;
@@ -311,10 +383,14 @@ export function Feed({ roomId, snapshot, members, about, direct, grouped, everyb
       </div>`}
       ${feed && !rows.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
         everybody=${everybody} onChoose=${onChoose} />`}
-      ${feed && rows.map(({ key, item, post }, index) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
-        follows=${follows[index]} continuation=${grouped && follows[index]}
-        members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
-        onMember=${onMember} onPerson=${onPerson} />`)}
+      ${feed && rows.flatMap(({ key, item, post }, index) => {
+        const { dateLine, follows } = entries[index];
+        const row = html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
+          follows=${follows} continuation=${grouped && follows}
+          members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
+          onMember=${onMember} onPerson=${onPerson} />`;
+        return dateLine ? [html`<${DateLine} key=${dateLine.id} day=${dateLine.day} label=${dateLine.label} />`, row] : [row];
+      })}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${note && html`<p class="found-note">${note}</p>`}
         ${past && html`<button type="button" class="secondary newest" onClick=${() => {
