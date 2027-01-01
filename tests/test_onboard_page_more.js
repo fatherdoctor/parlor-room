@@ -14,6 +14,35 @@ const { web } = require("./web_source.js");
 // One module of the page as a node script, for the check of a read that gives no answer, which needs no browser.
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
+test("Say hello appears when the only snapshot arrives before the watch starts", async () => {
+  await withPage(async ({ page, openChat }) => {
+    await openChat("claude-kite");
+    await page.waitForFunction(async () => {
+      const { openAgent } = await import("/onboard/join-card.js");
+      const { getState } = await import("/core/store.js");
+      return openAgent(getState())?.write === true;
+    });
+    await page.evaluate(async data => {
+      const { SayHello } = await import("/onboard/say-hello.js");
+      const { html, render } = await import("/vendor/preact-htm.js");
+      const host = document.createElement("div");
+      host.id = "greeting-check";
+      document.body.append(host);
+      // Mount a fresh greeting in the open chat so its first draw sees the chat before the snapshot.
+      const observe = MutationObserver.prototype.observe;
+      MutationObserver.prototype.observe = function (target, options) {
+        if (target.id === "events") {
+          MutationObserver.prototype.observe = observe;
+          window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(data) }));
+        }
+        return observe.call(this, target, options);
+      };
+      render(html`<${SayHello} />`, host);
+    }, snapshot({ events: [] }));
+    await page.locator("#greeting-check .say-hello").waitFor({ timeout: 3000 });
+  }, { agents: [allowedOf("Kite")] });
+});
+
 test("Say hello leaves a staged attachment for the draft", async () => {
   const cases = [
     [text("notes.txt"), "Content of the file", "Remove the file"],
