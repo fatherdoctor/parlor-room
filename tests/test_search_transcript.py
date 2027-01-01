@@ -262,12 +262,26 @@ class WeekTests(SearchTranscriptCase):
             return [claude_message(f"an ordinary message {number}", seconds_ago + count - number, first + number)
                     for number in range(count)]
 
+        split = {"type": "assistant", "timestamp": stamp(9 * day), "uuid": str(UUID(int=0)),
+                 "message": {"role": "assistant", "content": [
+                     {"type": "text", "text": f"the {WORD} is here"},
+                     {"type": "text", "text": "an ordinary message"}]}}
+        untimed = {"type": "assistant", "uuid": str(UUID(int=0)),
+                   "message": {"role": "assistant", "content": [{"type": "text", "text": f"the {WORD} is here"}]}}
+        snapshot_note = {"type": "file-history-snapshot", "messageId": "m0"}
+
         cases = (
             ("all shown messages are old", [worded(9 * day, 0), *ordinary(1, 8 * day, 1)], [0], True),
             ("an old and a young message are shown", [worded(8 * day, 0), worded(60, 1)], [1, 0], True),
             ("an old record below a full view", [worded(9 * day, 0), *ordinary(MAX_EVENTS, 60, 1)], [], WEEK),
+            ("an ordinary old record below young history",
+             [*ordinary(1, 9 * day, 0), worded(5 * 3600, 1), *ordinary(MAX_EVENTS, 5 * 3600, 2)], [1], WEEK),
             ("a full view of old messages", [worded(10 * day, 0), worded(9 * day, 1),
                                              *ordinary(MAX_EVENTS - 1, 8 * day, 2)], [1], WEEK),
+            ("an unshown old block in a split record", [split, *ordinary(MAX_EVENTS - 1, 8 * day, 1)], [], WEEK),
+            ("a metadata line before old shown messages", [snapshot_note, worded(9 * day, 1), *ordinary(1, 8 * day, 2)],
+             [1], True),
+            ("a shown message with no timestamp", [untimed, *ordinary(1, 60, 1)], [0], True),
             ("a short young chat", [worded(60, 0), *ordinary(1, 30, 1)], [0], True),
         )
         for name, records, found, whole in cases:
@@ -277,8 +291,9 @@ class WeekTests(SearchTranscriptCase):
                 hits, complete = self.search(session)
                 self.assertEqual([hit.id.split(":")[1] for hit in hits], [str(UUID(int=number)) for number in found])
                 self.assertEqual(complete, whole)
-                shown = [event["id"] for event in json.loads(session.snapshot())["events"]]
-                self.assertLessEqual({hit.id for hit in hits}, set(shown))
+                view = self.view(session)
+                for hit in hits:
+                    self.assertTrue(self.holds(session, view, hit), "No page of history holds this hit")
 
     def test_a_long_old_file_is_not_read_to_its_start(self):
         """Every record of the file is older than the seven days and holds no query, so only the time of the first

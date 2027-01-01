@@ -129,9 +129,9 @@ of the chat list and the quick links. Under the field, choose **All chats** or,
 with a chat open, **This chat**. A line says how many messages were found, and
 which chats were not searched to the end.
 
-The chat of a Claude or Gemini agent is searched for the last 7 days. The
-messages that the chat shows when you open it are found also when they are
-older.
+The chat of a Claude or Gemini agent is searched for the last 7 days, and the
+status line says so when older messages were left out. The messages that the
+chat shows when you open it are found also when they are older.
 
 If no answer comes within 15 seconds, the page says that the search failed or that
 the message could not be loaded. Press Enter to search again, or press the result again.

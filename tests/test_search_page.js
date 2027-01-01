@@ -195,20 +195,28 @@ test("the status line says what the search does and what it left out", async () 
 });
 
 test("the status line gives the seven days when the answer names a chat that ended there", async () => {
-  const limit = "An agent's chat is searched for the last 7 days.";
   const one = [hit("demo", "one")];
-  // (the text, the answer, the words).
+  // (the text, the answer, the hit count, whether the status names the seven-day limit).
   const CASES = [
-    ["no hit and no such chat", { ...found([]), week: [] }, "No messages found"],
-    ["no hit and such a chat", { ...found([]), week: ["demo"] }, `No messages found ${limit}`],
-    ["a hit and no such chat", { ...found(one), week: [] }, "1 message found"],
-    ["a hit and two such chats", { ...found(one), week: ["demo", "other"] }, `1 message found ${limit}`],
-    ["a chat that left the list", { ...found([]), week: ["removed"] }, "No messages found"],
+    ["no hit and no such chat", { ...found([]), week: [] }, 0, false],
+    ["no hit and such a chat", { ...found([]), week: ["demo"] }, 0, true],
+    ["a hit and no such chat", { ...found(one), week: [] }, 1, false],
+    ["a hit and two such chats", { ...found(one), week: ["demo", "other"] }, 1, true],
+    ["a chat that left the list", { ...found([]), week: ["removed"] }, 0, false],
   ];
   await withPage(async page => {
-    for (const [text, , words] of CASES) {
-      await rail(page).locator("input").fill(text);
-      await says(rail(page), words);
+    const place = rail(page);
+    const field = place.locator("input");
+    for (const [text, , count, limited] of CASES) {
+      await field.fill("");
+      await page.waitForFunction(() => document.querySelector("#rail-search [role=status]")?.dataset.state === "idle");
+      await field.fill(text);
+      await field.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#rail-search [role=status]")?.dataset.state === "done");
+      assert.equal(await results(place).count(), count, text);
+      const shown = (await status(place).textContent()).trim();
+      assert.equal(count === 0 ? /no messages/i.test(shown) : shown.includes(String(count)), true, `${text}: ${shown}`);
+      assert.equal(/7 days/i.test(shown), limited, `${text}: ${shown}`);
     }
   }, { answer: ({ q }) => CASES.find(([text]) => text === q)[1] });
 });
@@ -262,7 +270,7 @@ test("a refused page forgets the text and the results, and an answer that comes 
     await later(300);
     assert.equal(await page.locator(".search-result").count(), 0);
     assert.deepEqual(await page.evaluate(async () => (await import("/core/store.js")).getState()["ui.search"]),
-      { text: "", scope: "all", state: "idle", results: [], more: false, unread: [], words: "" });
+      { text: "", scope: "all", state: "idle", results: [], more: false, unread: [], week: [], words: "" });
     assert.equal(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]).includes("tide")), false);
   }, { answer: ({ q }) => q === "slow" ? held : found([hit("demo", "one")]) });
 });

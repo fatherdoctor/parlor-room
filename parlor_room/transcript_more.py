@@ -176,6 +176,8 @@ class ReadBefore:
         self.rows = self.unread = None
         self.upto = self.spent = 0  # `spent`: the bytes that this look took from the file, without picture text.
         self.places = {}  # The place of each row of the last pass, by the ID of the row.
+        self.ended = False  # True when the last pass stopped at a displayable record older than the seven days.
+        self.view_week = False  # True when the open view itself ended at the seven days with older records below.
         self.named = {}  # `picture_messages` of the rows that a view showed.
         # Of Codex: the thread of the verified first record, the last verified view, and by the place of a cursor the
         # rows without their other copy.
@@ -540,6 +542,7 @@ def history(self, source, info, end, *, paging=False, before=None):
     if not paging and not isinstance(found, Unsupported):
         events, earlier = self.with_messages(source, info, *found)
         known.view = events, earlier
+        known.view_week = False if earlier is not None else (known.ended or known.view_week)
         # The session adds fields to snapshot rows. Keep the cached rows private.
         return [event.copy() for event in events], earlier
     return found
@@ -615,12 +618,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
                 duration, timed = entries[2], None
                 ended = entries[1] if duration is None else None
             continue
-        if paging:
-            if recorded is None:
-                continue
-            if recorded < week:
-                known.ended = True
-                break
+        if paging and recorded is None:
+            continue
         display = [
             (index, entry)
             for index, entry in enumerate(entries)
@@ -629,12 +628,17 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
         ]
         if not display:
             continue
+        if paging and recorded < week:
+            known.ended = True
+            break
         if len(newest_first) >= max_events:
             if recorded is None:
                 continue
             if paging or recorded < cutoff:
                 if recorded >= week:
                     earlier = stop + 1
+                else:
+                    known.ended = True
                 break
         for index, entry in reversed(display):
             if len(newest_first) >= max_events and (paging or (recorded is not None and recorded < cutoff)):
@@ -642,7 +646,10 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
                 self.picture_evidence.update(make_proofs(records[::-1]))
                 newest_first.reverse()
                 known.keep_copies(cursor, copies)
-                return newest_first, cursor if recorded is not None and recorded >= week else None
+                if recorded is not None and recorded >= week:
+                    return newest_first, cursor
+                known.ended = recorded is not None
+                return newest_first, None
             seen.add((step, index))
             event = {"id": make_id(info, step, index), "kind": entry.kind,
                      "role": entry.role, "text": entry.text}

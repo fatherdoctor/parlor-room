@@ -7,13 +7,16 @@ import base64
 import json
 import random
 import tempfile
+import threading
 import tracemalloc
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
+from parlor_room import sessions_api
 from parlor_room.transcript import (
     MAX_EVENTS, MAX_PICTURE_SCAN, MAX_RECORD, MAX_TAIL, ReadBefore, TranscriptAdapter)
 
@@ -185,17 +188,31 @@ class HistoryPagingTests(unittest.TestCase):
                 self.check(expected)
 
     def test_a_page_says_when_it_ends_at_the_seven_days(self):
-        """(the page, the hours of its records, whether it ends at the seven days, whether a page is before it)."""
-        cases = (("the seven days", [24 * 9, 5], True, False),
-                 ("the start", [5, 5], False, False),
-                 ("a cursor", [5] * (MAX_EVENTS + 1), False, True))
-        for name, ages, week, more in cases:
+        """(the page, its records, whether it ends at the seven days, whether a page is before it)."""
+        hidden_old = {**claude_row(["hidden"], 24 * 9, "user"), "isMeta": True}
+        cases = (
+            ("the seven days", [claude_row(["m0"], 24 * 9), claude_row(["m1"], 5)], True, False),
+            ("the start", [claude_row(["m0"], 5), claude_row(["m1"], 5)], False, False),
+            ("a hidden old record at the start", [hidden_old, claude_row(["m1"], 5)], False, False),
+            ("a cursor", [claude_row([f"m{number}"], 5) for number in range(MAX_EVENTS + 1)], False, True),
+        )
+        for name, rows, week, more in cases:
             with self.subTest(end=name):
-                rows = [claude_row([f"message {number}"], hours) for number, hours in enumerate(ages)]
                 self.path.write_bytes(b"".join(encode(row) + b"\n" for row in rows))
                 adapter = TranscriptAdapter(self.path)
-                page = adapter.earlier_page(adapter.snapshot()["generation"], str(self.path.stat().st_size))
+                generation = adapter.snapshot()["generation"]
+                before = str(self.path.stat().st_size)
+                page = adapter.earlier_page(generation, before)
                 self.assertEqual((page["week"], page["earlier"] is not None), (week, more))
+                session = SimpleNamespace(lock=threading.Lock(), adapter=adapter)
+                request = SimpleNamespace(
+                    settings=SimpleNamespace(sessions={"a": session}),
+                    query={"session": ["a"], "generation": [generation], "before": [before]},
+                    device=SimpleNamespace(role="viewer"),
+                )
+                viewed = sessions_api.history(request)
+                self.assertEqual((viewed.code, viewed.data["week"], viewed.data["earlier"] is not None),
+                                 (200, week, more))
 
 
 class PictureTests(unittest.TestCase):

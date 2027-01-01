@@ -499,7 +499,7 @@ console.log("The active entry's kind picks a session's or a room's stream.");
     ["a page that ends at the seven days", { earlier: null, week: true }, false, true],
     ["a page that ends at the start", { earlier: null, week: false }, false, false],
     ["a page with a cursor", { earlier: 2, week: false }, true, false],
-  ]) for (const inWindow of [false, true]) {
+  ]) for (const view of ["live", "window", "opened"]) {
     const list = {
       dataset: {}, children: [], querySelectorAll: () => [],
       querySelector: selector => list.children.find(node => `${node.className}`.split(" ").includes(selector.slice(1))) ?? null,
@@ -519,10 +519,11 @@ console.log("The active entry's kind picks a session's or a room's stream.");
     };
     vm.runInNewContext(`let displayedActivity = null;\n${declarations(["renderEvents", "sameTranscriptEvent", "loadEarlier"])}`, env);
     const state = { generation: "g1", events: [{ id: 4 }], earlier: 4 };
-    if (inWindow) state.found = { events: [{ id: 4 }], earlier: 4 };
-    await env.loadEarlier(state);
+    if (view !== "live") state.found = { events: [{ id: 4 }], ...(view === "opened" ? page : { earlier: 4 }) };
+    if (view === "opened") env.renderEvents(state);
+    else await env.loadEarlier(state);
     const shown = selector => list.querySelector(selector) !== null;
-    assert.deepEqual([shown(".load-earlier"), shown(".week-end")], [button, line], `${name}, window: ${inWindow}`);
+    assert.deepEqual([shown(".load-earlier"), shown(".week-end")], [button, line], `${name}, ${view}`);
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 

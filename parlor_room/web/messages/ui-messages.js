@@ -207,6 +207,7 @@ export function renderEvents(state, resetScroll = false) {
   const found = state.found;
   const drawnBefore = displayedActivity?.state === state ? displayedActivity : null;
   if (found && !resetScroll && drawnBefore?.found === found && drawnBefore.events === found.events
+      && drawnBefore.earlier === found.earlier && drawnBefore.week === found.week
       && drawnBefore.loading === found.loadingEarlier) return;
   // Whatever ends a window leads to the live end.
   if (!found && drawnBefore?.found) resetScroll = true;
@@ -286,7 +287,7 @@ export function renderEvents(state, resetScroll = false) {
     delete events.dataset.times;
   }
   displayedActivity = { state, generation: state.generation, rows, chips, helpers,
-    found, events: found?.events, loading: found?.loadingEarlier };
+    found, events: found?.events, earlier: found?.earlier, week: found?.week, loading: found?.loadingEarlier };
   if (append) {
     const added = rows.slice(previous.length);
     if (added.some(item => item.role === "user" && item.kind !== "peer")) {
