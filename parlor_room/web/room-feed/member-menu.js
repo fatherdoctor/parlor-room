@@ -85,6 +85,11 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
     items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
   }
 
+  // The focus is the one highlight, so it follows the mouse. A touch moves nothing.
+  function point({ pointerType, target }) {
+    if (pointerType === "mouse") target.closest("[role=menuitem]")?.focus({ preventScroll: true });
+  }
+
   // A second press by habit lands where the first one was. So Remove stands on the other half of the menu, and the second
   // press does nothing. The question is lower than the entries, so that press can also land on Cancel or beside the menu.
   function ask(event) {
@@ -146,7 +151,8 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
           <p>Remove ${name} from this room? Its chat goes on.</p>
           <div class="actions desktop-actions">
             ${isSheet() && asking === "start" ? [remove, cancel] : [cancel, remove]}
-          </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}>${entries}</div>`}
+          </div>` : entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${name}
+            onPointerMove=${point}>${entries}</div>`}
         <p class="menu-note" role="status">${note === NUDGED.sent && REFUSED[word] || note}</p>
       </div>
     </dialog>
