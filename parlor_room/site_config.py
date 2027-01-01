@@ -19,9 +19,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# The limits, the records and `is_localhost` lie in the parts module; this module still gives each name it gave
-# before the split, also the ones that nothing below reads.
-from .site_config_parts import (CATALOG_NAME, CHOSEN_HANDLE, DEFAULT_OPENSSL, DEFAULT_SITE, DELETED_NAME, DENSITIES,
+# The limits, the records and `is_localhost` lie in the parts module.
+from .site_config_parts import (CATALOG_NAME, CHOSEN_HANDLE, DEFAULT_OPENSSL, DEFAULT_SITE, DELETED_NAME,
                                 DISPLAY_CHOICES, DOMAIN_NAME, EXCHANGE_KEYS, EXCHANGE_OPTIONAL_KEYS, LOOKS,
                                 MAX_CHAT_NAME, MAX_CHOSEN_HANDLE, MAX_DIRECT_ROOMS, MAX_EXCHANGE_ROOMS,
                                 MAX_GROUP_ROOMS, MAX_LINK_LABEL, MAX_LINK_URL, MAX_NAME, MAX_ROOM_LINKS,
@@ -29,10 +28,9 @@ from .site_config_parts import (CATALOG_NAME, CHOSEN_HANDLE, DEFAULT_OPENSSL, DE
                                 NO_OPENSSL, NO_PASSKEY_NAME, NUMBER_LABEL, OPENSSL_SECONDS, OPENSSL_VERSION,
                                 OPERATOR_ID, REPOSITORY, RESERVED_CHAT_NAMES, RESERVED_HANDLES, ROOM_DATA_NAME,
                                 ROOM_FORMS, ROOM_HANDLE, ROOM_KEYS, ROOM_KINDS, ROOM_LINK_KIND, ROOM_OPTIONAL_KEYS,
-                                ROOM_WAKERS, RUNNER_KEYS, RUNNER_PROVIDERS, SCHEMA_VERSION, SOCKET_NAME, TEXT_SIZES,
-                                THEMES, TOKEN_SHA256, WAKE_LEDGER_NAME, DisplayDefaults, Profile, RoomConfig,
-                                RoomExchange, RoomLink, RoomMember, SignIn, SiteDefaults, SiteLink, _HOST,
-                                _REMOTE_PATH, _USER_AT, is_localhost)
+                                ROOM_WAKERS, RUNNER_KEYS, RUNNER_PROVIDERS, SCHEMA_VERSION, SOCKET_NAME,
+                                TOKEN_SHA256, WAKE_LEDGER_NAME, DisplayDefaults, Profile, RoomConfig,
+                                RoomExchange, RoomLink, RoomMember, SignIn, SiteDefaults, SiteLink, is_localhost)
 
 
 def upgrade(config):

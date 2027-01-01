@@ -58,17 +58,13 @@ import secrets
 import stat
 import subprocess
 import time
-from dataclasses import dataclass
-from pathlib import Path
 
 from ..audit import audit
 from ..terminal_gate import (CURSOR_FORMAT, FIELDS, MAX_TRANSCRIPT_DELTA, PANE_FORMAT, PROGRAM_FORMAT,
                              PROGRAM_NAME)
 from ..terminal_readiness import (OPEN_DIALOG_WORDS, classify, has_dialog_word, is_rule_line, open_for_wake,
                                   plain_rows, screen_busy)
-from ..transcript import RECEIPT_CLOCK_MARGIN, claude_user_text, matches_receipt, recorded_time
-# Some names above (`dataclass`, `Path` and three of the transcript) are used only in wake_paste_parts.py now. They
-# stay here so that every name that could be imported from this module still can be.
+from ..transcript import matches_receipt
 from .wake_paste_parts import FIRST_MARK, WAKE_LINE, FirstFile, Look, Pasted, Stop, TurnLook, queued_line
 
 
