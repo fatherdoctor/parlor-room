@@ -758,11 +758,11 @@ def codex_makes(item):
 
 
 def codex_made(item):
-    """The base64 text of the picture that Codex made in this item, or None. An extension that failed or did not
-    complete has none."""
+    """Return the inline picture for a completed item. The old form can omit the status."""
     if not codex_makes(item):
         return None
-    if item["type"] == "Extension" and (item.get("status") != "completed" or item.get("failure")):
+    default_status = "completed" if item["type"] == "ImageGeneration" else None
+    if item.get("status", default_status) != "completed" or item.get("failure"):
         return None
     result = item.get("result")
     if not isinstance(result, str):
