@@ -36,6 +36,20 @@ FREE, OURS, OTHER, UNVERIFIED = "free", "ours", "other", "unverified"
 # A listener at the site's port that the site could not ask: it may belong to another program, so the person checks.
 UNCHECKED_PORT = ("Port {port} is held by a program that Parlor Room cannot check. "
                   "To see which one holds it, run: ss -ltnp")
+# The unit of the server, which `setup` writes, and the unit of each helper, which `join` writes, name the Python that
+# runs them and the folder of the package. When one of the two is another one than that of this command, or is gone, the
+# cure rewrites both. `wizard.py` compares too, before it takes a running server for done. The first line of each unit
+# says who made it; a unit without one stays as it is.
+UNIT_MARKS = ("# Made by parlor-room setup.", "# Made by parlor-room.")
+UNIT_CURE = ("To cure it, run ./parlor-room setup from this folder, then ./parlor-room join for each agent. "
+             "After that, ./parlor-room doctor says whether a helper still runs from the old folder.")
+UNIT_OTHER = "The unit {path} runs from {folder}, and this command runs from another folder. " + UNIT_CURE
+UNIT_GONE = "The unit {path} runs from {folder}, which is no longer there. " + UNIT_CURE
+PYTHON_OTHER = "The unit {path} runs with {python}, and this command runs with another Python. " + UNIT_CURE
+PYTHON_GONE = "The unit {path} runs with {python}, which is no longer there. " + UNIT_CURE
+# `join` leaves a helper that answers as it is, so one that began before its unit was made anew goes on as it began.
+HELPER_OLD = ("The helper {unit} still runs from {folder} with {python}, and its unit names this folder already. "
+              "To start it again from this folder, run: systemctl --user restart {unit}")
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -350,6 +364,113 @@ def folder_lines(settings):
     return lines or [Line("folders")]
 
 
+def checkout():
+    """The folder of the checkout that runs this command: the folder that holds the package, as a unit names it."""
+    return str(Path(__file__).resolve().parents[2])
+
+
+def unit_files():
+    """The unit files of the copy that runs this command: the one of the server, when that is not a second copy, and
+    each helper unit whose name the agents folder of that copy gives."""
+    try:
+        # The one name of the service belongs to the everyday copy, which alone writes it, and a second copy has no
+        # user service (docs/two-copies.md). A helper unit stands under the name that its own copy gives.
+        if own_folder() is None:
+            yield Path(SERVICE_FILE).expanduser()
+        yield from sorted(units.user_folder().glob(f"{units.stem()}@*.service"))
+    except ValueError:
+        return  # A PARLOR_ROOM_HOME that cannot be used names no copy, so no unit is compared here.
+
+
+def unit_folder(text):
+    """The folder of the package that a unit names, or None when it names none. The words of an `Environment=` line
+    are quoted, and the first entry of `PYTHONPATH` is the folder of the package."""
+    for line in text.splitlines():
+        if not line.startswith("Environment="):
+            continue
+        try:
+            words = shlex.split(line[len("Environment="):].replace("%%", "%"))  # As `wizard.service_word` writes it.
+        except ValueError:
+            continue  # A quote that never ends: this line says nothing that can be used.
+        for word in words:
+            if word.startswith("PYTHONPATH="):
+                return word[len("PYTHONPATH="):].split(os.pathsep, 1)[0] or None
+    return None
+
+
+def unit_python(text):
+    """The Python that a unit names, the first word of its command, or None when it names none."""
+    line = next((line for line in text.splitlines() if line.startswith("ExecStart=")), "")
+    try:
+        return next(iter(shlex.split(line[len("ExecStart="):].replace("%%", "%").replace("$$", "$"))), None)
+    except ValueError:
+        return None
+
+
+def made_unit(path):
+    """The text of a unit that Parlor Room made, or None: no unit, one that cannot be read, or one of another program."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if text.startswith(UNIT_MARKS) else None
+
+
+def is_this_folder(folder):
+    return os.path.realpath(folder) == os.path.realpath(checkout())
+
+
+def python_place(path):
+    """The Python behind a path, and the virtual environment that the path belongs to, or None. The Python of a virtual
+    environment is mostly a link to that of the system, so the file alone does not tell two of them apart."""
+    folder = Path(os.path.abspath(path)).parent
+    home = next((place for place in (folder, folder.parent) if (place / "pyvenv.cfg").is_file()), None)
+    return os.path.realpath(path), home and os.path.realpath(home)
+
+
+def is_this_python(path):
+    return python_place(path) == python_place(sys.executable)
+
+
+def unit_lines(paths=None):
+    """One line for each unit of this copy that Parlor Room made and that runs another folder or another Python than this
+    command, or one that is gone: it names the old one and the cure that makes the units of this folder. A unit of
+    another program is left alone. Of a unit that names no folder only the Python is compared."""
+    lines = []
+    for path in unit_files() if paths is None else paths:
+        text = made_unit(path)
+        if text is None:
+            continue
+        folder, python = unit_folder(text), unit_python(text)
+        if folder is not None and (not os.path.exists(folder) or not is_this_folder(folder)):
+            sentence = UNIT_OTHER if os.path.exists(folder) else UNIT_GONE
+        elif python and (not os.path.exists(python) or not is_this_python(python)):
+            sentence = PYTHON_OTHER if os.path.exists(python) else PYTHON_GONE
+        else:
+            continue
+        lines.append(Line("units", sentence.format(path=path, folder=folder, python=python)))
+    return lines
+
+
+def running_lines():
+    """One line for each helper that still runs from another folder or Python although its unit is right. While the unit
+    itself is old, a new start would take the old folder again, so `unit_lines` speaks first."""
+    from . import join  # `join` looks for the site with `default_site` of this file.
+    path, lines = units.user_file(), []
+    if made_unit(path) is None or unit_lines([path]):
+        return lines
+    for record in member_files.records():
+        if not units.is_enabled(record.id):
+            continue  # No unit keeps this helper.
+        for process in join.helpers(record.id):
+            folder = (find.environment("/proc", process.pid) or {}).get("PYTHONPATH", "").split(os.pathsep, 1)[0]
+            # Without a folder the process ended, or cannot be read: nothing can be said of it.
+            if folder and not (is_this_folder(folder) and is_this_python(process.argv[0])):
+                lines.append(Line("units", HELPER_OLD.format(unit=units.instance(record.id), folder=folder,
+                                                             python=process.argv[0])))
+    return lines
+
+
 def site_lines(path, site, *, implicit):
     try:
         settings = validated(read_served_config(path), sessions.Settings)
@@ -544,6 +665,7 @@ def run(args, *, links=None, agents=find.agents):
         return write_screen(args.screen, found)
     lines = site_lines(config, site, implicit=args.config is None)
     lines.append(command_line(found))
+    lines += unit_lines() + running_lines()
     links = links or Links(found)
     for agent in found:
         lines += agent_lines(agent, links)

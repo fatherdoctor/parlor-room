@@ -161,7 +161,11 @@ again.
    back the helpers: run `systemctl --user start UNIT` for each unit that you stopped, as the account that runs it. For
    an agent that you ended with `leave`, run `./parlor-room join`; an agent of another account needs `--site` and its
    switches as before ([Linking agents](linking-agents.md)). `./parlor-room --version` gives the version of the
-   checkout. A user service that names another checkout runs that one.
+   checkout. After moving the checkout, run `./parlor-room doctor` from the new folder first, because the installed
+   command can still belong to the old folder. Doctor names the folder a user service runs from. To repair it, run
+   `./parlor-room setup` from the new folder, then `./parlor-room join` for each agent. Run `./parlor-room doctor`
+   again from the new folder. For a helper that still runs from the old folder it prints the
+   `systemctl --user restart` command that starts it from the new folder.
 
 If you go back to 0.3 and keep the present room data, first save **Wait** under **Messages without @** in each room
 while the newer server is running ([The room](room.md#messages-without-)).

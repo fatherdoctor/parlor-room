@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -21,7 +22,7 @@ import test_start_agent as base
 
 from parlor_room.access import Access, digest
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import attend, browser_place, doctor, join, wizard
+from parlor_room.onboard import attend, browser_place, doctor, join, units, wizard
 from parlor_room.onboard.words import say
 from parlor_room.site_config import NO_PASSKEY_NAME
 
@@ -32,6 +33,17 @@ LINK = re.compile(r"http://parlor\.localhost:(\d+)/#passkey=(\S+)")
 DESKTOP = {"DISPLAY": ":0"}
 # A documentation address.
 THROUGH_SSH = {"SSH_CONNECTION": "192.0.2.9 50000 192.0.2.7 2222"}
+# The checkout that runs these tests, and that `setup` and `doctor` run from: the folder that holds the package.
+CHECKOUT = str(base.FILE.parents[1])
+
+
+def unit(mark, place):
+    """A unit file as `setup` or `join` writes one: its first line, the command, and the folder of the package."""
+    return (f"{mark}\n[Unit]\nDescription=Parlor Room\n\n[Service]\n"
+            f"ExecStart=\"{sys.executable}\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
+            f"Environment=\"PYTHONPATH={place}\"\n")
+
+
 # It does what the unit file says, or fails the first call of a word it is told to, in the `fails` file. `enable` and
 # `disable` keep the link at `default.target.wants`; `restart` starts the command of the unit and leaves it running;
 # `disable --now` ends that process, as systemd ends the service.
@@ -398,6 +410,92 @@ class SetupTests(unittest.TestCase):
                 with self.assertRaises(join.Stop) as stopped:
                     setup.start()
                 self.assertEqual(str(stopped.exception), doctor.UNCHECKED_PORT.format(port=4321))
+
+    def test_a_unit_that_runs_another_folder(self):
+        """Before setup takes a running server for done, it compares the folder that each unit names with this
+        checkout, and says the cure when the unit runs another folder or one that is gone. A unit that Parlor did not
+        make stays as it is."""
+        cases = (  # the name, which folder the units name, whether Parlor made them, whether each gets a line
+            ("the same folder", "here", True, False),
+            ("another folder that exists", "other", True, True),
+            ("another folder that is gone", "gone", True, True),
+            ("a unit that Parlor did not make", "other", False, False),
+        )
+        for name, which, ours, told in cases:
+            with self.subTest(name):
+                self.new_home()
+                other = self.home / "another"
+                other.mkdir(mode=0o700)
+                place = {"here": CHECKOUT, "other": str(other), "gone": str(self.home / "gone")}[which]
+                places = (self.unit, units.user_file())
+                wrote = {path: unit(mark if ours else "# Another program.", place)
+                         for path, mark in zip(places, doctor.UNIT_MARKS)}
+                for path, text in wrote.items():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                setup = wizard.Setup(SimpleNamespace(yes=True))
+                setup.config, setup.settings = {"hosts": ["127.0.0.1"]}, SimpleNamespace(
+                    port=8080, scheme="http", site=SimpleNamespace(sign_in=None))
+                said = io.StringIO()
+                with patch.object(setup, "serves", return_value=True), contextlib.redirect_stdout(said):
+                    self.assertTrue(setup.start())
+                *lines, last = said.getvalue().splitlines()
+                self.assertIn("http://127.0.0.1", last)
+                self.assertEqual(len(lines), 2 if told else 0, lines)
+                for path, line in zip(places, lines):
+                    for part in (str(path), place, "./parlor-room setup", "./parlor-room join"):
+                        self.assertIn(part, line)
+                # No systemctl answers here, so nothing is changed.
+                self.assertEqual({path: path.read_text() for path in places}, wrote)
+
+    def test_a_helper_that_still_runs_from_the_old_folder(self):
+        """`join` can make the unit anew while the helper goes on as it began. Setup then names the restart, and not
+        before the unit is right."""
+        old, other_python = str(self.home / "old"), str(self.home / "python")
+        cases = (  # the name, the folder of the unit, the folder and the Python of the helper, whether a unit keeps it,
+                   # whether the restart is named
+            ("all of this folder", CHECKOUT, CHECKOUT, sys.executable, True, False),
+            ("the helper of the old folder", CHECKOUT, old, sys.executable, True, True),
+            ("the helper of another Python", CHECKOUT, CHECKOUT, other_python, True, True),
+            ("the unit is old too", old, old, sys.executable, True, False),
+            ("no unit keeps the helper", CHECKOUT, old, sys.executable, False, False),
+        )
+        path = units.user_file()
+        path.parent.mkdir(parents=True)
+        setup = wizard.Setup(SimpleNamespace(yes=True))
+        setup.settings = SimpleNamespace(port=8080)
+        for name, made, folder, python, kept, told in cases:
+            path.write_text(unit(doctor.UNIT_MARKS[1], made))
+            said = io.StringIO()
+            with (self.subTest(name), patch.object(setup, "serves", return_value=True),
+                  patch.object(setup, "address", return_value="x"), patch.object(units, "is_enabled", return_value=kept),
+                  patch.object(doctor.member_files, "records", return_value=[SimpleNamespace(id="claude-rivet")]),
+                  patch.object(join, "helpers", return_value=[SimpleNamespace(pid=20, argv=(python,))]),
+                  patch.object(doctor.find, "environment", return_value={"PYTHONPATH": folder}),
+                  contextlib.redirect_stdout(said)):
+                self.assertTrue(setup.start())
+                restart = f"systemctl --user restart {units.instance('claude-rivet')}"
+                self.assertEqual(restart in said.getvalue(), told, said.getvalue())
+
+    def test_setup_renews_the_old_server_unit(self):
+        for serving, status, restarted in ((True, 0, True), (True, 3, False), (False, 3, True)):
+            with self.subTest(serving=serving, status=status):
+                self.new_home()
+                base.put_program(self.bin / "systemctl", "import os, sys\nopen(os.environ['HOME'] + '/calls', 'a')"
+                                 f".write(sys.argv[2])\nsys.exit({status} if 'is-active' in sys.argv else 0)\n")
+                self.unit.parent.mkdir(parents=True)
+                old = self.home / "gone"
+                self.unit.write_text(unit(wizard.MARK, old))
+                setup = wizard.Setup(SimpleNamespace(yes=True))
+                said = io.StringIO()
+                with (patch.object(setup, "serves", side_effect=[serving, True]),
+                      patch.object(setup, "holders", return_value={doctor.FREE}),
+                      patch.object(setup, "address", return_value="x"), contextlib.redirect_stdout(said)):
+                    self.assertTrue(setup.start())
+                for folder in (str(old), CHECKOUT):
+                    self.assertEqual(said.getvalue().count(folder), int(restarted), said.getvalue())
+                self.assertEqual(doctor.unit_lines(), [])
+                self.assertIs("restart" in (self.home / "calls").read_text(), restarted)
 
     def test_the_unit_after_a_failed_update(self):
         """A unit that cannot start is taken back: the text it had, and whether it started at the sign-in before, stay;
