@@ -38,7 +38,7 @@
 
 /* A wide page: a message is plain text on the page. Only the person's own one has a ground, and stands at the right. The feed
    of a room marks the message of another person with data-other (room-feed/index.js). */
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .message[data-kind="message"] > .body { padding: 0; border: 0; border-radius: 0; background: none; }
   /* A group room keeps its bubbles (room-feed/room-feed.css), and so their corners. */
   .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: .5rem; }

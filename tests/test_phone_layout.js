@@ -28,6 +28,75 @@ const cases = [
   },
 ];
 
+test("a phone held sideways keeps the facts, the ring and the message times of a phone", async () => {
+  const entry = { id: "rivet", label: "Rivet", provider: "codex", kind: "session", send: true };
+  const snapshot = {
+    status: "Ready", generation: "sample", send: true, pictures: true, pending: [],
+    context: { model: "example-model", effort: "high", branch: "a-long-branch-name-".repeat(6) },
+    // The last line is short, so a phone has room for the time in it.
+    events: [{ ...messages[0], text: "A first paragraph that is much wider than the last one.\n\nDone" }],
+  };
+  const families = { codex: {
+    read_at: Math.floor(Date.now() / 1000), meters: [{ label: "All models", window: "week", used: 42, resets_at: null }],
+  } };
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    for (const [width, height, touch, phone] of [
+      [844, 390, true, true], [667, 375, true, true], [844, 390, false, false], [1280, 800, false, false],
+    ]) {
+      const name = `${width}x${height} ${touch ? "touch" : "mouse"}`;
+      const page = await browser.newPage({ viewport: { width, height }, isMobile: touch, hasTouch: touch });
+      try {
+        await page.addInitScript(() => {
+          window.EventSource = class extends EventTarget {
+            constructor() { super(); window.testStream = this; }
+            close() {}
+          };
+        });
+        await page.route("**/*", route => {
+          const { pathname } = new URL(route.request().url());
+          if (pathname === "/api/sessions") {
+            return route.fulfill({ json: { site: { name: "Example site" }, sessions: [entry] } });
+          }
+          if (pathname === "/api/usage") return route.fulfill({ json: { families } });
+          return serveApp(route, pathname);
+        });
+        await page.goto("http://localhost/#s=" + entry.id);
+        await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+        await page.evaluate(value => window.testStream.dispatchEvent(
+          new MessageEvent("snapshot", { data: JSON.stringify(value) })), snapshot);
+
+        await page.locator(`${phone ? ".topbar" : ".rail-foot"} .usage-ring`).waitFor();
+        await page.waitForFunction(() => document.querySelector(".message .stamp")?.dataset.place === "line");
+        assert.equal(await page.locator(".message .stamp").isVisible(), phone, `${name}: the time`);
+        const bar = page.locator(".phone-context button");
+        assert.equal(await bar.isVisible(), phone, `${name}: the bar`);
+        assert.equal(await page.locator("#composer-context").isVisible(), !phone, `${name}: the row of facts`);
+        if (!phone) continue;
+
+        const plus = page.locator(".add-picture");
+        await plus.waitFor();
+        for (const text of ["", "A long draft ".repeat(20)]) {
+          await page.locator("#message").fill(text);
+          const [field, add, own, send, form] = await Promise.all(
+            [page.locator("#message"), plus, bar, page.locator("#send"), page.locator("#composer")]
+              .map(item => item.boundingBox()));
+          const places = `${name}: ${JSON.stringify([field, add, own, send, form])}`;
+          assert.ok(field.x + field.width <= add.x && add.x + add.width <= own.x && own.x + own.width <= send.x, places);
+          assert.ok(own.y >= form.y && own.y + own.height <= form.y + form.height && Math.abs(own.y - send.y) <= 1, places);
+          assert.ok(own.width >= 44 && own.height >= 44, places);
+        }
+        await bar.tap();
+        assert.equal(await page.locator("#details-dialog").isVisible(), true, `${name}: a tap opens the details`);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("turning a phone keeps its draft, drawer, and place in the conversation", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {

@@ -3,6 +3,7 @@
 // never disagree. A provider detail appears only when the provider gives it, so Claude, Codex and Gemini sessions share
 // one layout and differ only in which facts appear.
 // A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
+import { PHONE } from "../shell/phone.js";
 import {
   NOT_KNOWN, followSettings, offerOf, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
 } from "./live-settings.js";
@@ -75,9 +76,11 @@ export function phoneLine(chips) {
 // shows in the footer. The layer inherits the padding of the footer, so its corner is the corner of the form, also
 // while somebody types. The two margins are the border and the padding of the form (composer/composer.css). A value
 // that is too long for the room before the send button ends in three dots.
+// A phone held sideways has the text and the buttons in one row (composer/composer.css, with the same query). There the
+// text gives half of the form to the buttons, and the bar lies in that half, so it never covers the text.
 const PHONE_LINE_CSS = `
 .phone-context { display: none; }
-@media (max-width: 44rem) {
+@media ${PHONE} {
   .conversation-footer { position: relative; }
   .phone-context { display: flex; position: absolute; inset: auto 0 0; padding: inherit; pointer-events: none; }
   .phone-context button {
@@ -104,6 +107,15 @@ const PHONE_LINE_CSS = `
   /* The "+" for a picture stands in the same corner. */
   .conversation-footer:has(.add-picture) .phone-context button:first-child {
     margin-inline-start: calc(var(--tap) + .3rem + 1px);
+  }
+}
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  .conversation-footer:has(.phone-context:not([hidden])) .composer { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .phone-context button { margin-block-end: calc(.1rem + 1px); }
+  /* The second column starts half a gap of the form after its middle. */
+  .phone-context button:first-child { margin-inline-start: calc(50% + .125rem); }
+  .conversation-footer:has(.add-picture) .phone-context button:first-child {
+    margin-inline-start: calc(50% + .125rem + var(--tap));
   }
 }`;
 const phoneLayers = new WeakMap();
