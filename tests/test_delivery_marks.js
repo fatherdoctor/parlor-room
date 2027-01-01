@@ -44,7 +44,9 @@ class Node {
     else if (key.startsWith("data-")) this.dataset[key.slice(5).replace(/-(.)/g, (_, letter) => letter.toUpperCase())] = value;
     else this[key] = value;
   }
-  addEventListener() {}
+  addEventListener(type, listener) {
+    if (type.toLowerCase() === "click") this.press = () => listener.call(this, { type, currentTarget: this });
+  }
 }
 
 const classes = node => (node.className ?? "").split(" ");
@@ -56,6 +58,7 @@ function openPage(storage = new Map()) {
   const notice = { text: "" };
   const requests = [];
   let lastId = null;
+  let menu = null;
   const streams = [];
   const env = vm.createContext({
     console, crypto, performance,
@@ -86,6 +89,7 @@ function openPage(storage = new Map()) {
     browserSession: () => ({ getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
       removeItem: key => storage.delete(key) }),
     accessRequired() {},
+    openNotSentMenu(opener, reason, entries, title) { menu = { reason, entries, title }; },
     renderSessions() {}, renderSessionStatus() {}, renderApprovals() {}, renderTurnControls() {}, renderContextChips() {},
     renderActivity() {}, showDraftRecovery() {}, syncComposer() {}, writeRoom() {},
     request(url, body) {
@@ -102,7 +106,7 @@ function openPage(storage = new Map()) {
   }
   vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
     "renderEvents", "sameTranscriptEvent", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt",
-    "renderFooter", "takeUnreadBack", "answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "STALL_MS", "connectSession", "newSessionState",
+    "renderFooter", "takeUnreadBack", "answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "namedRefusal", "refusedChange", "sendAgain", "STALL_MS", "connectSession", "newSessionState",
   ]), env);
   const state = env.newSessionState("example");
   env.states.set("example", state);
@@ -139,6 +143,11 @@ function openPage(storage = new Map()) {
     waits: () => requests.length,
     // The line below each message that did not arrive.
     lines: () => env.events.children.flatMap(row => withClass(row, "again").map(node => node.textContent)),
+    // What a press on the first of these lines opens.
+    openMenu() {
+      withClass(env.events, "again")[0].press();
+      return menu;
+    },
     // Every row in its order: the text of a message, or the words of a line of steps or of a diff.
     layout: () => env.events.children.map(row => row.dataset.rawText ?? withClass(row, "activity-done")[0].textContent),
     // Each message on the page with the word of its mark, or null when it has none.
@@ -220,6 +229,36 @@ async function test() {
     assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Refused", null], ["Lost", "Received"]],
       "a refused message never left, so an equal text is another one");
     assert.equal(page.waits(), 0);
+  }
+  {
+    // The menu says which refusal it was. Words for the person (422) and an unknown end (503) have the reason they had.
+    const writeOff = { status: 409, error: "write_off" };
+    const refusals = new Set();
+    for (const [name, answer, mark, line, reason] of [
+      ["writing is off", writeOff, "Not sent", "Not sent. Check options", /\boff\b/],
+      ["any other 409", { status: 409, error: "The input was invalid, disabled, or no longer current" }, "Not sent",
+        "Not sent. Check options", /\bnow\b.*\bchat\b.*Send again/],
+      ["the chat is gone", { status: 404, error: "Unknown session" }, "Not sent", "Not sent. Check options", /\bno longer here\b/],
+      ["words of the server", { status: 422, message: "The agent has ended." }, "Not sent", "Not sent. Check options",
+        /^The agent has ended\.$/],
+      ["nobody knows", { status: 503 }, "Not sure", UNSURE, /^Look before you send it again\.$/],
+    ]) {
+      const page = openPage();
+      page.snapshot();
+      await page.send("Hello", answer);
+      assert.deepEqual([page.marks(), page.lines()], [[["Hello", mark]], [line]], name);
+      const menu = page.openMenu();
+      assert.match(menu.reason, reason, name);
+      if ([404, 409].includes(answer.status)) refusals.add(menu.reason);
+      if (answer === writeOff) assert.ok(page.env.refusedChange("edit", answer).line.endsWith(` ${menu.reason}`), "as for Edit");
+      assert.equal(menu.entries.map(entry => entry.words).join(), "Send again,Edit,Remove", name);
+      menu.entries[0].act();
+      menu.entries[0].act();
+      assert.equal(page.waits(), 1, `${name}: Send again sends once`);
+      await page.answer({ ok: true, delivery: "confirmed" });
+      assert.deepEqual([page.marks(), page.waits()], [[["Hello", "Received"]], 0], name);
+    }
+    assert.equal(refusals.size, 3, "each refusal has its own reason");
   }
   {
     // Messages queued behind a turn stay "Sent" until each arrives; one entry can bring several.
