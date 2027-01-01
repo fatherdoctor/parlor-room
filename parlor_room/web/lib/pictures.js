@@ -78,7 +78,7 @@ const KEPT_SIDE = 1000;
 
 // A canvas and not an <img>: the page's security header allows no blob: and no data: address. `onSize` gets the size of the
 // file, or null before it is known. The canvas is hidden until it is drawn, unless it has a `place` of its own.
-export function PictureCanvas({ file, side, label, place = false, onSize }) {
+export function PictureCanvas({ file, side, label, place = false, onSize, onError }) {
   const canvas = useRef(null);
   const [drawn, setDrawn] = useState(false);
   useLayoutEffect(() => {
@@ -107,7 +107,7 @@ export function PictureCanvas({ file, side, label, place = false, onSize }) {
       }
       bitmap.close();
     }).catch(() => {
-      // The browser cannot draw it. The words beside it stay, and the server decides about the file.
+      if (current) onError?.();
     });
     return () => { current = false; };
   }, [file, side]);
@@ -147,24 +147,162 @@ export async function madeSmall(file, side = 2000, limit = 1024 * 1024) {
 
 // --- The large view ---
 
-// The picture comes from `src`, or from `file` while only this page has it. `missing` is what the view says when it does not load.
-export function LargePicture({ src, file, alt, width, height, title = "Image", missing, onClose }) {
+const center = { x: 0, y: 0 };
+const centered = { ...center, scale: 1 };
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+
+function placePicture({ scale, x, y }, { width, height, viewWidth, viewHeight }) {
+  const limitX = Math.max(0, (width * scale - viewWidth) / 2);
+  const limitY = Math.max(0, (height * scale - viewHeight) / 2);
+  return { scale, x: clamp(x, -limitX, limitX), y: clamp(y, -limitY, limitY) };
+}
+
+// The point under the old midpoint stays under the new midpoint, unless an edge stops it.
+function zoomPicture(pose, geometry, requested, from, to = from) {
+  const scale = clamp(requested, 1, geometry.maxScale);
+  const ratio = scale / pose.scale;
+  return placePicture({
+    scale,
+    x: to.x + (pose.x - from.x) * ratio,
+    y: to.y + (pose.y - from.y) * ratio,
+  }, geometry);
+}
+
+function pair(points) {
+  const [a, b] = points.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) };
+}
+
+function pictureControls(view, stage) {
+  const points = new Map();
+  let pose = centered;
+  let tap = null;
+  let press = null;
+  const picture = () => stage.querySelector("img, canvas:not([hidden])");
+  const point = event => ({ x: event.clientX - stage.clientWidth / 2, y: event.clientY - stage.clientHeight / 2 });
+
+  function update(node, change) {
+    if (!node) return;
+    const box = node.getBoundingClientRect();
+    const width = box.width / pose.scale;
+    const height = box.height / pose.scale;
+    if (!width || !height) return;
+    const geometry = { width, height, viewWidth: stage.clientWidth, viewHeight: stage.clientHeight,
+      maxScale: Math.max(4, (node.naturalWidth || node.width) / width, (node.naturalHeight || node.height) / height) };
+    pose = change(geometry);
+    node.style.transform = `translate(${pose.x}px, ${pose.y}px) scale(${pose.scale})`;
+  }
+
+  const zoom = (scale, from, to) => update(picture(), geometry => zoomPicture(pose, geometry, scale, from, to));
+  const move = (x, y) => update(picture(), geometry => placePicture({ scale: pose.scale, x: pose.x + x, y: pose.y + y }, geometry));
+  const toggle = at => zoom(pose.scale === 1 ? 2.5 : 1, at);
+
+  const controls = {
+    pointerdown(event) {
+      if (event.button !== 0 || points.size === 2) return;
+      const at = point(event);
+      if (!points.size) {
+        press = { at, ground: event.target === stage, moved: false, type: event.pointerType };
+      } else {
+        press.moved = true;
+        tap = null;
+      }
+      points.set(event.pointerId, at);
+      // Synthetic pointers have no active browser pointer to capture.
+      try { stage.setPointerCapture(event.pointerId); } catch (error) {
+        if (error.name !== "NotFoundError") throw error;
+      }
+    },
+    pointermove(event) {
+      if (!points.has(event.pointerId)) return;
+      const previous = points.get(event.pointerId);
+      const before = points.size === 2 ? pair(points) : null;
+      const at = point(event);
+      points.set(event.pointerId, at);
+      if (Math.hypot(at.x - press.at.x, at.y - press.at.y) > 8) {
+        press.moved = true;
+        tap = null;
+      }
+      if (before) {
+        const after = pair(points);
+        zoom(pose.scale * (before.distance ? after.distance / before.distance : 1), before, after);
+      } else if (!press.ground || press.moved) {
+        move(at.x - previous.x, at.y - previous.y);
+      }
+    },
+    pointerup(event) {
+      if (!points.delete(event.pointerId) || points.size) return;
+      const at = point(event);
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      if (press.moved || Math.hypot(at.x - press.at.x, at.y - press.at.y) > 8) return;
+      if (press.ground && hit === stage) view.close();
+      if (press.ground || hit !== picture() || event.pointerType === "mouse") return;
+      if (tap && event.timeStamp - tap.time < 320 && Math.hypot(at.x - tap.x, at.y - tap.y) < 24) {
+        toggle(at);
+        tap = null;
+      } else {
+        tap = { ...at, time: event.timeStamp };
+      }
+    },
+    pointercancel(event) {
+      if (points.delete(event.pointerId)) press.moved = true;
+      tap = null;
+    },
+    dblclick(event) {
+      if (press?.type === "mouse" && document.elementFromPoint(event.clientX, event.clientY) === picture()) toggle(point(event));
+    },
+    wheel(event) {
+      event.preventDefault();
+      const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+      zoom(pose.scale * Math.exp(-event.deltaY * units / 400), point(event));
+    },
+    keydown(event) {
+      switch (event.key) {
+        case "+": zoom(pose.scale * 1.25, center); break;
+        case "-": zoom(pose.scale / 1.25, center); break;
+        case "0": zoom(1, center); break;
+        case "ArrowLeft": move(48, 0); break;
+        case "ArrowRight": move(-48, 0); break;
+        case "ArrowUp": move(0, 48); break;
+        case "ArrowDown": move(0, -48); break;
+        default: return;
+      }
+      event.preventDefault();
+    },
+  };
+
+  for (const [type, handler] of Object.entries(controls)) {
+    (type === "keydown" ? view : stage).addEventListener(type, handler, { passive: false });
+  }
+  const resize = new ResizeObserver(() => update(picture(), geometry => zoomPicture(pose, geometry, pose.scale, center)));
+  resize.observe(stage);
+  return () => {
+    resize.disconnect();
+    for (const [type, handler] of Object.entries(controls)) {
+      (type === "keydown" ? view : stage).removeEventListener(type, handler);
+    }
+  };
+}
+
+// The picture comes from `src`, or from `file` while only this page has it.
+function LargePicture({ src, file, alt, missing, onClose }) {
   const dialog = useRef(null);
+  const stage = useRef(null);
   const [failed, setFailed] = useState(false);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
-  // The part that scrolls can take the focus, so the arrow keys move a large image.
+  const fail = () => setFailed(true);
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    return pictureControls(dialog.current, stage.current);
+  }, []);
   return html`
-    <dialog class="room-dialog image-view" ref=${dialog} aria-label=${alt} onClose=${onClose}>
-      <div class="dialog-head">
-        <h2>${title}</h2>
-        <button type="button" class="icon-button" title="Close" aria-label="Close"
-          onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
+    <dialog class="image-view" ref=${dialog} aria-label=${alt} onClose=${onClose}>
+      <div class="image-stage" ref=${stage}>
+        ${failed ? html`<p>${missing}</p>`
+          : file ? html`<${PictureCanvas} file=${file} side=${Infinity} label=${alt} onError=${fail} />`
+          : html`<img src=${src} alt=${alt} draggable="false" onError=${fail} />`}
       </div>
-      <div class="image-scroll" role="region" aria-label="Full size" tabindex="0">
-        ${failed && missing ? html`<p>${missing}</p>`
-          : file ? html`<${PictureCanvas} file=${file} side=${Infinity} label=${alt} place />`
-          : html`<img src=${src} alt=${alt} width=${width} height=${height} onError=${() => setFailed(true)} />`}
-      </div>
+      <button type="button" class="image-close" title="Close" aria-label="Close"
+        onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
     </dialog>
   `;
 }

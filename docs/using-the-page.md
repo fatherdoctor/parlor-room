@@ -302,9 +302,11 @@ whose pictures had yet to reach the server gives only its text back.
 
 The pictures stand over the text of a message, with a low height so a tall screenshot does not fill the screen; a taller
 picture is cropped from the middle (in a room too) and a tap opens it whole. A picture that the agent shows is a message of
-its own, with its caption. The close button, Escape and the back key close the large view. The server removes a picture after
-30 days at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap
-tries again.
+its own, with its caption. The large view fits the whole picture on the screen. Pinch, double-tap, double-click, or use the
+mouse wheel to zoom, and drag to move around. On a keyboard, use **+** or **-** to zoom, **0** to reset, and the arrow keys
+to move. Tap beside the picture, use the close button in the upper right, or press Escape or Back to close the view.
+The server removes a picture after 30 days at the latest, and its place then says "Picture removed".
+"Picture not available" means that it did not load. Tap to try again.
 
 ### Files
 

@@ -55,7 +55,7 @@ function PicturePlace({ picture, session, alt }) {
   const src = !file && known ? `/api/picture?${new URLSearchParams({ session, id: picture.id })}` : null;
   const missing = failed || (!file && !src);
   const press = button => {
-    if (!missing) return showLarge({ opener: button, src, file, alt, width, height, title: "Picture", missing: NO_PICTURE });
+    if (!missing) return showLarge({ opener: button, src, file, alt, missing: NO_PICTURE });
     setFailed(false);
     setAttempt(attempt + 1);
   };
