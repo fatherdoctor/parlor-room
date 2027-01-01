@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -13,8 +14,8 @@ from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
     COMPACTED, MAX_LOOSE, PICTURE_NOTICE, DisplayRow, PicturePrompt, TranscriptFormat, _at, claude_context,
-    claude_hidden, claude_typed, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
-    gemini_message_id, line_feeds, matches_receipt, picture_record, proofs, recorded_time, same_text, settle_copy,
+    claude_hidden, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
+    gemini_message_id, matches_receipt, picture_record, proofs, recorded_time, settle_copy,
 )
 
 
@@ -57,7 +58,7 @@ MAX_ANSWERED_TEXT = 64_000
 UNSURE_SECONDS = 60
 MAX_SHORT = 120
 MAX_EVENTS = 80
-# Codex: a view with fewer messages than this reads further back, one bounded pass at each look.
+# A view with fewer messages than this reads further back, one bounded pass at each look.
 MIN_MESSAGES = 5
 CODEX_VERSION = re.compile(r"\d+\.\d+\.\d+(?:[-+.][\w.+-]*)?")
 # In the place of a parsed record: it has not the form of a Codex rollout that this reader knows.
@@ -127,13 +128,6 @@ class SentMessage:
     # It went to another conversation of the same agent, before `/clear`: no row of the new file is about it.
     over: bool = False
 
-    def is_part_of(self, content, provider):
-        """True when the message is the text, or whole lines of it."""
-        texts = {self.message, claude_typed(self.message)} if provider == "claude" else {self.message}
-        if not isinstance(content, str):
-            return False
-        return any(f"\n{text}\n" in f"\n{line_feeds(content)}\n" for text in texts)
-
     def replaced_by(self, younger):
         """True when the person sent the text again after it was taken back. The new rows are about the younger message."""
         return self.taken_back and any(sent.message == self.message for sent in younger)
@@ -146,17 +140,9 @@ class SentMessage:
             return
         match = _at("matches_receipt", matches_receipt)
         if provider == "claude" and row.get("type") == "queue-operation":
-            operation, content = row.get("operation"), row.get("content")
-            if operation == "popAll":
-                # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
-                if self.queued and (content is None or self.is_part_of(claude_typed(content), provider)):
-                    self.taken_back = True
-            elif not same_text(content, self.message, provider):
-                return
-            elif operation == "enqueue" and match(row, provider, self.message, self.sent_at):
-                self.queued, self.taken_back = True, False
-            elif self.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
-                self.taken_back = True
+            from .claude_terminal_parts import follow_queue_operation
+
+            follow_queue_operation(self, row, match)
         elif match(row, provider, self.message, self.sent_at):
             if entry not in {other.entry for other in others}:
                 self.entry, self.taken_back = entry, False
@@ -185,16 +171,27 @@ class ReadBefore:
         self.blocks = {}  # Full blocks by their place: the bytes without picture text, and the places of the newlines.
         self.held = 0
         self.records = {}  # The records of the last snapshot by their place: what `TranscriptAdapter.parsed` gave.
-        # Of Codex: the thread of the verified first record, the last verified view, the cursor (in a list) from
-        # which a view with few messages reads on, and by the place of a cursor the rows without their other copy.
-        self.head = self.view = self.back = None
+        # The last view as `with_messages` made it: its rows, each with the place of its record, the parts of the file
+        # that it did not read, oldest first, as `(start, cursor at the end)`, and the end of what it did read.
+        self.rows = self.unread = None
+        self.upto = self.spent = 0  # `spent`: the bytes that this look took from the file, without picture text.
+        self.places = {}  # The place of each row of the last pass, by the ID of the row.
+        self.named = {}  # `picture_messages` of the rows that a view showed.
+        # Of Codex: the thread of the verified first record, the last verified view, and by the place of a cursor the
+        # rows without their other copy.
+        self.head = self.view = None
         self.loose = {}
 
-    def use(self, source, key, size):
+    def use(self, source, key, size, paging):
         """Forget all when this is another file, or when it did not only grow."""
-        if key != self.key or size < self.size or self.end_of(source, self.size) != self.mark:
+        rewritten = key == self.key and (size < self.size or self.end_of(source, self.size) != self.mark)
+        if rewritten and paging:
+            raise ValueError("The transcript changed")
+        if rewritten or key != self.key:
             self.__init__()
         self.key, self.size, self.mark = key, size, self.end_of(source, size)
+        self.spent += 2 * _at("MARK", MARK)
+        return rewritten
 
     def keep_copies(self, cursor, copies):
         """Remember the rows that a pass left without their other copy, for the page that starts at this cursor."""
@@ -220,6 +217,7 @@ class ReadBefore:
         if len(chunk) != end - start:
             return None
         short = _at("without_pictures", without_pictures)(chunk)
+        self.spent += len(short)
         kept = short, [start + found.start() for found in re.finditer(rb"\n", chunk)]
         max_tail = _at("MAX_TAIL", MAX_TAIL)
         if len(chunk) == max_tail:
@@ -530,34 +528,42 @@ def parsed(self, line, offset, info=None):
 
 def history(self, source, info, end, *, paging=False, before=None):
     """The rows before `end`, oldest first, and the cursor of the page before them. `Unsupported` stands in their
-    place for a file that is not a Codex rollout of a known form. The view of a Codex rollout also holds the older
-    messages that `with_messages` reads for it."""
+    place for a file that is not a Codex rollout of a known form. A view, which is no page, also holds the older
+    messages that `with_messages` keeps or reads for it."""
+    known = self.before
+    known.spent = 0
+    if known.use(source, (info.st_dev, info.st_ino), info.st_size, paging):
+        self.view = secrets.token_hex(16)
+        self.context = {}
+    self.picture_messages, self.picture_evidence = {}, {}
     found = self.scan_back(source, info, end, paging, before)
-    if self.format.record and not paging and not isinstance(found, Unsupported):
-        found = self.before.view = self.with_messages(source, info, *found)
+    if not paging and not isinstance(found, Unsupported):
+        events, earlier = self.with_messages(source, info, *found)
+        known.view = events, earlier
+        # The session adds fields to snapshot rows. Keep the cached rows private.
+        return [event.copy() for event in events], earlier
     return found
 
 
 def scan_back(self, source, info, end, paging, before, wanted=0):
     """One bounded pass over the records before `end`, newest first. With `wanted`, the pass ends at that many
-    messages."""
+    messages. All passes of one look share MAX_HISTORY_SCAN."""
     cutoff = time.time() - 2 * 60 * 60
     week = time.time() - _at("HISTORY_SECONDS", HISTORY_SECONDS)
     max_events = _at("MAX_EVENTS", MAX_EVENTS)
     make_id = _at("event_id", event_id)
     make_proofs = _at("proofs", proofs)
     newest_first = []
-    self.picture_messages = {}
     records = []
     seen = set()
     met = set()  # The session fields that a newer row of this read has settled.
     earlier = None
     duration = None
-    scan = _at("HistoryScan", HistoryScan)(
-        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - 2 * _at("MARK", MARK) - int(paging)
-    )
     known = self.before
-    known.use(source, (info.st_dev, info.st_ino), info.st_size)
+    scan = _at("HistoryScan", HistoryScan)(
+        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - int(paging) - known.spent
+    )
+    known.places = {}
     if self.format.record and not known.head:
         known.head = self.codex_head(source, info.st_size, scan)
         if not known.head:
@@ -576,7 +582,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
         if record is UNSUPPORTED:
             if not paging:
                 known.records = parsed_before
-            return Unsupported(*(known.view if not paging and known.view else ([], None)))
+            events, earlier = known.view if not paging and known.view else ([], None)
+            return Unsupported([event.copy() for event in events], earlier)
         if not paging:
             known.records[place] = record
         if record is None:
@@ -630,26 +637,18 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
         for index, entry in reversed(display):
             if len(newest_first) >= max_events and (paging or (recorded is not None and recorded < cutoff)):
                 cursor = f"row:{stop + 1}:{index + 1}"
-                self.picture_evidence = make_proofs(records[::-1])
+                self.picture_evidence.update(make_proofs(records[::-1]))
                 newest_first.reverse()
                 known.keep_copies(cursor, copies)
                 return newest_first, cursor if recorded is not None and recorded >= week else None
             seen.add((step, index))
             event = {"id": make_id(info, step, index), "kind": entry.kind,
                      "role": entry.role, "text": entry.text}
+            known.places[event["id"]] = offset
             if isinstance(proof, PicturePrompt) and (entry.role == "user" or entry.text == PICTURE_NOTICE):
                 self.picture_messages[event["id"]] = proof.message
-            if entry.summary:
-                event["summary"] = entry.summary
-            if entry.direction:
-                event["direction"] = entry.direction
-            if entry.call_id:
-                event["call_id"] = entry.call_id
-            if entry.failed:
-                event["failed"] = True
-            if entry.tool_result:
-                event["tool_result"] = True
-            for key in ("changes", "diff_unavailable", "turn_boundary", "mid_turn", "phase"):
+            for key in ("summary", "direction", "call_id", "failed", "tool_result", "changes", "diff_unavailable",
+                        "turn_boundary", "mid_turn", "phase"):
                 if value := getattr(entry, key):
                     event[key] = value
             if recorded is not None and recorded >= 1:
@@ -667,7 +666,7 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
             if entry.kind == "message" and (wanted := wanted - 1) == 0:
                 # The page is full here: the next row gives the cursor.
                 max_events = len(newest_first)
-    self.picture_evidence = make_proofs(records[::-1])
+    self.picture_evidence.update(make_proofs(records[::-1]))
     newest_first.reverse()
     earlier = earlier if earlier is not None else scan.earlier
     known.keep_copies(earlier, copies)

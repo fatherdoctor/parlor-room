@@ -13,6 +13,7 @@ from . import pictures
 from .terminal_gate import CURSOR_FORMAT, VIM_BADGES
 from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import HistoryScan, MAX_HISTORY_SCAN, NEW, complete_lines_backwards, picture_record, proofs
+from .transcript_parts import claude_typed, line_feeds, same_text
 
 
 # Separate waits let a picture sign and pasted text be verified independently.
@@ -337,3 +338,26 @@ class PictureSend:
             if not self.gate.owner_current() or not self.gate.enabled() or self.gate.agent_ended():
                 return
             time.sleep(0.05)
+
+
+def queued_text_contains(content, message):
+    """Check for the complete message among the lines returned to the composer."""
+    if not isinstance(content, str):
+        return False
+    lines = f"\n{line_feeds(content)}\n"
+    return any(f"\n{text}\n" in lines for text in (message, claude_typed(message)))
+
+
+def follow_queue_operation(sent, row, match):
+    """Track a sent message while Claude holds it in its terminal queue."""
+    operation, content = row.get("operation"), row.get("content")
+    if operation == "popAll":
+        # The whole queue went back into the box: a row for each message, one row for all of them, or no text.
+        if sent.queued and (content is None or queued_text_contains(claude_typed(content), sent.message)):
+            sent.taken_back = True
+    elif not same_text(content, sent.message, "claude"):
+        return
+    elif operation == "enqueue" and match(row, "claude", sent.message, sent.sent_at):
+        sent.queued, sent.taken_back = True, False
+    elif sent.queued and operation == "remove" and row.get("reason") != "absorbed_mid_turn":
+        sent.taken_back = True

@@ -34,9 +34,11 @@ function kept(older, live) {
   vm.runInContext(code + '\nselectSession("codex");', env);
   const say = events => stream.listeners.snapshot({
     data: JSON.stringify({ status: "Connected", send: true, generation: "same", earlier: "c", events }) });
-  say([]);
+  // Both reads have one row in common: without one the older rows go, as there can be a hole (test_turn_controls.js).
+  const shared = { id: "shared" };
+  say([shared]);
   state.older = older;
-  say(live);
+  say([shared, ...live]);
   return Array.from(state.older, item => item.id);
 }
 

@@ -197,7 +197,12 @@ export function connectSession() {
     const hasDraft = state.draft || state.draftPictures?.length || state.draftFile;
     // A draft started before the page knows a conversation belongs to the first one it learns.
     if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
-    const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    const readEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    // A read with no row and with more to read above it found nothing yet: the same conversation keeps its rows, and
+    // the place of "Load earlier" stays with them.
+    const foundNothing = readEvents.length === 0 && Boolean(snapshot.earlier) && previousGeneration === state.generation
+      && state.events?.length > 0;
+    const nextEvents = foundNothing ? state.events : readEvents;
     // The answered requests are drawn with the events, so a change of them alone draws the list again.
     state.answered = snapshot.answered;
     const serialized = JSON.stringify(snapshot.answered ? [nextEvents, snapshot.answered] : nextEvents);
@@ -207,13 +212,23 @@ export function connectSession() {
       if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
-    if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
+    // Older rows, and a read with more above it that shares no row with the page: there can be a hole between the two.
+    // As in a room (`joinSnapshot`), the older rows go, and "Load earlier" reads from the new rows.
+    if (state.older && snapshot.earlier && readEvents.length > 0) {
+      const held = new Set([...state.older, ...(state.events ?? [])].map(item => item.id));
+      if (!readEvents.some(item => held.has(item.id))) state.older = undefined;
+    }
+    if (state.older === undefined && !foundNothing) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
         // A row with no timestamp stays: Codex sends such rows when it does not know the turn's start, and the
         // comparison `timestamp >= cutoff` is false for them. Only a row older than a week goes.
         const live = new Set(nextEvents.map(item => item.id));
-        state.older = [...state.older, ...state.events].filter(item => !live.has(item.id)
+        // Only the rows above the first one that stays are older. A step that gave way below it (`with_messages` in
+        // parlor_room/transcript.py) would stand in the wrong place.
+        const first = state.events.findIndex(item => live.has(item.id));
+        const above = first < 0 ? state.events : state.events.slice(0, first);
+        state.older = [...state.older, ...above].filter(item => !live.has(item.id)
           && !(item.timestamp < Date.now() / 1000 - 7 * 86400));
       }
       state.events = nextEvents;
