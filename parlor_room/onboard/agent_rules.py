@@ -12,7 +12,7 @@ from . import permission_rule, words
 
 # The version of `CATALOG`. Every change of a destination or of an added text raises it.
 VERSION = 1
-SHOW_RULE = "Bash(parlor-room show:*)"
+SHOW_RULE = permission_rule.SHOW_RULE
 ALLOW = "permissions.allow"
 
 
