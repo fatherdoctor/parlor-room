@@ -206,27 +206,20 @@ function readingPlace() {
   };
 }
 
-// Place answered requests against the rows the reader sees. An activity group has the time of its first visible
-// step, and waiting messages follow every answered request. Then date the resulting rows in their displayed order.
-function placeDatedRows(list, rows, outbox, answered, earlier, placeAnswered) {
-  for (const old of [...list.children]) if (old.classList.contains("date-line")) old.remove();
-  const byId = new Map(rows.map(item => [String(item.id), item]));
-  const rowId = node => node.dataset.messageId ?? node.querySelector("[data-activity-id]")?.dataset.activityId;
-  const visible = [...list.children].map(rowId).map(id => byId.get(id)).filter(Boolean);
-  const waiting = new Set((outbox ?? []).map(copy => copy.id));
-  // Project each activity group to one row so placement cannot split it or use the time of a hidden step.
-  const timedRows = visible.map(item => ({
-    id: item.id, role: "assistant", timestamp: waiting.has(item.id) && !didNotArrive(item) ? Infinity : item.timestamp,
-  }));
-  placeAnswered?.(timedRows, answered, earlier);
-  const answers = new Map((Array.isArray(answered) ? answered : []).map(line => [`answered-${line?.id}`, line?.at]));
-  const seen = new Set();
+// One walk over the rows in their places: a date line goes before the first row whose day is later than that of the last
+// date line. A group of steps has the time of its first shown step with one. A row without a time, and the line of an
+// answered request, make no date line.
+function drawDateLines(list, rows) {
+  const times = new Map(rows.map(item => [String(item.id), item.timestamp]));
+  let last = "";
   for (const node of [...list.children]) {
-    const stamp = node.dataset.answered === undefined
-      ? byId.get(rowId(node))?.timestamp : answers.get(node.dataset.answered);
+    const ids = node.dataset.messageId !== undefined ? [node.dataset.messageId]
+      : Array.from(node.querySelectorAll("[data-activity-id]"), step => step.dataset.activityId);
+    const stamp = times.get(ids.find(id => dayOf(times.get(id)) !== null));
     const day = dayOf(stamp);
-    if (day === null || seen.has(day)) continue;
-    seen.add(day);
+    // The days are written as YYYY-MM-DD, so their order is that of the text.
+    if (day === null || day <= last) continue;
+    last = day;
     const host = document.createElement("div");
     render(html`<${DateLine} day=${day} label=${dayLabel(stamp)} />`, host);
     list.insertBefore(host.firstChild, node);
@@ -382,10 +375,12 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
-  // Some page tests use a stand-in list without DOM insertion.
-  if (typeof placeDatedRows === "function" && events.insertBefore) {
-    placeDatedRows(events, rows, view.outbox, view.answered, Boolean(view.earlier), placeAnswered);
-  }
+  // Some page tests run this function without the date lines, or with a stand-in list that has no insertBefore.
+  const dated = typeof drawDateLines === "function" && Boolean(events.insertBefore);
+  // The old date lines go first: an answered line looks at the row that follows it to see whether it stands right.
+  if (dated) for (const node of [...events.children]) if (node.classList.contains("date-line")) node.remove();
+  placeAnswered?.(rows, view.answered, Boolean(view.earlier));
+  if (dated) drawDateLines(events, rows);
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
   conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;

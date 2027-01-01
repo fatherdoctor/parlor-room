@@ -135,8 +135,7 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
         draw(state);
       },
       [["line", labelOf(day1)], ["activity"]]],
-    // A group left with only a folded result draws no row, so it takes no slot in `starts`; the row after it keeps its
-    // own day, and that day still gets its line.
+    // A group left with only a folded result draws no row; the row after it keeps its own day, which still gets its line.
     ["a step group whose every row is folded draws no row, and the next day still gets its line",
       state => {
         state.events = [{ id: "send-1", kind: "peer", role: "system", direction: "sent", call_id: "c-fold", text: "Hi", timestamp: day1 },
@@ -186,32 +185,21 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
         state.events.push(toolMsg("t2", day1 + 60)); draw(state);  // the second step joins the group, which is drawn again
       },
       [["line", labelOf(day1)], ["activity"]]],
-    ["an answered line is a row of its day: under that day's line, which it can have alone",
+    ["a group whose first step has no time takes the day of its next step",
+      state => { state.events = [chatMsg("e1", day0), toolMsg("t1", null), toolMsg("t2", day1)]; draw(state); },
+      [["line", labelOf(day0)], ["message", "e1"], ["line", labelOf(day1)], ["activity"]]],
+    ["the days only go forward: a row of an earlier day under a later one gets no line, and no day gets two",
+      state => { state.events = [chatMsg("e1", day1), chatMsg("e2", day0), chatMsg("e3", day1 + 60)]; draw(state); },
+      [["line", labelOf(day1)], ["message", "e1"], ["message", "e2"], ["message", "e3"]]],
+    ["an answered line changes nothing: the date lines are those of the messages, also when it is drawn again",
       state => {
         globalThis.ResizeObserver = class { observe() {} unobserve() {} };
-        const line = (id, at) => ({ id, at, word: "allowed", summary: "Run it?", short: "Run it?", parts: [{ name: "Command", text: "ls" }] });
-        state.events = [chatMsg("e1", day0), chatMsg("e2", day2)]; state.answered = [line("a1", day0 + 60), line("a2", day1)]; draw(state);
-      },
-      [["line", labelOf(day0)], ["message", "e1"], ["answered"], ["line", labelOf(day1)], ["answered"], ["line", labelOf(day2)], ["message", "e2"]]],
-    ["a later answer follows an older activity group even when its steps span midnight",
-      state => {
-        globalThis.ResizeObserver = class { observe() {} unobserve() {} };
-        state.events = [toolMsg("t1", day0), toolMsg("t2", day1 + 60)];
+        state.events = [chatMsg("e1", day0), chatMsg("e2", day2)]; draw(state);
         state.answered = [{ id: "a1", at: day1, word: "allowed", summary: "Run it?", short: "Run it?",
           parts: [{ name: "Command", text: "ls" }] }];
-        draw(state);
-        state.events.push(toolMsg("t3", day1 + 120));
-        draw(state);
+        draw(state); draw(state);
       },
-      [["line", labelOf(day0)], ["activity"], ["line", labelOf(day1)], ["answered"]]],
-    ["a waiting message stays below an answered line and its later day's date line",
-      state => {
-        globalThis.ResizeObserver = class { observe() {} unobserve() {} };
-        const line = (id, at) => ({ id, at, word: "allowed", summary: "Run it?", short: "Run it?", parts: [{ name: "Command", text: "ls" }] });
-        state.events = [chatMsg("e1", day0)]; state.outbox = [waitingCopy(day1)]; draw(state);
-        state.answered = [line("a1", day1)]; draw(state);
-      },
-      [["line", labelOf(day0)], ["message", "e1"], ["line", labelOf(day1)], ["answered"], ["message", "sent-1"]]],
+      [["line", labelOf(day0)], ["message", "e1"], ["answered"], ["line", labelOf(day2)], ["message", "e2"]]],
   ];
 
   for (const [label, script, expected] of cases) {

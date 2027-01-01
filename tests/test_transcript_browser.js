@@ -140,7 +140,7 @@ test("a long transcript preserves the open tool row when another message arrives
     assert.equal(await disclosure.locator(".activity-body").isVisible(), true);
     await emit(page, [...many, { id: "arrival", role: "assistant", text: "New reply arrived." }]);
     await page.getByText("New reply arrived.").waitFor();
-    assert.equal(await page.locator("#events > *").count(), 2001);
+    assert.equal(await page.locator("#events > :not(.date-line)").count(), 2001);
     assert.equal(await disclosure.locator(".activity-body").isVisible(), true);
     await disclosure.locator("summary").click();
     assert.equal(await disclosure.locator(".activity-body").isVisible(), false);
