@@ -66,9 +66,13 @@ class View:
     def summary(self, seen=None):
         _, prepared, state = self._read()
         if prepared is None:
+            # The chat answers no snapshot: none was accepted yet, the held one went (a new epoch, a drop, its
+            # owner gone), or the host is not connected. The row says nothing about its last reply, so the field
+            # is left out, not null: the page reads a null as a chat the host confirmed empty and would set an
+            # empty mark of it, counting the history of the first snapshot as unread. An absent field sets none.
             row = {"status": "Waiting for remote session" if state == "connected"
                    else "Remote host disconnected",
-                   "working": False, "pending": 0, "lastActivity": None, "lastReply": None}
+                   "working": False, "pending": 0, "lastActivity": None}
             events = []
         else:
             row = dict(prepared["summary"])  # the held row is never changed by a read
