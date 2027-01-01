@@ -162,3 +162,55 @@ button:focus-visible { outline-offset: calc(1px - var(--tap-edge)); }
 :is(.secondary, .icon-button:not(.send-button), .load-earlier, .quiet):active:not(:disabled, [aria-disabled="true"]) {
   background-color: color-mix(in srgb, currentColor 20%, transparent);
 }
+
+/* A picture opened from a room or an agent chat. It is dark in every look, so nothing around it competes with it. */
+dialog.image-view:modal {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: #101010;
+  color: white;
+}
+.image-stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+.image-stage img, .image-stage canvas:not([hidden]) {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+}
+.image-stage p { margin: 1rem; pointer-events: none; }
+.image-view .image-close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  right: calc(env(safe-area-inset-right, 0px) + 8px);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 60%);
+  color: white;
+}
+.image-view .image-close:focus-visible { outline: 2px solid white; outline-offset: -4px; }
