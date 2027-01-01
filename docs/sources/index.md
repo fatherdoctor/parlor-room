@@ -62,12 +62,11 @@ Each UI change should cite a source below or explain why none fits.
 
 ### Additions of December 21, 2026: runner, turns, handoffs, images
 
-A second static review, for the room changes of that date ([design](../designs/card-171.md), sections 3.4, 4.6,
-6.6 to 6.8). These projects have no project page yet, so each link goes to the upstream file at its pinned
-commit, with the lines. The license stands beside the name; the copyright lines are in the `LICENSE` or `NOTICE`
-file of that commit. No upstream code ran, no test ran and no headless CLI turn ran: each entry is a pointer to check. A
-verdict follows the effort: **adapt**, or **idea only** (study, copy no line). A port from Go or JavaScript to
-Python is a rewrite, and the architecture counts it as learn only.
+Sources for the [room design](../designs/shared-room-v02.md), sections 3.4, 4.6 and 6.6 to 6.8.
+Each link points to the relevant lines in an upstream file at a pinned commit. The license stands beside
+the name, and the copyright lines are in the `LICENSE` or `NOTICE` file of that commit. The entries are
+based on reading the source. **Adapt** identifies candidates for adaptation, and **idea only** identifies
+behavior to study. The architecture treats a port from Go or JavaScript to Python as idea only.
 
 | Feature | Best source | Second choice | Parlor work |
 |---|---|---|---|
