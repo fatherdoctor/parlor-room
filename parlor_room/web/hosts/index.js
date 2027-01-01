@@ -8,8 +8,10 @@ export function HostContext({ entry, entries = [], connection, streamStatus }) {
   const host = entry?.host;
   if (!host) return null;
   const name = typeof host.label === "string" && host.label || "Remote computer";
+  // A connected computer can still have no usable snapshot of this chat (parlor_room/remote/adapter.py).
   const status = host.state === "connected" && connection === "connecting" ? "Connecting…"
-    : host.state === "connected" && connection === "connected" && streamStatus !== "Remote host disconnected"
+    : host.state === "connected" && connection === "connected" && streamStatus === "Waiting for remote session"
+    ? streamStatus : host.state === "connected" && connection === "connected" && streamStatus !== "Remote host disconnected"
     ? "Connected" : host.state === "never_connected" ? "Never connected" : "Not connected";
   const siblings = typeof host.id === "string" && host.id
     ? entries.filter(row => row.id !== entry.id && row.host?.id === host.id) : [];

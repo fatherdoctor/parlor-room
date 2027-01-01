@@ -4,13 +4,20 @@ const { pathToFileURL } = require('node:url');
 const { fakeDocument } = require('./test_device_prefs.js');
 const { web } = require('./web_source.js');
 
-globalThis.document = fakeDocument([['div', 'host']]);
+globalThis.document = fakeDocument([['div', 'host'], ['section', 'history'], ['div', 'events'], ['div', 'session-status'],
+  ['span', 'session-status-text'], ['span', 'status-dot'], ['span', 'working-dots'], ['span', 'working-time']]);
+// What the status of the conversation needs beyond the stand-in: text that can be set, a class switch and an empty list.
+const part = id => document.getElementById(id);
+Object.defineProperty(part('session-status-text'), 'textContent', { value: '', writable: true });
+part('session-status').classList = { toggle() {} };
+part('events').querySelectorAll = () => [];
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
 (async () => {
   const { html, render } = await load('vendor/preact-htm.js');
   const { SessionRow } = await load('sessions/chat-list.js');
   const { HostContext } = await load('hosts/index.js');
+  const { sessionStatus, setSessionStatus } = await load('messages/ui-messages.js');
   const root = document.getElementById('host');
   const remote = { id: 'one', label: '<img src=x>', host: { label: '<b>North</b>', state: 'disconnected' } };
   const state = { connection: 'connected', status: 'Connected' };
@@ -35,21 +42,47 @@ const load = name => import(pathToFileURL(path.join(web, name)).href);
   assert.equal(root.all(node => ['script', 'button', 'a'].includes(node.localName)).length, 0);
   render(html`<${HostContext} entry=${{ id: 'local' }} entries=${[]} connection="connected" />`, root);
   assert.equal(root.textContent, '');
-  // The chosen chat, in its row and in the More menu: the computer, the stream, the status of the stream before, the word.
-  for (const [host, connection, status, word] of [
-    ['connected', 'connecting', undefined, 'Connecting…'],
-    ['connected', 'connecting', 'Remote host disconnected', 'Connecting…'],
-    ['connected', 'connected', 'Connected', 'Connected'],
-    ['connected', 'connected', 'Remote host disconnected', 'Not connected'],
-    ['connected', 'disconnected', 'Connected', 'Not connected'],
-    ['stale', 'connecting', undefined, 'Not connected'],
+  // One chat in its row, in the conversation and in the More menu. Each step has the computer, the stream and the last
+  // status of the stream, then the word and the dot of the row (More has the same word), then those of the conversation.
+  // The steps change one state in place, as the stream does.
+  const waiting = 'Waiting for remote session';
+  const away = 'Remote host disconnected';
+  const chat = {};
+  const drawnRow = (entry, state, current) => {
+    render(html`<${SessionRow} entry=${entry} state=${state} current=${current} />`, root);
+    const byClass = name => root.all(node => node.getAttribute?.('class') === name)[0];
+    return [byClass('state-word').textContent, byClass('status-dot').getAttribute('data-state')];
+  };
+  for (const [step, host, connection, status, word, dot, text, kind] of [
+    ['first stream', 'connected', 'connecting', undefined, 'Connecting…', 'connecting', 'Connecting…', 'connecting'],
+    ['first wait', 'connected', 'connected', waiting, waiting, 'connecting', waiting, 'connecting'],
+    ['live chat', 'connected', 'connected', 'Connected', 'Connected', 'ready', 'Connected', 'ready'],
+    ['lost session', 'connected', 'connected', waiting, waiting, 'connecting', waiting, 'connecting'],
+    ['silent stream', 'connected', 'stalled', waiting, 'Not connected', 'offline',
+      'No recent updates. Waiting for connection…', 'offline'],
+    ['restored session', 'connected', 'connected', 'Connected', 'Connected', 'ready', 'Connected', 'ready'],
+    ['lost stream', 'connected', 'disconnected', 'Connected', 'Not connected', 'offline',
+      'Connection lost. Reconnecting…', 'offline'],
+    ['lost host', 'connected', 'connected', away, 'Not connected', 'offline', away, 'offline'],
+    ['new stream', 'connected', 'connecting', away, 'Connecting…', 'connecting', 'Connecting…', 'connecting'],
+    ['stale host', 'stale', 'connected', away, 'Not connected', 'offline', away, 'offline'],
+    ['stale host, waiting stream', 'stale', 'connected', waiting, 'Not connected', 'offline', waiting, 'connecting'],
+    ['stale host, new stream', 'stale', 'connecting', undefined, 'Not connected', 'offline', 'Connecting…', 'connecting'],
   ]) {
     const entry = { ...remote, host: { ...remote.host, state: host } };
-    render(html`<${SessionRow} entry=${entry} state=${{ connection, status }} current=${true} />`, root);
-    const shown = root.all(node => node.getAttribute?.('class') === 'state-word')[0].textContent;
+    Object.assign(chat, { connection, status });
+    assert.deepEqual(drawnRow(entry, chat, true), [word, dot], `${step}: row`);
+    // A chat that is not selected has no stream. Its row reads the same status from the summary.
+    if (connection === 'connected') {
+      const summary = { status, working: false, pending: 0, lastActivity: null, lastReply: null };
+      assert.deepEqual(drawnRow({ ...entry, summary }, undefined, false), [word, dot], `${step}: unselected row`);
+    }
+    setSessionStatus(...sessionStatus(chat, entry.label));
+    const shown = [part('session-status-text').textContent, part('status-dot').dataset.state, part('session-status').hidden];
+    assert.deepEqual(shown, [text, kind, kind === 'ready'], `${step}: conversation`);
     render(html`<${HostContext} entry=${entry} entries=${[entry]} connection=${connection} streamStatus=${status} />`, root);
-    const line = root.all(node => node.localName === 'p' && node.textContent.startsWith('Status: '))[0].textContent;
-    assert.deepEqual([shown, line], [word, `Status: ${word}`], `${host} ${connection} ${status}`);
+    const lines = root.all(node => node.localName === 'p').map(node => node.textContent);
+    assert.ok(lines.includes(`Status: ${word}`) && lines.includes('Read-only'), `${step}: More says ${lines.join(', ')}`);
   }
   console.log('remote session host checks passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

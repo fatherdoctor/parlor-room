@@ -238,7 +238,7 @@ async function main() {
   for (const [change, kind, text] of [
     [{ status: "Remote host disconnected", phase: null, send: false, pending: [], events: [] },
       "offline", "Remote host disconnected"],
-    [{ status: "Waiting for remote session" }, "ready", "Waiting for remote session"],
+    [{ status: "Waiting for remote session" }, "connecting", "Waiting for remote session"],
     [{ status: "Connected" }, "ready", "Connected"],
   ]) {
     assert.deepEqual(Array.from(sessionStatus({ connection: "connected", ...change }, "Kite")), [kind, text],
