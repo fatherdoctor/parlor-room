@@ -87,6 +87,8 @@ export function sessionStatus(state, label) {
   // The words of parlor_room/remote/adapter.py for a chat whose computer is not connected. Without this line the last
   // line of the function would take it for a ready chat, and the dot in the top bar would stay green.
   if (state.status === "Remote host disconnected") return ["offline", state.status];
+  // The words of the same file for a connected computer that gave no usable snapshot of the chat yet, or not any more.
+  if (state.status === "Waiting for remote session") return ["connecting", state.status];
   if ((state.pendingCount ?? state.pending?.length) > 0) return ["approval", "Waiting for approval"];
   if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
     return ["working", "Working"];
