@@ -9,7 +9,10 @@ what the receipt of that agent proves. Both give a `rule_files.Outcome`: a word 
 names for `doctor`, and that only `cleanup` ends.
 """
 
+import hashlib
 import os
+import re
+import stat
 from dataclasses import dataclass
 
 from . import permission_rule, rule_files, words
@@ -19,6 +22,11 @@ from . import permission_rule, rule_files, words
 VERSION = 1
 SHOW_RULE = permission_rule.SHOW_RULE
 ALLOW = "permissions.allow"
+BOM = b"\xef\xbb\xbf"
+# A mark of Parlor in any form that a hand can give it: other spaces, other letters, one of its ends gone. Each of the
+# two right marks is found once. The gaps are bounded, so a long file takes no long time.
+ANY_MARK = re.compile(rb"<!--[\W_]{0,8}parlor[\W_]{0,3}room|parlor[\W_]{0,3}room[\W_]{0,8}(?:begin|end)[\W_]{0,8}-->",
+                      re.IGNORECASE)
 PENDING = ("Parlor did not finish a change of the project instructions in {folder}. Nothing more is written there "
            "until the change is checked and cleaned up.")
 
@@ -90,20 +98,28 @@ def shown(addition):
                       words.say(state), words.say("rules_allowance"), ""))
 
 
+def glance(path):
+    """What names this file and its content at this moment, or None when there is none. The digest is there because two
+    writes right after each other can leave the same times."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return rule_files.identity(info)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+            raw = source.read(rule_files.MAX_BYTES + 1)
+            return *rule_files.identity(os.fstat(source.fileno())), hashlib.sha256(raw).hexdigest()
+    except OSError:
+        return None
+
+
 def look(program, folder):
-    """Which folder this is, and which file stands at each destination: numbers only, so that `add` can refuse an answer
-    about another folder at the same path, or about files that changed since."""
+    """Which folder this is, and which file stands at each destination: numbers and digests only, so that `add` can
+    refuse an answer about another folder at the same path, or about files that changed since."""
     try:
         info = os.stat(folder)
     except OSError:
         raise ValueError("The working folder is not known") from None
-    found = [(info.st_dev, info.st_ino)]
-    for path, _, _ in CATALOG[program]:
-        try:
-            found.append(rule_files.identity(os.lstat(os.path.join(folder, path))))
-        except OSError:
-            found.append(None)
-    return tuple(found)
+    return ((info.st_dev, info.st_ino), *(glance(os.path.join(folder, path)) for path, _, _ in CATALOG[program]))
 
 
 def preview(program, folder):
@@ -119,6 +135,71 @@ def preview(program, folder):
                    (words.say("rules_yes"), words.say("rules_no")), additions, look(program, folder))
 
 
+def starts_line(raw, start):
+    return raw[:start] in (b"", BOM) or raw[start - 1:start] == b"\n"
+
+
+class Block:
+    """A part between two marks at the end of a file that the person shares with other programs, as a destination of
+    `rule_files`."""
+
+    kind = "block"
+
+    def __init__(self, text, begin, end):
+        self.forms = [text.replace("\n", newline).encode("utf-8") for newline in ("\n", "\r\n")]
+        self.marks = [begin.encode("utf-8"), end.encode("utf-8")]
+
+    def marked(self, raw):
+        """Whether the two marks stand in the file, each once and as Parlor writes it. None: no mark at all. False: in
+        part, more than once, or changed by another hand."""
+        number = len(ANY_MARK.findall(raw))
+        return None if number == 0 else number == 2 and [raw.count(mark) for mark in self.marks] == [1, 1]
+
+    def place(self, raw):
+        """The bytes of the one whole block, or None when no mark stands in the file."""
+        marked = self.marked(raw)
+        if marked is None:
+            return None
+        for form in self.forms:
+            start = raw.find(form)
+            if marked and start >= 0 and starts_line(raw, start):
+                return form
+        raise rule_files.Stop(rule_files.CONFLICT,
+                              "the marks of Parlor stand there in part, changed, more than once or with another text")
+
+    def add(self, raw, proof):
+        if raw is None:
+            return self.forms[0], self.forms[0], {}
+        try:
+            is_text = "\0" not in raw.decode("utf-8")
+        except ValueError:
+            is_text = False
+        if not is_text:
+            raise rule_files.Stop(rule_files.DAMAGED, "the destination is no text in UTF-8")
+        found = self.place(raw)
+        if found is not None:
+            if rule_files.proved(proof, found):
+                return None
+            raise rule_files.Stop(rule_files.CONFLICT, "the block stands there, and no receipt says that Parlor wrote it")
+        body = raw[len(BOM):] if raw.startswith(BOM) else raw
+        if body and not body.endswith(b"\n"):
+            raise rule_files.Stop(rule_files.UNFINISHED,
+                                  "the last line has no end: finish that line, and Parlor adds its block after it")
+        form = self.forms[body.endswith(b"\r\n")]
+        return raw + form, form, {}
+
+    def take(self, raw, target, made):
+        """It goes by the receipt and not by the text of today, so a block of an older version can go too."""
+        marked = self.marked(raw)
+        if marked is None:
+            return None
+        start = raw.find(self.marks[0])
+        part = raw[start:start + target["length"]]
+        if not marked or not starts_line(raw, start) or rule_files.measure(part) != rule_files.owned(target):
+            raise rule_files.Stop(rule_files.CONFLICT, "the block is not the one that Parlor wrote")
+        return raw[:start] + raw[start + len(part):]
+
+
 def plans(record):
     """`(path below the working folder, how it is written)` for each addition of the agent's program, from the
     catalog alone. None: the record names no program of the catalog."""
@@ -130,7 +211,7 @@ def plans(record):
         if under:
             how = permission_rule.Show()
         elif text.startswith(words.INSTRUCTIONS_BEGIN):
-            how = rule_files.Block(text, words.INSTRUCTIONS_BEGIN, words.INSTRUCTIONS_END)
+            how = Block(text, words.INSTRUCTIONS_BEGIN, words.INSTRUCTIONS_END)
         else:
             how = rule_files.Whole(text)
         found.append((path, how))

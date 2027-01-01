@@ -6,8 +6,8 @@ The helper calls `add` before the first allowed wake of its agent. The rule goes
 another one, and nothing else of the file changes. Every other key stays, in its order.
 
 - The file is read and replaced through the open folder `.claude`. Neither that folder nor the file may be a link.
-- The new file takes the place of the old one in one rename, and only while the old one is still the file that was
-  read: Claude Code writes this file too.
+- The new file takes the place of the old one in one step, and only while the old one is still the file that was
+  read: Claude Code writes this file too. `take_place` looks at the old one once more after that.
 - A file that is no JSON object, or whose `permissions` or `allow` have another form, stays as it is. `fault` gives the
   sentence for it without a change, and `doctor` prints it for an agent that may be woken.
 - A rule that this file added is noted in the agent's folder as `{"file", "rule"}` (`rule.json`), so that `leave` takes
@@ -139,6 +139,31 @@ def present(folder):
         return None
 
 
+def take_place(folder, temporary, seen):
+    """Give the new file the name of the settings. False: another hand wrote them in this very moment, and they stand
+    there as that hand left them. A system that cannot do this in one step gets a plain rename."""
+    places = {"src_dir_fd": folder, "dst_dir_fd": folder}
+    if seen is None:
+        try:
+            os.link(temporary, NAME, **places)
+        except FileExistsError:
+            return False
+        except OSError:
+            os.replace(temporary, NAME, **places)
+        return True
+    if not rule_files.exchange(folder, temporary, NAME):
+        os.replace(temporary, NAME, **places)
+        return True
+    old = identity(os.stat(temporary, dir_fd=folder, follow_symlinks=False))
+    if old == seen and not rule_files.has_writer(folder, temporary):
+        return True
+    try:
+        rule_files.exchange(folder, temporary, NAME)
+    except FileNotFoundError:  # The new file is gone already.
+        os.replace(temporary, NAME, **places)
+    return False
+
+
 def replace(folder, settings, seen, mode):
     """Put the new text in the place of the file that was read, in one rename. False when another file stands there
     by now: then nothing was changed."""
@@ -157,7 +182,8 @@ def replace(folder, settings, seen, mode):
             raise Stays(FAILED) from None
         if present(folder) != seen:
             return False
-        os.replace(temporary, NAME, src_dir_fd=folder, dst_dir_fd=folder)
+        if not take_place(folder, temporary, seen):
+            return False
         os.fsync(folder)
         return True
     finally:
@@ -295,6 +321,14 @@ def as_bytes(settings):
         raise rule_files.Stop(rule_files.DAMAGED, "the settings are nested too deeply") from None
 
 
+def without_member(settings):
+    """The measure of these settings with no `RULE` in `permissions.allow`: the helper and `leave` change that one rule,
+    and that is no change of another hand."""
+    permissions = settings["permissions"]
+    allowed = [entry for entry in permissions["allow"] if entry != RULE]
+    return rule_files.measure(as_bytes({**settings, "permissions": {**permissions, "allow": allowed}}))
+
+
 class Show:
     """The entry `SHOW_RULE` of `permissions.allow`, as a destination of `rule_files`. It takes no rule from a caller."""
 
@@ -308,11 +342,13 @@ class Show:
         made = [key for key, missing in (("permissions", "permissions" not in settings), ("allow", allowed is None))
                 if missing]
         settings.setdefault("permissions", {}).setdefault("allow", []).append(SHOW_RULE)
-        return as_bytes(settings), SHOW_RULE.encode("utf-8"), {"containers": made}
+        return as_bytes(settings), SHOW_RULE.encode("utf-8"), {"containers": made, "settings": without_member(settings)}
 
     def take(self, raw, target, made):
-        """Without the one rule that the receipt names, and without the empty lists and objects that came with it. A
-        rule that stands there twice is not clearly Parlor's, so both stay."""
+        """Without the one rule that the receipt names, and without the empty lists and objects that came with it. An
+        entry has no mark that says who wrote it: in settings that another hand changed since, the person can have
+        taken the rule out and added it again. So it goes only from settings that are as Parlor wrote them, with or
+        without `RULE`. A rule that stands there twice is not clearly Parlor's, so both stay."""
         settings, allowed = strict(raw)
         if rule_files.measure(SHOW_RULE.encode("utf-8")) != rule_files.owned(target):
             raise rule_files.Stop(rule_files.CONFLICT, "the receipt names another rule")
@@ -321,6 +357,8 @@ class Show:
             return None
         if count > 1:
             raise rule_files.Stop(rule_files.CONFLICT, "the rule stands there more than once")
+        if raw != as_bytes(settings) or without_member(settings) != target.get("settings"):
+            raise rule_files.Stop(rule_files.CONFLICT, "the settings changed since, so the rule can be the person's own")
         allowed.remove(SHOW_RULE)
         containers = target.get("containers") or []
         if "allow" in containers and not allowed:

@@ -59,6 +59,11 @@ ROUND_TRIPS = (
     ("the block twice", "codex", {AGENTS: BLOCK + BLOCK}, CONFLICT, None),
     ("a block in a block", "codex", {AGENTS: BEGIN + BLOCK + END}, CONFLICT, None),
     ("a block with another text", "codex", {AGENTS: BLOCK.replace(b"Parlor", b"parlor")}, CONFLICT, None),
+    ("a mark with other spaces", "codex", {AGENTS: b"One\n" + BLOCK.replace(b"begin -->", b"begin-->")}, CONFLICT, None),
+    ("marks in capitals", "codex", {AGENTS: BEGIN.upper() + b"One\n" + END.upper()}, CONFLICT, None),
+    ("a mark that lost its end", "codex", {AGENTS: BEGIN.replace(b" -->", b"") + b"One\n"}, CONFLICT, None),
+    ("a mark that lost its start", "codex", {AGENTS: b"One\n" + END.replace(b"<!-- ", b"")}, CONFLICT, None),
+    ("the name of the program in a text", "codex", {AGENTS: b"Run parlor-room show.\n"}, ADDED, None),
     ("bytes that are no UTF-8", "codex", {AGENTS: b"\xff\xfe\n"}, DAMAGED, None),
     ("a file that is no text", "codex", {AGENTS: b"One\0Two\n"}, DAMAGED, None),
     ("more than 1 MiB", "codex", {AGENTS: b"x" * rule_files.MAX_BYTES + b"\n"}, DAMAGED, None),
@@ -266,6 +271,13 @@ class RuleFileTests(unittest.TestCase):
             Path(record.work, SETTINGS).write_bytes(b'{"model": "moss"}')
             return shown
 
+        def edited_with_the_old_time(record, shown):
+            path = Path(record.work, SETTINGS)
+            info = path.stat()
+            path.write_bytes(b"[]")
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            return shown
+
         def replaced(record, shown):
             old = Path(record.work).with_name(f"old-{record.id}")
             os.rename(record.work, old)
@@ -275,6 +287,7 @@ class RuleFileTests(unittest.TestCase):
         for name, change in (
             ("the person added the permission since", permitted),
             ("the person changed the settings since", edited),
+            ("a change that kept the size and the time", edited_with_the_old_time),
             ("another folder with the same files", replaced),
             ("another program", lambda record, shown: agent_rules.preview("codex", record.work)),
             ("another version", lambda record, shown: dataclasses.replace(shown, version=shown.version + 1)),
@@ -287,6 +300,65 @@ class RuleFileTests(unittest.TestCase):
                 found = agent_rules.add(record, shown)
                 self.assertEqual((found.word, state(Path(record.work)), agent_rules.fault(record)),
                                  (STALE, before, None))
+
+        with self.subTest("a change right after the last look"):
+            record = self.agent("claude", {SETTINGS: b"{}"})
+            real, path = agent_rules.preview, Path(record.work, SETTINGS)
+            shown = real("claude", record.work)
+
+            def meddle(*arguments):
+                found = real(*arguments)
+                path.write_bytes(b'{"model": "moss"}')
+                return found
+
+            with patch.object(agent_rules, "preview", meddle):
+                self.assertEqual(agent_rules.add(record, shown).word, STALE)
+            self.assertEqual(content(state(Path(record.work))), {".claude": "other", SETTINGS: {"model": "moss"}})
+
+        with self.subTest("a record from before, with another folder"):
+            record = self.agent("codex", {AGENTS: b"One\n"})
+            old = dataclasses.replace(record, work=str(self.project({AGENTS: b"One\n"})))
+            self.assertEqual((self.add(old).word, Path(old.work, AGENTS).read_bytes()), (UNSAFE, b"One\n"))
+
+    def test_a_file_that_a_program_still_writes_stays_its_file(self):
+        record = self.agent("codex", {AGENTS: b"One\n"})
+        path = Path(record.work, AGENTS)
+        with path.open("r+b", buffering=0) as writer:
+            folder = os.open(record.work, os.O_RDONLY)
+            try:
+                seen = rule_files.has_writer(folder, AGENTS)
+            finally:
+                os.close(folder)
+            if not seen or not self.can_exchange():
+                self.skipTest("this system does not tell who writes, or cannot exchange two names")
+            found = self.add(record)
+            writer.write(b"Two\n")
+        self.assertEqual((found.word, agent_rules.fault(record)), (STALE, None))
+        self.assertEqual(content(state(Path(record.work))), {AGENTS: b"Two\n"})
+
+    def test_a_system_that_cannot_exchange_two_names_changes_no_file_of_the_person(self):
+        record = self.agent("claude", {SETTINGS: as_json(OTHERS)})
+        before = state(Path(record.work))
+        with patch.object(rule_files, "exchange", return_value=False):
+            found = self.add(record)
+        self.assertEqual((found.word, state(Path(record.work)), agent_rules.fault(record)), (UNSAFE, before, None))
+
+    def test_the_member_rule_keeps_what_another_hand_writes_in_that_moment(self):
+        if not self.can_exchange():
+            self.skipTest("this system cannot exchange two names")
+        work = self.project({SETTINGS: b"{}"})
+        real, calls = rule_files.exchange, []
+
+        def meddle(*arguments):
+            calls.append(arguments)
+            if len(calls) == 1:
+                (work / SETTINGS).write_bytes(b'{"model": "moss"}')
+            return real(*arguments)
+
+        with patch.object(rule_files, "exchange", meddle):
+            self.assertEqual(permission_rule.add(str(work), self.root / "rule.json"), permission_rule.ADDED)
+        self.assertEqual(content(state(work)), {".claude": "other", SETTINGS: {
+            "model": "moss", "permissions": {"allow": [permission_rule.RULE]}}})
 
     def test_a_file_that_another_hand_replaces_during_the_write_stays(self):
         for name, program, relative, function, when in (
@@ -420,6 +492,58 @@ class RuleFileTests(unittest.TestCase):
             self.assertEqual((self.add(record).word, state(Path(record.work))), (CONFLICT, written))
             self.assertEqual(agent_rules.remove(record).word, REMOVED)
             self.assertEqual(Path(record.work, AGENTS).read_bytes(), b"One\n")
+
+        with self.subTest("the member rule came after the instructions"):
+            record = self.agent("claude", {SETTINGS: as_json(OTHERS)})
+            self.add(record)
+            self.assertEqual(permission_rule.add(record.work, record.path("rule.json")), permission_rule.ADDED)
+            self.assertEqual(agent_rules.remove(record).unresolved, ())
+            self.assertEqual(json.loads(Path(record.work, SETTINGS).read_text())["permissions"]["allow"],
+                             ["Bash(ls:*)", permission_rule.RULE])
+
+    def test_an_addition_that_another_hand_changed_is_named_and_stays(self):
+        for name, program, relative, data in (
+            ("the person wrote the permission again", "claude", SETTINGS,
+             as_json({"model": "moss", "permissions": {"allow": [SHOW]}})),
+            ("the permission twice", "claude", SETTINGS, as_json({"permissions": {"allow": [SHOW, SHOW]}})),
+            ("a changed mark", "codex", AGENTS, BLOCK.replace(b"begin -->", b"begin-->")),
+            ("both marks changed", "codex", AGENTS, BLOCK.replace(b"<!-- ", b"<!--")),
+            ("another text in the block", "codex", AGENTS, BLOCK.replace(b"Parlor", b"parlor")),
+        ):
+            with self.subTest(name):
+                record = self.agent(program, {relative: b"{}\n"})
+                path = Path(record.work, relative)
+                self.assertEqual(self.add(record).word, ADDED)
+                path.write_bytes(data)
+                found = agent_rules.remove(record)
+                self.assertEqual((found.unresolved, path.read_bytes()), ((str(path),), data))
+
+    def test_a_removal_that_broke_off_waits_for_a_cleanup(self):
+        for stop in ("put_target", "sweep", "drop_target", "forget"):
+            with self.subTest(stop):
+                record = self.agent("claude", {SETTINGS: as_json(OTHERS)})
+                work = Path(record.work)
+                before = content(state(work))
+                self.assertEqual(self.add(record).word, ADDED)
+                with patch.object(rule_files, stop, side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    agent_rules.remove(record)
+                self.assertIsNotNone(agent_rules.fault(record))
+                self.assertEqual([act(record).word for act in (self.add, agent_rules.remove)], [WAITS, WAITS])
+                found = agent_rules.cleanup(record)
+                self.assertEqual((found.unresolved, content(state(work)), agent_rules.fault(record)), ((), before, None))
+
+        with self.subTest("the person wrote the block again since"):
+            record = self.agent("codex", {AGENTS: b"One\n"})
+            path = Path(record.work, AGENTS)
+            self.assertEqual(self.add(record).word, ADDED)
+            with patch.object(rule_files, "forget", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                agent_rules.remove(record)
+            path.write_bytes(b"Two\n" + BLOCK)
+            found = agent_rules.cleanup(record)
+            self.assertEqual((found.unresolved, path.read_bytes(), agent_rules.fault(record)),
+                             ((str(path),), b"Two\n" + BLOCK, None))
 
     def test_a_write_that_broke_off_at_its_end_waits_for_a_cleanup(self):
         for name, edited in (("nothing changed since", False), ("the person wrote into one file", True)):

@@ -8,10 +8,10 @@ care, and how to prove later which part of it is Parlor's own.
   holds a destination. A destination is a regular file of this account with one name, of at most 1 MiB.
 - One operation at a time holds the working folder (`lock`), also the rule for the member command.
 - Both destinations are checked before one is written. Right before each write the file is read again: it must be the
-  file with the bytes of the check, in the same working folder. A file that is there is replaced in one rename in its
-  own folder and keeps its mode. Where the system can exchange two names, the old file is looked at once more after
-  that, and comes back when another hand changed it in between; elsewhere that short moment stays. A file that is not
-  there is made under its name only while no file has that name.
+  file with the bytes of the check, in the same working folder. A file that is there exchanges its name with the new one
+  in one step in its own folder, and keeps its mode. The old file is looked at once more after that, and comes back
+  when another hand changed it in between, or has it open to write. A system that cannot exchange two names gets no
+  change of a file that is there. A file that is not there is made under its name only while no file has that name.
 - Before the first write the journal `rules.json` in the private folder of the agent says what is about to be written:
   the link, the folder, the program, the version of the catalog, and for each destination whether the file was made
   or was there, the digest and the length of the owned bytes, of the file before and of the file after, and before the
@@ -19,6 +19,7 @@ care, and how to prove later which part of it is Parlor's own.
   and then it is the receipt that proves ownership.
 - A file is deleted only when it is the very file that Parlor made, by inode and time. One with the same text that the
   person made, or saved again, is the person's.
+- A removal makes the receipt `pending` again before its first write, and says so until its last one.
 - A write that fails takes back the additions that are proven unchanged. What cannot be proven stays, with the journal
   as `pending`: `pending` says so, and only `cleanup` ends it. A pending journal alone proves nothing and gives nothing.
 - No text of a file goes into an answer: an `Outcome` has words and paths only.
@@ -33,14 +34,13 @@ import stat
 import time
 from dataclasses import dataclass
 
-from .member_files import Record, is_private_folder, put, read_private, records
+from .member_files import Record, put, read_private, records
 
 
 MAX_BYTES = 1024 * 1024
 JOURNAL, FORMAT = "rules.json", 1
 PENDING, COMMITTED = "pending", "committed"
 LOCK_SECONDS, LOCK_STEP = 10, 0.05
-BOM = b"\xef\xbb\xbf"
 MOUNTS = "/proc/self/mountinfo"
 # The file systems of another computer. There a rename and a lock are not what they are on a local disk.
 REMOTE = frozenset({"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "ncpfs", "lustre", "glusterfs",
@@ -235,7 +235,8 @@ def lock(descriptor):
 # The files.
 
 def identity(info):
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode, info.st_uid, info.st_nlink
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_ctime_ns)
 
 
 def stamp(info):
@@ -263,12 +264,34 @@ def read_target(folder, name):
     return raw, identity(info), stat.S_IMODE(info.st_mode)
 
 
+def has_writer(folder, name):
+    """Whether a program has this file open to write. What it writes later would go away with the file. Linux says so:
+    it gives no read lease on such a file. False also when the system or its file system does not tell."""
+    try:
+        import fcntl
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except (ImportError, OSError):
+        return False
+    try:
+        fcntl.fcntl(descriptor, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        fcntl.fcntl(descriptor, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+        return False
+    except AttributeError:
+        return False
+    except OSError as error:
+        return error.errno == errno.EAGAIN
+    finally:
+        os.close(descriptor)
+
+
 def exchange(folder, one, other):
     """Give two files each other's name in one step. False: this system cannot, and nothing changed. Python has no call
-    for it: `renameat2` is in the C library of Linux, with the flag RENAME_EXCHANGE (2)."""
+    for it: it is `renameat2` in the C library of Linux, with the flag RENAME_EXCHANGE (2), and `renameatx_np` in the one
+    of macOS, with the same arguments and the flag RENAME_SWAP (2)."""
     try:
         import ctypes
-        call = ctypes.CDLL(None, use_errno=True).renameat2
+        library = ctypes.CDLL(None, use_errno=True)
+        call = getattr(library, "renameat2", None) or library.renameatx_np
     except (ImportError, OSError, AttributeError, TypeError):
         return False
     call.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
@@ -292,6 +315,8 @@ def sweep(folder, spare):
     is_second_name = info.st_nlink > 1 and [info.st_ino] == (spare["file"] or [])[:1]
     if spare["file"] is not None and stamp(info) != spare["file"] and not is_second_name:
         try:
+            if has_writer(folder, spare["name"]):
+                return False
             raw = read_target(folder, spare["name"])[0]
         except Stop:
             return False
@@ -328,7 +353,8 @@ def put_target(folder, name, data, raw, seen, mode, mark):
         elif read_target(folder, name)[:2] != (raw, seen):
             raise Stop(STALE, "the destination changed since it was checked")
         elif not exchange(folder, temporary, name):
-            os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+            # A plain rename would take away, unseen, what another hand wrote right before it.
+            raise Stop(UNSAFE, "this system cannot exchange two files in one step, so a change could be lost")
         elif not sweep(folder, spare):
             # Another hand wrote between the check and this step. Its file gets its name back.
             exchange(folder, temporary, name)
@@ -362,23 +388,10 @@ def drop_target(folder, name, raw, seen, mark):
     os.fsync(folder)
 
 
-# What a destination is. `add(raw, proof)` gives `(the new bytes, the owned bytes, more for the journal)`, or None
-# when the addition stands there already. `take(raw, target, made)` gives the bytes without the addition, or None when
-# nothing of it is there; `made` says that this very file is the one that Parlor made. Both raise `Stop` and change
-# nothing.
-
-def starts_line(raw, start):
-    return raw[:start] in (b"", BOM) or raw[start - 1:start] == b"\n"
-
-
-def check_text(raw):
-    try:
-        if b"\0" in raw:
-            raise ValueError
-        raw.decode("utf-8")
-    except ValueError:
-        raise Stop(DAMAGED, "the destination is no text in UTF-8") from None
-
+# What a destination is: `Whole` here, `agent_rules.Block` or `permission_rule.Show`. `add(raw, proof)` gives `(the new
+# bytes, the owned bytes, more for the journal)`, or None when the addition stands there already. `take(raw, target,
+# made)` gives the bytes without the addition, or None when nothing of it is there; `made` says that this very file is
+# the one that Parlor made. Both raise `Stop` and change nothing.
 
 class Whole:
     """A file that is Parlor's own as a whole. One that is there is the person's, also with the same text, unless a
@@ -400,53 +413,6 @@ class Whole:
         if not made or measure(raw) != owned(target):
             raise Stop(CONFLICT, "the file is not the one that Parlor made, or not as Parlor made it")
         return b""
-
-
-class Block:
-    """A part between two marks at the end of a file that the person shares with other programs."""
-
-    kind = "block"
-
-    def __init__(self, text, begin, end):
-        self.forms = [text.replace("\n", newline).encode("utf-8") for newline in ("\n", "\r\n")]
-        self.marks = [begin.encode("utf-8"), end.encode("utf-8")]
-
-    def place(self, raw):
-        """`(start, bytes)` of the one whole block, or None when no mark stands in the file."""
-        counts = [raw.count(mark) for mark in self.marks]
-        if counts == [0, 0]:
-            return None
-        for form in self.forms:
-            start = raw.find(form)
-            if counts == [1, 1] and start >= 0 and starts_line(raw, start):
-                return start, form
-        raise Stop(CONFLICT, "the marks of Parlor stand there in part, more than once or with another text")
-
-    def add(self, raw, proof):
-        if raw is None:
-            return self.forms[0], self.forms[0], {}
-        check_text(raw)
-        found = self.place(raw)
-        if found is not None:
-            if proved(proof, found[1]):
-                return None
-            raise Stop(CONFLICT, "the block stands there, and no receipt says that Parlor wrote it")
-        body = raw[len(BOM):] if raw.startswith(BOM) else raw
-        if body and not body.endswith(b"\n"):
-            raise Stop(UNFINISHED, "the last line has no end: finish that line, and Parlor adds its block after it")
-        form = self.forms[body.endswith(b"\r\n")]
-        return raw + form, form, {}
-
-    def take(self, raw, target, made):
-        """It goes by the receipt and not by the text of today, so a block of an older version can go too."""
-        counts = [raw.count(mark) for mark in self.marks]
-        if counts == [0, 0]:
-            return None
-        start = raw.find(self.marks[0])
-        part = raw[start:start + target["length"]]
-        if counts != [1, 1] or not starts_line(raw, start) or measure(part) != owned(target):
-            raise Stop(CONFLICT, "the block is not the one that Parlor wrote")
-        return raw[:start] + raw[start + len(part):]
 
 
 # The journal.
@@ -542,8 +508,9 @@ def full(record, names):
 def held(record, run):
     """Run one operation on the checked working folder of the agent while this process holds it."""
     try:
-        if not isinstance(record, Record) or not is_private_folder(record.folder):
-            raise Stop(UNSAFE, "the private folder of the agent is not known")
+        # The record as it is on the disk now: one from before can name another folder or program.
+        if not isinstance(record, Record) or record not in records():
+            raise Stop(UNSAFE, "the private record of the agent is gone or says something else now")
         above, info = open_work(record.work)
         try:
             lock(above)
@@ -620,9 +587,11 @@ def beside(relative, name):
     return os.path.join(os.path.dirname(relative), name)
 
 
-def reverse_file(folder, name, target, handler, strict, mark):
-    """`reverse_one` in the open folder of the destination."""
-    spare = target.get("spare")
+def reverse_file(folder, name, target, handler, resumed, mark):
+    """`reverse_one` in the open folder of the destination. An addition that no receipt proves yet (`new`) goes only
+    while the whole file is what the journal meant to write. A removal that broke off at this file goes on only while
+    the file has the bytes from before it: otherwise the addition can be one that the person made since."""
+    spare, strict = target.get("spare"), target.get("new")
     if isinstance(spare, dict) and not sweep(folder, spare):
         raise Stop(CONFLICT, "a file of a write that broke off holds a change", spare["name"])
     if not target.get("written"):
@@ -637,6 +606,8 @@ def reverse_file(folder, name, target, handler, strict, mark):
         return False
     if strict and not (own and measure(raw) == target["result"]):
         raise Stop(CONFLICT, "the destination changed after the write")
+    if resumed and not strict and spare and measure(raw) != spare["old"]:
+        raise Stop(CONFLICT, "the destination changed after the removal broke off")
     if made and after == b"":
         # Parlor made this very file, and it holds the addition only. Any other file stays, also an empty one.
         drop_target(folder, name, raw, seen, mark)
@@ -645,9 +616,9 @@ def reverse_file(folder, name, target, handler, strict, mark):
     return True
 
 
-def reverse_one(above, target, handler, strict, save):
-    """Take one addition back; whether the destination changed. `strict` is for a journal that is no receipt: the
-    whole file must be what the journal meant to write. `Stop`: nothing proves that the content is Parlor's own."""
+def reverse_one(above, target, handler, resumed, save):
+    """Take one addition back; whether the destination changed. `Stop`: nothing proves that the content is Parlor's
+    own."""
     relative = target["path"]
     if handler is None or handler.kind != target["kind"]:
         raise Stop(CONFLICT, "the destination is not in the catalog")
@@ -660,7 +631,7 @@ def reverse_one(above, target, handler, strict, save):
     folder, name, _ = open_parent(above, relative)
     if folder is not None:
         try:
-            changed = reverse_file(folder, name, target, handler, strict, mark)
+            changed = reverse_file(folder, name, target, handler, resumed, mark)
         except Stop as stop:
             stop.path = beside(relative, stop.path) if stop.path else relative
             raise
@@ -670,14 +641,15 @@ def reverse_one(above, target, handler, strict, save):
     return changed
 
 
-def take_back(above, targets, handlers, strict, save):
+def take_back(above, targets, handlers, resumed, save):
     """Reverse these targets, the last first. `(changed, unresolved, failed)`, each a list of paths: `failed` are the
-    ones that a later run can try again. `save` keeps the journal that holds these targets."""
+    ones that a later run can try again. `resumed`: an earlier run broke off. `save` keeps the journal that holds these
+    targets."""
     changed, unresolved, failed = [], [], []
     for target in reversed(targets):
         relative = str(target.get("path"))
         try:
-            if reverse_one(above, target, handlers.get(relative), strict, save):
+            if reverse_one(above, target, handlers.get(relative), resumed, save):
                 changed.append(relative)
         except (Stop, KeyError, TypeError, ValueError) as error:
             left = failed if getattr(error, "word", None) in (STALE, BUSY) else unresolved
@@ -711,6 +683,9 @@ def add(record, version, plans, fresh):
                 steps.append(step)
             elif relative in proven:
                 kept.append(dict(proven[relative]))
+        # Once more: what was just read must be what the person saw, and not a file that changed right after the look.
+        if not fresh(info):
+            raise Stop(STALE, "the folder changed since the preview")
         note = {"format": FORMAT, "state": COMMITTED, "link": link, "folder": folder, "program": record.program,
                 "version": version, "targets": kept}
         if not steps:
@@ -731,7 +706,7 @@ def add(record, version, plans, fresh):
             same_folder(record.work, info)
             commit(path, note)
         except Exception as error:
-            _, unresolved, failed = take_back(above, new, dict(plans), True, save)
+            _, unresolved, failed = take_back(above, new, dict(plans), False, save)
             stop = error if isinstance(error, Stop) else Stop(FAILED, "a file could not be written")
             left = unresolved + failed
             if not left:
@@ -743,6 +718,11 @@ def add(record, version, plans, fresh):
         return Outcome(ADDED, full(record, [step.path for step in steps]))
 
     return held(record, run)
+
+
+def settled(targets):
+    """These targets as a receipt has them, with no removal on its way."""
+    return [{key: value for key, value in target.items() if key != "going"} for target in targets]
 
 
 def remove(record, plans):
@@ -758,10 +738,13 @@ def remove(record, plans):
         if note.get("folder") != folder:
             raise Stop(CONFLICT, "the working folder is not the folder of the receipt")
         shared = proofs(others(record, linked=True), folder, above)
-        mine = [target for target in note["targets"]
+        mine = [{**target, "going": True} for target in note["targets"]
                 if shared.get(target.get("path"), {}).get("digest") != target.get("digest")]
-        changed, unresolved, failed = take_back(above, mine, dict(plans), False, lambda: put(path, note))
-        left = [target for target in mine if target.get("path") in unresolved + failed]
+        going = {**note, "state": PENDING, "targets": mine}
+        if mine:
+            put(path, going)  # A removal that breaks off is no receipt any more.
+        changed, unresolved, failed = take_back(above, mine, dict(plans), False, lambda: put(path, going))
+        left = settled(target for target in mine if target.get("path") in unresolved + failed)
         forget(path, {**note, "targets": left} if left else None)
         if failed:
             return Outcome(FAILED, full(record, changed), full(record, unresolved + failed),
@@ -773,8 +756,8 @@ def remove(record, plans):
 
 
 def cleanup(record, plans):
-    """End a pending journal, when the person asks for it: take back the writes that are proven unchanged, name the
-    others, and keep the part that was a receipt before."""
+    """End a pending journal, when the person asks for it: take back the writes that are proven unchanged, go on with a
+    removal that broke off, name the others, and keep the part that was a receipt before."""
     def run(above, info):
         path, note = record.path(JOURNAL), receipt(record)
         if not pending(record):
@@ -783,15 +766,18 @@ def cleanup(record, plans):
             # A journal that cannot be read proves nothing, so nothing in the project is touched.
             forget(path)
             return Outcome(NOTHING, reason="the journal could not be read, so no file was changed")
-        new = [target for target in note["targets"] if target.get("new")]
-        kept = [target for target in note["targets"] if not target.get("new")]
+        open_ones = [target for target in note["targets"] if target.get("new") or target.get("going")]
+        kept = [target for target in note["targets"] if target not in open_ones]
         if note.get("folder") != folder_note(record, info):
-            changed, unresolved, failed = [], [str(target.get("path")) for target in new], []
+            changed, unresolved, failed = [], [str(target.get("path")) for target in open_ones], []
         else:
-            changed, unresolved, failed = take_back(above, new, dict(plans), True, lambda: put(path, note))
+            changed, unresolved, failed = take_back(above, open_ones, dict(plans), True, lambda: put(path, note))
         if failed:
             return Outcome(WAITS, full(record, changed), full(record, unresolved + failed),
                            "a destination could not be read or written")
+        # A removal that did not come to this destination leaves its receipt as good as it was.
+        kept += settled(target for target in open_ones
+                        if target.get("going") and not target.get("spare") and target.get("path") in unresolved)
         forget(path, {**note, "state": COMMITTED, "targets": kept} if kept else None)
         return Outcome(REMOVED if changed else NOTHING, full(record, changed), full(record, unresolved))
 
