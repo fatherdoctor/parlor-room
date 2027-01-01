@@ -501,9 +501,8 @@ class Handler(SignIn, BaseHTTPRequestHandler):
 
     def wants_event_stream(self):
         """Whether the request asked for an event stream, as browser EventSource does."""
-        return any(part.split(";", 1)[0].strip().lower() == "text/event-stream"
-                   for header in self.headers.get_all("Accept", [])
-                   for part in header.split(","))
+        accepted = ",".join(self.headers.get_all("Accept", [])).split(",")
+        return any(part.split(";", 1)[0].strip().lower() == "text/event-stream" for part in accepted)
 
     def stream_limit(self):
         """Tell a browser EventSource that no stream slot is free, without holding one; other clients keep 503."""
@@ -521,12 +520,10 @@ class Handler(SignIn, BaseHTTPRequestHandler):
     def events(self, snapshots, principal):
         # The account first: a person at their own limit takes no stream of the site, not even for a moment.
         if not self.server.account_streams.acquire(principal.account_id):
-            self.stream_limit()
-            return
+            return self.stream_limit()
         try:
             if not self.server.streams.acquire(blocking=False):
-                self.stream_limit()
-                return
+                return self.stream_limit()
             try:
                 self.stream(snapshots, lambda: self.stands_for(self.principal(), principal))
             except OSError:
