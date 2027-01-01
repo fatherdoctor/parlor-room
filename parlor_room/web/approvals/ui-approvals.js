@@ -343,7 +343,7 @@ export const RECEIPT_WAIT_MS = 60000;
 const DECISION_LINES = {
   taken: { text: "Decision sent.", error: false },
   closed: { text: "Too late: this question closed before your answer came. Nothing changed.", error: false },
-  off: { text: "Answers from this page are off. Nothing was sent.", error: true },
+  off: { text: "Answers from this page are off.", error: true },
   unsure: { text: CHECKING, error: true },
 };
 
@@ -415,17 +415,17 @@ async function finishDecision(state, item, body) {
   // list that is shown now, and the questions that the person knew. A question that closed and is back counts as new.
   const known = state.pending.map(row => String(row.id));
   if (outcome === "off" || outcome === "unsure") known.push(id);
-  // `unconfirmed` marks the warning that goes when the chat shows what became of the decision.
-  state.feedback = { ...lines[outcome],
-    decision: { id, list: state.pending, known, passed, unconfirmed: outcome === "unsure" } };
   if (outcome === "unsure" && terminalEntry(item)) {
     (state.unconfirmed ??= new Set()).add(id);
-    const feedback = state.feedback;
+    const check = { text: CHECKING };
+    (state.receiptChecks ??= new Map()).set(id, check);
     setTimeout(() => {
-      if (states.get(sessionId) !== state || state.feedback !== feedback) return;
-      feedback.text = UNKNOWN_DECISION;
+      if (states.get(sessionId) !== state || state.receiptChecks.get(id) !== check) return;
+      check.text = UNKNOWN_DECISION;
       if (active?.id === sessionId) renderFooter();
     }, RECEIPT_WAIT_MS);
+  } else {
+    state.feedback = { ...lines[outcome], decision: { id, list: state.pending, known, passed } };
   }
   renderSessions();
   if (active?.id === sessionId) renderFooter();

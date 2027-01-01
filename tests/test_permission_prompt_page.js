@@ -185,12 +185,13 @@ test("the warning about an unconfirmed decision goes when the chat shows what be
   // The answered lines of each snapshot after the answer of the server, and whether the notice still stands at the end.
   for (const [name, status, snapshots, stays] of [
     ["unsure", 503, [[line("unsure")], [line("unsure")]], true],
-    ["allowed", 503, [[line("allowed")]], false],
     ["denied", 503, [[line("denied")]], false],
     ["unsure, then allowed", 503, [[line("unsure")], [line("allowed")]], false],
-    ["the line is gone", 503, [[line("unsure")], undefined], false],
+    ["receipt first", 503, [[line("allowed")]], false],
+    ["the line is gone", 503, [[line("unsure")], undefined], true],
     ["the line never came", 503, [undefined], true],
     ["another question", 503, [[line("unsure", "other")], [line("allowed", "other")], undefined], true],
+    ["another card", 503, [undefined], true],
     ["too late", 409, [[line("unsure")], [line("allowed")], undefined], true],
   ]) {
     const { page, decisions, emit, buttons, notice } = await open("claude");
@@ -199,10 +200,19 @@ test("the warning about an unconfirmed decision goes when the chat shows what be
     await settled(page);
     await buttons.first().click();
     await arrived(decisions, 1);
+    if (name === "receipt first") await emit([], { answered: snapshots[0] });
+    const response = page.waitForResponse("**/api/decision");
     await decisions[0].route.fulfill({ status, json: {} });
-    await notice.waitFor();
+    await response;
+    if (name === "receipt first") {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    } else {
+      await notice.waitFor();
+    }
     const before = await notice.textContent();
-    for (const answered of snapshots) await emit([], { answered });
+    if (name !== "receipt first") for (const answered of snapshots) {
+      await emit(name === "another card" ? [{ ...question, id: "next" }] : [], { answered });
+    }
     assert.equal(await notice.isVisible(), stays, name);
     if (stays) assert.equal(await notice.textContent(), before, name);
     if (name === "unsure") {

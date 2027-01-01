@@ -164,21 +164,17 @@ function renderTurnControls(state) {
   judgeStop(state);
   const token = state.controls?.stop;
   const last = Array.isArray(state.answered) && state.answered.at(-1);
-  const waiting = state.connection === "connected" && !state.pending?.length && !state.pendingCount
+  const waiting = state.connection === "connected" && !state.pending?.length && !state.pendingCount && !state.resolved?.size
     && (state.status === "A question is open in the terminal." || /^Claude has a (?:question|plan) open\./.test(state.status));
-  // Bind an expiry to the turn where it first appeared. A later menu can have the same words.
+  // A closed row can outlive its turn. Require a live observation of the same request under the same Stop.
   if (state.connection === "connected" && last?.word === "expired" && last.id && state.expiry?.id !== last.id) {
-    const previous = state.openPermission;
-    const closed = previous && (previous.id !== last.id || previous.generation !== state.generation
-      || (previous.turn && previous.turn !== token));
-    state.expiry = { id: last.id, turn: token, generation: state.generation, closed };
-  }
-  if (state.connection === "connected") {
-    state.openPermission = state.pending?.length
-      ? { id: state.pending[0].id, turn: token, generation: state.generation } : null;
+    const previous = state.previousPermission;
+    const same = previous?.id === last.id
+      && previous.generation === state.generation && previous.turn === token;
+    state.expiry = { id: last.id, turn: token, generation: state.generation, closed: !waiting || !same };
   }
   const expiry = state.expiry;
-  if (expiry && state.connection === "connected" && (!waiting || expiry.id !== last?.id || last.word !== "expired"
+  if (expiry && (!waiting || expiry.id !== last?.id || last.word !== "expired"
     || expiry.turn !== token || expiry.generation !== state.generation)) expiry.closed = true;
   state.retry = waiting && active.provider === "claude" && active.send && active.approvals && state.generation
     && typeof token === "string" && token && expiry && !expiry.closed && !state.controlPending && state.stopPress?.token !== token
@@ -207,23 +203,21 @@ function judgeStop(state) {
     && turnIsOver(state, press.token)) {
     state.feedback = { text: "The turn ended.", error: true };
   }
-  if (!press?.given) return;
-  press.timer ??= setTimeout(() => {
-    press.late = true;
-    if (active && states.get(active.id) === state) renderFooter();
-  }, STOP_WAIT_MS);
+  if (!press || (!press.given && !(press.retry && state.controlPending))) return;
   if (press.retry) {
     const receipt = Array.isArray(state.answered) && state.answered.at(-1);
-    const changed = chatSelection !== press.selection || state.generation !== press.retry.generation
+    press.changed ||= chatSelection !== press.selection || state.generation !== press.retry.generation
       || !active.send || !active.approvals || active.provider !== "claude" || state.connection !== "connected"
-      || (receipt && (receipt.id !== press.retry.id || receipt.word !== "expired"))
-      || (state.controls?.stop && state.controls.stop !== press.token) || state.pending?.length;
-    const ready = turnIsOver(state, press.token) && state.canSend && !state.controls?.active
+      || receipt?.id !== press.retry.id || receipt.word !== "expired"
+      || (state.controls?.stop && state.controls.stop !== press.token)
+      || state.pending?.length || state.pendingCount || state.resolved?.size;
+    if (!press.given) return;
+    const ready = state.phase === "idle" && !state.controls?.stop && state.canSend && !state.controls?.active
       && !hasPermissionPrompt(state) && state.status === "Connected";
-    if (!changed && !press.late && !ready) return;
+    if (!press.changed && !press.late && !ready) return;
     clearTimeout(press.timer);
     press.given = false;
-    if (changed || press.late || state.answerPending || state.emptying || state.outbox?.some(copy => copy.stage === "queued")) {
+    if (press.changed || press.late || state.answerPending || state.emptying || state.outbox?.some(copy => copy.stage === "queued")) {
       state.feedback = { text: "Could not confirm the stop. Nothing was sent.", error: true };
       return;
     }
@@ -233,6 +227,10 @@ function judgeStop(state) {
     renderEvents(state);
     return;
   }
+  press.timer ??= setTimeout(() => {
+    press.late = true;
+    if (active && states.get(active.id) === state) renderFooter();
+  }, STOP_WAIT_MS);
   if (state.connection !== "connected") return;
   if (turnIsOver(state, press.token)) {
     clearTimeout(press.timer);
@@ -263,6 +261,10 @@ async function stopTurn(retry = null) {
     const answer = await (retry ? answered(result, STOP_WAIT_MS) : result);
     if (retry && answer?.ok !== true) throw new Error("Stop was not confirmed");
     press.given = true;
+    if (retry) press.timer = setTimeout(() => {
+      press.late = true;
+      if (active?.id === session.id) renderFooter();
+    }, STOP_WAIT_MS);
   } catch (error) {
     if (error.status === 401) return accessRequired();
     if (retry) {
@@ -314,13 +316,6 @@ export function renderFooter() {
     : ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status)
       ? statusWords(state.status, active, stop) : waitWords(active, stop);
   const decision = state.feedback?.decision;
-  // The chat shows what became of an unconfirmed decision: another word than "unsure", or its line is gone again because
-  // the terminal was first. A line that never came says nothing: the server may not have reached the terminal at all.
-  if (decision?.unconfirmed) {
-    const line = Array.isArray(state.answered) ? state.answered.find(item => item?.id === decision.id) : undefined;
-    if (line ? line.word !== "unsure" : decision.lineSeen) state.feedback = null;
-    else if (line) decision.lineSeen = true;
-  }
   // The line about one question must not stand beside the card of another one.
   if (decision && state.pending?.some(item => !decision.known.includes(String(item.id)))) state.feedback = null;
   if (!inTerminal) {
@@ -330,14 +325,23 @@ export function renderFooter() {
     // The words after a press of Stop stay while its turn does.
     const { beforeQuestion, text } = state.feedback;
     const stopPressed = typeof state.controls?.stop === "string" && state.stopPress?.token === state.controls.stop;
-    if (!decision?.unconfirmed && ((beforeQuestion && !stopPressed) || text === STALE_DRAFT
-      || (decision && decision.list !== state.pending))) {
+    if ((beforeQuestion && !stopPressed) || text === STALE_DRAFT || (decision && decision.list !== state.pending)) {
       state.feedback = null;
     }
   }
-  if (state.retry && !state.feedback?.decision?.unconfirmed) {
+  const receipts = [];
+  for (const [id, check] of state.receiptChecks ?? []) {
+    const line = Array.isArray(state.answered) && state.answered.find(item => item?.id === id);
+    if (state.connection === "connected" && line && line.word !== "unsure") {
+      state.receiptChecks.delete(id);
+    } else if (!receipts.includes(check.text)) {
+      receipts.push(check.text);
+    }
+  }
+  if (state.retry) {
     const retry = state.retry;
-    if (!retry.button?.isConnected) {
+    if (!retry.button?.isConnected || retry.receipts !== receipts.join(" ")) {
+      retry.receipts = receipts.join(" ");
       setNotice("Claude still waits. ");
       const button = retry.button = textElement("button", "Ask again");
       button.type = "button";
@@ -345,6 +349,7 @@ export function renderFooter() {
         if (button.isConnected && states.get(active?.id) === state) void stopTurn(retry);
       });
       notice.append(button);
+      if (receipts.length) notice.append(" ", receipts.join(" "));
     }
   } else if (state.feedback) {
     const { text, error } = state.feedback;
@@ -354,20 +359,18 @@ export function renderFooter() {
     // The line about a saved draft names the terminal too, but not the question. The reason of a blocked Send can be
     // the line of the wait itself.
     const anotherWaits = inTerminal && (decision
-      ? (decision.unconfirmed && decision.list !== state.pending)
-        || !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
+      ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
       : text !== "Stopping…" && text !== waitLine() && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
-    if (anotherWaits && decision?.unconfirmed) setNotice(`${waitLine()} ${text}`, error);
-    else setNotice(anotherWaits ? `${text} ${waitLine()}` : text, error);
+    setNotice([anotherWaits ? `${text} ${waitLine()}` : text, ...receipts].join(" "), error || receipts.length > 0);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. One press uses up its token.
     const token = state.controls?.stop;
     const canStop = typeof token === "string" && state.stopPress?.token !== token;
     const blank = !message.value.trim() && !state.draftPictures?.length && !state.draftFile;
-    setNotice(waitLine(canStop && (menuOpen || blank)));
+    setNotice([waitLine(canStop && (menuOpen || blank)), ...receipts].join(" "), receipts.length > 0);
   } else {
-    setNotice("");
+    setNotice(receipts.join(" "), receipts.length > 0);
   }
   renderActivity(state);
   syncComposer();
