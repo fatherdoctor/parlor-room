@@ -431,6 +431,11 @@ class Setup:
                     raise join.Stop(doctor.UNCHECKED_PORT.format(port=self.settings.port))
                 raise join.Stop(WORDS["port_held"].format(port=self.settings.port))
             self.start_server()
+        else:
+            # A server that runs already needs nothing here, so first say when its units run another folder than this
+            # checkout: `setup` here would make the units of this one.
+            for line in doctor.unit_lines():
+                self.tell(line.sentence)
         self.tell(WORDS["runs"].format(address=self.address() or f"port {self.settings.port}"))
         return True
 

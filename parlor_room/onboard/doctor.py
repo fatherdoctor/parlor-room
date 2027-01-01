@@ -36,6 +36,15 @@ FREE, OURS, OTHER, UNVERIFIED = "free", "ours", "other", "unverified"
 # A listener at the site's port that the site could not ask: it may belong to another program, so the person checks.
 UNCHECKED_PORT = ("Port {port} is held by a program that Parlor Room cannot check. "
                   "To see which one holds it, run: ss -ltnp")
+# The unit of the server, which `setup` writes, and the unit of each helper, which `join` writes, name the Python that
+# runs them and the folder of the package. Only the folder of the package names a checkout: it is the folder that made
+# the unit, and when it is another one than the checkout that runs this command, or is gone, the units go on running
+# the old folder. The cure rewrites both. `wizard.py` compares too, before it takes a running server for done. The
+# first line of each unit says who made it; a unit without one stays as it is.
+UNIT_MARKS = ("# Made by parlor-room setup.", "# Made by parlor-room.")
+UNIT_CURE = "To cure it, run ./parlor-room setup from this folder, then ./parlor-room join for each agent."
+UNIT_OTHER = "The unit {path} runs from {folder}, and this command runs from another folder. " + UNIT_CURE
+UNIT_GONE = "The unit {path} runs from {folder}, which is no longer there. " + UNIT_CURE
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -350,6 +359,60 @@ def folder_lines(settings):
     return lines or [Line("folders")]
 
 
+def checkout():
+    """The folder of the checkout that runs this command: the folder that holds the package, as a unit names it."""
+    return str(Path(__file__).resolve().parents[2])
+
+
+def unit_files():
+    """The unit files of the copy that runs this command: the one of the server, when that is not a second copy, and
+    each helper unit whose name the agents folder of that copy gives."""
+    try:
+        # The one name of the service belongs to the everyday copy, which alone writes it, and a second copy has no
+        # user service (docs/two-copies.md). A helper unit stands under the name that its own copy gives.
+        if own_folder() is None:
+            yield Path(SERVICE_FILE).expanduser()
+        yield from sorted(units.user_folder().glob(f"{units.stem()}@*.service"))
+    except ValueError:
+        return  # A PARLOR_ROOM_HOME that cannot be used names no copy, so no unit is compared here.
+
+
+def unit_folder(text):
+    """The folder of the package that a unit names, or None when it names none. The words of an `Environment=` line
+    are quoted, and the first entry of `PYTHONPATH` is the folder of the package."""
+    for line in text.splitlines():
+        if not line.startswith("Environment="):
+            continue
+        try:
+            words = shlex.split(line[len("Environment="):])
+        except ValueError:
+            continue  # A quote that never ends: this line says nothing that can be used.
+        for word in words:
+            if word.startswith("PYTHONPATH="):
+                return word[len("PYTHONPATH="):].split(os.pathsep, 1)[0] or None
+    return None
+
+
+def unit_lines():
+    """One line for each unit of this copy that Parlor Room made and that runs another folder than this checkout, or
+    one that is gone: it names the old folder and the cure that makes the units of this folder. A unit of another
+    program is left alone, and so is one that names no folder."""
+    lines = []
+    for path in unit_files():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue  # No unit here, or one that cannot be read: there is nothing to compare.
+        if not text.startswith(UNIT_MARKS):
+            continue  # A unit of another program stays as it is.
+        folder = unit_folder(text)
+        if folder is None or os.path.realpath(folder) == os.path.realpath(checkout()):
+            continue
+        lines.append(Line("units", (UNIT_GONE if not os.path.exists(folder) else UNIT_OTHER)
+                          .format(path=path, folder=folder)))
+    return lines
+
+
 def site_lines(path, site, *, implicit):
     try:
         settings = validated(read_served_config(path), sessions.Settings)
@@ -544,6 +607,7 @@ def run(args, *, links=None, agents=find.agents):
         return write_screen(args.screen, found)
     lines = site_lines(config, site, implicit=args.config is None)
     lines.append(command_line(found))
+    lines += unit_lines()
     links = links or Links(found)
     for agent in found:
         lines += agent_lines(agent, links)

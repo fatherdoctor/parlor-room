@@ -21,7 +21,7 @@ import test_start_agent as base
 
 from parlor_room.access import Access, digest
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import attend, browser_place, doctor, join, wizard
+from parlor_room.onboard import attend, browser_place, doctor, join, units, wizard
 from parlor_room.onboard.words import say
 from parlor_room.site_config import NO_PASSKEY_NAME
 
@@ -32,6 +32,17 @@ LINK = re.compile(r"http://parlor\.localhost:(\d+)/#passkey=(\S+)")
 DESKTOP = {"DISPLAY": ":0"}
 # A documentation address.
 THROUGH_SSH = {"SSH_CONNECTION": "192.0.2.9 50000 192.0.2.7 2222"}
+# The checkout that runs these tests, and that `setup` and `doctor` run from: the folder that holds the package.
+CHECKOUT = str(base.FILE.parents[1])
+
+
+def unit(mark, place):
+    """A unit file as `setup` or `join` writes one: its first line, the command, and the folder of the package."""
+    return (f"{mark}\n[Unit]\nDescription=Parlor Room\n\n[Service]\n"
+            f"ExecStart=\"/usr/bin/python3\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
+            f"Environment=\"PYTHONPATH={place}\"\n")
+
+
 # It does what the unit file says, or fails the first call of a word it is told to, in the `fails` file. `enable` and
 # `disable` keep the link at `default.target.wants`; `restart` starts the command of the unit and leaves it running;
 # `disable --now` ends that process, as systemd ends the service.
@@ -398,6 +409,39 @@ class SetupTests(unittest.TestCase):
                 with self.assertRaises(join.Stop) as stopped:
                     setup.start()
                 self.assertEqual(str(stopped.exception), doctor.UNCHECKED_PORT.format(port=4321))
+
+    def test_a_unit_that_runs_another_folder(self):
+        """Before setup takes a running server for done, it compares the folder that each unit names with this
+        checkout, and says the cure when the unit runs another folder or one that is gone. A unit that Parlor did not
+        make stays as it is."""
+        cases = (  # the name, which folder the units name, whether Parlor made them, the sentence of each line
+            ("the same folder", "here", True, None),
+            ("another folder that exists", "other", True, doctor.UNIT_OTHER),
+            ("another folder that is gone", "gone", True, doctor.UNIT_GONE),
+            ("a unit that Parlor did not make", "other", False, None),
+        )
+        for name, which, ours, sentence in cases:
+            with self.subTest(name):
+                self.new_home()
+                other = self.home / "another"
+                other.mkdir(mode=0o700)
+                place = {"here": CHECKOUT, "other": str(other), "gone": str(self.home / "gone")}[which]
+                places = (self.unit, units.user_file())
+                wrote = {path: unit(mark if ours else "# Another program.", place)
+                         for path, mark in zip(places, doctor.UNIT_MARKS)}
+                for path, text in wrote.items():
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                setup = wizard.Setup(SimpleNamespace(yes=True))
+                setup.config, setup.settings = {"hosts": ["127.0.0.1"]}, SimpleNamespace(
+                    port=8080, scheme="http", site=SimpleNamespace(sign_in=None))
+                said = io.StringIO()
+                with patch.object(setup, "serves", return_value=True), contextlib.redirect_stdout(said):
+                    self.assertTrue(setup.start())
+                want = [] if sentence is None else [sentence.format(path=path, folder=place) for path in places]
+                self.assertEqual(said.getvalue().splitlines(),
+                                 [*want, wizard.WORDS["runs"].format(address="http://127.0.0.1")])
+                self.assertEqual({path: path.read_text() for path in places}, wrote)  # Nothing is changed.
 
     def test_the_unit_after_a_failed_update(self):
         """A unit that cannot start is taken back: the text it had, and whether it started at the sign-in before, stay;
