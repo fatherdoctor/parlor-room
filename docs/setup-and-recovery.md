@@ -1,7 +1,7 @@
 # Setup and recovery
 
-How to start Parlor Room, give a browser access, change site settings and recover a configuration that no longer
-loads. The [README](../README.md) has the short version.
+How to start Parlor Room, give a browser access, change site settings, recover a configuration that no longer loads
+and take the room away. The [README](../README.md) has the short version.
 
 ## Start the room
 
@@ -185,3 +185,40 @@ Then start the old server, and bring back the helpers as in step 4.
 ## Install gate
 
 For access beyond loopback, configure explicit private addresses and client ranges, HTTPS, and a sign-in origin as described in [Configuration](configuration.md) and the [security model](security-model.md). Use a dedicated hostname: browser cookies span ports on the same hostname. The `allow_private_http_trial` option permits HTTP on private addresses for a trial; use HTTPS for real conversations.
+
+## Remove Parlor Room
+
+Do these steps in this order. Each one takes something away that the next one cannot bring back.
+
+1. Run `./parlor-room leave` once for each agent of the site, in a terminal of the account that linked it. It takes
+   the link of the agent away from the site, and with it the token of that agent, its helper and the unit of that
+   helper, the rule that the helper put into the settings of the agent, and the sockets that it left behind. A
+   refusal of the page holds after `leave`, so the token of an agent you refused stays. The session of the agent goes
+   on and its work folder stays, so end each agent in its own terminal when you want it gone
+   ([Linking agents](linking-agents.md)).
+2. Stop the server and take away its start at sign-in. With a user service, run
+   `systemctl --user disable --now parlor-room`. For a server that you started yourself, use Ctrl-C, or end the
+   background process that serves your configuration, as step 1 of [Try a beta, and go back](#try-a-beta-and-go-back)
+   says. After this no browser can read the room or send to an agent.
+3. Remove the unit files that `setup` and `join` wrote from `~/.config/systemd/user`: `parlor-room.service`, the unit
+   of the server, and `parlor-room-attend-<tag>@.service`, the template from which `join` makes one unit for each
+   agent, with the link that `default.target.wants` holds for an agent that you did not leave. No unit of the site
+   starts with the computer after this.
+4. Undo what kept the helpers with the computer. When you let this account linger, as
+   [Linking agents](linking-agents.md#what-keeps-the-helper) says, turn it off again with `loginctl disable-linger`,
+   or with `loginctl disable-linger ACCOUNT` when an administrator ran that line for you. When `join` printed a line
+   that begins with `@reboot`, take that line out with `crontab -e`. A restart of the computer starts no helper then.
+5. Delete the data folder and the checkout. The data folder holds the configuration, the access folder with the
+   sign-ins, the links of the agents, the folder of each agent and the room catalog; for the default setup with no
+   `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override it is `~/.config/parlor-room`:
+
+   ```
+   rm -rf ~/.config/parlor-room
+   ```
+
+   A configuration can name a room database, the images beside it and a wake ledger in another folder; those stay
+   where you put them. Then delete the folder that you cloned.
+
+These steps take Parlor Room away, not the agents: an agent that you do not end in step 1 goes on, and the
+transcripts it writes stay in its own folder. The command `parlor-room` that setup put into a folder of your PATH
+stays too; remove it with the rest when you want the name gone.
