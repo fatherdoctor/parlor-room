@@ -53,7 +53,7 @@ be started, and the note `app_server.json` names the old process for the bridge 
 from the page. Claude Code's hook connects on a private socket; a path too long for a Unix socket leaves that socket
 unbound, and the log says which path it is and how to choose a shorter folder. The Antigravity CLI gate reads its own
 screen and opens requests directly with the relay. Each look puts `"approvals": true` in a writable link while the
-relay exists and the `permissions.on` mark is present. The relay checks the mark again before an answer.
+relay or Codex bridge is available and the `permissions.on` mark is present. Both check again before an answer.
 
 **The rule.** Before the first allowed wake of a Claude Code agent the helper adds the one rule of
 `permission_rule.py`.
@@ -108,12 +108,14 @@ try:
                                   read_registration)
     from ..terminal_readiness import is_rule_line
     from . import find
+    from .codex_permissions import CodexHelper
     # The gates of the two terminals stand in `attend_parts.py`; these names stay importable from this module.
     from .attend_parts import (SEND_GATES, Attended, AttendedWake, ClaudeSend, ClaudeWake, GeminiSend, GeminiWake,
                                WakeFile)
     HOST = True
 except ImportError:
     # A host without `fcntl`: no gate runs there, and `run` says so.
+    CodexHelper = object
     HOST = False
 
 POLL_SECONDS = 0.2
@@ -184,7 +186,7 @@ class Log:
         pass
 
 
-class Helper(HelperFiles):
+class Helper(HelperFiles, CodexHelper):
     """The helper of the agent `identifier`. `open` binds the sockets, `attend` serves and looks until `ended` is set,
     and `close` takes the sockets away."""
 
@@ -333,6 +335,8 @@ class Helper(HelperFiles):
                 self.permissions.look()
         else:
             there = self.thread is None or self.look_codex()
+            if there and self.thread is not None:
+                self.renew_codex_link()
         if there:
             self.away_since = None
         elif self.away_since is None:
@@ -466,36 +470,6 @@ class Helper(HelperFiles):
             if self.trial_noted == self.trial.word or time.monotonic() >= end:
                 break
             time.sleep(POLL_SECONDS)
-
-    # Codex.
-
-    def look_codex(self):
-        """True while the process of `member.json` lives. When it ended: the one agent that `find.agents` gives for
-        this thread and this app-server socket is the same thread in a new process, and `member.json` gets that
-        process. `find` names a thread only when one process and one thread have the folder. In every other case
-        nothing is written."""
-        held = member_files.read_private(self.member_file) or {}
-        if member_files.is_alive(member_files.checked_process(held.get("owner_process"))):
-            return True
-        found = [agent for agent in find.agents() if agent.program == "codex"
-                 and (agent.conversation, agent.app_socket) == self.thread]
-        if len(found) != 1:
-            return False
-        try:
-            with self.files():
-                held = member_files.read_private(self.member_file)
-                if held is None:
-                    return False
-                if member_files.is_alive(member_files.checked_process(held.get("owner_process"))):
-                    return True  # `join` wrote it while this look searched.
-                process = member_files.process_of(found[0])
-                if not member_files.is_alive(process):
-                    return False
-                member_files.put(Path(self.member_file), {**held, "owner_process": process})
-        except (OSError, ValueError):
-            return False
-        audit("helper_relink", "member")
-        return True
 
     # The conversation.
 
@@ -667,16 +641,6 @@ class Helper(HelperFiles):
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
                     gate.call("delete-buffer", "-b", name)
                     audit("helper_buffer", "deleted")
-
-    def open_bridge(self, session):
-        """The read bridge of a Codex thread, in the place of the gate and the wake endpoint. Both of its switches are
-        the function of the helper. It connects to the app-server by itself, so it starts with no living process."""
-        self.switches = {"write": session.get("send_enable_file"), "wake": session.get("wake_enable_file")}
-        self.make_socket_folder(session.get("read_socket"))
-        server = bridge.open_bridge(session, send_switch=lambda: self.allowed("write"), wake_switch=self.wake_allowed)
-        self.adapter = server.adapter
-        self.thread = (session.get("thread"), session.get("app_socket"))
-        self.add(server, session["read_socket"])
 
     # The work and the end.
 
