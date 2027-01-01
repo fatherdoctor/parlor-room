@@ -53,6 +53,10 @@ function isEmpty(talk) {
     && ![talk.events, talk.older, talk.outbox, talk.heldMessages?.copies].some(list => list?.length);
 }
 
+function canSayHello(talk) {
+  return isEmpty(talk) && !talk.draftFile && !talk.draftPictures?.length;
+}
+
 function type(words) {
   message.value = words;
   message.dispatchEvent(new Event("input", { bubbles: true }));
@@ -60,8 +64,8 @@ function type(words) {
 
 function sayHello() {
   const { chats, activeId } = getState();
-  // The second press of a double click comes before the button is gone.
-  if (!isEmpty(chats[activeId])) return;
+  // A second press or a newly staged attachment can arrive before the button is gone.
+  if (!canSayHello(chats[activeId])) return;
   // A text that the person began stays in the box.
   const draft = message.value;
   type("");
@@ -78,7 +82,7 @@ export function SayHello() {
   const talk = useTalk();
   const agent = useStore(openAgent);
   const sends = useStore(state => entryOf(state)?.send === true);
-  if (!agent?.write || !sends || !isEmpty(talk)) return null;
+  if (!agent?.write || !sends || !canSayHello(talk)) return null;
   return html`<button type="button" class="primary say-hello" onClick=${sayHello}>Say hello</button>`;
 }
 
