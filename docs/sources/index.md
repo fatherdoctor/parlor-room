@@ -82,7 +82,7 @@ for behavior. A port from Go or JavaScript to Python counts as **idea only**.
 | Everyone in the mention picker | [Crosstalk · `app.js:804-845`](https://github.com/Difaverz/crosstalk/blob/82490f00c1aa/web/app.js#L804-L845) (MIT) S adapt | None | Write it as a Preact component. Let a handle hold a hyphen. |
 | Later designs: an outside connector, an outside waker | [relayledger · `signing.py`](https://github.com/ABRJrocks/relayledger/blob/5897e24de270/src/relayledger/signing.py) (MIT) S idea only | [agent-mailbox · `claude-rewake.sh`](https://github.com/nesquena/agent-mailbox/blob/b422b080869c/hooks/claude-rewake.sh) L idea only | Not in the v0.2 design. A wake carries a fixed command and never message text. |
 
-Notes that the build tasks need:
+Notes on these sources:
 
 - **Crosstalk** (Python standard library, SQLite; a young project with few commits). Its turn runner ends the
   process group at a time limit; a child that makes its own session escapes that, and a read of its output can
