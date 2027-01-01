@@ -45,10 +45,9 @@ def search_transcript(session, query, deadline):
     left = False  # True when older records may still be there, so the answer is not whole
     newest = 0  # The place of the newest record the walk has read, which is the first one it yields
     week = time.time() - HISTORY_SECONDS
-    old = False  # True when the last record whose time was read is older than the seven days
     scan = transcript.HistoryScan(MAX_SCAN)
     block = None  # The block of MAX_TAIL bytes that the last timed line stood in
-    first_below = None  # The oldest line read below `oldest`, checked at the end when the walk never saw an old time
+    old = False
     with source:
         for offset, stop, line in transcript.complete_lines_backwards(source, info.st_size, scan):
             if len(hits) >= MAX_HITS:
@@ -57,29 +56,27 @@ def search_transcript(session, query, deadline):
                 break
             if not newest:
                 newest = stop + 1  # A record whose newline is not there yet is never yielded.
-            if offset < oldest:
-                first_below = (offset, stop, line)
+            below_view = offset < oldest
             matched = query.may_match(line)
             key = offset // transcript.MAX_TAIL
-            # A line that can hold no match costs no read, but the first timed line of each block of MAX_TAIL bytes is
-            # read for its time too, so that a long old file ends the walk near the end of the file.
-            if matched or key != block:
+            # Sample the time to stop near the end of a long old file. In unread history, check each record for
+            # the cutoff so a newer timestamp on a nearby metadata record cannot hide it.
+            if matched or key != block or (below_view and view_unread):
                 try:
                     row = json.loads(line)
                 except (ValueError, RecursionError):
                     row = None
                 if isinstance(row, dict):
-                    # The search wants messages and the page masks a tool row only, so it reads the record itself
-                    # and asks the format for its rows: no tool text is masked on the way.
                     recorded = recorded_time(row.get(adapter.format.timestamp_key))
                     if recorded is not None:
                         block = key
                         old = recorded < week
-                        if old and offset < oldest and view_unread and adapter.format.display(row):
+                    young = recorded is not None and not old
+                    if below_view and view_unread and recorded is not None and not young:
+                        if any(entry.text for entry in adapter.format.display(row)):
                             return (hits, WEEK)
-                    # A young record is searchable on any page; an old or untimed record counts only when shown.
-                    if matched and (recorded is not None and not old or offset >= oldest):
-                        allowed = None if recorded is not None and not old else shown_ids
+                    if matched and (young or not below_view):
+                        allowed = None if young else shown_ids
                         # The page of a hit ends at the AFTER_LINES records after it, or at the newest record of
                         # the walk when fewer come after it.
                         at = str(recent[0] if len(recent) >= AFTER_LINES else newest)
@@ -104,40 +101,8 @@ def search_transcript(session, query, deadline):
             if time.monotonic() > deadline:
                 left = True
                 break
-        if not left and scan.earlier is None:
-            if view_week:
-                return (hits, WEEK)
-            if first_below is not None and _older_below(source, first_below, oldest, adapter.format, week):
-                return (hits, WEEK)
-    return (hits, not left and scan.earlier is None)
-
-
-def _older_below(source, first_below, oldest, fmt, week):
-    """True when a displayable record older than `week` stands at or after `first_below` and below `oldest`."""
-    _, stop, line = first_below
-    budget = transcript.MAX_TAIL
-    while True:
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            row = None
-        if isinstance(row, dict):
-            recorded = recorded_time(row.get(fmt.timestamp_key))
-            if recorded is not None:
-                if recorded >= week:
-                    return False
-                if fmt.display(row):
-                    return True
-        pos = stop + 1
-        if pos >= oldest or budget <= 0:
-            return False
-        source.seek(pos)
-        raw = source.readline(transcript.MAX_TAIL + 1)
-        if not raw.endswith(b"\n"):
-            return False
-        budget -= len(raw)
-        stop = pos + len(raw) - 1
-        line = transcript.without_pictures(raw[:-1])
+    complete = not left and scan.earlier is None
+    return (hits, WEEK if complete and view_week else complete)
 
 
 def _hits(query, rows, info, step, at, recorded, room, seen, allowed=None):
