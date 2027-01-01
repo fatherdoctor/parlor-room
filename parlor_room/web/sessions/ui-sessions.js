@@ -2,6 +2,7 @@
 // chat-list.js holds the components of the list; this file draws them. This is the top feature module: it imports the
 // others, and none of them imports it. They read what it knows from the store, and reach its functions through the
 // table in core/legacy-dom.js.
+import { PHONE } from "../shell/phone.js";
 import { clearRoomDrafts, forgetDraft, restoreDraft } from "../composer/box.js";
 import { displayedRecovery, showDraftRecovery, syncComposer } from "../composer/ui-composer.js";
 import { answered, request } from "../core/api.js";
@@ -239,7 +240,7 @@ function showChoice() {
   // On a wide page the person can have put the list away. Without it there is nothing to choose from.
   if (rail.hidden) {
     rail.hidden = false;
-    sessionsButton.setAttribute("aria-expanded", String(!window.matchMedia("(max-width: 44rem)").matches));
+    sessionsButton.setAttribute("aria-expanded", String(!window.matchMedia(PHONE).matches));
   }
   message.value = "";
   showDraftRecovery();

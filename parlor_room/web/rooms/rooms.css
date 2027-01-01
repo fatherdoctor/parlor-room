@@ -133,7 +133,7 @@ label.agent-row, .erase { cursor: pointer; }
 
 .room > .no-agents { padding-inline: var(--room-edge); }
 
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   /* A sheet from below, above the keyboard when it is open. Rename and the dialogs of the rooms take it. */
   .room-dialog.rooms-dialog {
     --foot: max(1rem, var(--corner-bottom));
@@ -142,13 +142,13 @@ label.agent-row, .erase { cursor: pointer; }
     max-width: none;
     max-height: calc(var(--visible-height, 100%) - 2rem);
     margin: 0;
-    padding: 1rem max(1rem, var(--corner-x)) var(--foot);
+    padding: 1rem var(--sheet-side) var(--foot);
   }
 }
 
 /* The side menu of a wide page: the site's name, New room, the chats, and the foot (settings/settings.css). Only the chats
    scroll, so none of them is ever behind the foot. */
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .rail { display: flex; flex-direction: column; overflow: hidden; padding-block-end: var(--corner-bottom); }
   /* The scrollbar stands at the edge of the menu, not beside the rows. */
   .rail-chats { flex: 1 1 0; min-block-size: 0; overflow: auto; margin-inline: -.9rem; padding: 0 .9rem .9rem; }
@@ -178,10 +178,10 @@ label.agent-row, .erase { cursor: pointer; }
   .new-room-row > .plus { flex: none; inline-size: 1.5rem; font-size: 1.25rem; line-height: 1; text-align: center; }
 }
 
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   /* In the window of a wide page the two actions stand in the flow, not sticky at the foot. */
   :is(.new-room-dialog, .room-rename-window) .name-form > .actions { position: static; margin-block-end: 0; padding-block-end: 0; }
 }
-@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+@media (any-pointer: coarse) and (not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)))) {
   :is(.room-rename-window, .new-room-dialog, .rooms-dialog.desktop-question) button { min-width: 44px; min-height: 44px; }
 }

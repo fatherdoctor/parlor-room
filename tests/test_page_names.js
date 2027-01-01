@@ -57,7 +57,10 @@ function startBrowser(doc) {
   doc.createElementNS = (_namespace, name) => doc.createElement(name);
   Object.assign(globalThis, {
     document: doc, localStorage: memoryStorage(),
-    window: { matchMedia: () => Object.assign(new FakeNode("media"), { matches: false }) },
+    window: {
+      matchMedia: () => Object.assign(new FakeNode("media"), { matches: false }),
+      addEventListener() {},
+    },
     getComputedStyle: () => ({ getPropertyValue: () => "" }),
     MutationObserver: class { observe() {} },
   });

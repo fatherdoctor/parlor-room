@@ -68,7 +68,7 @@ test("the list of a wide page puts the two sentences under the choices that have
   // The list is a modal dialog above its label, so it reads the page around it and Preact waits for a frame.
   Object.assign(globalThis, {
     document: doc, window: { addEventListener() {}, removeEventListener() {} },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
     requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
   });
   t.after(() => Object.assign(globalThis, held));

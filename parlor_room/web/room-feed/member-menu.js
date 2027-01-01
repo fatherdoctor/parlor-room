@@ -1,5 +1,6 @@
 // The one menu of a face: the same in the head, in the list of the members and at a message. It is a modal dialog, so the
 // browser keeps the focus in it, closes it on Escape and gives the focus back to the button that opened it.
+import { PHONE } from "../shell/phone.js";
 import { request } from "../core/api.js";
 import { anchorDialog } from "../lib/anchored-dialog.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
@@ -36,7 +37,7 @@ export async function changeMember(action, roomId, memberId, extra) {
 // `site` is the label of that site, or null for a local member. The mark itself is SiteMark of external.js.
 export const siteWords = site => site ? `, External, ${site}` : "";
 
-export const isSheet = () => matchMedia("(max-width: 44rem)").matches;
+export const isSheet = () => matchMedia(PHONE).matches;
 
 // `opener` is the face or name that was pressed, and `offers` has the words of the entries that work here.
 // `openChat` is null for a member without a chat in the list, `listName` is the name of the same agent in the chat list, and

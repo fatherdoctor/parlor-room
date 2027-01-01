@@ -3,6 +3,7 @@
 // (live-settings.js). Both are modal dialogs, so the browser keeps the focus in them and closes them on Escape.
 import { element } from "../core/legacy-dom.js";
 import { useStore } from "../core/store.js";
+import { PHONE } from "../shell/phone.js";
 import { html, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import {
   LABELS, cancelQuestion, choose, closeSettingList, currentChoice, settingNote, settingsState, widerWords, WIDER,
@@ -71,9 +72,10 @@ function List({ ui, field }) {
 
   useLayoutEffect(() => {
     const node = dialog.current;
+    const phone = matchMedia(PHONE);
     const follow = () => {
-      // A narrow page has no label to stand at.
-      if (matchMedia("(max-width: 44rem)").matches) closeSettingList(field);
+      // The phone layout hides the label that anchors this list.
+      if (phone.matches) closeSettingList(field);
       else place(node, field);
     };
     node.showModal();
@@ -81,10 +83,12 @@ function List({ ui, field }) {
     node.querySelector('[aria-checked="true"]')?.focus();
     // A keyboard that closes can change only the visual viewport, and the label moves with it.
     const viewport = window.visualViewport;
+    phone.addEventListener("change", follow);
     window.addEventListener("resize", follow);
     viewport?.addEventListener("resize", follow);
     viewport?.addEventListener("scroll", follow);
     return () => {
+      phone.removeEventListener("change", follow);
       window.removeEventListener("resize", follow);
       viewport?.removeEventListener("resize", follow);
       viewport?.removeEventListener("scroll", follow);

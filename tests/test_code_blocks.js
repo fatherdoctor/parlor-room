@@ -58,8 +58,8 @@ const selection = { ranges: [], removeAllRanges() { this.ranges = []; }, addRang
 const env = vm.createContext({
   document: { createElement: tag => new Node(tag), documentElement: new Node('html'),
     createTextNode: text => { const node = new Node('#text'); node.textContent = text; return node; },
-    createRange: () => ({ selectNodeContents(node) { this.node = node; } }) },
-  window: {}, navigator: {}, events, conversationHistory: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
+    createRange: () => ({ selectNodeContents(node) { this.node = node; } }), addEventListener() {} },
+  window: { addEventListener() {} }, navigator: {}, events, conversationHistory: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
   getSelection: () => selection, setTimeout: callback => timers.push(callback), performance,
 });
 vm.runInContext(fs.readFileSync(path.join(web, 'vendor/marked.umd.js'), 'utf8'), env);
@@ -72,6 +72,7 @@ for (const name of ['lib/markdown.js', 'messages/transcript-view.js', 'messages/
 }
 env.sendAgain = () => {};
 vm.runInContext(moduleScript('messages/ui-outbox.js'), env);
+if (!baseline) vm.runInContext(moduleScript('shell/phone.js'), env);
 vm.runInContext(declarations(['renderEvents', 'copyReply', 'initReplyActions', ...(baseline ? [] : ['sameTranscriptEvent'])], baseline || undefined), env);
 vm.runInContext("let displayedActivity = null;", env);
 env.initReplyActions();

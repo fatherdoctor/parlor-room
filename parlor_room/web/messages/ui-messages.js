@@ -1,5 +1,6 @@
 // The conversation: the list of rows, the working row under it, and the touch gestures. The rows are Preact components
 // (row.js, rows.js); what their buttons do is in ui-actions.js.
+import { PHONE, keepPhonePlace } from "../shell/phone.js";
 import { holdAnswered } from "../approvals/answered.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
@@ -446,7 +447,8 @@ async function loadEarlier(state) {
 }
 
 export function initReplyActions() {
-  const phone = window.matchMedia?.("(max-width: 44rem)") ?? { matches: false };
+  const phone = window.matchMedia?.(PHONE) ?? { matches: false };
+  keepPhonePlace(phone);
   let drag;
   let suppressTap = false;
   const finish = event => {
