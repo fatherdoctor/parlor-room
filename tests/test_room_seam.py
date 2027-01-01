@@ -1,4 +1,4 @@
-"""One ask, end to end: the first place where the real room modules meet (room design, task 60).
+"""One ask through the room pipeline and member command, end to end.
 
 One operator message names one member. That member runs `read`, `working`, `post` and `post` again, and a second
 member reads the three lines. The pipeline, store, rate counter, mention parser, deliveries, triggers, policy, images,

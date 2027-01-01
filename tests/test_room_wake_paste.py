@@ -1,4 +1,4 @@
-"""The idle check and the 5-step paste of the wake line (design section 4.4; task 56).
+"""The idle check and the 5-step paste of the wake line (design section 4.4).
 
 Two kinds of pane stand behind a merged gate class here. `Pane` is a synthetic tmux pane, as in the Claude and
 Gemini gate tests: it answers the tmux commands of the gate, evaluates the formats and the `if-shell -F`
