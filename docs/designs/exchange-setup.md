@@ -32,7 +32,7 @@ decision on that risk.
 | The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello`, which announces a value of that site (section 6.2). |
 | The invitation lives 24 hours | 3.3, C1.7 | 2 hours, as proposed in section 15, point 4. |
 
-**Two more changes are proposals and still open** (section 15, points 1 and 2):
+**Two more proposals require the owner's approval** (section 15, points 1 and 2):
 
 - "None is a route: the page cannot make, show or replace a secret" (3.3, C1.7). The approved second screen has
   the invitation in the page. This page gives it two routes, each with a touch, and keeps the terminal commands.
@@ -864,9 +864,9 @@ sees one set of values.
 
 ## 12. The trial with a real token
 
-It is called **the GitHub token trial**. It must pass before the release. It uses two real
-accounts and real repositories that hold nothing of value, and no test of the repository runs it: every test stays
-local (section 7 of the exchange room design).
+It is called **the GitHub token trial**. It must pass before the release, and the release review records its
+result. It uses two real accounts and real repositories that hold nothing of value. The automated tests stay local
+(section 7 of the exchange room design).
 
 | # | Repository | Token | Must show |
 |---|---|---|---|

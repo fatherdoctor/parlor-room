@@ -27,21 +27,21 @@ conclusion from it (section 6).
 
 ## 2. The families
 
-| # | Family | Where the ask comes from | What the page could answer | Today [code] |
-|---|---|---|---|---|
-| F1 | Claude, a question of the agent | `AskUserQuestion`, one tick | the labels of the question | in the terminal |
-| F2 | Claude, a question of the agent, several ticks | `AskUserQuestion` with more than one tick | the labels joined with commas | in the terminal |
-| F3 | Claude, a plan | `ExitPlanMode` | the plan, and a way to go on | in the terminal |
-| F4 | Codex, a command | `item/commandExecution/requestApproval` | accept or decline | a card today, those two words only |
-| F5 | Codex, a file change | `item/fileChange/requestApproval` | accept or decline | a card today, those two words only |
-| F6 | Codex, a question of a tool | `item/tool/requestUserInput` | the question and its answers | not taken |
-| F7 | Codex, an elicitation as a form | `mcpServer/elicitation/request` | the fields of the form | not taken |
-| F8 | Codex, an elicitation as a link | `mcpServer/elicitation/request` | open the link, or refuse | not taken |
-| F9 | Codex, its own question before a tool call | a question of Codex before a tool call | the labels of the question | not taken |
-| F10 | Codex, the question after a plan | a question that follows a plan | the labels of the question | not taken |
+| Family | Where the ask comes from | What the page could answer | Today [code] |
+|---|---|---|---|
+| Claude, a question of the agent | `AskUserQuestion`, one tick | the labels of the question | in the terminal |
+| Claude, a question of the agent, several ticks | `AskUserQuestion` with more than one tick | the labels joined with commas | in the terminal |
+| Claude, a plan | `ExitPlanMode` | the plan, and a way to go on | in the terminal |
+| Codex, a command | `item/commandExecution/requestApproval` | accept or decline | a card today, those two words only |
+| Codex, a file change | `item/fileChange/requestApproval` | accept or decline | a card today, those two words only |
+| Codex, a question of a tool | `item/tool/requestUserInput` | the question and its answers | not taken |
+| Codex, an elicitation as a form | `mcpServer/elicitation/request` | the fields of the form | not taken |
+| Codex, an elicitation as a link | `mcpServer/elicitation/request` | open the link, or refuse | not taken |
+| Codex, its own question before a tool call | a question of Codex before a tool call | the labels of the question | not taken |
+| Codex, the question after a plan | a question that follows a plan | the labels of the question | not taken |
 
-F4 and F5 are not new: the adapter takes them already. They are on this page because the fields that
-come and the answer that Codex takes belong to the same trials, and neither was measured here.
+The adapter already takes command and file-change approvals. The trials include both because the request fields
+and the accepted answers were never measured here.
 
 ## 3. The trials: one table
 
@@ -243,9 +243,8 @@ Three shapes meet here, and they are not the same today [code]:
 - **Codex has no producer and no relay today.** `CodexAdapter` keeps its own set of pending requests, its snapshot
   carries `{id, summary}` and nothing else, and the summary is one masked text that may hold more than one line: for
   a command approval the command and the directory on two lines, and for a file change a line that names the change
-  and the change itself as JSON (`_approval_summary`, `_remember_changes`). So the examples of F4 to F10 show the
-  shape that those families would have **if** they came through the relay. That is a choice for the build, not what
-  happens today.
+  and the change itself as JSON (`_approval_summary`, `_remember_changes`). The Codex examples illustrate a proposed
+  shape for those requests if they came through the relay.
 
 The examples use invented text and invented choice ids.
 
@@ -279,8 +278,8 @@ second question of their own: today their entries never reach `permission_card` 
 there is not enough for them, and the build must say which of the two paths they take.
 
 One thing the shape does not carry today, and the build must settle: the producer gets back **one** choice id and
-nothing else. That is enough for one tick, where each label is a choice of its own. It is not enough for several ticks
-(F2), a typed text (F1, F6) or the fields of a form (F7). For those the shape must grow, or the ask stays in the
+nothing else. That is enough for one tick, where each label is a choice of its own. It is not enough for several ticks,
+a typed answer, or the fields of a form. For those the shape must grow, or the ask stays in the
 terminal; the examples below show the second. That is a question of design, not a measurement.
 
 ### One example for each family
@@ -288,7 +287,7 @@ terminal; the examples below show the second. That is a question of design, not 
 Each block is the shape only. No ask of any of these families was seen: every row of section 3 is not tried, and a
 family with no trial has no entry. The texts, ids and labels are invented.
 
-**F1, a question of the agent, one tick.** Each label of the question is one choice. The producer keeps which id
+**A question of the agent, one tick.** Each label of the question is one choice. The producer keeps which id
 stands for which label.
 
 ```json
@@ -299,7 +298,7 @@ stands for which label.
              {"id": "terminal", "label": "Answer in the terminal", "scope": "The question stays open."}]}
 ```
 
-**F2, a question with several ticks.** One choice id cannot say which labels were ticked, so the options are only
+**A question with several ticks.** One choice id cannot say which labels were ticked, so the options are only
 shown. C5 would measure the separator and the order of the joined labels.
 
 ```json
@@ -309,7 +308,7 @@ shown. C5 would measure the separator and the order of the joined labels.
  "choices": [{"id": "terminal", "label": "Answer in the terminal", "scope": "The question stays open."}]}
 ```
 
-**F3, a plan.** No choice may let Claude go on without asking again in the mode `default` (C8). The one form that
+**A plan.** No choice may let Claude go on without asking again in the mode `default` (C8). The one form that
 follows that rule today is Deny alone, which `cut` gives; whether an allow can follow it is C8's question, and until
 then no allow is shown.
 
@@ -319,7 +318,7 @@ then no allow is shown.
  "choices": [{"id": "deny", "label": "Deny"}]}
 ```
 
-**F4, a Codex command.** The parts are the ones `_approval_summary` reads today (`command`, `cwd`, and no grant);
+**A Codex command.** The parts are the ones `_approval_summary` reads today (`command`, `cwd`, and no grant);
 today they reach the page as one line, not as parts.
 
 ```json
@@ -329,7 +328,7 @@ today they reach the page as one line, not as parts.
  "choices": [{"id": "accept", "label": "Allow once"}, {"id": "decline", "label": "Deny"}]}
 ```
 
-**F5, a Codex file change.**
+**A Codex file change.**
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
@@ -338,7 +337,7 @@ today they reach the page as one line, not as parts.
  "choices": [{"id": "accept", "label": "Allow once"}, {"id": "decline", "label": "Deny"}]}
 ```
 
-**F6, a question of a tool.** X9 decides the fields; this is the shape with one question that has labels to pick from.
+**A question of a tool.** X9 decides the fields; this is the shape with one question that has labels to pick from.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
@@ -348,7 +347,7 @@ today they reach the page as one line, not as parts.
              {"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
-**F7, an elicitation as a form.** The fields are only shown, since a choice id cannot carry their values; X10 decides
+**An elicitation as a form.** The fields are only shown, since a choice id cannot carry their values; X10 decides
 what a field holds and whether it may be empty.
 
 ```json
@@ -358,7 +357,7 @@ what a field holds and whether it may be empty.
  "choices": [{"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
-**F8, an elicitation as a link.** A link is not a text to answer, and whether the page may open one is a question of
+**An elicitation as a link.** A link is not a text to answer, and whether the page may open one is a question of
 its own. The shape here carries the terminal alone, and `cut` says that the link is not the whole ask. The address
 itself is shown as text and is never a value that looks like a key.
 
@@ -368,7 +367,7 @@ itself is shown as text and is never a value that looks like a key.
  "choices": [{"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
-**F9, Codex's own question before a tool call.**
+**Codex's own question before a tool call.**
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,
@@ -377,8 +376,7 @@ itself is shown as text and is never a value that looks like a key.
              {"id": "terminal", "label": "Answer in the terminal"}]}
 ```
 
-**F10, the question after a plan.** The same caution as F3: no choice to go on is shown until X13 has shown what Codex
-asks after it.
+**The question after a plan.** No choice to continue is shown until trial X13 establishes what Codex asks after a plan.
 
 ```json
 {"type": "open", "request": "<32 hex>", "lifetime": 590,

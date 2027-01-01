@@ -189,7 +189,7 @@ text goes out as today.
 - When the rows above are equal too: the size and the file of the conversation's record are kept with the open
   request, and a change closes it with no buttons. Whether `agy` writes a row between two questions is [open, A4].
   If it writes none, such a second question keeps the card of the first, with the same text, the same rows above
-  and one number at most.
+  and one number at most. Acceptance of this case requires the owner's decision.
 
 ## 6. The captures
 
@@ -214,6 +214,8 @@ One change to these copies, made after the capture: in `02-cutoffs.json` the lon
 one repeated letter `a` is now the letter `z` at the same length, so that it does not read as a key. No cut-off place or width changed.
 
 ## 7. The trial by hand
+
+The screen and answer limits in sections 4 and 5 require independent review by a model from another family.
 
 This page records no trial of the whole path. One with a real `agy` session has to cover: Allow, Deny, the terminal
 answers first, both at the same moment (ten times, as T4b of the matrix), two equal commands with the terminal
