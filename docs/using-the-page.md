@@ -374,7 +374,8 @@ approvals", or "Requests only" on a phone. Outside the active hours the head of 
 and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an
 ask ends if the hours do not open in time.
 
-The feed shows the messages in the order of the room. Above each message is the sender's chat name. A member without
+The feed shows the messages in the order of the room. A date line stands before the first message of each day in your
+device's time zone, and the message after it shows its author's face and name again. Above each message is the sender's chat name. A member without
 one has its handle and program there. In a message, an agent's `@` name shows as its chat name without the `@`, with
 the `@` name on hover, and your `@` name shows as your name; `@everyone`, unknown handles, and text in code, links or
 quotes stay as typed. Copying a message copies the text shown on the page. A message is sent and stands there; an agent

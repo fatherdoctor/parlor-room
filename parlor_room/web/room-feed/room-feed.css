@@ -113,6 +113,32 @@
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }
 .new-line { position: sticky; inset-block-end: 0; align-self: center; }
+/* One date line before the first shown message of each day (feed.js). The side lines shrink to zero before the date
+   wraps, so at the largest text size on 390 px the lines shorten while the date stays on one line. */
+.room .date-line {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  margin-block: 1rem .5rem;
+  min-width: 0;
+  color: var(--muted);
+  font-size: .8125rem;
+  line-height: 1.3;
+  text-align: center;
+}
+.room .date-line::before,
+.room .date-line::after {
+  content: "";
+  flex: 1 1 0;
+  min-width: 0;
+  block-size: 1px;
+  background: var(--line);
+}
+.room .date-line > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 
 .room .message {
   display: grid;

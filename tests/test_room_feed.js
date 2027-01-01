@@ -111,13 +111,15 @@ module.exports = { agents, desk, fixture, fromEnd, lookLoaded, message, scrollTo
 if (require.main === module) {
 // --- The list, without a browser ---
 
-test("room groups follow adjacent authors, recipients and elapsed time", async () => {
+test("room groups follow adjacent authors, recipients, day and elapsed time", async () => {
   const { joinSnapshot, sameGroup } = await load("feed.js");
-  const midnight = Date.UTC(2026, 0, 2) / 1000;
-  const first = message(1, { timestamp: midnight - 120, sender_id: "rivet", mentions: ["moss"] });
+  const noon = new Date(2026, 0, 2, 12, 0).getTime() / 1000;
+  const midnight = new Date(2026, 0, 2, 0, 0).getTime() / 1000;
+  const first = message(1, { timestamp: noon - 120, sender_id: "rivet", mentions: ["moss"] });
   const next = message(3, { timestamp: first.timestamp + 240, sender_id: first.sender_id, mentions: first.mentions });
   for (const [label, before, after, expected] of [
-    ["four minutes across midnight", first, next, true],
+    ["four minutes on the same day", first, next, true],
+    ["four minutes across midnight", { ...first, timestamp: midnight - 120 }, { ...next, timestamp: midnight + 120 }, false],
     ["six minutes", first, { ...next, timestamp: first.timestamp + 360 }, false],
     ["exactly five minutes", first, { ...next, timestamp: first.timestamp + 300 }, true],
     ["another first mention", first, { ...next, mentions: ["kite", "moss"] }, false],
@@ -131,7 +133,7 @@ test("room groups follow adjacent authors, recipients and elapsed time", async (
     assert.equal(sameGroup(before, after), expected, label);
   }
 
-  const middle = message(2, { timestamp: midnight, sender_id: "moss" });
+  const middle = message(2, { timestamp: noon, sender_id: "moss" });
   const held = joinSnapshot(null, snapshotOf([first, middle, next]));
   const adjacency = feed => feed.messages.slice(1).map((item, index) => sameGroup(feed.messages[index], item));
   assert.deepEqual(adjacency(held), [false, false]);
