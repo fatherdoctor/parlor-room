@@ -173,6 +173,15 @@ class ShowCodexTests(unittest.TestCase):
         rivet.record(rivet.command("call-1", 'parlor-room show shelf.png "|"', done.stdout))
         self.assertEqual(rivet.pictures(), [png(1)])
 
+    def test_success_line_among_other_output_does_not_bind(self):
+        rivet, moss = self.chats()
+        done = rivet.show(png(1))
+        self.kept(done)
+        moss.record(moss.command("call-1", COMMAND, "other output\n" + done.stdout))
+        self.assertEqual(moss.pictures(), [])
+        rivet.record(rivet.command("call-1", COMMAND, done.stdout))
+        self.assertEqual(rivet.pictures(), [png(1)])
+
     def test_two_threads_at_once_show_each_its_own_picture(self):
         rivet, moss = self.chats()
         with ThreadPoolExecutor(2) as pool:

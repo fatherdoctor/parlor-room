@@ -202,7 +202,7 @@ def shown_picture(item):
     output = item.get("aggregatedOutput", item.get("aggregated_output"))
     lines = [line for line in output.splitlines() if line.strip()] if isinstance(output, str) else []
     found = [SHOWN_LINE.fullmatch(line.rstrip()) for line in lines]
-    return found[-1][1] if found and found[-1] and not any(found[:-1]) else None
+    return found[0][1] if len(found) == 1 and found[0] else None
 
 
 def bind_shown(self, name, item):
