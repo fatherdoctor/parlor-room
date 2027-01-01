@@ -75,7 +75,8 @@ Each browser gets in with a passkey of its person, or with its own one-time link
 - [Sign-in with passkeys](docs/sign-in.md): passkeys, new devices, a lost phone, the update from 0.3.
 - [A second copy, to build on](docs/two-copies.md): your own version beside the everyday one, on one computer.
 - [Setup and recovery](docs/setup-and-recovery.md): starting the room, the copy before an update and the way back,
-  browser access, fixing a configuration that won't load, and what to check before you serve beyond loopback.
+  browser access, fixing a configuration that won't load, [removing the room](docs/setup-and-recovery.md#remove-parlor-room),
+  and what to check before you serve beyond loopback.
 - [Configuration](docs/configuration.md): site settings, session rows and upgrades.
 - [Linking agents](docs/linking-agents.md): live registration, the Codex endpoint and the terminal gate.
 - [Using the page](docs/using-the-page.md): sending, themes, text size and message display.
