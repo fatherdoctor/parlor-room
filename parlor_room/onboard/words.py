@@ -98,7 +98,36 @@ SENTENCES = {
     "nobody_linked": "No agent is linked here.",
     "stop_set": "{name}: stopped for {powers}. To end it, run in a terminal of your own: parlor-room stop {short} --off",
     "stop_off": "{name}: the stop for {powers} is off. What the page says counts again.",
+    # The preview of the project instructions (`agent_rules.py`).
+    "rules_question": "Add Parlor instructions for this folder?",
+    "rules_notice": "Other sessions in this folder may use these instructions. Project files may be shared. "
+                    "Start a new session to pick up the change. No keeps the link.",
+    "rules_yes": "Yes, add",
+    "rules_no": "No",
+    "rules_allowance": "Claude Code can run parlor-room show with any arguments without asking each time. "
+                       "Other permission checks still apply.",
+    "rules_under": "{path}, under {under}:",
+    "rules_there": "This entry already exists.",
+    "rules_missing": "This entry does not exist yet.",
+    "rules_unchecked": "Parlor could not check whether this entry already exists.",
 }
+# What an agent reads in the files of its project. These lines are fixed: no name, path or text of a project goes in.
+# A change of one of them raises `agent_rules.VERSION`.
+CLAUDE_INSTRUCTIONS = (
+    "The person may read this chat in Parlor.",
+    "Only share pictures you may send to this person.",
+    'When you show a picture, run parlor-room show FILE "WORDS" alone in one tool call.',
+    "Also send it your usual way in the same turn, even if the command fails.",
+    # `show.NO_GATE`: no gate, a refusal or an unclear answer. So it does not say that the link is gone.
+    "Exit status 3 means Parlor is unavailable for this picture. Continue without retrying.",
+)
+INSTRUCTIONS_BEGIN = "<!-- parlor-room begin -->"
+INSTRUCTIONS_END = "<!-- parlor-room end -->"
+SHARED_INSTRUCTION = "The person may read this chat in Parlor. Describe the picture in your reply."
+# It names its program, because other programs may read AGENTS.md too.
+CODEX_INSTRUCTION = ("For Codex, Parlor can display a generated picture when the result includes the PNG. "
+                     "A saved path alone is not enough.")
+GEMINI_INSTRUCTION = "A picture link stays text in Parlor. Send the picture your usual way."
 SHORT_LENGTH = 20
 
 
