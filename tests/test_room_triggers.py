@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.room import members, mentions, mutes, pipeline, policy, store, triggers, wake
-from parlor_room.room.pipeline import Delivery, PostContext, Principal, Refusal, Stored
+from parlor_room.room.pipeline import PostContext, Principal, Refusal
 from parlor_room.site_config import RoomConfig, RoomMember
 
 NOW = 1797724800.0

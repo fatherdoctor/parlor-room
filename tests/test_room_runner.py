@@ -5,15 +5,15 @@ The CLI profiles, the process control and the stamp are fakes here; their own te
 message and secret is invented, every file is in a folder of the test, and no test starts a real CLI.
 """
 
-import ast
+import ast  # noqa: F401
 import fcntl
 import json
 import os
 import queue
 import socket
-import stat
-import subprocess
-import sys
+import stat  # noqa: F401
+import subprocess  # noqa: F401
+import sys  # noqa: F401
 import tempfile
 import threading
 import time
@@ -25,7 +25,7 @@ from unittest.mock import patch
 from parlor_room.local_socket import clear_socket, unix_server
 from parlor_room.messages import MAX_JSON
 from parlor_room.room import cli, endpoint, runner, runner_cli, wake_stamp
-from parlor_room.room.runner import Config, Journal, Runner, RunnerHandler
+from parlor_room.room.runner import Config, Journal, Runner, RunnerHandler  # noqa: F401
 from parlor_room.room.runner_proc import Call, Ended, Running
 from parlor_room.room.wake_stamp import Taken
 

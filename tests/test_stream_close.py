@@ -2,7 +2,6 @@
 refused (design sign-in.md, section 8)."""
 
 import http.client
-import itertools
 import json
 import shutil
 import socket
@@ -15,10 +14,9 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from parlor_room.access import COOKIE, public_id
-from parlor_room.routes import ENROLL, Response, Route, Stream
+from parlor_room.routes import ENROLL, Route, Stream
 from parlor_room.server_parts import stream_closed
 from passkey_fakes import text
 from passkey_site import HOST, ORIGIN, PasskeySite

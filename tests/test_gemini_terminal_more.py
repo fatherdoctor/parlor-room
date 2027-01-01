@@ -101,8 +101,8 @@ class GeminiStopTests(unittest.TestCase):
                 if row["action"] == "gate_stop"]
 
     def test_each_refusal_sends_no_key_and_leaves_its_record(self):
-        show = lambda screen: lambda: self.show(screen)  # noqa: E731
-        box = lambda name, value: lambda: setattr(self.terminal, name, value)  # noqa: E731
+        show = lambda screen: lambda: self.show(screen)
+        box = lambda name, value: lambda: setattr(self.terminal, name, value)
         # name, what happens before the request, the request's changes, the word, whether the page was offered Stop.
         cases = (
             ("the turn ended before the look", lambda: self.terminal.finish_turn(), {}, "ended", False),
