@@ -141,10 +141,17 @@ for (const [change, kind, text, label = "Codex"] of [
   assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, label)), [kind, text],
     JSON.stringify(change));
 }
-// A failed list refresh marks each row unreachable without saying "provider".
+// A failed list refresh says nothing about the agents: each row keeps its summary. The notice of the list says it, and
+// gives its place back to an older failure when the list is there again.
 (async () => {
-  const row = { id: "rivet", label: "Rivet", summary: { status: "Connected", lastActivity: 100 } };
+  const summary = { status: "Connected", lastActivity: 100, newReplies: 2 };
+  const row = { id: "rivet", label: "Rivet", summary };
+  const older = { text: "An older failure", failed: true };
+  let shown = older;
   const listEnv = {
+    orderNotice: { update(change) { shown = change(shown); } },
+    active: null, namedAt: -Infinity, signedOutShown: false,
+    applySiteColor() {}, applySiteLinks() {}, applySitePerson() {}, takeSeen() {}, mergeSessionList() {},
     sessions: [row], moves: [], orderVersion: 0, refreshingSessions: false, document: { hidden: false },
     performance: { now: () => 0 },
     askSeen: () => ({ query: "", asked: new Map() }),
@@ -153,11 +160,18 @@ for (const [change, kind, text, label = "Codex"] of [
     request: () => Promise.reject(new TypeError("offline")),
     renderSessions() {}, refreshMovedList() {},
   };
-  vm.runInNewContext(declarations(["refreshSessionSummaries"]), listEnv);
+  vm.runInNewContext(declarations(["STALE_LIST", "showStaleList", "clearStaleList", "refreshSessionSummaries"]), listEnv);
+  for (let failures = 0; failures < 2; failures += 1) {
+    await listEnv.refreshSessionSummaries();
+    assert.deepEqual(row.summary, { status: "Connected", lastActivity: 100, newReplies: 2 });
+    assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", status: row.summary.status }, row.label)),
+      ["ready", "Connected"]);
+    assert.notEqual(shown.text, older.text);
+    assert.equal(shown.failed, true);
+  }
+  listEnv.request = async () => ({ sessions: [row] });
   await listEnv.refreshSessionSummaries();
-  assert.doesNotMatch(row.summary.status, /provider/i);
-  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", status: row.summary.status }, row.label)),
-    ["offline", "Rivet is unreachable"]);
+  assert.equal(shown, older);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 assert.equal(env.stopButton.hidden, false);
 
