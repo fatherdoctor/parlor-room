@@ -27,9 +27,10 @@ from test_show_codex import COMMAND, ROOT, SHOWN, Chat
 from test_transcript_codex import event
 
 CAPTION = "The shelf"
-STEP = ("tool", COMMAND, [])
-PICTURE = ("picture", CAPTION, [png(1)])
-REMOVED = ("picture", CAPTION, ["removed"])
+# Each row: its kind, its text, the command that it shows, and its pictures.
+STEP = ("tool", None, COMMAND, [])
+PICTURE = ("picture", CAPTION, COMMAND, [png(1)])
+REMOVED = ("picture", CAPTION, COMMAND, ["removed"])
 
 
 class Linked(Chat):
@@ -83,16 +84,21 @@ class ShowCodexPageTests(unittest.TestCase):
         self.assertEqual(self.moss.execute("call-1", "cat note.txt"), line)
 
     def page(self, chat):
-        """Each row that the page gets: its kind, its words and the bytes of its pictures; and the IDs of the pictures."""
+        """Each row that the page gets: its kind, its text, its command and the bytes of its pictures; and the IDs of the
+        pictures."""
         rows, found = chat.session.read()["events"], []
         self.assertEqual(len({row["id"] for row in rows}), len(rows), "each row has an ID of its own")
         names = [entry["id"] for row in rows for entry in row.get("pictures", [])]
         for row in rows:
             shown = ["removed" if entry["removed"] else self.store.open(chat.name, entry["id"], "kite")[1]
                      for entry in row.get("pictures", [])]
-            # The shell around the command stands in the row as well.
-            words = COMMAND if row["kind"] == "tool" and COMMAND in row["text"] else row["text"]
-            found.append((row["kind"], words, shown))
+            # A step has its command as its text, and the row of a picture has it beside the caption. The shell around
+            # the command and the printed line stand there as well.
+            step = row["text"] if row["kind"] == "tool" else row.get("step")
+            if step is not None:
+                self.assertTrue(row["summary"], "the command has its title")
+                step = COMMAND if COMMAND in step else step
+            found.append((row["kind"], None if row["kind"] == "tool" else row["text"], step, shown))
         return found, names
 
     def start_bridge(self):
@@ -118,18 +124,18 @@ class ShowCodexPageTests(unittest.TestCase):
     def test_the_picture_stands_with_its_caption_at_the_row_of_its_command(self):
         # (name, what happens after the first look, the rows after it)
         cases = (
-            ("a second look", lambda: None, [STEP, PICTURE]),
-            ("the bridge started again", self.start_bridge, [STEP, PICTURE]),
-            ("the bridge started again and has no picture left", self.start_bridge_without_its_pictures, [STEP, PICTURE]),
-            ("the server started again", self.start_server, [STEP, PICTURE]),
-            ("both started again", self.start_both, [STEP, PICTURE]),
-            ("the picture is 30 days old", self.wait_thirty_days, [STEP, REMOVED]),
+            ("a second look", lambda: None, [PICTURE]),
+            ("the bridge started again", self.start_bridge, [PICTURE]),
+            ("the bridge started again and has no picture left", self.start_bridge_without_its_pictures, [PICTURE]),
+            ("the server started again", self.start_server, [PICTURE]),
+            ("both started again", self.start_both, [PICTURE]),
+            ("the picture is 30 days old", self.wait_thirty_days, [REMOVED]),
         )
         for name, act, expected in cases:
             with self.subTest(name):
                 self.begin()
                 first, names = self.page(self.rivet)
-                self.assertEqual(first, [STEP, PICTURE])
+                self.assertEqual(first, [PICTURE])
                 act()
                 self.assertEqual(self.page(self.rivet), (expected, names), "the first record stays")
                 # The other session of the account says and prints the same line.
@@ -140,7 +146,7 @@ class ShowCodexPageTests(unittest.TestCase):
         made = {"type": "ImageGeneration", "id": "made-1", "result": base64.b64encode(png(2)).decode()}
         self.rivet.record(self.rivet.said("between", "Now another one"),
                           event("item_completed", thread_id=self.rivet.thread, turn_id="turn-1", item=made))
-        expected = [STEP, PICTURE, ("message", "Now another one", []), ("picture", "", [png(2)])]
+        expected = [PICTURE, ("message", "Now another one", None, []), ("picture", "", None, [png(2)])]
         for name, act in (("the first look", lambda: None), ("the bridge started again", self.start_bridge),
                           ("the server started again", self.start_server)):
             with self.subTest(name):

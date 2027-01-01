@@ -114,10 +114,13 @@ def keep_item(store, session, event, receipt, data, caption):
     return store.replace_generated(session, item, receipt, data)
 
 
-def picture_row(event):
-    """A row for the picture of this step, right after it, so that the step still shows its command."""
-    row = {key: event[key] for key in ("role", "timestamp", "time_source", "turn_id") if key in event}
-    return {"id": f"{event['id']}:picture", **row}
+def picture_row(event, caption):
+    """Make this row the one of its picture: the text is the caption. The row of a Codex command keeps its title in
+    `summary` and its words in `step`, so that the page still shows the command there."""
+    title = event.pop("summary", None)
+    if title and event["kind"] == "tool" and not event.get("tool_result"):
+        event.update(summary=title, step=event["text"])
+    event.update(kind="picture", text=caption)
 
 
 class CodexBridgeAdapter:

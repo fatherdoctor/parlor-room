@@ -514,7 +514,6 @@ class Session:
         if recent and not history:
             result["submissions"] = recent
         left = 2
-        shown = []
         prompts = {users[e["id"]] for e in events if e.get("kind") == "message" and e.get("id") in users}
         for event in events:
             value = event.get("id")
@@ -551,15 +550,9 @@ class Session:
                         # The next snapshot retries when the gate fails to return a usable reply.
                         pass
                 if rows:
-                    if step:
-                        shown.append(event)
-                        event = picture_row(event)
-                    event.update(kind="picture", text=rows[0]["caption"])
-                    event.pop("summary", None)
+                    picture_row(event, rows[0]["caption"])
             if rows:
                 event["pictures"] = [{key: row[key] for key in ("id", "width", "height", "removed")} for row in rows]
-            shown.append(event)
-        result["events"] = shown
 
     def check_send_health(self):
         if self.away_status() is not None:
