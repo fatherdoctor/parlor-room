@@ -346,7 +346,7 @@ HTTP answer or the socket answer. The audit result is the `error` word.
    trigger stays unused.
 8. `store.append`, then `fanout.stage`, which opens a mention trigger only when `sender.role` is `operator`.
    Then `triggers.handoff`, only when `policy.allows_handoff` is above 0; the default is 0. Section 4.7
-   of the [room design](designs/card-171.md) holds the exact signatures.
+   of the [room design](designs/shared-room-v02.md) holds the exact signatures.
 9. Commit. Then `wake.consider(room_id, seq)` outside the transaction, because step 8 can have
    opened a trigger.
 
@@ -703,7 +703,7 @@ A new outcome to avoid adds a row here in the same pull request, with its owner 
 
 ## 10. The room design: what it adds to this page
 
-The room design is [docs/designs/card-171.md](designs/card-171.md) (called "the design" below). It moves no module
+The room design is [docs/designs/shared-room-v02.md](designs/shared-room-v02.md) (called "the design" below). It moves no module
 and no file owner. It fixes the points below, which this page did not state. Each point names the section of the
 design that holds the detail.
 

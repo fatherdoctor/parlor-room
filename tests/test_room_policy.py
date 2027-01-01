@@ -1,6 +1,6 @@
 """The reply policy over the real store and the real rate counter in a temporary folder.
 
-`triggers.cancel` is a fake that records its calls, as the design asks (section 11, task 17). The table
+`triggers.cancel` is a fake that records its calls, so a test sees what the policy cancels. The table
 `reply_triggers` is a stand-in with the columns of the room design, section 6.2, that
 the policy reads, so these tests hold whatever the other modules store beside them. A reply is made as the member
 pipeline makes it: the trigger is used and the budget gate runs in one transaction, and a refusal rolls both back.

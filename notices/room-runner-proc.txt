@@ -1,3 +1,4 @@
-Room runner process control is an original implementation of the task 59 design.
-The two-pass descendant watch follows the approach credited in that design to
-feishu-agent-bridge (procs.py, MIT). No upstream source was copied.
+Room runner process control is an original implementation of the room design
+(docs/designs/shared-room-v02.md, section 4.6).
+The two-pass descendant watch follows the approach of feishu-agent-bridge
+(procs.py, MIT), credited in docs/sources/index.md. No upstream source was copied.

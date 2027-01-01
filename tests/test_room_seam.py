@@ -1,12 +1,11 @@
-"""One ask, end to end: the first place where the real room modules meet (room design, task 60).
+"""One ask, end to end: the first place where the real room modules meet.
 
 One operator message names one member. That member runs `read`, `working`, `post` and `post` again, and a second
 member reads the three lines. The pipeline, store, rate counter, mention parser, deliveries, triggers, policy, images,
 member socket and member command are the real ones. Only the wake controller is a fake, so nobody is woken. The member
 command runs as a process of its own, so the kernel names a real caller and the walk up its process tree is real.
 
-No module is changed for this file. A difference between two modules is a new issue that names the module and the
-line here. The room, members, tokens and messages are invented, and every file and socket lies in a temporary folder.
+The room, members, tokens and messages are invented, and every file and socket lies in a temporary folder.
 """
 
 import contextlib
