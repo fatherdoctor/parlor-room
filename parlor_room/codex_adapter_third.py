@@ -19,6 +19,7 @@ from . import files, pictures, transcript
 from .codex_adapter_more import LIST_RETRY, SETTINGS, is_wider
 from .codex_adapter_parts import CodexRejected
 from .messages import validate_message
+from .transcript_parts import codex_made
 
 MAX_HANDLES = 64  # The queued sends that stay editable. The oldest one goes first.
 INVALID_REQUEST = -32600
@@ -428,7 +429,7 @@ class Rollout(transcript.TranscriptAdapter):
                 if names:
                     self.evidence[item] = dict(names=names, hash=pictures.digest(text), time=stamp, turn=turn)
         made = row["payload"].get("item")
-        if item and isinstance(made, dict) and made.get("type") == "ImageGeneration":
+        if item and isinstance(made, dict) and codex_made(made):
             self.made.add(offset)
         self.identities[offset] = (item, turn)
         return stamp, offset, entries, context, None
@@ -464,13 +465,16 @@ class Rollout(transcript.TranscriptAdapter):
                     self.before.loose.setdefault((cursor, None), [(entry, None) for entry in row[2]])
             end, index = transcript.cursor_place(cursor)[:2] if cursor is not None else (info.st_size, None)
             found = self.history(source, info, end, paging=cursor is not None, before=index)
+            # Only the last record of an item counts, also when it has no picture and an earlier one does.
+            newest = {ids[0]: place for place, ids in sorted(self.identities.items())}
             for event in found[0]:
                 offset = int(event["id"].split(":")[1])
-                if offset in self.made and (name := self.identities[offset][0]) not in known:
+                if (offset in self.made and (name := self.identities[offset][0]) not in known
+                        and newest[name] == offset):
                     # The scan drops the bytes of a picture, so its record is read again.
                     source.seek(offset)
                     made = json.loads(source.readline(transcript.MAX_RECORD + 1))
-                    self.images[name] = made["payload"]["item"].get("result")
+                    self.images[name] = codex_made(made["payload"]["item"])
             # A replacement during the scan can leave the first descriptor readable.
             with open_rollout(root, self.path, owner) as (check, now):
                 if ((now.st_dev, now.st_ino) != key or now.st_size < info.st_size
@@ -506,11 +510,11 @@ class Rollout(transcript.TranscriptAdapter):
 
 
 def _keep_made(self, images, thread):
-    """Keep pictures that Codex made for the owner-checked preview."""
+    """Keep pictures that Codex made for the owner-checked preview. The bytes alone say the type of each."""
     kept = {}
     for name, encoded in images.items():
         try:
-            clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES, "image/png")[1]
+            clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES)[1]
             if self.save_generated is not None:
                 self.save_generated(name, clean)
                 kept[name] = None
