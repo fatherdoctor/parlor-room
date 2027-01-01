@@ -30,14 +30,15 @@ decision on that risk.
 | "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
 | The sign-in notice at every opening of the Exchange window | 3.10 | Gone. The window of this snapshot has no such notice, and none comes back. |
 | The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello`, which announces a value of that site (section 6.2). |
-| The invitation lives 24 hours | 3.3, C1.7 | 2 hours, as proposed in section 15, point 4. |
+| The invitation lives 24 hours | 3.3, C1.7 | The project owner decides whether to shorten it to 2 hours (section 15, point 4). |
 
-**Two more proposals require the owner's approval** (section 15, points 1 and 2):
+**The project owner decides whether to approve these three proposals** (section 15, points 1, 2 and 4):
 
 - "None is a route: the page cannot make, show or replace a secret" (3.3, C1.7). The approved second screen has
   the invitation in the page. This page gives it two routes, each with a touch, and keeps the terminal commands.
 - "Parlor Room writes nothing into `main`" (1.2). In a repository without any commit, this page proposes one
   commit on `main` (section 8).
+- This page proposes shortening the invitation lifetime from 24 hours to 2 hours (section 6.1).
 
 **Web sources.** GitHub's and git's pages were read on 2026-12-29, in short excerpts. Section 14
 lists each address, what was read there, and what was not found. No outside code ran, and no real token was used:
@@ -1023,8 +1024,9 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
 3. **A token when the carrier runs in the server's own account** (section 4.2). **Recommendation:** allow it, and
    say before the token is given that programs of that account can read the file. The independent
    security review by a model other than Gemini decides on the risk before a build.
-4. **An invitation that lives 2 hours and not 24** (section 6.1). **Recommendation:** yes. Both owners are there at
-   the same time anyway, and a new invitation costs one press.
+4. **Shortening the invitation lifetime from 24 hours to 2 hours** (section 6.1). The project owner decides
+   whether to approve this change. The recommendation is to shorten it because both owners are there at the
+   same time and a new invitation costs one press.
 5. **The added words.** The tables of sections 2, 7 and 10, the part "Which token you need" (section 3) and the
    Settings line have words that the approved drawings do not have: above all the place where the other owner puts
    the invitation, and the sentence about the token file. **Recommendation:** look at them once with the first

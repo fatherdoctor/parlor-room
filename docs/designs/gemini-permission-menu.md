@@ -189,7 +189,7 @@ text goes out as today.
 - When the rows above are equal too: the size and the file of the conversation's record are kept with the open
   request, and a change closes it with no buttons. Whether `agy` writes a row between two questions is [open, A4].
   If it writes none, such a second question keeps the card of the first, with the same text, the same rows above
-  and one number at most. Acceptance of this case requires the owner's decision.
+  and one number at most. The project owner decides whether to accept this case.
 
 ## 6. The captures
 
