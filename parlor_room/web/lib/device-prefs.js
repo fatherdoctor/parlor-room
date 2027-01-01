@@ -97,19 +97,36 @@ export function saveDraft(id, text, room = false, storage = browserStorage()) {
   }
 }
 
-// Removes every saved chat and room draft from this browser, leaving device preferences and other keys alone.
-export function clearDrafts(storage = browserStorage()) {
-  if (!storage) return;
+// Collect names before removing anything, since removal can change the order.
+function draftNames(storage, includeRooms) {
   const names = [];
   try {
-    for (let index = 0; index < storage.length; index += 1) {
+    for (let index = 0; index < storage?.length; index += 1) {
       const name = storage.key(index);
-      if (name?.startsWith(DRAFT_PREFIX) || name?.startsWith(ROOM_DRAFT_PREFIX)) names.push(name);
+      if (name?.startsWith(DRAFT_PREFIX) || (includeRooms && name?.startsWith(ROOM_DRAFT_PREFIX))) names.push(name);
     }
   } catch {
-    return;
+    return [];
   }
-  for (const name of names) {
+  return names;
+}
+
+// Older pages saved chat drafts in the tab. Once both stores belong to the same person, a browser edit wins.
+export function moveChatDrafts(session, storage) {
+  for (const name of draftNames(session, false)) {
+    try {
+      const text = session.getItem(name);
+      if (text && storage.getItem(name) === null) storage.setItem(name, text);
+      session.removeItem(name);
+    } catch {
+      // Keep the tab copy for another reload if storage refused the move.
+    }
+  }
+}
+
+// Removes every saved chat and room draft from this browser, leaving device preferences and other keys alone.
+export function clearDrafts(storage = browserStorage()) {
+  for (const name of draftNames(storage, true)) {
     try {
       storage.removeItem(name);
     } catch {

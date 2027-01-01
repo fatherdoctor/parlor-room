@@ -1,6 +1,6 @@
 // Who uses this page, and what that person may do. This slice only decides what the page offers, and protects nothing: the
 // server checks each request by itself. When the person changes or signs out, this file empties the page: it loads again.
-import { browserSession, browserStorage, clearDrafts } from "../lib/device-prefs.js";
+import { browserSession, browserStorage, clearDrafts, moveChatDrafts } from "../lib/device-prefs.js";
 import { request } from "./api.js";
 import { createSlice, getState } from "./store.js";
 import { currentView } from "./view.js";
@@ -79,9 +79,12 @@ function show(answer) {
 // Runs before any room is drawn. Posts and saved drafts of another person go, and so do any that nobody is named for:
 // a request that ended while the page was closing can have written one after `forget`.
 function keepOwnPosts() {
+  let ownTab;
   try {
     const session = browserSession();
-    if (session && session.getItem(WHOSE) !== known) {
+    if (session?.getItem(WHOSE) === known) {
+      ownTab = session;
+    } else if (session) {
       session.clear();
       session.setItem(WHOSE, known);
     }
@@ -94,6 +97,7 @@ function keepOwnPosts() {
       clearDrafts(storage);
       storage.setItem(WHOSE, known);
     }
+    if (ownTab && storage) moveChatDrafts(ownTab, storage);
   } catch {
     // As above.
   }
