@@ -14,12 +14,14 @@ const COPIED_MS = 1500;
 // command keeps the word.
 const STARTS = ["claude", "codex", "agy"];
 const PUT_OFF = { not_now: "Not now", taken_back: "Taken back" };
-// `find` sees one program more, `gemini`, and no command stands for it. It is Gemini CLI, and not Antigravity (`agy`),
-// which has a command of its own. The words then say how to read a session of it, and which program to start for a chat.
-export const NO_START = "Gemini CLI has no start command: to read a session of it, run parlor-room join in its "
-  + "terminal; for a chat the page can write to, start Claude Code, Codex or Antigravity.";
 
 export const startCommand = program => STARTS.includes(program) ? `parlor-room start-agent ${program}` : null;
+
+export function JoinOrStart() {
+  return html`To read a running Gemini CLI session, use <code>parlor-room join</code> from a terminal in the same account,
+    choose the session if prompted, and press Allow on the page. For a new writable chat, choose Claude Code, Codex or
+    Antigravity under Add another agent. For example, in your work folder run <${Command} words=${startCommand("claude")} />.`;
+}
 
 // A command to paste into a terminal, with "Copy". Without the clipboard the words are selected instead.
 export function Command({ words }) {

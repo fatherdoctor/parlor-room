@@ -35,10 +35,11 @@ SENTENCES = {
     "restarted": "{name} was started again. Run: parlor-room join (in its terminal)",
     "plain_terminal": "{name} runs in a plain terminal, so the page can only read it. "
                       "Next time start it with: parlor-room start-agent {program}",
-    # For a program outside `STARTS`. Antigravity (`agy`) has a start command of its own; Gemini CLI has none.
-    "plain_terminal_none": "{name} runs in a plain terminal, so the page can only read it. Gemini CLI has no start "
-                           "command: to read a session of it, run parlor-room join in its terminal; for a chat the "
-                           "page can write to, start Claude Code, Codex or Antigravity",
+    "plain_terminal_none": "{name} runs in a plain terminal, so the page can only read it. "
+                           "To read a running Gemini CLI session, use parlor-room join from a terminal in the same "
+                           "account, choose the session if prompted, and press Allow on the page. "
+                           "For a new writable chat, choose Claude Code, Codex or Antigravity under Add another agent. "
+                           "For example, in your work folder run: parlor-room start-agent claude",
     "waits": "{name} waits for you. Open the page and press Allow.",
     "no_messages": '{name} gets no messages from the page: the switch "You can write to it" is off',
     "stopped": "{name} gets no messages from the page: its owner's stop file is set: parlor-room stop {short} --off",
