@@ -59,7 +59,7 @@ function Result({ result, entries, choose }) {
 }
 
 // The sentences of the status line.
-function statusLines({ state, more, unread, words }, count, entries) {
+function statusLines({ state, more, unread, week = [], words }, count, entries) {
   if (state === "busy") return ["Searching…"];
   if (state === "failed") return [words];
   if (state !== "done") return [];
@@ -70,6 +70,8 @@ function statusLines({ state, more, unread, words }, count, entries) {
     const rest = names.length > NAMED ? ` and ${names.length - NAMED} more` : "";
     lines.push(`Not all messages were searched in: ${names.slice(0, NAMED).join(", ")}${rest}.`);
   }
+  // `week` names the chats with older messages that the search did not read.
+  if (week.some(id => entries.has(id))) lines.push("An agent's chat is searched for the last 7 days.");
   return lines;
 }
 

@@ -16,9 +16,9 @@ from unittest.mock import patch
 from uuid import UUID
 
 from parlor_room.search import transcript as search
-from parlor_room.search.match import Hit, MAX_HITS, Query
+from parlor_room.search.match import Hit, MAX_HITS, Query, WEEK
 from parlor_room.sessions import Session
-from parlor_room.transcript import MAX_TAIL, ReadBefore, process_start
+from parlor_room.transcript import MAX_EVENTS, MAX_TAIL, ReadBefore, process_start
 from parlor_room.transcript_file import HISTORY_SECONDS, event_id, open_transcript
 
 
@@ -251,23 +251,56 @@ class NotFoundTests(SearchTranscriptCase):
 
 
 class WeekTests(SearchTranscriptCase):
-    def test_a_record_of_eight_days_ago_is_not_found_and_the_walk_is_whole(self):
-        """(the records of the seven days, the numbers of the records that a hit comes from)."""
-        old = claude_message(f"the {WORD} is here, long ago", 8 * 86400 + 60, 0)
+    def test_a_shown_message_is_found_at_any_age_and_the_walk_says_when_it_ended_at_the_seven_days(self):
+        """(the walk, its records, the numbers of the records that a hit comes from, whether all was read)."""
+        day = 86400
+
+        def worded(seconds_ago, number):
+            return claude_message(f"the {WORD} is here", seconds_ago, number)
+
+        def ordinary(count, seconds_ago, first):
+            return [claude_message(f"an ordinary message {number}", seconds_ago + count - number, first + number)
+                    for number in range(count)]
+
+        split = {"type": "assistant", "timestamp": stamp(9 * day), "uuid": str(UUID(int=0)),
+                 "message": {"role": "assistant", "content": [
+                     {"type": "text", "text": f"the {WORD} is here"},
+                     {"type": "text", "text": "an ordinary message"}]}}
+        untimed = {"type": "assistant", "uuid": str(UUID(int=0)),
+                   "message": {"role": "assistant", "content": [{"type": "text", "text": f"the {WORD} is here"}]}}
+        snapshot_note = {"type": "file-history-snapshot", "messageId": "m0"}
+
         cases = (
-            ("only the old record", [old], []),
-            ("the old record and a newer one", [old, claude_message(f"the {WORD} is here", 60, 1)], [1]),
+            ("all shown messages are old", [worded(9 * day, 0), *ordinary(1, 8 * day, 1)], [0], True),
+            ("an old and a young message are shown", [worded(8 * day, 0), worded(60, 1)], [1, 0], True),
+            ("an old record below a full view", [worded(9 * day, 0), *ordinary(MAX_EVENTS, 60, 1)], [], WEEK),
+            ("an ordinary old record below young history",
+             [*ordinary(1, 9 * day, 0), worded(5 * 3600, 1), *ordinary(MAX_EVENTS, 5 * 3600, 2)], [1], WEEK),
+            ("a cutoff before a metadata line with a newer timestamp",
+             [{**snapshot_note, "timestamp": stamp(60)}, *ordinary(1, 9 * day, 0),
+              worded(5 * 3600, 1), *ordinary(MAX_EVENTS, 5 * 3600, 2)], [1], WEEK),
+            ("a full view of old messages", [worded(10 * day, 0), worded(9 * day, 1),
+                                             *ordinary(MAX_EVENTS - 1, 8 * day, 2)], [1], WEEK),
+            ("an unshown old block in a split record", [split, *ordinary(MAX_EVENTS - 1, 8 * day, 1)], [], WEEK),
+            ("a metadata line before old shown messages", [snapshot_note, worded(9 * day, 1), *ordinary(1, 8 * day, 2)],
+             [1], True),
+            ("a shown message with no timestamp", [untimed, *ordinary(1, 60, 1)], [0], True),
+            ("a short young chat", [worded(60, 0), *ordinary(1, 30, 1)], [0], True),
         )
-        for name, records, found in cases:
+        for name, records, found, whole in cases:
             with self.subTest(walk=name):
                 write(self.path, records)
-                hits, complete = self.search(self.session())
+                session = self.session()
+                hits, complete = self.search(session)
                 self.assertEqual([hit.id.split(":")[1] for hit in hits], [str(UUID(int=number)) for number in found])
-                self.assertTrue(complete)
+                self.assertEqual(complete, whole)
+                view = self.view(session)
+                for hit in hits:
+                    self.assertTrue(self.holds(session, view, hit), "No page of history holds this hit")
 
     def test_a_long_old_file_is_not_read_to_its_start(self):
         """Every record of the file is older than the seven days and holds no query, so only the time of the first
-        line of each MAX_TAIL bytes ends the walk, after its first block."""
+        line of each MAX_TAIL bytes ends the walk, at the oldest record that the view shows."""
         records = []
         for number in range(400):
             row = claude_message(f"an ordinary message {number}", 8 * 86400 + number, number)
@@ -293,7 +326,7 @@ class WeekTests(SearchTranscriptCase):
         with patch.object(ReadBefore, "read", block), patch.object(search, "recorded_time", record_time):
             hits, complete = search.search_transcript(session, Query(WORD), time.monotonic() + 60)
         self.assertEqual(hits, [])
-        self.assertTrue(complete)
+        self.assertEqual(complete, WEEK)
         self.assertLessEqual(len(blocks), 2, "The walk read the long old file to its start")
         self.assertTrue(counted, "The walk read no line of the file for its time")
         self.assertLessEqual(len(counted), 2, "The walk read a record for every line of the file")

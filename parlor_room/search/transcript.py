@@ -7,7 +7,7 @@ from collections import deque
 from .. import files, transcript
 from ..transcript import recorded_time
 from ..transcript_file import HISTORY_SECONDS, event_id, open_transcript
-from .match import Hit, MAX_HITS
+from .match import Hit, MAX_HITS, WEEK
 
 
 MAX_SCAN = 64 * 1024 * 1024   # bytes of one transcript that one search reads
@@ -15,8 +15,9 @@ AFTER_LINES = 30              # the records after a hit that its page of history
 
 
 def search_transcript(session, query, deadline):
-    """The newest hits of a session with a transcript, at most MAX_HITS, newest first, and whether all was read. The
-    walk ends at `deadline`, the share of this chat."""
+    """The newest hits of a session with a transcript, at most MAX_HITS, newest first, and whether all was read: WEEK
+    when the walk ended at the seven days. The records that the view of the chat shows are read also when they are
+    older. The walk ends at `deadline`, the share of this chat."""
     adapter = session.adapter
     if adapter.generation is None:
         # The first read of a session takes the lock itself, so it runs outside this one.
@@ -31,6 +32,13 @@ def search_transcript(session, query, deadline):
         if f"{info.st_dev}:{info.st_ino}" != adapter.generation:
             source.close()
             raise ValueError("The transcript changed")
+        # What the open view shows: its oldest record, its event IDs, and whether it already stopped at the seven days
+        # or left nothing unread below it.
+        shown = adapter.before.rows or ()
+        oldest = shown[0][0] if shown else info.st_size
+        shown_ids = {event["id"] for _, event in shown}
+        view_week = adapter.before.view_week
+        view_unread = bool(adapter.before.unread) or not shown
     # The lock ends here: the walk reads the file it opened itself, while a stream and a send need the lock.
     hits, recent = [], deque()  # `recent` holds the places of the AFTER_LINES records just above the current one
     seen = set()  # The event IDs already found: one record written twice gives one hit, as the page shows one.
@@ -38,7 +46,8 @@ def search_transcript(session, query, deadline):
     newest = 0  # The place of the newest record the walk has read, which is the first one it yields
     week = time.time() - HISTORY_SECONDS
     scan = transcript.HistoryScan(MAX_SCAN)
-    block = None  # The block of MAX_TAIL bytes that the last walked line stood in
+    block = None  # The block of MAX_TAIL bytes that the last timed line stood in
+    old = False
     with source:
         for offset, stop, line in transcript.complete_lines_backwards(source, info.st_size, scan):
             if len(hits) >= MAX_HITS:
@@ -47,32 +56,44 @@ def search_transcript(session, query, deadline):
                 break
             if not newest:
                 newest = stop + 1  # A record whose newline is not there yet is never yielded.
+            below_view = offset < oldest
             matched = query.may_match(line)
             key = offset // transcript.MAX_TAIL
-            # A line that can hold no match costs no read, but the first line of each block of MAX_TAIL bytes is read
-            # for its time too, so that a long old file ends the walk near the end of the file.
-            if matched or key != block:
-                block = key
+            # Sample the time to stop near the end of a long old file. In unread history, check each record for
+            # the cutoff so a newer timestamp on a nearby metadata record cannot hide it.
+            if matched or key != block or (below_view and view_unread):
                 try:
                     row = json.loads(line)
                 except (ValueError, RecursionError):
                     row = None
                 if isinstance(row, dict):
-                    # The search wants messages and the page masks a tool row only, so it reads the record itself
-                    # and asks the format for its rows: no tool text is masked on the way.
                     recorded = recorded_time(row.get(adapter.format.timestamp_key))
-                    # A record with no time shows on no page, so the walk skips it.
                     if recorded is not None:
-                        if recorded < week:
-                            # A page of history shows neither this record nor any older one, so the walk is whole.
+                        block = key
+                        old = recorded < week
+                    young = recorded is not None and not old
+                    if below_view and view_unread and recorded is not None and not young:
+                        if any(entry.text for entry in adapter.format.display(row)):
+                            return (hits, WEEK)
+                    if matched and (young or not below_view):
+                        allowed = None if young else shown_ids
+                        # The page of a hit ends at the AFTER_LINES records after it, or at the newest record of
+                        # the walk when fewer come after it.
+                        at = str(recent[0] if len(recent) >= AFTER_LINES else newest)
+                        stamp = int(recorded) if recorded is not None and recorded >= 1 else None
+                        found, overflow = _hits(query, adapter.format.display(row), info,
+                                                adapter.format.step(row, offset), at, stamp,
+                                                MAX_HITS - len(hits), seen, allowed)
+                        hits.extend(found)
+                        if overflow:
+                            left = True
                             break
-                        if matched:
-                            # The page of a hit ends at the AFTER_LINES records after it, or at the newest record of
-                            # the walk when fewer come after it.
-                            at = str(recent[0] if len(recent) >= AFTER_LINES else newest)
-                            hits.extend(_hits(query, adapter.format.display(row), info,
-                                              adapter.format.step(row, offset), at, int(recorded),
-                                              MAX_HITS - len(hits), seen))
+            if offset <= oldest and not view_unread:
+                # The open view already read to the start, or stopped right here at the seven days.
+                if view_week:
+                    return (hits, WEEK)
+                if old:
+                    return (hits, True)
             # Every record counts for the place of the hits above it, even one that holds no message at all.
             recent.append(stop + 1)
             if len(recent) > AFTER_LINES:
@@ -80,27 +101,29 @@ def search_transcript(session, query, deadline):
             if time.monotonic() > deadline:
                 left = True
                 break
-    return (hits, not left and scan.earlier is None)
+    complete = not left and scan.earlier is None
+    return (hits, WEEK if complete and view_week else complete)
 
 
-def _hits(query, rows, info, step, at, recorded, room, seen):
-    """Up to `room` hits of one record, newest first, each on the page `at`. Every row counts for its place in the
-    record, and so do the ones that are not messages; an ID already found gives no second hit."""
+def _hits(query, rows, info, step, at, recorded, room, seen, allowed=None):
+    """Up to `room` hits of one record, newest first, each on the page `at`, and whether another match of this record
+    did not fit. Every row counts for its place in the record, and so do the ones that are not messages; an ID already
+    found gives no second hit."""
     found = []
     for index in range(len(rows) - 1, -1, -1):
-        if len(found) >= room:
-            break
         row = rows[index]
         if row.kind != "message" or not row.text:
+            continue
+        identifier = event_id(info, step, index)
+        if identifier in seen or (allowed is not None and identifier not in allowed):
             continue
         # The line that names a file, with its path, is no text to find.
         named = row.role == "user" and files.shown(row.text)
         preview = query.find(named[0] if named else row.text)
         if preview is None:
             continue
-        identifier = event_id(info, step, index)
-        if identifier in seen:
-            continue
+        if len(found) >= room:
+            return found, True
         seen.add(identifier)
         found.append(Hit(identifier, at, row.role, preview, recorded))
-    return found
+    return found, False

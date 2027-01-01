@@ -18,7 +18,7 @@ from unittest.mock import patch
 from parlor_room import sessions_api, settings_api
 from parlor_room.room.pipeline import Refusal
 from parlor_room.search import chats
-from parlor_room.search.match import Hit, MAX_HITS, Preview
+from parlor_room.search.match import Hit, MAX_HITS, Preview, WEEK
 from parlor_room.sessions import Session
 
 
@@ -165,7 +165,7 @@ class ListTests(ChatsCase):
 
     def test_an_empty_list_gives_an_empty_answer(self):
         """A site with no session the person allowed and no room holds no chat to search."""
-        self.assertEqual(self.search(self.settings(), {}), {"results": [], "more": False, "unread": []})
+        self.assertEqual(self.search(self.settings(), {}), {"results": [], "more": False, "unread": [], "week": []})
 
 
 class KindTests(ChatsCase):
@@ -331,17 +331,19 @@ class OrderTests(ChatsCase):
 
 
 class AnswerTests(ChatsCase):
-    def test_more_and_unread_say_what_the_answer_does_not_hold(self):
-        """(what the chats gave, how many hits the answer holds, `more`, `unread`)."""
+    def test_more_unread_and_week_say_what_the_answer_does_not_hold(self):
+        """(what the chats gave, how many hits the answer holds, `more`, `unread`, `week`)."""
         many = [hit(f"m{number}", 1000 - number) for number in range(MAX_HITS + 1)]
         full = [hit(f"f{number}", 1000 - number) for number in range(MAX_HITS)]
         cases = (
-            ("51 hits in all", {"alpha": (many[:26], True), "beta": (many[26:], True)}, MAX_HITS, True, []),
-            ("MAX_HITS hits and not all read", {"alpha": (full, False)}, MAX_HITS, True, []),
-            ("MAX_HITS hits and all read", {"alpha": (full, True)}, MAX_HITS, False, []),
-            ("3 hits and not all read", {"alpha": (many[:3], False)}, 3, False, ["alpha"]),
+            ("51 hits in all", {"alpha": (many[:26], True), "beta": (many[26:], True)}, MAX_HITS, True, [], []),
+            ("MAX_HITS hits and not all read", {"alpha": (full, False)}, MAX_HITS, True, [], []),
+            ("MAX_HITS hits and all read", {"alpha": (full, True)}, MAX_HITS, False, [], []),
+            ("3 hits and not all read", {"alpha": (many[:3], False)}, 3, False, ["alpha"], []),
+            ("3 hits and an end at the seven days", {"alpha": (many[:3], WEEK)}, 3, False, [], ["alpha"]),
+            ("no hit and an end at the seven days", {"beta": ([], WEEK)}, 0, False, [], ["beta"]),
         )
-        for name, table, count, more, unread in cases:
+        for name, table, count, more, unread, week in cases:
             with self.subTest(answer=name):
                 self.asked.clear()
                 settings = self.settings(sessions=[session("alpha"), session("beta")])
@@ -349,6 +351,7 @@ class AnswerTests(ChatsCase):
                 self.assertEqual(len(answer["results"]), count)
                 self.assertEqual(answer["more"], more)
                 self.assertEqual(answer["unread"], unread)
+                self.assertEqual(answer["week"], week)
 
 
 if __name__ == "__main__":

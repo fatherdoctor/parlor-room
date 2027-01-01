@@ -136,7 +136,7 @@ async function reach(job, entry, hit) {
   if (room) {
     setRoomUi("found", chat, windowFeed(generation, page, job));
   } else {
-    state.found = { events: page.events, earlier: page.earlier };
+    state.found = { events: page.events, earlier: page.earlier, week: page.week === true };
     renderEvents(state);
     renderFooter();
   }
