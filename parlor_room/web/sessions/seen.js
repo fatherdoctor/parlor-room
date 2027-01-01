@@ -16,14 +16,14 @@ export function seenMark(chat) {
   }
 }
 
-// Which of two marks came later. The time says it, unless two replies share a second: then the place of each in the
-// transcript of the window that writes decides, where it holds both. A message that window does not hold tells nothing
-// of the order, and then the mark it already holds stays.
+// Transcript order decides when both replies are present. Otherwise the time is the only available evidence.
+// An empty ID is the initial mark of a chat with no replies, so any shown reply follows it.
 function later(known, next, transcript) {
-  if (next.at !== known.at) return next.at > known.at;
+  if (!known.id && next.id) return true;
   const place = id => transcript.findIndex(item => item?.id === id);
   const seen = place(next.id), held = place(known.id);
-  return seen !== -1 && held !== -1 && seen > held;
+  if (seen !== -1 && held !== -1) return seen > held;
+  return next.at > known.at;
 }
 
 // True when the mark changed. Another window of this device can have moved the mark past what this window has seen:

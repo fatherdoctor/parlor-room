@@ -173,6 +173,12 @@ test("the mark of a window moves forward only, by the second and by the order of
     for (const [what, held, shown, wanted, moved] of [
       ["a newer second moves the mark", { id: "moss-9", at: 10 },
         { last: { id: "moss-10", at: 11 }, holds: ["moss-9", "moss-10"] }, { id: "moss-10", at: 11 }, true],
+      ["transcript order wins over an earlier time", { id: "moss-9", at: 10 },
+        { last: { id: "moss-10", at: 0 }, holds: ["moss-9", "moss-10"] }, { id: "moss-10", at: 0 }, true],
+      ["transcript order wins over a later time", { id: "moss-10", at: 10 },
+        { last: { id: "moss-9", at: 11 }, holds: ["moss-9", "moss-10"] }, { id: "moss-10", at: 10 }, false],
+      ["the first reply replaces an empty mark", { id: "", at: 10 },
+        { last: { id: "moss-1", at: 10 }, holds: ["moss-1"] }, { id: "moss-1", at: 10 }, true],
       ["an older second does not", { id: "moss-10", at: 10 },
         { last: { id: "moss-8", at: 9 }, holds: ["moss-8"] }, { id: "moss-10", at: 10 }, false],
       ["the same second, in the order of the transcript", { id: "moss-9", at: 10 },
