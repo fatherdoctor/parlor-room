@@ -73,6 +73,11 @@ function MenuDialog({reason, entries, opener, onClose, title = "Not sent" }) {
     items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
   }
 
+  // The entry under a moving mouse takes the focus, so the mouse and the keys have one highlight. A touch only presses.
+  function point(event) {
+    if (event.pointerType === "mouse") event.currentTarget.focus({ preventScroll: true });
+  }
+
   return html`
     <dialog class="member-menu desktop-panel" ref=${dialog} aria-label=${title} aria-describedby="not-sent-reason"
       onClose=${onClose} onKeyDown=${press}>
@@ -80,7 +85,7 @@ function MenuDialog({reason, entries, opener, onClose, title = "Not sent" }) {
         <div class="menu-why"><strong>${title}</strong><span id="not-sent-reason">${reason}</span></div>
         ${entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${title}>
           ${entries.map(entry => html`<button type="button" class="quiet" role="menuitem" key=${entry.words}
-            onClick=${() => run(entry)}>${entry.words}</button>`)}
+            onPointerMove=${point} onClick=${() => run(entry)}>${entry.words}</button>`)}
         </div>`}
         <p class="menu-note" role="status">${note}</p>
       </div>

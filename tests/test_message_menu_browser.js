@@ -1,4 +1,5 @@
-// The menu at "Check options" while the list of messages is drawn anew under it, in a chat and in a room.
+// The menu at "Check options" while the list of messages is drawn anew under it, in a chat and in a room, and the one
+// highlight of its entries, which the menu of a face has too.
 // Runs with playwright and Chromium (set CHROMIUM_PATH for a system browser) and is skipped without them, as in
 // tests/test_chat_files.js. The shared harnesses answer every route, and every message is invented.
 const assert = require("node:assert/strict");
@@ -86,6 +87,89 @@ for (const [at, size] of VIEWS) {
       });
     }, { viewport: size.viewport, touch: Boolean(size.hasTouch), send: sendInRoom });
   });
+}
+
+// The place and the look of each entry of the open menu, and what the picker of names has for its selected row.
+const drawn = (page, title) => menu(page).evaluate((node, selector) => {
+  const look = one => {
+    const { backgroundColor, boxShadow, outlineStyle, outlineWidth } = getComputedStyle(one);
+    return { ground: backgroundColor, shadow: boxShadow, outline: outlineStyle === "none" ? "none" : `${outlineStyle} ${outlineWidth}` };
+  };
+  const probe = document.createElement("div");
+  probe.style.cssText = "background: var(--current); box-shadow: inset 4px 0 var(--signal)";
+  node.append(probe);
+  const wanted = look(probe);
+  probe.remove();
+  const inside = node.getBoundingClientRect().left + node.clientLeft;
+  return {
+    wanted, width: node.clientWidth, title: node.querySelector(selector).getBoundingClientRect().left - inside,
+    color: getComputedStyle(node).color,
+    entries: [...node.querySelectorAll("[role=menuitem]")].map(entry => {
+      const words = document.createRange();
+      words.selectNodeContents(entry);
+      const box = entry.getBoundingClientRect(), style = getComputedStyle(entry);
+      return { look: look(entry), left: box.left - inside, width: box.width, words: words.getBoundingClientRect().left - inside,
+        frame: [style.borderTopLeftRadius, style.borderTopStyle, style.borderTopWidth, style.color] };
+    }),
+  };
+}, title);
+
+async function oneHighlight(page, title) {
+  await menu(page).waitFor();
+  const plain = { ground: "rgba(0, 0, 0, 0)", shadow: "none", outline: "none" };
+  const entry = index => menu(page).locator("[role=menuitem]").nth(index);
+  const point = async index => {
+    const { x, y, width, height } = await entry(index).boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+  };
+  const { wanted, ...place } = await drawn(page, title);
+  assert.ok(place.entries.length > 2);
+  assert.notEqual(wanted.ground, plain.ground);
+  for (const { left, width, words, frame } of place.entries) {
+    assert.ok(Math.abs(left) <= 1 && Math.abs(width - place.width) <= 1, `an entry of ${width} px at ${left} in a menu of ${place.width}`);
+    assert.ok(words >= 8 && Math.abs(words - place.title) <= 1, `the words start at ${words}, the title at ${place.title}`);
+    assert.deepEqual(frame, ["0px", "solid", "1px", place.color]);
+  }
+  for (const [what, act, lit] of [
+    ["the menu opens", () => {}, 0],
+    ["the mouse is over the first entry", () => point(0), 0],
+    ["a touch moves over the second entry", () => entry(1).dispatchEvent("pointermove", { pointerType: "touch" }), 0],
+    ["the mouse moves to the second entry", () => point(1), 1],
+    ["arrow down, with the mouse still there", () => page.keyboard.press("ArrowDown"), 2],
+    ["arrow up", () => page.keyboard.press("ArrowUp"), 1],
+  ]) {
+    await act();
+    const { entries } = await drawn(page, title);
+    assert.deepEqual(entries.map(({ look }) => look), entries.map((_, index) => index === lit ? wanted : plain), what);
+  }
+  await page.emulateMedia({ forcedColors: "active" });
+  const outlines = (await drawn(page, title)).entries.map(({ look }) => look.outline !== "none");
+  assert.deepEqual(outlines, outlines.map((_, index) => index === 1), "forced colors keep the outline");
+}
+
+for (const [at, size] of VIEWS) {
+  for (const colorScheme of ["light", "dark"]) {
+    const scheme = page => page.evaluate(() => document.documentElement.dataset.scheme);
+    test(`the menu in a chat has one highlight, as wide as the menu: ${at}, ${colorScheme}`, async () => {
+      await withChat(async chat => {
+        const { page } = chat;
+        await failInChat(chat, false);
+        assert.equal(await scheme(page), colorScheme);
+        await again(page).click();
+        await oneHighlight(page, ".menu-why > strong");
+      }, { size: { ...size, colorScheme }, send: refuse });
+    });
+
+    test(`the menu of a face in a room has the same highlight: ${at}, ${colorScheme}`, async () => {
+      // This harness needs Playwright when it is loaded.
+      const { withRoom: withFaces } = require("./room_menu_page.js");
+      await withFaces(async ({ page }) => {
+        assert.equal(await scheme(page), colorScheme);
+        await page.locator(size.isMobile ? ".face-row button" : ".room-side .member[data-color]:not([data-role]) button.name").first().click();
+        await oneHighlight(page, ".member");
+      }, { viewport: size.viewport, touch: Boolean(size.hasTouch), colorScheme });
+    });
+  }
 }
 
 test("the menu closes when its message arrived, and when another chat opens", async () => {

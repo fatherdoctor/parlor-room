@@ -325,14 +325,17 @@
 @media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) and (any-pointer: coarse) {
   .member-menu .menu-items > button, .member-question button { min-width: 44px; min-height: 44px; }
 }
-.menu-body { padding: .5rem .75rem; }
-.menu-items { display: grid; }
-.menu-items > button { padding-inline: 0; border: 0; text-align: start; }
+/* An entry reaches over the padding of the menu to both edges, and its words stay in line with what stands above them. */
+.menu-body { --menu-side: .75rem; padding: .5rem var(--menu-side); }
+.menu-items { display: grid; margin-inline: calc(-1 * var(--menu-side)); }
+.menu-items > button { padding-inline: var(--menu-side); border: 0; text-align: start; }
+/* Also for a focus that came with the mouse. A look can draw the entry in use in another way. */
+.menu-items > button:focus { outline: 2px solid var(--accent); outline-offset: -3px; }
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
 @media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .member-menu { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); width: 100%; max-width: none; margin: 0; }
   .member-menu::backdrop { background: var(--backdrop); }
-  .menu-body { padding: .75rem var(--sheet-side) max(.75rem, var(--corner-bottom)); }
+  .menu-body { --menu-side: var(--sheet-side); padding: .75rem var(--menu-side) max(.75rem, var(--corner-bottom)); }
   .menu-items > button { min-height: 3.25rem; }
 }
 /* Two halves: member-menu.js puts Remove on the one that was not pressed before. */

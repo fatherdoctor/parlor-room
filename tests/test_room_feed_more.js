@@ -319,7 +319,10 @@ test("in full screen the controls stay clear of the round corners of a phone, an
       const away = async name => {
         for (const box of await page.locator(name).evaluateAll(nodes => nodes.filter(node => node.offsetWidth).map(node => {
           const { left, top, right, bottom } = node.getBoundingClientRect();
-          return [left, top, innerWidth - right, innerHeight - bottom];
+          // An entry of a menu fills its row to both edges, so its words have to stay clear.
+          const { paddingLeft, paddingRight } = getComputedStyle(node);
+          const [start, end] = node.matches(".menu-items > button") ? [paddingLeft, paddingRight].map(parseFloat) : [0, 0];
+          return [left + start, top, innerWidth - right + end, innerHeight - bottom];
         }))) {
           assert.ok(Math.min(box[0], box[2]) >= 19.5 && Math.min(box[1], box[3]) >= 17.5, `${name}: ${box}`);
         }

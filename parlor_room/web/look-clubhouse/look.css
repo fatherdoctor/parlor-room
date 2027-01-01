@@ -511,10 +511,22 @@
 @media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
-[data-look="clubhouse"] .room .menu-items button {
+[data-look="clubhouse"] .member-menu .menu-items > button {
   border-radius: 0;
   border-block-start: 1px solid var(--line);
   color: var(--text);
+  font-weight: 600;
+}
+/* The entry with the focus has the one highlight, as the selected row of the picker. The mouse gives an entry the focus
+   (member-menu.js, not-sent.js), so hover and press draw nothing of their own. */
+[data-look="clubhouse"] .member-menu .menu-items > button:not(:focus) { background-color: transparent; }
+[data-look="clubhouse"] .member-menu .menu-items > button:focus {
+  background-color: var(--current);
+  box-shadow: inset 4px 0 var(--signal);
+}
+/* Forced colors take the ground and the bar away, so the outline stays there. */
+@media (forced-colors: none) {
+  [data-look="clubhouse"] .member-menu .menu-items > button:focus { outline: none; }
 }
 [data-look="clubhouse"] .menu-note { font-size: .8125rem; }
 [data-look="clubhouse"] .draft-image {
