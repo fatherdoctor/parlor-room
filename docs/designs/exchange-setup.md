@@ -63,7 +63,7 @@ All three are invented.
 | 5 | Invitation and number | Both are on the second screen. The terminal commands stay. | 6 |
 | 6 | After setup | The Exchange window shows the repository and nothing about access. Access is changed under Settings. | 7 |
 | 7 | The build | Five parts, one after another. | 13 |
-| 8 | A brand-new repository | The person makes it. Parlor makes its own branch. One initial README commit on `main` in an empty repository is a proposal. | 8 |
+| 8 | A brand-new repository | The person makes it. Parlor makes its own branch. The project owner decides whether to allow one initial README commit on `main` in an empty repository. | 8 |
 | 9 | Each side | Sets up its own access on its own computer. Nothing about it crosses. | 9 |
 | 10 | Broken access | The line above the chat tells a refusal from a network that is away. "Repair" opens the choice of access alone. | 10 |
 | 11 | The token, complete | One permission, a list of four things to set, a button with a prefilled address, an end date, a trial. | 3, 12 |
