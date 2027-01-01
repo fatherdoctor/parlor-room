@@ -99,6 +99,12 @@ SENTENCES = {
     "stop_set": "{name}: stopped for {powers}. To end it, run in a terminal of your own: parlor-room stop {short} --off",
     "stop_off": "{name}: the stop for {powers} is off. What the page says counts again.",
     # The preview of the project instructions (`agent_rules.py`).
+    "rules_occupied": "A file already exists at {path}. Parlor left it in place.",
+    "rules_changed": "Check the Parlor instructions or allowance in {path}. The original text no longer appears "
+                     "exactly once, so Parlor left the file alone.",
+    "rules_link": "Parlor skipped {path} because the file or a folder is a link.",
+    "rules_damaged": "Parlor could not safely edit {path}. Check its size, encoding and format.",
+    "rules_failed": "Parlor could not finish updating {path}. Check the file and the agent's private folder.",
     "rules_question": "Add Parlor instructions for this folder?",
     "rules_notice": "Other sessions in this folder may use these instructions. Project files may be shared. "
                     "Start a new session to pick up the change. No keeps the link.",
