@@ -36,8 +36,8 @@ async function save(id, label, preview) {
       setChange(id, { review: true, note: "The preview changed. Review it again before choosing." });
       return;
     }
-    const written = await answered(request(PATH, { agent: id, version: preview.version, answer: "yes" }),
-      `add project instructions for ${label}`, WAIT_MS);
+    const written = await answered(request(PATH, { agent: id, version: preview.version, answer: "yes" },
+      `add project instructions for ${label}`), WAIT_MS);
     if (written?.agent !== id || written.answer !== "yes" || !Array.isArray(written.attention)) {
       throw new Error("Invalid answer");
     }
@@ -62,7 +62,10 @@ const previewStyle = {
   padding: ".75rem", borderRadius: ".5rem", background: "var(--raised)", fontSize: ".85rem",
 };
 const dialogStyle = { width: "min(30rem, calc(100% - 2rem))", boxSizing: "border-box", overflowWrap: "anywhere" };
-const rowLine = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: ".25rem .75rem" };
+const rowLine = { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between",
+  gap: ".25rem .75rem", paddingInlineStart: "3.25rem", color: "var(--muted)", fontSize: ".9rem" };
+const lineStyle = { marginBlock: ".75rem" };
+const summaryStyle = { paddingBlock: ".75rem", color: "var(--accent)", fontWeight: 600, cursor: "pointer" };
 
 function NoteDialog({ title, label, found, unavailable, busy, reading, problem, attention, onReview, onAdd, onClose }) {
   const dialog = useRef(null);
@@ -86,10 +89,10 @@ function NoteDialog({ title, label, found, unavailable, busy, reading, problem, 
       <h2 id=${title} tabindex="-1" ref=${heading}>Tell ${label} about Parlor?</h2>
       ${unavailable && html`<p class="join-where">${guidance}</p>`}
       ${found && html`
-        <p>${description}</p>
-        <p>All ${program} sessions in this folder get the note.</p>
-        <details>
-          <summary>See exactly what is added</summary>
+        <p style=${lineStyle}>${description}</p>
+        <p style=${lineStyle}>All ${program} sessions in this folder get the note.</p>
+        <details style=${{ marginBlockEnd: ".75rem" }}>
+          <summary style=${summaryStyle}>See exactly what is added</summary>
           <pre style=${previewStyle}>${found.text}</pre>
         </details>`}
       <div class="join-actions">

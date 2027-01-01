@@ -218,9 +218,11 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
     const programs = new Map(agents.map(({ id, program }) => [id, program]));
     const answers = new Map();
     await withPage(async ({ page, list, cardIn, showList, streamOf, hasFocus }) => {
-      await page.route("**/api/agents/rules**", route => {
+      await page.route("**/api/agents/rules**", async route => {
         if (route.request().method() === "POST") {
           const body = route.request().postDataJSON();
+          // A real answer takes a moment; the page has to wait for it.
+          await new Promise(done => setTimeout(done, 300));
           answers.set(body.agent, body.answer);
           return route.fulfill({ json: { agent: body.agent, answer: body.answer, attention: [] } });
         }
@@ -297,6 +299,7 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
       const reloaded = await openSettings();
       await addNote(reloaded("Rivet")).waitFor();
       assert.equal(await addNote(reloaded("Moss")).count(), 0);
-    }, { width, agents });
+    // With a chat open, as a phone with more than one chat otherwise starts on its list.
+    }, { width, agents, start: "#s=demo" });
   });
 }
