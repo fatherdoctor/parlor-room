@@ -19,7 +19,8 @@ sections 2, 7 and 10 take precedence over earlier descriptions. Both owners comp
 its own agents and can add more later. Neither owner has to confirm the other side's members.
 
 **Before any build**, both the shared account risk (section 4.2) and the order of the pairing steps (section 6.2)
-need an independent security review. The shared account option needs a favorable decision on that risk.
+need an independent security review by a model other than Gemini. The shared account option needs a favorable
+decision on that risk.
 
 **What this replaces in the exchange room design.**
 
@@ -570,7 +571,7 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 
 The inviting site must pin the other end before it draws or sends its random value for the number. The accepting
 site announces its own random value before that and sends it afterwards.
-The format is settled. The independent security review is still to come before any build.
+The format is settled. The independent security review by a model other than Gemini is still to come before any build.
 
 | Step | Who | What happens |
 |---|---|---|
@@ -1021,7 +1022,7 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
    it the first side's message branch becomes the default branch of the shared repository.
 3. **A token when the carrier runs in the server's own account** (section 4.2). **Recommendation:** allow it, and
    say before the token is given that programs of that account can read the file. The independent
-   security review decides on the risk before a build.
+   security review by a model other than Gemini decides on the risk before a build.
 4. **An invitation that lives 2 hours and not 24** (section 6.1). **Recommendation:** yes. Both owners are there at
    the same time anyway, and a new invitation costs one press.
 5. **The added words.** The tables of sections 2, 7 and 10, the part "Which token you need" (section 3) and the
