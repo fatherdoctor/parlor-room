@@ -16,10 +16,22 @@ export function seenMark(chat) {
   }
 }
 
-// True when the mark changed.
-export function setSeenMark(chat, { id, at }) {
+// Transcript order decides when both replies are present. Otherwise the time is the only available evidence.
+// An empty ID is the initial mark of a chat with no replies, so any shown reply follows it.
+function later(known, next, transcript) {
+  if (!known.id && next.id) return true;
+  const place = id => transcript.findIndex(item => item?.id === id);
+  const seen = place(next.id), held = place(known.id);
+  if (seen !== -1 && held !== -1) return seen > held;
+  return next.at > known.at;
+}
+
+// True when the mark changed. Another window of this device can have moved the mark past what this window has seen:
+// that advance stays until the stream of this window reaches it, so a reply that was read does not count again.
+export function setSeenMark(chat, { id, at }, transcript = []) {
   const known = seenMark(chat);
   if (known?.id === id && known.at === at) return false;
+  if (known && !later(known, { id, at }, transcript)) return false;
   try {
     localStorage.setItem(key(chat), JSON.stringify({ id, at }));
     unstored.delete(chat);
