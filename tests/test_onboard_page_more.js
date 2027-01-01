@@ -12,11 +12,55 @@ const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
 // The checks look for this name in a test file to know that it needs a browser.
 require("playwright");
+const { choose, png, snapshot, text } = require("./test_chat_files.js");
 const { agentOf, allowedOf, until, withPage } = require("./test_onboard_page.js");
 const { web } = require("./web_source.js");
 
 // One module of the page as a node script, for the check of a read that gives no answer, which needs no browser.
 const load = name => import(pathToFileURL(path.join(web, name)).href);
+
+test("Say hello leaves a staged attachment for the draft", async () => {
+  const cases = [
+    [text("notes.txt"), "Content of the file", "Remove the file"],
+    [{ name: "dot.png", mimeType: "image/png", buffer: png }, "Picture 1", "Remove picture 1"],
+  ];
+  for (const [attachment, previewLabel, removeLabel] of cases) {
+    await withPage(async ({ page, server, openChat, emit }) => {
+      const uploads = [];
+      await page.route(/\/api\/(file|picture)\?/, route => {
+        uploads.push(route.request().method());
+        return route.fulfill({ json: { id: "1".repeat(32) } });
+      });
+      await openChat("claude-kite");
+      await emit(snapshot({ events: [] }));
+      const hello = page.getByRole("button", { name: "Say hello" });
+      await hello.waitFor();
+      await choose(page, attachment);
+      const preview = page.getByLabel(previewLabel, { exact: true });
+      await preview.waitFor();
+      const draft = "What should I plant?";
+      const field = page.locator("#message");
+      await field.fill(draft);
+      assert.equal(await hello.isVisible(), false, attachment.name);
+      assert.deepEqual(uploads, []);
+      assert.deepEqual(server.posts, []);
+      assert.equal(await field.inputValue(), draft);
+      assert.equal(await preview.isVisible(), true);
+
+      await page.getByRole("button", { name: removeLabel }).click();
+      await hello.click();
+      await until(() => server.posts.some(([word]) => word === "send"), "the greeting is sent");
+      await hello.waitFor({ state: "hidden" });
+      assert.deepEqual(uploads, []);
+      assert.deepEqual(server.posts.map(([word]) => word), ["send"]);
+      const [, sent] = server.posts[0];
+      assert.ok(sent.text.trim() && sent.text !== draft);
+      assert.equal(sent.file, undefined);
+      assert.equal(sent.pictures?.length ?? 0, 0);
+      assert.equal(await field.inputValue(), draft);
+    }, { agents: [allowedOf("Kite")] });
+  }
+});
 
 function laterTests() {
   test("each state has its places: the list, Add another agent and the details", async () => {
