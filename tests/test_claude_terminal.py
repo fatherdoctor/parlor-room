@@ -549,6 +549,19 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
                                      "owner_generation": self.gate.generation}, os.geteuid())
         self.assertEqual((answer["accepted"], self.terminal.keys), (False, []))
 
+    def test_stop_refuses_a_rewritten_turn_after_new_results(self):
+        turn = self.start_turn()
+        self.gate.last_escape -= 5
+        result = [{"type": "tool_result", "tool_use_id": "tool", "content": "word " * 1000}]
+        self.terminal.record(result)
+        self.assertEqual(self.gate.status()["turn"], turn)
+        self.transcript.write_bytes(self.transcript.read_bytes().replace(turn.encode(), b"turn-0009-ffff"))
+        self.terminal.record(result)
+        with redirect_stderr(StringIO()):
+            answer = self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                     "owner_generation": self.gate.generation}, os.geteuid())
+        self.assertEqual((answer["accepted"], self.terminal.keys), (False, []))
+
     def test_stop_in_a_turn_with_many_tool_results(self):
         def press(turn):
             with redirect_stderr(StringIO()):

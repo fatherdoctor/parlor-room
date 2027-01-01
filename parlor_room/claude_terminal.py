@@ -560,7 +560,7 @@ class ClaudeGate(RegisteredGate):
             if source is None:
                 return "ended", False
             with source:
-                latest, text = self.latest_turn(source)
+                latest, text = self.turns.read(source, fresh=True)
             if latest != turn:
                 return "ended", False
             # 5 before 4: the memory is taken before the key goes out, so no failure can press again.

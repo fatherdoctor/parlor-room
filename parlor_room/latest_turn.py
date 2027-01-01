@@ -58,8 +58,10 @@ class LatestTurn:
         self.mark = b""
         self.turn = NO_TURN
 
-    def read(self, source):
+    def read(self, source, *, fresh=False):
         with self.lock:
+            if fresh:
+                self.forget()
             return self.look(source)
 
     def look(self, source):
@@ -80,8 +82,9 @@ class LatestTurn:
                 turn = found
                 break
         mark = ReadBefore.end_of(source, size)
-        if os.fstat(source.fileno()).st_size < size:
-            self.forget()  # The file got shorter during the read.
+        after = os.fstat(source.fileno())
+        if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (size, *changed):
+            self.forget()  # The file changed during the read.
             return NO_TURN
         self.key, self.size, self.changed, self.mark = key, size, changed, mark
         self.through, self.turn = through or self.through, turn

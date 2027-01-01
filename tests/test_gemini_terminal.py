@@ -463,6 +463,20 @@ class GeminiGateTests(GeminiGateCase, unittest.TestCase):
         self.assertTrue(self.send("during work"))
         self.assertEqual(self.terminal.pasted, ["during work"])
 
+    def test_stop_refuses_a_rewritten_turn_after_new_results(self):
+        turn = self.start_turn()
+        self.gate.last_escape -= 5
+        result = {"step_index": 8, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                  "content": "word " * 1000}
+        self.terminal.record_raw(result)
+        self.assertEqual(self.gate.status()["turn"], turn)
+        self.transcript.write_bytes(self.transcript.read_bytes().replace(b'"step_index": 5', b'"step_index": 9'))
+        self.terminal.record_raw(result)
+        with redirect_stderr(StringIO()):
+            answer = self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                     "owner_generation": self.gate.generation}, os.geteuid())
+        self.assertEqual((answer["accepted"], self.terminal.keys), (False, []))
+
     def test_stop_in_a_turn_with_many_tool_results(self):
         self.gate.last_escape -= 5
         self.gate.clear_wait = 0
