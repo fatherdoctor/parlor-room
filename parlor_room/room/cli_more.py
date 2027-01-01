@@ -237,4 +237,4 @@ def fetch_image(member, seq, folder, room=None):
 # are read there at each call, and a replacement reaches this code as it reached it before the split. They are read
 # through the module and not copied here: cli.py imports this module while it is still being imported, so at this
 # line those names of cli.py are not bound yet.
-from . import cli  # noqa: E402
+from . import cli

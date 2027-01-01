@@ -196,7 +196,7 @@ class RunningTests(unittest.TestCase):
             self.assertFalse(self.path.exists())
 
     def test_start_and_next_pass_use_current_accounts_and_profiles(self):
-        row = self.pending()
+        self.pending()
         self.hello()
         with self.run_site():
             site = api.running(self.room)

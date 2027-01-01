@@ -147,7 +147,6 @@ class MalformedTests(Base):
         return base
 
     def cases(self):
-        good_host = {HOST: self.host_row()}
         return (
             ("not json", b"{"),
             ("empty file", b""),
