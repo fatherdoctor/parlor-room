@@ -1,4 +1,4 @@
-"""Task 12: removal, tombstones, purge-external, pruning and 14-day checkpoints (design, section 7).
+"""Removal, tombstones, purge-external, pruning and 14-day checkpoints (design, section 7).
 
 The real `retention` over the real store in a temporary folder, tested against `tests/exchange_fakes.py`:
 the pairing, the seals and the partner's envelopes are the fakes', and the room tables are the store's. Every
@@ -34,7 +34,7 @@ _UNSET = object()
 
 def create_table(tx, name):
     """Create one exchange table from its record in `records.TABLES`, as the owner module's `ensure_schema`
-    would; the owners are not built yet (tasks 8, 9, 13), so this test creates the tables it tests against."""
+    would. This test runs `retention` without the owners, so it creates the tables it tests against."""
     table = records.TABLES[name]
     columns = ", ".join(table.columns)
     primary = ", ".join(table.primary)
@@ -60,7 +60,7 @@ class RetentionCase(unittest.TestCase):
         store.configure((RoomConfig(ROOM, "North and South", str(path), "/nonexistent/exchange.sock", ROSTER,
                                     kind="shared"),))
         self.north, self.south = fakes.two_sites()
-        # The seal of `keys.py`, once it is built: the check value of a line of this site.
+        # In the place of the seal of `keys.py`: the check value of a line of this site.
         self.seal = lambda epoch, line: self.north.seal(self.north.site, epoch, line)
         with store.transaction(ROOM) as tx:
             retention.ensure_schema(tx)
@@ -127,7 +127,7 @@ class RetentionCase(unittest.TestCase):
         return retention.delete(tx, seq, pair=self.north.pair, site=self.north.site, epoch=1, seal=self.seal)
 
     def test_removal_of_an_own_message(self):
-        """Task 12: "Removed from the room", never "erased", the `tombstone`, the `gone` row at the same
+        """The words "Removed from the room", never "erased", the `tombstone`, the `gone` row at the same
         number and the raised `rewrite` (section 5.4)."""
         with store.transaction(ROOM) as tx:
             stored = self.post(tx, "An invented line of North.")
@@ -180,7 +180,7 @@ class RetentionCase(unittest.TestCase):
             self.assertEqual(self.body_of(tx, local.seq), retention.REMOVED)
 
     def test_delete_tells_never_crossed_from_dropped_by_clean_up(self):
-        """Task 12: a message the 14-day clean-up dropped is not told "it never crossed" (section 5.4): the
+        """A message the 14-day clean-up dropped is not told "it never crossed" (section 5.4): the
         room no longer knows its number. A message that stayed local without a number (`exchange_unsent`)
         never crossed either."""
         with store.transaction(ROOM) as tx:
@@ -236,7 +236,7 @@ class RetentionCase(unittest.TestCase):
             self.assertEqual((stone["epoch"], json.loads(stone["line"])["target"]), (2, {"epoch": 1, "n": 2}))
 
     def test_a_message_removed_before_the_partner_took_it(self):
-        """Task 12: a `gone` envelope and no gap (section 5.4, F13): the partner settles the number through
+        """A `gone` envelope and no gap (section 5.4, F13): the partner settles the number through
         its real inbox rules and its stream goes on."""
         hello = self.north.outbox.add("hello")
         # South takes the hello; the stream of North waits at n = 2.
@@ -259,7 +259,7 @@ class RetentionCase(unittest.TestCase):
         self.assertEqual(len(self.south.messages), 0)
 
     def test_a_tombstone_for_the_partners_own_message(self):
-        """Task 12: an unread delivery goes, a read one stays as "Removed from the room by South" (section
+        """An unread delivery goes, a read one stays as "Removed from the room by South" (section
         5.4); the row of `exchange_deleted` records the partner's removal."""
         # (name, the number, who read it, the delivery rows that stay)
         cases = [
@@ -290,7 +290,7 @@ class RetentionCase(unittest.TestCase):
                                                   label="South"), False)
 
     def test_a_tombstone_for_a_message_the_room_already_pruned(self):
-        """Task 12: a tombstone for a message whose room row the room's own pruning removed leaves nothing
+        """A tombstone for a message whose room row the room's own pruning removed leaves nothing
         behind: this site holds no copy, so the tombstone applies nothing and writes no row (section 5.4)."""
         with store.transaction(ROOM) as tx:
             seq = self.external(tx, n=6)
@@ -309,7 +309,7 @@ class RetentionCase(unittest.TestCase):
             self.assertEqual(seen["verdict"], "taken")
 
     def test_a_tombstone_that_names_this_sites_stream(self):
-        """Task 12: a tombstone that names this site's stream is refused (section 5.4); one for a number the
+        """A tombstone that names this site's stream is refused (section 5.4); one for a number the
         partner never reached and this site does not hold leaves nothing behind."""
         # (name, the target, what is set up, the result)
         cases = [
@@ -362,7 +362,7 @@ class RetentionCase(unittest.TestCase):
                     self.assertEqual(row["type"], "message")
 
     def test_purge_external(self):
-        """Task 12: `purge-external` removes the local copies and sends nothing, before a cut and after one
+        """`purge-external` removes the local copies and sends nothing, before a cut and after one
         (section 5.4, C4.4)."""
         for state in ("confirmed", "cut"):
             with self.subTest(state=state), store.transaction(ROOM) as tx:
@@ -374,7 +374,7 @@ class RetentionCase(unittest.TestCase):
                 tomb_seq = self.external(tx, n=n + 1)
                 retention.tombstone(tx, self.north.pair, self.south.site, records.Position(1, n + 1), label="South")
                 rows_before = len(self.outbox_rows(tx))
-                # The cut itself (tasks 22, 30) lives in the key file; this module reads no state.
+                # The cut itself lives in the key file; this module reads no state.
                 self.assertEqual(retention.purge_external(tx), 1)
                 # The local copy is replaced, and the room's own message stays as it stands.
                 self.assertEqual(self.body_of(tx, external_seq), "Removed from the room")
@@ -394,7 +394,7 @@ class RetentionCase(unittest.TestCase):
                 self.assertEqual(retention.purge_external(tx), 0)
 
     def test_purge_external_after_a_cut_and_a_new_pairing(self):
-        """Task 12 / C4.4: `Remove external messages` works after a cut and after pairing again. The crossing
+        """C4.4: `Remove external messages` works after a cut and after pairing again. The crossing
         settled under the earlier pair keeps its provenance there (section 3.4), the copy is still removed,
         and its row of `purge` records the message under the pair it crossed under."""
         with store.transaction(ROOM) as tx:
@@ -413,7 +413,7 @@ class RetentionCase(unittest.TestCase):
             self.assertEqual(self.deliveries_of(tx, seq), {"claude-a": "staged", "codex-b": "staged"})
 
     def test_keep_external_days(self):
-        """Task 12: `keep_external_days` prunes the external text an owner keeps fewer days for (section
+        """`keep_external_days` prunes the external text an owner keeps fewer days for (section
         5.4); the room's own messages stay, and the provenance stays (section 3.4)."""
         # (name, the setting in days, external?, the age in days, pruned?)
         cases = [
@@ -457,7 +457,7 @@ class RetentionCase(unittest.TestCase):
                     retention.prune_external(tx, self.north.pair)
 
     def test_the_14_day_clean_up(self):
-        """Task 12: the clean-up drops only a contiguous prefix of confirmed envelopes older than 14 days,
+        """The clean-up drops only a contiguous prefix of confirmed envelopes older than 14 days,
         leaves unconfirmed ones alone, and always keeps the newest published row so `out_after` never falls
         to 0; a `checkpoint` names the oldest remaining row and `rewrite` rises (section 3.10)."""
         # (name, the rows as (n, state, age in days), the dropped numbers, the oldest the checkpoint names,
@@ -512,7 +512,7 @@ class RetentionCase(unittest.TestCase):
                 self.assertEqual(self.cursor(tx, "rewrite"), 1)
 
     def test_the_clean_up_reads_the_highest_through_of_each_epoch(self):
-        """Section 3.10, task J4: the inbox keeps the highest `through` of each epoch of a receipt of the
+        """Section 3.10: the inbox keeps the highest `through` of each epoch of a receipt of the
         partner in `exchange_cursor` under a key of its own, and `clean_up` settles a row by that number: the
         row leaves the branch with its state still `unconfirmed`, and a row above every `through` stays."""
         # (name, the receipts of the partner in order as (epoch, n), the highest kept for each epoch,
@@ -598,7 +598,7 @@ class RetentionCase(unittest.TestCase):
                 self.assertEqual(self.cursor(tx, "rewrite"), 1)
 
     def test_the_clean_up_numbers_the_new_epoch_without_a_gap(self):
-        """Task 12: after a key change the pair-wide `next_n` cursor can still hold a number of the previous
+        """After a key change the pair-wide `next_n` cursor can still hold a number of the previous
         epoch; the first envelope of the new epoch is numbered from the epoch's own rows, so no gap appears
         inside the new epoch (section 3.2)."""
         with store.transaction(ROOM) as tx:
@@ -625,7 +625,7 @@ class RetentionCase(unittest.TestCase):
             self.assertEqual(gone, 0)
 
     def test_a_checkpoint_writes_one_notice_and_skips_nothing(self):
-        """Task 12 / F34: a `checkpoint` writes one notice, and `need` never advances past a missing
+        """F34: a `checkpoint` writes one notice, and `need` never advances past a missing
         number."""
         # (name, the settled numbers, the stream's `need`, `oldest`, the notice, `need` after, the refused)
         cases = [

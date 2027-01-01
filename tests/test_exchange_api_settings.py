@@ -1,4 +1,4 @@
-"""The border settings routes of an exchange room (docs/designs/v05-exchange-room.md, section 7, task 24).
+"""The border settings routes of an exchange room (docs/designs/v05-exchange-room.md).
 
 One table per promise, with the like cases together. The room is a real one in a temporary folder, and the partner
 is South of `exchange_fakes.two_sites()`, which states its numbers in the `takes` of the fixture. Every site,

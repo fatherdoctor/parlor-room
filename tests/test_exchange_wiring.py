@@ -1,5 +1,5 @@
 """The wiring of the exchange room: its routes and their roles, its place in the start of a site, and its command
-(docs/designs/v05-exchange-room.md, section 7, task 5).
+(docs/designs/v05-exchange-room.md).
 
 Every site and value is invented, and the only server listens on this computer.
 """

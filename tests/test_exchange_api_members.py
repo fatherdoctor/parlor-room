@@ -1,5 +1,5 @@
 """The routes of the people of an exchange room: the Confirm of a pairing, both rosters, the decision about a
-proposal, and the asks switch (docs/designs/v05-exchange-room.md, section 3.12; task 23 of its section 7).
+proposal, and the asks switch (docs/designs/v05-exchange-room.md, section 3.12).
 
 Each room uses the running exchange, temporary pairing files and a real inbox and outbox.
 """

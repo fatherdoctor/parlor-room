@@ -1,4 +1,4 @@
-"""The server side of the carrier socket (docs/designs/v05-exchange-room.md, sections 3.5 and 7.2, task 14).
+"""The server side of the carrier socket (docs/designs/v05-exchange-room.md, section 3.5).
 
 The real socket in a temporary folder, in front of the fakes of the contract. Every site, member and text is
 invented, and each pairing value is made at run time.

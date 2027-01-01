@@ -1,5 +1,5 @@
-"""The join of the exchange room: two real sites in one process (docs/designs/v05-exchange-room.md, section 8,
-task J4).
+"""The join of the exchange room: two real sites in one process
+(docs/designs/v05-exchange-room.md, section 8).
 
 North and South each have a room of their own in the real store, with their own database, access record, pairing
 file and carrier socket. Every module is the real one. A small loop in this file is the carrier: it asks the socket

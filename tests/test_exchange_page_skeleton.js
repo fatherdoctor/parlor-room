@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The skeleton of the exchange room in the page (docs/designs/v05-exchange-room.md, section 7, task 25): the module
+// The skeleton of the exchange room in the page (docs/designs/v05-exchange-room.md): the module
 // is in the page's module list and its three slots hold its parts; the page loads it under the real security header
 // of server.py; and a local room draws nothing of the exchange. Every name and chat is invented, and no request
 // leaves the test.

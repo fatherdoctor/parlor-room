@@ -1,5 +1,5 @@
 // The link status, the limits, the habit stop and the cut of the exchange room in the page
-// (docs/designs/v05-exchange-room.md, section 7, task 26). The shared names come from parlor_room/exchange/records.py
+// (docs/designs/v05-exchange-room.md). The shared names come from parlor_room/exchange/records.py
 // and parlor_room/exchange/retention.py; the data is the contract fixture that tests/exchange_fakes.py reads. Every site,
 // name and text is invented, every request stays inside the test, and no test connects to a remote host.
 const assert = require("node:assert/strict");

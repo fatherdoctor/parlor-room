@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The pairing and the people of an exchange room (docs/designs/v05-exchange-room.md, section 7, task 27), drawn in the
+// The pairing and the people of an exchange room (docs/designs/v05-exchange-room.md), drawn in the
 // real page under its real security header. The test plays the routes from the contract fixture; no request leaves it.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");

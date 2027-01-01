@@ -1,5 +1,5 @@
 """Who may do what in an exchange room, which act waits for a passkey, and under which ID a person crosses
-(docs/designs/v05-exchange-room.md, sections 3.2, 3.12 and C4.2; task 33 of its section 7).
+(docs/designs/v05-exchange-room.md, sections 3.2, 3.12 and C4.2).
 
 The routes are asked through a real server on this computer, with real accounts of each role. Where a route needs
 a running exchange, it uses a temporary pairing file. The crossing IDs are read from the envelopes of the
