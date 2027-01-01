@@ -15,6 +15,9 @@ was not there; `leave` takes away a noted rule and no other.
 An agent of another account is linked by its own owner with `--site`. `--write` and `--wake` are the owner's yes, so
 they need a person at a terminal (`person.py`), and that helper is not told that the page decides.
 
+After a link that worked, a person at a terminal is asked once about the project instructions (`rule_prompt.py`).
+`--review-rules` asks again, and needs a person too.
+
 The processes of the helper and the taking back of `leave` stand in `join_parts.py`, split out of this file so that
 each file stays at most 600 working lines. This module imports each of them back, so every name can still be
 imported from here.
@@ -44,7 +47,7 @@ from ..terminal_owner import RegisteredGate
 from ..transcript import new_place
 # `permission_rule` is used only in `join_parts.py` now. It stays here, so every name can still be imported from
 # this module.
-from . import find, member_files, permission_rule, units
+from . import find, member_files, permission_rule, rule_prompt, units
 from .claude_permissions import MARK as PERMISSIONS_MARK
 from .member_files import POWERS, Record, as_text, make_once, process_of, processes_above, put, records
 # `own_folder` is used only in `join_parts.py` now. It stays here: that file reads it from this module, so a name
@@ -92,6 +95,8 @@ def add_arguments(commands):
     join.add_argument("--socket", metavar="PATH", help="with the first --site: the member socket of that site")
     join.add_argument("--write", action="store_true", help="with --site: as the owner, let that page write to the agent")
     join.add_argument("--wake", action="store_true", help="with --site: as the owner, let its rooms wake the agent")
+    join.add_argument("--review-rules", action="store_true",
+                      help="as a person at a terminal, answer again whether Parlor adds its project instructions")
     leave = commands.add_parser("leave", help="take the link of an agent away; the agent and its folder stay")
     leave.add_argument("name", metavar="NAME", nargs="?", help="which agent, when more than one is linked")
     stop = commands.add_parser("stop", help="let nothing of the page reach an agent, whatever the page says")
@@ -697,6 +702,8 @@ def report(record, agent, place):
 
 
 def run_join(args):
+    if args.review_rules:
+        need_person()
     if args.site is None:
         if args.write or args.wake or args.socket is not None:
             raise Stop("--write, --wake and --socket belong to --site. For an agent of this account the page decides.")
@@ -711,7 +718,10 @@ def run_join(args):
         place = other_place(args, member_files.matched(found).get(agent.pid))
         agent = with_conversation(agent, found, [])
     record = Join(agent, found, place).run()
-    return report(record, agent, place)
+    status = report(record, agent, place)
+    if status == 0 and at_terminal() and not under_agent():
+        rule_prompt.review(record, again=args.review_rules)
+    return status
 
 
 # leave. `run_leave` stays here; the functions it calls to take back (`take_back_link` through `asks_anew`) stand in
@@ -729,6 +739,7 @@ def run_leave(args):
             record.path("token").unlink(missing_ok=True)
         take_back_sockets(record)
         take_back_rule(record)
+        rule_prompt.take_back(record)
         take_back_tag(record)
         # `helper.json` last: it knows the path of the link, for a run after one that broke off.
         for name in (*(f"{power}.enabled" for power in POWERS), "session.json", PERMISSIONS_MARK, "helper.json"):

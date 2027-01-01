@@ -24,7 +24,7 @@ from typing import NamedTuple
 from .. import link_health, passkeys_command, registry, sessions
 from ..config_store import ConfigError, last_good_path, read_served_config, validated
 from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
-from . import find, member_files, permission_rule, units
+from . import find, member_files, permission_rule, rule_prompt, units
 from .paths import own_folder, site_file
 from .words import say, short
 
@@ -657,7 +657,7 @@ def run(args, *, links=None, agents=find.agents):
         # A path that the person gave belongs in every command that we name.
         config, site = default_site() if args.config is None else (args.config, f" {shlex.quote(str(args.config))}")
         # Under the names that `join` gave them: a command that we name takes these.
-        found, _ = named(agents())
+        found, known = named(agents())
     except ValueError as error:
         print(error)
         return 1
@@ -669,6 +669,10 @@ def run(args, *, links=None, agents=find.agents):
     links = links or Links(found)
     for agent in found:
         lines += agent_lines(agent, links)
+        if agent.pid in known:
+            # Also for an agent without a helper: the lines do not depend on one.
+            lines += [Line(f"{agent.name}, instructions", sentence, fault=False)
+                      for sentence in rule_prompt.faults(known[agent.pid])]
     for line in lines:
         print(line.sentence or f"ok: {line.check}")
     return int(any(line.sentence and line.fault for line in lines))

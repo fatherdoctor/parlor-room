@@ -28,6 +28,7 @@ from unittest.mock import patch
 from parlor_room.access import COOKIE
 from parlor_room.main import main
 from parlor_room.onboard import find, join, person, wizard
+from parlor_room.onboard.words import say
 from parlor_room.passkey_verify import ES256
 from parlor_room.room import service, store
 from parlor_room.server import Server
@@ -314,6 +315,8 @@ class FirstInstallTests(unittest.TestCase):
         join_terminal = self.terminal(self.directions.command("parlor-room join"), folders["Kite"])
         choice = self.until(lambda: re.search(r"(?m)^(\d+)\. Kite:", join_terminal.text), "choose Kite")
         join_terminal.send(choice[1] + "\n")
+        self.until(lambda: say("rules_question") in join_terminal.text, "the question about the instructions")
+        join_terminal.send("\n")
         self.until(lambda: join_terminal.process.poll() is not None, "join completion")
         self.assertEqual(join_terminal.process.returncode, 0)
         self.assertEqual(self.agent("Kite")["state"], "not_now")
