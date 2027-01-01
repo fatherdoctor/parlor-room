@@ -41,7 +41,8 @@ async function withPage(run) {
     await context.route(`${origin}/**`, route => {
       const { pathname } = new URL(route.request().url());
       if (!pathname.startsWith("/api/")) return serveApp(route, pathname);
-      // A site without passkeys and without the route of the person.
+      if (pathname === "/api/me" && server.me && server.signedIn) return route.fulfill({ json: server.me });
+      // By default the site has no passkeys and no route for the person.
       if (pathname === "/api/me" || pathname.startsWith("/api/passkey/")) return route.fulfill({ status: 404, json: { error: "none" } });
       if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: server.sessions } });
@@ -85,6 +86,61 @@ async function withPage(run) {
   } finally {
     await browser.close();
   }
+}
+
+const upgrades = [
+  { name: "matching tab", expected: "First" },
+  { name: "newer browser edit", edit: "Second", expected: "Second" },
+  { name: "missing tab owner", owner: null, expected: "" },
+  { name: "changed tab owner", owner: "moss", expected: "" },
+  { name: "failed write and retry", fail: true, expected: "First" },
+];
+
+for (const { name, owner = "kite", edit, fail, expected } of upgrades) {
+  test(`chat draft after an update with a ${name}`, async () => {
+    await withPage(async ({ server, open }) => {
+      server.me = { account: "kite", role: "owner", revision: 1, capabilities: ["read", "write", "administer"] };
+      const { page, field, ready, emit } = await open("rivet");
+      const reload = async () => {
+        await page.reload();
+        await ready("rivet");
+        await emit(snapshot());
+      };
+      if (edit) await field.fill(edit);
+      await page.evaluate(({ owner, edit, fail }) => {
+        if (!edit) localStorage.clear();
+        if (owner) sessionStorage.setItem("parlor-room-whose", JSON.stringify([owner, "owner", 1]));
+        else sessionStorage.removeItem("parlor-room-whose");
+        sessionStorage.setItem("parlor-room:draft:rivet", "First");
+        if (fail) sessionStorage.setItem("failOnce", "yes");
+      }, { owner, edit, fail });
+      if (fail) {
+        await page.addInitScript(() => {
+          if (!sessionStorage.getItem("failOnce")) return;
+          sessionStorage.removeItem("failOnce");
+          const save = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (name, value) {
+            if (this === localStorage && name === "parlor-room:draft:rivet") throw new DOMException("", "QuotaExceededError");
+            save.call(this, name, value);
+          };
+        });
+        await reload();
+        assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:draft:rivet")), "First");
+      }
+      await reload();
+      assert.equal(await field.inputValue(), expected);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:draft:rivet")), null);
+      if (expected) {
+        server.acceptSend = true;
+        const sent = page.waitForResponse(response => response.url() === `${origin}/api/send` && response.ok());
+        await field.press("Enter");
+        await sent;
+        await page.waitForFunction(() => document.getElementById("message").value === "");
+        await reload();
+        assert.equal(await field.inputValue(), "");
+      }
+    });
+  });
 }
 
 // Each way out of a page whose sign-in ended, with an empty box in the open chat. `more` is the text that the way adds.
