@@ -173,6 +173,13 @@ for (const [change, kind, text, label = "Codex"] of [
   listEnv.request = async () => ({ sessions: [row] });
   await listEnv.refreshSessionSummaries();
   assert.deepEqual([shown.text, shown.failed], [older.text, true]);
+  let rejectList;
+  listEnv.request = () => new Promise((resolve, reject) => { rejectList = reject; });
+  const pending = listEnv.refreshSessionSummaries();
+  listEnv.sessions = [...listEnv.sessions];
+  rejectList(new TypeError("offline"));
+  await pending;
+  assert.match(shown.text, /again|retry/i, "a list changed during a failed refresh still needs guidance");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 assert.equal(env.stopButton.hidden, false);
 

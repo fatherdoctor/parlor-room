@@ -518,7 +518,7 @@ export async function refreshSessionSummaries() {
       return;
     }
     // No answer, or a late one, says nothing about the agents: their rows keep the last status and unread number.
-    if (sessions === current) showStaleList();
+    if (sessions === current || (sessions.length && !signedOutShown)) showStaleList();
   } finally {
     refreshingSessions = false;
     refreshMovedList();
