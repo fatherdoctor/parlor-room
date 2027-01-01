@@ -12,8 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.room import (endpoint, fanout, images, members, mentions, mutes, pipeline, policy, store,
-                              triggers, wake, wake_ledger)
+from parlor_room.room import (endpoint, fanout, images, members, mentions, mutes, pipeline, policy, store, wake,
+                              wake_ledger)
 from parlor_room.room.endpoint import Answer
 from parlor_room.room.pipeline import Decision, PostContext, Principal, Refusal
 from parlor_room.site_config import RoomConfig, RoomMember
