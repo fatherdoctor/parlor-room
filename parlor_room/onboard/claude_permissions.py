@@ -1,7 +1,8 @@
 """`parlor-room permissions`: answer permission questions from the page, and run the Claude Code hook.
 
-For Antigravity CLI, `on` writes the consent mark. For Claude Code, it also writes a settings file with one `PermissionRequest` hook for the session that a user starts with it. The hook is
-this file, run as a script. Claude Code keeps its menu usable while the hook runs. The hook shows the call to the
+For Codex and Antigravity CLI, `on` writes the consent mark. For Claude Code, it also writes a settings file with one
+`PermissionRequest` hook for the session that a user starts with it. The hook is this file, run as a script.
+Claude Code keeps its menu usable while the hook runs. The hook shows the call to the
 permission relay of the agent's helper, and prints a decision only for an answer that came from there. Every other way
 out prints nothing, so the terminal goes on asking: nothing is allowed by a time limit or a fault.
 
@@ -38,7 +39,7 @@ from parlor_room.transcript_file import open_transcript
 
 
 WORDS = {
-    "program": "{name} needs Claude Code or Antigravity CLI to answer permission questions from the page.",
+    "program": "{name} needs Claude Code, Codex or Antigravity CLI to answer permission questions from the page.",
     "not_linked": "{name} is not linked to the page. Run: parlor-room join (in its terminal)",
     "same_account": "The page and the agent need two accounts, else a command of the agent could give the answer.",
     "path_too_long": "{path} is too long for a Unix socket, which takes at most {limit} bytes. "
@@ -611,16 +612,16 @@ def too_long(path):
 
 
 def turn_on(record):
-    if record.program not in ("claude", "agy"):
+    if record.program not in ("claude", "agy", "codex"):
         raise ValueError(WORDS["program"].format(name=record.name))
     session = record.read("session.json")
     if not session or not record.read("helper.json"):
         raise ValueError(WORDS["not_linked"].format(name=record.name))
     if not separated(session.get("caller_uid"), os.geteuid()):
         raise ValueError(WORDS["same_account"])
-    if record.program == "agy":
+    if record.program in ("agy", "codex"):
         make_once(record.path(MARK), "on\n")
-        return WORDS["on_agy"].format(name=record.name)
+        return status_of(record) if record.program == "codex" else WORDS["on_agy"].format(name=record.name)
     gate_socket = session.get("gate_socket")
     # The hook reaches the helper at the producer socket beside the send socket, and that path must fit a Unix socket.
     if isinstance(gate_socket, str) and (words := too_long(gate_socket + "-permission")):
@@ -650,7 +651,8 @@ def status_of(record):
     switched on before still holds the old tools, and then questions and plans need `on` once more."""
     state = "on" if os.path.lexists(record.path(MARK)) else "off"
     old = state == "on" and record.program == "claude" and named_tools(record) != set(TOOLS)
-    return WORDS["status_old" if old else f"status_{state}"].format(name=record.name)
+    name = f"{record.name} (Codex)" if record.program == "codex" else record.name
+    return WORDS["status_old" if old else f"status_{state}"].format(name=name)
 
 
 def run(args):

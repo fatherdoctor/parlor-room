@@ -651,5 +651,79 @@ class HelperTests(World):
         self.assertEqual(self.typed(), ["After a killed helper."])
 
 
+class Joined(World):
+    """Run join with the helper in this process so each look can be requested separately."""
+
+    def setUp(self):
+        from test_registry import Room
+        self.room = Room(send=True)
+        self.addCleanup(self.room.temp.cleanup)
+        self.root = self.room.root
+        self.room.grant["roots"].append(str(self.room.folder))
+        self.home = self.root / "home"
+        self.home.mkdir()
+        env = {key: value for key, value in os.environ.items() if key not in OWN_VARIABLES}
+        env.update(HOME=str(self.home), TMUX_TMPDIR=str(self.root), SHELL="/bin/sh")
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+
+    def join_agent(self, program, caller, process):
+        from parlor_room.onboard import find, join
+        from test_codex_adapter import THREAD
+        codex = program == "codex"
+        agent = find.Agent(program, process["pid"], process["start_ticks"], str(self.home / "rivet"), "Rivet",
+                           THREAD if codex else str(self.transcript), None, str(self.root / "app") if codex else None,
+                           None if codex else self.pane, None if codex else str(self.root / "tmux.sock"), True)
+        place = join.Place(self.room.folder, str(self.root / "agents.sock"), caller, page_decides=False)
+        joining = join.Join(agent, [agent], place)
+
+        def start():
+            self.helper = attend.Helper(joining.record.id)
+            self.addCleanup(self.helper.close)
+            self.helper.open()
+
+        with patch.object(join, "end_helper"), patch.object(join.units, "kind", return_value=join.units.NO_MANAGER), \
+                patch.object(joining, "start", start):
+            self.record = joining.run()
+        return self.record.link
+
+    def switch(self, action, expected=0):
+        from test_claude_permissions import CommandTests
+        with patch("parlor_room.onboard.person.is_terminal", return_value=True), \
+                patch("parlor_room.onboard.person.agent_above", return_value=False):
+            status, said = CommandTests.command(self, action, self.record.name)
+        self.assertEqual(status, expected, said)
+        return said
+
+
+@unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.geteuid(), "needs a non-root Unix account")
+class CodexSwitchTests(Joined):
+    def test_live_thread_follows_consent_and_send(self):
+        process = {"pid": os.getpid(), "start_ticks": member_files.read_stat(os.getpid())[1]}
+        path = self.join_agent("codex", os.geteuid() + 1, process)
+        before = json.loads(path.read_text())
+        self.assertNotIn("approvals", before)
+        off = self.switch("status")
+        self.assertIn("Codex", off)
+        self.switch("on")
+        self.assertFalse(self.record.path("permissions.json").exists())
+        on = self.switch("status")
+        self.assertIn("Codex", on)
+        self.assertNotEqual(on, off)
+        self.helper.look()
+        self.assertEqual(json.loads(path.read_text()), {**before, "approvals": True})
+        written = path.stat()
+        self.helper.look()
+        self.assertTrue(os.path.samestat(written, path.stat()))
+        self.switch("off")
+        self.helper.look()
+        self.assertEqual(json.loads(path.read_text()), before)
+        self.switch("on")
+        self.helper.look()
+        path.write_text(json.dumps({**before, "send": False, "approvals": True}))
+        self.helper.look()
+        self.assertEqual(json.loads(path.read_text()), {**before, "send": False})
+
+
 if __name__ == "__main__":
     unittest.main()
