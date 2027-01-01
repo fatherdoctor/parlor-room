@@ -45,6 +45,8 @@ from .room.pipeline import Refusal
 DATABASE_NAME = "pictures.sqlite"
 UPLOAD_LIMIT, UPLOAD_WINDOW = 20, 600
 TOTAL_BYTES = 1024 * MIB
+# How far a submission and its entry may be apart when only the file and the step say that they are one message.
+SAME_MESSAGE_SECONDS = 600
 
 
 class Pictures:
@@ -300,6 +302,30 @@ class Pictures:
                     with suppress(Refusal):
                         self.end(submission, "delivered", message)
                     break
+
+    def recorded(self, session, messages):
+        """The recorded ID of each Gemini message that the list has under another path of the same transcript.
+
+        `messages` maps the ID that the server made to the time of its entry, or None. All behind the first colon (device,
+        inode and step) must be equal. A new file can get the inode of a deleted one, so the submission must also be
+        near the entry in time; the nearest one counts. An ID that is recorded as it is needs no time and is not in the
+        answer."""
+        if not messages or not self.exists():
+            return {}
+        found = {}
+        with self.transaction() as work:
+            for message, stamp in messages.items():
+                if stamp is None or work.execute("SELECT 1 FROM submissions WHERE session = ? AND message_id = ?",
+                                                 (session, message)).fetchone():
+                    continue
+                tail = message.partition(":")[2]
+                near = work.execute("SELECT message_id FROM submissions WHERE session = ? AND message_id IS NOT NULL"
+                                    " AND ABS(created_at - ?) <= ? ORDER BY ABS(created_at - ?)",
+                                    (session, stamp, SAME_MESSAGE_SECONDS, stamp))
+                same = next((row["message_id"] for row in near if tail and row["message_id"].partition(":")[2] == tail), None)
+                if same is not None:
+                    found[message] = same
+        return found
 
     def visible(self, session, messages):
         if not self.exists():
