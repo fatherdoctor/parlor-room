@@ -2,46 +2,47 @@
 
 This page specifies how an owner sets up an exchange room in the page: which repository, how Parlor reaches it
 (this computer's GitHub access, or a GitHub token), the connection with the other side, and what the page shows
-when the access breaks. It is a paper: it changes no code. Section 13 lists the build cards.
+when the access breaks. It is a design and changes no code. Section 13 lists the parts of the build.
 
 **What this page builds on**
 
-- The [exchange room design](v05-exchange-room.md). Section numbers such as "3.10" and promise numbers such as
-  "C5.4" name that page.
+- The [exchange room design](v05-exchange-room.md). Section numbers such as "3.10", promise numbers such as "C5.4"
+  and failure numbers such as "F15" name that page.
 - The [sign-in design](sign-in.md), section 8: one touch of a passkey for one act.
 - The code under `parlor_room/exchange/` and `parlor_room/web/exchange/` at this snapshot. Where this page says
   that something exists today, it names the file and the line.
 
-**The decision of the owner (2026-12-29).** Parlor depends either on the GitHub access that a person already has
-on their computer, or on a key that the person gives, and on nothing else. The required access is said in an
-initial setup screen and not again while the exchange runs. A running exchange shows which repository it uses.
-The owner approved the setup, Exchange and repair screens on 2026-12-29. The approved words in sections 2, 7
-and 10 take precedence over earlier descriptions. Both owners compare six digits. Each side chooses its own
-agents and can add more later. Neither owner has to confirm the other side's members.
+**The principle.** Parlor depends either on the GitHub access that a person already has on their computer, or on a
+key that the person gives, and on nothing else. The required access is said in an initial setup screen and not
+again while the exchange runs. A running exchange shows which repository it uses. The words marked "approved" in
+sections 2, 7 and 10 take precedence over earlier descriptions. Both owners compare six digits. Each side chooses
+its own agents and can add more later. Neither owner has to confirm the other side's members.
 
-**Before any build**, a model other than Gemini must review both the shared account risk (section 4.2) and
-the order of the pairing steps (section 6.2). The shared account option needs a favorable decision on that risk.
+**Before any build**, both the shared account risk (section 4.2) and the order of the pairing steps (section 6.2)
+need an independent security review by a model other than Gemini. The shared account option needs a favorable
+decision on that risk.
 
 **What this replaces in the exchange room design.**
 
 | Older point | Where | Now |
 |---|---|---|
-| The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6, tasks 27 and 32 | Gone. There are two ways and no third. |
+| The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6 | Gone. There are two ways and no third. |
 | "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
-| The sign-in notice at every opening of the Exchange window | 3.10, task 27 | Gone. The window of this snapshot has no such notice, and none comes back. |
+| The sign-in notice at every opening of the Exchange window | 3.10 | Gone. The window of this snapshot has no such notice, and none comes back. |
 | The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello`, which announces a value of that site (section 6.2). |
-| The invitation lives 24 hours | 3.3, C1.7 | 2 hours, if the owner agrees (section 15, point 4). |
+| The invitation lives 24 hours | 3.3, C1.7 | The project owner decides whether to shorten it to 2 hours (section 15, point 4). |
 
-**Two more points change only if the owner says yes** (section 15, points 1 and 2):
+**The project owner decides whether to approve these three proposals** (section 15, points 1, 2 and 4):
 
 - "None is a route: the page cannot make, show or replace a secret" (3.3, C1.7). The approved second screen has
   the invitation in the page. This page gives it two routes, each with a touch, and keeps the terminal commands.
 - "Parlor Room writes nothing into `main`" (1.2). In a repository without any commit, this page proposes one
   commit on `main` (section 8).
+- This page proposes shortening the invitation lifetime from 24 hours to 2 hours (section 6.1).
 
-**Web access.** GitHub's and git's pages were opened on 2026-12-29 through a tool that returns short excerpts.
-Section 14 lists each address, what was read there, and what was not found. No outside code ran, and no real
-token was used: section 12 names the trial that must pass before the release.
+**Web sources.** GitHub's and git's pages were read on 2026-12-29, in short excerpts. Section 14
+lists each address, what was read there, and what was not found. No outside code ran, and no real token was used:
+section 12 names the trial that must pass before the release.
 
 **Words.** The page says *side* and *the other side*; the code and the exchange room design say *site* and
 *partner*. They mean the same. *Way*: how Parlor reaches the repository, one of "this computer's GitHub access"
@@ -61,8 +62,8 @@ All three are invented.
 | 4 | Who may do it | An owner, with one touch of a passkey for each new act that gives something. No agent can start it, and Parlor gives no agent any of it. | 5 |
 | 5 | Invitation and number | Both are on the second screen. The terminal commands stay. | 6 |
 | 6 | After setup | The Exchange window shows the repository and nothing about access. Access is changed under Settings. | 7 |
-| 7 | Build cards | Five. | 13 |
-| 8 | A brand-new repository | The person makes it. Parlor makes its own branch. One initial README commit on `main` in an empty repository awaits approval. | 8 |
+| 7 | The build | Five parts, one after another. | 13 |
+| 8 | A brand-new repository | The person makes it. Parlor makes its own branch. The project owner decides whether to allow one initial README commit on `main` in an empty repository. | 8 |
 | 9 | Each side | Sets up its own access on its own computer. Nothing about it crosses. | 9 |
 | 10 | Broken access | The line above the chat tells a refusal from a network that is away. "Repair" opens the choice of access alone. | 10 |
 | 11 | The token, complete | One permission, a list of four things to set, a button with a prefilled address, an end date, a trial. | 3, 12 |
@@ -86,8 +87,8 @@ Each screen has one heading, one thing to do and one main button. A field has at
 Going back keeps what was typed, except a token and an invitation, which the page forgets when the screen closes.
 
 In the tables, **approved** marks words of the approved drawings; they are fixed. **Added** marks words that a
-case needs and the approved list does not have. The builder shows the added words to the owner with the first
-pictures of the page (section 15, point 5).
+case needs and the approved list does not have. The builder shows the added words to the project owner with the first
+pictures of the page, and the project owner decides on them (section 15, point 5).
 
 ### 2.2 Screen 1: the repository and the way
 
@@ -244,8 +245,8 @@ one permission is the contents of the repository, for reading and writing.
 
 The address of all three quotes is
 `https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens`;
-the limitations stand at its anchor `#fine-grained-personal-access-tokens-limitations`. The tool gave the first
-quote of the third row in two pieces, which are joined here.
+the limitations stand at its anchor `#fine-grained-personal-access-tokens-limitations`. The first
+quote of the third row was read in two pieces, which are joined here.
 
 What a classic token with `repo` reaches, from
 `https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps`, the row `repo`: "Grants
@@ -397,7 +398,7 @@ that needs it runs, and leaves one account to protect. Its cost is one paste aft
 
 | The carrier runs in | Who can read the file | What the page says |
 |---|---|---|
-| an account of its own | programs of that account; the docs will say that no agent may run there (card 5) | the first sentence of section 3.2 |
+| an account of its own | programs of that account; the docs will say that no agent may run there (section 13, part 5) | the first sentence of section 3.2 |
 | the server's own account, the normal installation | every program of that account, an agent of the person too, as such a program can use that account's GitHub sign-in today | the second sentence of section 3.2, before the token is given |
 
 The normal installation uses one account. Programs under that account can already use its GitHub sign-in.
@@ -476,8 +477,8 @@ with the verb `status`, as the terminal command does today.
 | An address | The setup writes `https://github.com/owner/name.git`; an address with a user name or password is refused (`site_config.py:328-332`). |
 | An environment that other programs read | The environment of `git` holds the paths and no token. |
 | A log or an error | The carrier's errors are a result word and a short machine word; what `git` says is read only to find that word (`carrier_git.py:702-711`). The audit record has no field for text (3.6). The route answers `422 invalid_token` without the value. |
-| A backup that leaves the machine | It is not in the configuration, so not in its `.last-good` copy, and not in the room database or the key file. Parlor copies the carrier's state folder nowhere. The docs say to leave that folder out of a backup (card 5). |
-| The room, and what Parlor gives an agent | No route returns it, the snapshot of the room does not hold it, and no verb of a member's socket reaches the routes. A message that holds a token stays local (3.10, "Secrets checked before the push"); `parlor_room/masking.py:22-23` holds both shapes, and card 2 adds the test for them. In an installation with one account, section 4.2 says what else can read the file. |
+| A backup that leaves the machine | It is not in the configuration, so not in its `.last-good` copy, and not in the room database or the key file. Parlor copies the carrier's state folder nowhere. The docs say to leave that folder out of a backup (section 13, part 5). |
+| The room, and what Parlor gives an agent | No route returns it, the snapshot of the room does not hold it, and no verb of a member's socket reaches the routes. A message that holds a token stays local (3.10, "Secrets checked before the push"); `parlor_room/masking.py:22-23` holds both shapes, and part 2 of section 13 adds the test for them. In an installation with one account, section 4.2 says what else can read the file. |
 | The other side | No envelope has a field for it (3.2), and C5 lists "any git credential/key" under "never leaves". |
 | The page, afterwards | The field is emptied when the answer comes. `GET /api/exchange/setup` answers "a token is stored" and the day, never the token. |
 
@@ -551,7 +552,7 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 - **The invitation is the key.** It is given on a private channel, works once, and never goes through the
   repository or the room; a message that holds one stays local (3.10). If somebody else saw it, the owners cut
   and invite again. Six digits guard against a mix-up. They do not make an invitation safe that another person
-  read. The screen says so in the words of section 2.3, and the docs repeat it (card 5).
+  read. The screen says so in the words of section 2.3, and the docs repeat it (section 13, part 5).
 - **A shorter life.** Today an invitation lives 24 hours (`INVITATION_SECONDS`,
   `parlor_room/exchange/records.py:110`). Both owners are needed at the same time anyway to compare the number,
   so this page proposes **2 hours**, in the page and at the terminal. A new one costs one press (section 15,
@@ -565,15 +566,14 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   (section 5). Before both pressed, a site takes
   `hello` and sends nothing else (3.3, C1.6).
 - **What changes for C1.7:** today no route shows an invitation. After this an owner's browser shows it once.
-  The owner decides this in point 1 of section 15. If the answer is no, the invitation stays at the terminal and
+  The project owner decides this (section 15, point 1). If the answer is no, the invitation stays at the terminal and
   the second screen says: "Run `parlor-room exchange invite` at the terminal, then come back here."
 
 ### 6.2 How both owners get the six digits
 
 The inviting site must pin the other end before it draws or sends its random value for the number. The accepting
 site announces its own random value before that and sends it afterwards.
-Both teams agreed on the format on 2026-12-29. The security reading by a model other than Gemini is still to come
-before any build.
+The format is settled. The independent security review by a model other than Gemini is still to come before any build.
 
 | Step | Who | What happens |
 |---|---|---|
@@ -653,7 +653,7 @@ The person makes the repository at GitHub and gives the other owner access. Parl
 changes no setting of one. Everything inside is made by Parlor: each side's own message branch, at its first
 full check.
 
-**A repository without any commit.** The order states that GitHub takes the first pushed branch of such a
+**A repository without any commit.** This page assumes that GitHub takes the first pushed branch of such a
 repository as the default one. No page of GitHub's documentation that says so was found (section 14); the trial
 proves it. If it is so, the first side's message branch, an orphan with chunk files, becomes the branch that
 GitHub shows to every visitor and offers for every pull request.
@@ -693,11 +693,11 @@ two sites of one release build the same commit with the same ID.
 
 This commit never moves again: the carrier has no other row that names `main`, and every other push names the
 side's own branch with its expected tip (3.10). It is the one exception to "Parlor Room writes nothing into
-`main`" (1.2), and it needs the owner's yes (point 2 of section 15). It holds no name of a site and no ID, so
+`main`" (1.2), and the project owner decides whether to approve it (section 15, point 2). It holds no name of a site and no ID, so
 nothing leaves the house with it.
 
-That step 1 answers nothing for an empty repository is from memory; card 2 proves it on the installed `git` with
-a local bare repository, and the trial on GitHub.
+That step 1 answers nothing for an empty repository is from memory; the tests of part 2 (section 13) prove it on the
+installed `git` with a local bare repository, and the trial on GitHub.
 
 ---
 
@@ -723,8 +723,8 @@ a local bare repository, and the trial on GitHub.
 
 The carrier turns what `git` says into a result word and a detail (`carrier_git.py:131-137`). Today a
 repository that GitHub does not show falls under `no_remote`, with an unreachable host. That is wrong for a
-token: GitHub answers "not found" for a private repository that a token may not see. Card 2 gives it its own
-detail.
+token: GitHub answers "not found" for a private repository that a token may not see. This design gives it
+its own detail.
 
 | What `git` met | Result, detail | The page calls it |
 |---|---|---|
@@ -808,7 +808,7 @@ first `hello`, which is `operator_name` of the other (`keys.py:320`).
 of the whole site in the page and is no longer read by the exchange.
 
 **Show only the side's display name.** No screen asks for or shows a short name. Each agent keeps its own
-@ name without a site prefix. The separate naming card sets the rule for equal @ names.
+@ name without a site prefix. The rule for equal @ names is not part of this design.
 
 **Parlor derives `site_slug` silently.** Lowercase the name, remove accents, keep ASCII letters and digits,
 and turn each run of other characters into one hyphen. Trim outer hyphens, limit the result to 20 characters
@@ -841,7 +841,7 @@ accepted. Do you both see this?" It cannot be changed here. No field and no rout
 `operator_name` (`running.py:59`), and one file keeps the chat name of the person who runs the rooms
 (`parlor_room/person.py:1-4`). Proposal: an account crosses with its own chat name, and an account that has none
 crosses with the name of its side. The person's label of the access file still never leaves the site (3.2).
-Card 1 gives each account its chat name in that file.
+Each account gets its chat name in that file.
 
 **Where the values are kept.** A setup record beside the key file: the path of `pair_file` with `.setup` added,
 mode `0600`, of the console account, written like the key file. It holds the name, the short name, the
@@ -866,9 +866,9 @@ sees one set of values.
 
 ## 12. The trial with a real token
 
-It is called **the GitHub token trial**. It must pass before the release, and its result goes into the review
-page of the release. It uses two real accounts and real repositories that hold nothing of value, and no test of
-the repository runs it: every test stays local (section 7 of the exchange room design).
+It is called **the GitHub token trial**. It must pass before the release, and the release review records its
+result. It uses two real accounts and real repositories that hold nothing of value. The automated tests stay local
+(section 7 of the exchange room design).
 
 | # | Repository | Token | Must show |
 |---|---|---|---|
@@ -888,15 +888,14 @@ for an empty repository.
 
 ---
 
-## 13. The build cards
+## 13. The parts of the build
 
-**Before them, on cards of their own and not among the five:**
+**Needed before them, and not among the five:**
 
 - "Your agents", and the rule for equal @ names.
-- **The value drawn after pinning** (section 6.2), as the second part of the card of the six-digit
-  number. It starts only after both teams have agreed to the change of the format and the security reading is done.
-  No card below that shows the invitation or the number is released without it. It is built in two steps that are
-  released together, each at most ten files:
+- **The value drawn after pinning** (section 6.2). It starts only after the security review is done.
+  No part below that shows the invitation or the number is released without it. It has two steps that are
+  released together:
   the value and its way, in `parlor_room/exchange/records.py`, `parlor_room/exchange/keys.py`,
   `parlor_room/exchange/outbox.py`, `parlor_room/exchange/inbox.py`, `parlor_room/exchange/running.py`,
   `tests/test_exchange_keys.py`, `tests/test_exchange_outbox.py`, `tests/test_exchange_inbox.py`,
@@ -911,7 +910,7 @@ for an empty repository.
   records omit both values. The carrier accepts each second `hello` before a push. Key changes and invitation
   expiry still work.
 
-Five cards, one after another, each at most ten files:
+Five parts, one after another:
 
 1. **The names and the setup record.** After: this design. It changes no format between the sites.
    Files: `parlor_room/exchange/setup.py` (new), `parlor_room/exchange/running.py`,
@@ -926,7 +925,7 @@ Five cards, one after another, each at most ten files:
    label; a taken `hello` with a new label changes the shown name and leaves the key file byte-equal; the cases of
    11.3.
 
-2. **The token at the carrier, and `git`.** After: 1, and after the security reading of section 4.2.
+2. **The token at the carrier, and `git`.** After: 1, and after the security review of section 4.2.
    Files: `parlor_room/exchange/carrier_access.py` (new), `parlor_room/exchange/token_helper.py` (new),
    `parlor_room/exchange/carrier_git.py`, `parlor_room/exchange/carrier.py`, `parlor_room/exchange/cli.py`,
    `parlor_room/main.py`, `tests/test_exchange_carrier_access.py` (new), `tests/test_exchange_carrier_git.py`,
@@ -981,7 +980,7 @@ Five cards, one after another, each at most ten files:
    `docs/releasing.md`.
    Two real sites in one process go through the routes of section 5 against one empty local bare repository:
    setup, check, invitation, number, one message each way, a refused access with messages that wait and then go
-   out. The exchange room design marks the replaced points and those that the owner allowed. The docs say: who can
+   out. The exchange room design marks the replaced points and the outcome of section 15. The docs say: who can
    read the token file in each of the two installations; a separate carrier account runs no agent; the carrier's
    state folder stays out of a backup; where to delete a token at GitHub; the invitation is the key, goes on a
    private channel, and is made again if somebody else saw it. `docs/releasing.md` names the GitHub token trial as
@@ -1007,7 +1006,7 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
 **Not found, or from memory:**
 
 - No page of GitHub's documentation was found that says which branch becomes the default one after the first
-  push into an empty repository. One search was made; the order states the fact. Trial row 5 proves it.
+  push into an empty repository. This page assumes that it is the pushed one. Trial row 5 proves it.
 - That `ls-remote --symref` for `HEAD` answers no line for an empty repository: from memory.
 - That GitHub refuses `git push --dry-run` to an access that may only read: from memory. Trial row 8 proves it.
 - The labels "Read and write" and "read-only" of GitHub's form, and the address
@@ -1017,28 +1016,29 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
 
 ---
 
-## 15. Open points for the owner
+## 15. Open points
+
+The project owner decides points 1 to 5.
 
 1. **The invitation in the page.** The approved second screen shows it. It ends the rule that no route shows a
-   secret (section 6.1). No objection has come so far. **Recommendation:** yes. The two owners, the touches and the
-   number stay.
-2. **One commit on `main` in an empty repository** (section 8). It is a proposal without an answer yet.
-   **Recommendation:** yes. Without it the first side's message branch becomes the default branch of the shared
-   repository.
+   secret (section 6.1). **Recommendation:** yes. The two owners, the touches and the number stay.
+2. **One commit on `main` in an empty repository** (section 8). **Recommendation:** yes. Without
+   it the first side's message branch becomes the default branch of the shared repository.
 3. **A token when the carrier runs in the server's own account** (section 4.2). **Recommendation:** allow it, and
-   say before the token is given that programs of that account can read the file. The security reading by a model
-   that is not Gemini decides on the risk before a build.
-4. **An invitation that lives 2 hours and not 24** (section 6.1). **Recommendation:** yes. Both owners are there at
-   the same time anyway, and a new invitation costs one press.
+   say before the token is given that programs of that account can read the file. The independent
+   security review by a model other than Gemini decides on the risk before a build.
+4. **Shortening the invitation lifetime from 24 hours to 2 hours** (section 6.1). The project owner decides
+   whether to approve this change. The recommendation is to shorten it because both owners are there at the
+   same time and a new invitation costs one press.
 5. **The added words.** The tables of sections 2, 7 and 10, the part "Which token you need" (section 3) and the
    Settings line have words that the approved drawings do not have: above all the place where the other owner puts
    the invitation, and the sentence about the token file. **Recommendation:** look at them once with the first
    pictures of the page.
 
-6. **Send keys.** Whether both values also take part in making the send keys is a question for the security reading.
+6. **Send keys.** Whether both values also take part in making the send keys is a question for the security review.
 
 The order in section 6.2 is required for the six-digit number.
 The independent security review covers this sequence and point 3 before any build.
 
-Settled since the first version: one line 7 days before the token ends, for owners only (section 3.5); no short
+Settled: one line 7 days before the token ends, for owners only (section 3.5); no short
 name on any screen (section 11); three screens with the words of section 2.
