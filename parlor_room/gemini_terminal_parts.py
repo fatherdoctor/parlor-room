@@ -14,6 +14,7 @@ from . import pictures, terminal_owner
 from .audit import audit
 from .claude_terminal import ClaudeGate, PictureSend
 from .messages import TERMINAL_MULTILINE, typed_text, validate_message
+from .room import image_check
 from .snapshot import session_context
 from .terminal_gate import DeliveryUnconfirmed
 from .terminal_owner import RegisteredGate
@@ -119,9 +120,9 @@ def in_box(reason, rows, cursor_y):
     return top is not None and top < cursor_y
 
 
-def upload_digest(transcript, name, uid):
-    """The sha256 of one copy in the upload folder of this conversation, or None. No step to the file is a link, and the
-    file is a plain one of this account with one name and at most the size of a picture from the page."""
+def upload_digest(transcript, name, uid, *, inspect=None):
+    """Read a bounded, account-owned upload without following links. Return its digest by default, or the
+    result of inspecting its bytes. An unreadable or rejected file gives None."""
     logs = Path(transcript).parent
     if not logs.is_absolute() or logs.parts[-2:] != (".system_generated", "logs"):
         return None
@@ -138,11 +139,13 @@ def upload_digest(transcript, name, uid):
             if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_nlink != 1:
                 return None
             data = source.read(pictures.PAGE_BYTES + 1)
+            if len(data) > pictures.PAGE_BYTES:
+                return None
+            return inspect(data) if inspect else hashlib.sha256(data).hexdigest()
     except (OSError, ValueError):
         return None
     finally:
         os.close(folder)
-    return hashlib.sha256(data).hexdigest() if len(data) <= pictures.PAGE_BYTES else None
 
 
 class GeminiPictureSend(PictureSend):
@@ -154,8 +157,8 @@ class GeminiPictureSend(PictureSend):
     - Ctrl+U empties the box. Whether it also takes the pictures away is not tried, so `cleanup` looks after it.
     - A draft cannot be put aside, so a box with anything in it is refused.
 
-    The record of a message does not name our pictures. A send that has no receipt is therefore kept on the disk before
-    Enter, for each conversation: a later record with the same text and the same bytes can be the one of either send."""
+    Gemini may save the pictures under new names and in another format. The gate checks the box before Enter
+    and keeps the send on disk. Later records with the same text and picture count are matched in send order."""
 
     def __init__(self, gate, state, deadline, attempt, request):
         super().__init__(gate, state, deadline, attempt)
@@ -233,7 +236,8 @@ class GeminiPictureSend(PictureSend):
             if os.path.lexists(self.place.path / self.file):
                 raise ValueError("The list of open sends cannot be read")
             return []
-        return [row for row in json.loads(raw) if row["time"] > time.time() - pictures.KEEP_SECONDS]
+        return [dict(row, picture_count=row.get("picture_count", len(row.get("pictures", ()))))
+                for row in json.loads(raw) if row["time"] > time.time() - pictures.KEEP_SECONDS]
 
     def keep(self, rows):
         if rows:
@@ -243,7 +247,7 @@ class GeminiPictureSend(PictureSend):
 
     def enter(self, message):
         self.content = {"text": pictures.digest(message),
-                        "pictures": [digest.hex() for _, digest in self.attempt.files]}
+                        "picture_count": len(self.attempt.files)}
         size = self.size()
         if size is not None and self.request["transcript"] == NEW:
             return False
@@ -265,14 +269,14 @@ class GeminiPictureSend(PictureSend):
         """`settle` for every open send of this conversation."""
         contents = []
         for row in self.kept():
-            content = {key: row[key] for key in ("text", "pictures")}
+            content = {key: row[key] for key in ("text", "picture_count")}
             if "message_id" not in row and content not in contents:
                 contents.append(content)
         for content in contents:
             self.settle(content)
 
     def settle(self, content, end=None):
-        """Give the records up to `end` to the open sends with this text and these pictures: the message of each send
+        """Give the records up to `end` to the open sends with this text and picture count: the message of each send
         that is proven now. With fewer records than open sends nobody can say whose they are, and nothing changes."""
         if self.size() is None:
             return {}
@@ -325,8 +329,7 @@ class GeminiPictureSend(PictureSend):
             return os.fstat(source.fileno()).st_size
 
     def records(self, content, start, end, spent):
-        """`(message ID, time, offset)` of each message from `start` on whose record proves this text and these pictures, oldest
-        first. A step that is written twice is one message."""
+        """Return matching records as (message ID, time, offset), oldest first. A repeated step is one message."""
         source = self.transcript()
         if source is None:
             return []
@@ -346,17 +349,14 @@ class GeminiPictureSend(PictureSend):
                 if message is None or message in spent or pictures.digest(line_feeds(gemini_user_text(row))) != content["text"]:
                     continue
                 stamp = recorded_time(row.get("created_at"))
+                names = gemini_media_names(row)
                 if (stamp is not None and stamp <= time.time() + RECEIPT_CLOCK_MARGIN
-                        and self.same_pictures(row, content["pictures"])):
+                        and names is not None and len(names) == content["picture_count"]
+                        and all(upload_digest(self.gate.transcript, name, self.gate.uid, inspect=image_check.inspect)
+                                for name in names)):
                     found.pop(message, None)
                     found[message] = stamp, offset
         return [(message, stamp, offset) for message, (stamp, offset) in reversed(found.items())]
-
-    def same_pictures(self, row, wanted):
-        names = gemini_media_names(row)
-        return (names is not None and len(names) == len(wanted)
-                and all(upload_digest(self.gate.transcript, name, self.gate.uid) == digest
-                        for name, digest in zip(names, wanted)))
 
     def receipt(self):
         while time.monotonic() < self.deadline:
