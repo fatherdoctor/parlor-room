@@ -36,7 +36,16 @@ STARTS_SECONDS = 300
 CALL_SECONDS = 30
 # This folder is there when systemd runs the computer.
 BOOTED = Path("/run/systemd/system")
+KERNEL = Path("/proc/sys/kernel/osrelease")
 ANY = "%i"  # In the unit file of the account systemd puts the ID of the agent here.
+# What a service or a line for cron cannot do by itself. `setup` says the second one too.
+CRON_NOTE = "That line works only when cron is installed and starts with this Linux system."
+WSL_NOTE = ("On WSL, all of this runs only while this Linux distribution runs. Signing in to Windows does not start it, and "
+            "a service does not keep it running. After a restart of Windows, open a terminal of this same distribution. "
+            "To see what runs and how to start the rest, run: parlor-room doctor")
+# In the place of `no_linger`, which promises a start after a restart of the computer.
+WSL_NO_LINGER = ("The helper of {name} ends when you sign out of Linux. To keep it while this distribution runs, and to "
+                 "start it with the distribution, run:\nloginctl enable-linger")
 
 
 def add_arguments(commands):
@@ -75,6 +84,17 @@ def call(*words):
 def succeeds(*words):
     answer = call(*words)
     return answer is not None and answer.returncode == 0
+
+
+def on_wsl():
+    """Whether Windows runs this Linux. A shell of `su` or `cron` has no such variable, and a kernel that the person built
+    can have another name, so one of the two is enough."""
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        return "microsoft" in KERNEL.read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return False
 
 
 def kind(identifier):
@@ -184,15 +204,21 @@ def with_environment(words):
 
 def advice(what, record):
     """What `join` says about the place that keeps the helper."""
+    wsl = on_wsl()
+    last = [WSL_NOTE] if wsl else []
     if what == USER:
         answer = call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
         # An account that is not signed in and does not linger is an error of `loginctl`.
-        return [] if answer is None or "Linger=yes" in answer.stdout else [say("no_linger", name=record.name)]
+        if answer is None or "Linger=yes" in answer.stdout:
+            return last
+        return [WSL_NO_LINGER.format(name=record.name) if wsl else say("no_linger", name=record.name), *last]
     # `cron` reads a bare % as the end of the line.
     at_reboot = say("at_reboot", line="@reboot " + with_environment(parent_command(record.id)).replace("%", "\\%"))
     if what == ADMINISTRATOR:
-        return [say("no_user_manager", name=record.name, account=shlex.quote(account())), at_reboot]
-    return [say("nothing_keeps"), at_reboot]
+        first = say("no_user_manager", name=record.name, account=shlex.quote(account()))
+    else:
+        first = say("nothing_keeps")
+    return [first, at_reboot, CRON_NOTE, *last]
 
 
 # The command.

@@ -47,8 +47,8 @@ ends depends on the computer:
 Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
 `parlor-room join` then starts the helper again.
 
-**A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
-it with the computer, run this once. `join` prints the line when it is needed:
+**A service of your account** starts when you sign in to Linux and ends when you sign out, unless your account lingers. To
+keep the helper then, and to start it with the Linux system, run this once. `join` prints the line when it is needed:
 
     loginctl enable-linger
 
@@ -63,10 +63,17 @@ in the background and sets up the service of your account. Without an administra
 `join` prints here too.
 
 **No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
-it with `crontab -e`, and cron starts the helper with the computer.
+it with `crontab -e`, and cron starts the helper when cron itself starts. So cron must be installed and must start with the
+Linux system; without systemd that is not always so. If it does not, run `parlor-room join` after each restart.
 
-After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
-that ended.
+**On Windows,** each of these works inside the WSL distribution only. Signing in to Windows does not start the
+distribution, and neither a service, nor linger, nor cron can do that. After a restart of Windows, open a terminal of the
+same distribution and run `parlor-room doctor`. [Setup and recovery](setup-and-recovery.md#after-a-restart-of-windows) has
+the steps.
+
+After an update of Parlor Room, start the page first. Then start the service of each helper that you stopped
+([Setup and recovery](setup-and-recovery.md#get-a-newer-version)), or run `parlor-room join` when nothing keeps the helper
+of an agent: it brings back a helper that ended. `parlor-room doctor` shows whether the page and the helpers run.
 
 ## Answer Claude Code's permission questions from the page
 

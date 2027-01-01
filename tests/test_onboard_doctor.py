@@ -488,6 +488,7 @@ class DoctorTests(unittest.TestCase):
         self.linked(**files)
         with (patch.object(join, "helpers", return_value=[1] if runs else []), patch.object(units, "call", call),
               patch.object(units, "is_enabled", return_value=unit),
+              patch.object(units, "on_wsl", return_value=False),  # Also when the tests run there.
               patch.object(join, "ask", return_value=answer or {"answer": "allowed", "write": True, "wake": True})):
             result = self.doctor(self.config, agents=[agent(program=files.get("program", "claude"))])
         shutil.rmtree(member_files.agents_folder())

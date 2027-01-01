@@ -101,6 +101,7 @@ class UnitTests(unittest.TestCase):
         self.enterContext(commands())
         self.enterContext(patch.object(join, "under_agent", return_value=False))
         self.enterContext(patch.object(units, "BOOTED", self.home if booted else self.home / "missing"))
+        self.enterContext(patch.object(units, "on_wsl", return_value=False))  # Also when the tests run there.
         self.computer = Computer(**computer)
         self.enterContext(patch.object(units, "call", self.computer))
         self.addCleanup(lambda: [join.end_running(record.id) for record in member_files.records()])

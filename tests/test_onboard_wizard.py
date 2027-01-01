@@ -2,6 +2,7 @@
 agents and for `systemctl`, and the real server. Only processes with the home folder of the test are looked at."""
 
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -21,7 +22,7 @@ import test_start_agent as base
 
 from parlor_room.access import Access, digest
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import attend, browser_place, doctor, join, wizard
+from parlor_room.onboard import attend, browser_place, doctor, join, units, wizard
 from parlor_room.onboard.words import say
 from parlor_room.site_config import NO_PASSKEY_NAME
 
@@ -143,6 +144,38 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(int(port), self.config()["port"])
         row, = Access(self.folder / "access" / "access.json").read()["invitations"]
         self.assertEqual((row["digest"], row["purpose"]), (digest(value), "mode-change"))
+
+    def until(self, look, what):
+        deadline = time.monotonic() + base.WAIT
+        while not look():
+            self.assertLess(time.monotonic(), deadline, what)
+            time.sleep(0.05)
+
+    def servers(self):
+        return [pid for pid, process in base.join_tests.own_processes("/proc").items() if "serve" in process.argv]
+
+    def restart_server(self, service):
+        """End the server of setup, and start it as the user manager does at a sign-in, or as the person does by hand."""
+        pid, = self.servers()
+        os.kill(pid, signal.SIGTERM)
+        self.until(lambda: not self.servers(), "the server did not end")
+        if service:
+            subprocess.run([self.bin / "systemctl", "--user", "restart", "parlor-room"], check=True, timeout=base.WAIT)
+            return
+        process = subprocess.Popen(base.command("serve"), cwd=self.home, start_new_session=True, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+
+    def opens(self):
+        """Whether the address that setup printed gives the page."""
+        port = self.config()["port"]
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as browser:
+            try:
+                browser.request("GET", "/", headers={"Host": f"parlor.localhost:{port}"})
+                return browser.getresponse().status == 200
+            except OSError:
+                return False
 
     # The tests.
 
@@ -490,12 +523,17 @@ class SetupTests(unittest.TestCase):
                 self.assertIn(f"{self.folder / 'bin' / 'parlor-room'} serve", text)
 
     def test_the_user_service(self):
+        """What setup says of a restart, and that the saved address opens the page again after one, when the service or the
+        command that setup names has started the server."""
         # `failing` is the word of systemctl that fails, or None when every word succeeds.
-        for name, there, failing, foreign, lingers in (
-                ("there", True, None, False, "no"), ("there, and the account lingers", True, None, False, "yes"),
-                ("missing", False, None, False, "no"), ("failing", True, "enable", False, "no"),
-                ("failing at the start", True, "restart", False, "no"),
-                ("a file of the person", True, None, True, "no")):
+        for name, there, failing, foreign, lingers, wsl in (
+                ("there", True, None, False, "no", False), ("there, on WSL", True, None, False, "no", True),
+                ("there, and the account lingers", True, None, False, "yes", False),
+                ("there, and the account lingers, on WSL", True, None, False, "yes", True),
+                ("missing", False, None, False, "no", False), ("missing, on WSL", False, None, False, "no", True),
+                ("failing", True, "enable", False, "no", False),
+                ("failing at the start", True, "restart", False, "no", False),
+                ("a file of the person", True, None, True, "no", False)):
             with self.subTest(name):
                 self.new_home()
                 base.put_program(self.bin / "loginctl", f"print('Linger={lingers}')\n")
@@ -506,8 +544,10 @@ class SetupTests(unittest.TestCase):
                 if foreign:
                     self.unit.parent.mkdir(parents=True)
                     self.unit.write_text("mine")
-                code, text = self.person("", "", **DESKTOP)
+                code, text = self.person("", "", **DESKTOP, **({"WSL_DISTRO_NAME": "Juniper"} if wsl else {}))
                 self.assertEqual(code, 0, text)
+                # The tests can run on WSL too, and then each case is there.
+                self.assertEqual(units.WSL_NOTE in text, wsl or units.on_wsl())
                 # The page runs in each case: when the service fails, the process in the background takes the port,
                 # also when the failed start had begun and `disable --now` had to end it.
                 self.assert_link_works(text)
@@ -519,6 +559,8 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual("loginctl enable-linger" in text, warns)
                 if foreign:
                     self.assertEqual(self.unit.read_text(), "mine")
+                self.restart_server(made)
+                self.until(self.opens, "the saved address did not open the page again")
 
     def test_a_shell_that_does_not_name_the_runtime_folder(self):
         """The user manager answers only where its folder is named, and setup names it when it is there."""
