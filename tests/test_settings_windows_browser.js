@@ -494,7 +494,8 @@ for (const [where, width, height, phone] of SCREENS) {
             window.pressed = null;
             node.addEventListener("click", event => { window.pressed = event.target.id; }, { once: true });
           });
-          await press(box.x + 6, box.y + box.height / 2);
+          // Beside the title, for a tap close to a control goes to that control.
+          await press(box.x + 6, box.y + 20);
           await page.waitForFunction(() => window.pressed !== null);
           assert.equal(await page.evaluate(() => window.pressed), id, `${words}: the press lands on the padding`);
           assert.equal(await dialog.evaluate(node => node.open), true, `${words}: a press on the padding closes nothing`);
