@@ -87,6 +87,11 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
     items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
   }
 
+  // The entry under a moving mouse takes the focus, so the mouse and the keys have one highlight. A touch only presses.
+  function point(event) {
+    if (event.pointerType === "mouse") event.currentTarget.focus({ preventScroll: true });
+  }
+
   // A second press by habit lands where the first one was. So Remove stands on the other half of the menu, and the second
   // press does nothing. The question is lower than the entries, so that press can also land on Cancel or beside the menu.
   function ask(event) {
@@ -120,7 +125,8 @@ export function MemberMenu({ roomId, member, site, opener, offers, refused: word
   }}>Cancel</button>`;
   const remove = html`<button type="button" key="remove" class="primary"
     onClick=${event => !byHabit(event) && run("remove")}>Remove</button>`;
-  const item = (words, onClick) => html`<button type="button" class="quiet" role="menuitem" onClick=${onClick}>${words}</button>`;
+  const item = (words, onClick) => html`<button type="button" class="quiet" role="menuitem" onPointerMove=${point}
+    onClick=${onClick}>${words}</button>`;
   const entries = [
     openChat && item("Open chat", openChat),
     offers.includes("nudge") && item("Nudge", () => run("nudge")),
