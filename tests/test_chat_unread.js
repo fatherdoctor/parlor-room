@@ -7,9 +7,10 @@ const { chromium } = require("playwright");
 const { declarations, serveApp, web } = require("./web_source.js");
 
 // The page: two chats, a stream that the test feeds, and a list that counts as the server does. `server` has the number
-// of the newest reply by chat, a status by chat, `fail`, which answers a poll of the list in its own way, and `move`,
-// which answers a change of the chat order. Every window of a test stands in one context, so the windows share the
-// storage of the page as the windows of one person do; `open` gives another one of them.
+// of the newest reply by chat, a status by chat, `empty`, the set of chats the host confirmed to hold no reply, `fail`,
+// which answers a poll of the list in its own way, and `move`, which answers a change of the chat order. Every window
+// of a test stands in one context, so the windows share the storage of the page as the windows of one person do;
+// `open` gives another one of them.
 async function withChats(server, run) {
   const { newest } = server;
   const reply = id => newest[id] && { id: `${id}-${newest[id]}`, at: newest[id] };
@@ -34,8 +35,12 @@ async function withChats(server, run) {
         }
         return route.fulfill({ json: { site: {}, sessions: Object.keys(newest).map(id => {
           const mark = marks.find(([chat]) => chat === id);
-          return { id, label: id, kind: "session", provider: "claude", summary: { status: server.status?.[id] ?? "Connected",
-            ...newest[id] && { lastReply: reply(id), ...mark && { newReplies: newest[id] - mark[2] } } } };
+          // As the server does: a chat with a reply names its newest; a chat the host confirmed empty keeps the
+          // explicit `lastReply: null`; a chat with no snapshot at all has no `lastReply` field.
+          const said = newest[id] ? { lastReply: reply(id), ...mark && { newReplies: newest[id] - mark[2] } }
+                     : server.empty?.has(id) ? { lastReply: null } : {};
+          return { id, label: id, kind: "session", provider: "claude",
+                   summary: { status: server.status?.[id] ?? "Connected", ...said } };
         }) } });
       });
       const row = id => page.locator(`#session-list [data-session="${id}"]`);
@@ -91,6 +96,38 @@ test("a number counts what this device has not shown, and the chat in view at it
     await scroll(1e6); await number().waitFor({ state: "detached" });
     assert.equal(await mark(), "moss-11");
   });
+});
+
+// The list says one of three things about the last reply of a one-to-one chat: the newest reply of a chat that has
+// one, an explicit `lastReply: null` of a chat the host confirmed empty, and no field at all while the host holds no
+// snapshot. Old history is no news in the two first shapes, and the reply that follows counts once: a mark taken
+// from the history keeps the count away, and the empty mark of a confirmed chat lets its first reply through.
+test("a chat that was away and a chat confirmed empty start at zero, and their next reply counts once", async () => {
+  for (const [what, empty, steps] of [
+    // The chat that was away: its history arrives whole, and the reply after it is the news.
+    ["a chat that was away", false, [[9, 0], [10, 1]]],
+    // The chat the host confirmed empty: its first reply is the news.
+    ["a chat the host confirmed empty", true, [[1, 1]]],
+  ]) {
+    const newest = { rivet: 1, juniper: undefined };
+    await withChats({ newest, empty: empty ? new Set(["juniper"]) : undefined },
+      async ({ row, refresh }) => {
+        const unread = () => row("juniper").locator(".unread");
+        await refresh();
+        assert.equal(await unread().count(), 0, `${what}: a new device starts at zero`);
+        for (const [count, wanted] of steps) {
+          newest.juniper = count;
+          await refresh();
+          if (wanted > 0) {
+            await unread().getByText(`${wanted} unread ${wanted > 1 ? "messages" : "message"} for you`)
+              .waitFor({ state: "attached" });
+          } else {
+            await refresh();  // asked with the mark the history just set, the count stays away
+            assert.equal(await unread().count(), 0, `${what}: the history that arrived is not news`);
+          }
+        }
+      });
+  }
 });
 
 // Two windows of one person share the storage of the page, and with it the mark of what was read. A window whose

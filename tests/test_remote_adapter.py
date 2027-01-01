@@ -95,6 +95,36 @@ class RemoteAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             view.snapshot()
 
+    def test_the_list_of_a_chat_without_a_snapshot_has_no_last_reply(self):
+        """The list row of a chat that holds no accepted snapshot says nothing about its last reply: the field is
+        left out, not null, so the page sets no mark of it and the history of the first snapshot is no news. A chat
+        the host confirmed empty keeps the explicit null, and the first reply of the chat is news."""
+        def listed():
+            return sessions_api.list_sessions(self.request()).data["sessions"][0]["summary"]
+
+        def the_host_confirms_the_chat_empty():
+            # The host comes back: its hello is a new start once its views are gone, and one snapshot with no
+            # reply of the agent confirms the chat empty.
+            self.hub.hello(self.hosts.authenticate(self.host, self.key), "b" * 32, 1000, "test")
+            self.hub.put_state(self.binding, "b" * 32, 1, {"status": "Ready", "phase": "idle", "events": []}, True)
+
+        for what, make, status, keeps_null in (
+            ("waiting for the remote session", lambda: self.hub.drop_chat(self.binding),
+             "Waiting for remote session", False),
+            ("the remote host disconnected", lambda: self.hub.drop(self.host),
+             "Remote host disconnected", False),
+            ("the host confirmed the chat empty", the_host_confirms_the_chat_empty, "Ready", True),
+        ):
+            with self.subTest(chat=what):
+                make()
+                summary = listed()
+                self.assertEqual(summary["status"], status)
+                if keeps_null:
+                    self.assertIn("lastReply", summary)
+                    self.assertIsNone(summary["lastReply"])
+                else:
+                    self.assertNotIn("lastReply", summary)
+
     def test_a_picture_row_never_crosses_to_the_browser(self):
         """The family's rule for a chat served to a remote host, the one `local_chats` applies too: a picture
         row stays out of the bytes, the activity, the last reply and the new-reply count."""
