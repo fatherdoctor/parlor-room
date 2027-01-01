@@ -38,12 +38,9 @@ The helpers are methods, because every function of a room module is part of its 
 """
 
 import copy
-import hashlib
-import hmac
 import json
 import math
 import os
-import re
 import secrets
 import socket
 import socketserver
@@ -53,16 +50,14 @@ import time
 from itertools import islice
 from pathlib import Path
 
-from .. import terminal_owner
 from ..audit import audit
 from ..local_socket import peer_identity, unix_server
-from ..messages import MAX_JSON, MAX_MESSAGE
+from ..messages import MAX_JSON
 from . import cli, pipeline
-from .pipeline import Decision, PostContext, Principal, Refusal
-# Some names of these imports (`hashlib`, `hmac`, `re`, `terminal_owner`, `MAX_MESSAGE`, `Principal` and the three limits)
-# are used only in members_parts.py now. They stay here so that every name of this module can still be imported from it.
-from .members_parts import MAX_NOTE, MAX_TOKEN, MAX_WORKING, Identity, Request
-from .roster import RUNNER_CALL_SECONDS, Handles, Profiles, Removal, Roster, Site
+from .pipeline import Decision, PostContext, Refusal
+from .members_parts import Identity, Request
+# A test reads `RUNNER_CALL_SECONDS` from this module.
+from .roster import RUNNER_CALL_SECONDS, Handles, Profiles, Removal, Roster, Site  # noqa: F401
 
 
 SECTION = None

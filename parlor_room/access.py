@@ -2,33 +2,27 @@
 
 import copy
 import fcntl
-import hashlib
 import hmac
 import json
 import os
-import re
 import secrets
 import stat
 import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import access_history
-from .access_history import ROLES, _identifier, _label, _number, _touch
-from .access_more import (
+# `access_more.py` reads its own names from this module at each call.
+from .access_more import (  # noqa: F401
     HOME_SCREEN_DEVICES, MAX_BROWSER_TEXT, Principal, _BROWSER, _HOME_SCREEN, _MOBILE, _PLATFORM, _PRODUCTS,
     _chosen, _held, seen_from,
 )
 from .access_parts import (
-    DEVICE_FIELDS, KEY_FIELDS, LINK_FIELDS, MAX_ACCOUNTS, MAX_DEVICES, MAX_PASSKEYS, MODES, PASSKEY_FIELDS,
-    RECORD_FIELDS, SEEN, SESSION_SECONDS, UNKNOWN_DEVICE, V03_FIELDS, V2_FIELDS,
-    _day, _fields, _from_03, _is_day, _maker, _of_account, _session_of_03, _unique_fields, _upgraded, _valid, digest,
+    MAX_DEVICES, MAX_PASSKEYS, SEEN, SESSION_SECONDS, UNKNOWN_DEVICE, _day, _unique_fields, _upgraded, _valid, digest,
 )
-from .challenges import CHALLENGE_SECONDS, LINK_PURPOSES, LINK_TRIES, TERMINAL, link_ended, new_link, pending_ended
+from .challenges import CHALLENGE_SECONDS, TERMINAL, link_ended, new_link, pending_ended
 
 
 COOKIE = "parlor_room_operator"
