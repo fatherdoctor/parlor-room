@@ -78,7 +78,10 @@ test("a change that nobody confirmed shows what is known, and only a press tries
     ["the value was the wanted one already", "model", "renamed", MODEL,
       [{ settingOffers: { model: { id: "m2", choices: [old, { ...next, label: "renamed" }] } } }], [], /^Now: renamed$/, false],
     ["a late report", "model", "old", MODEL, [], [{ context: { model: "new" } }], /^Now: new$/, false],
-    ["another device in the wait", "model", "old", MODEL, [{ context: { model: "third" } }], [], /^Now: third$/, false],
+    ["a change after confirmation", "model", "old", MODEL, [{ context: { model: "new" } },
+      { context: { model: "third" } }], [], /^Now: third$/, false],
+    ["another device in the wait", "model", "old", MODEL, [{ context: { model: "third" } },
+      { context: { model: "fourth" } }], [], /^Still fourth\..*not confirmed/, true],
     ["another device after the wait", "model", "old", MODEL, [], [{ context: { model: "third" } }], /^Now: third$/, false],
     ["a model that is not reported", "model", undefined, MODEL, [], [], /^Not known\..*not confirmed/, true],
     ["permissions that stay", "permission_mode", "plan", MODES, [], [], /^Still Plan\./, true],
@@ -98,6 +101,19 @@ test("a change that nobody confirmed shows what is known, and only a press tries
     assert.equal(Boolean(again()), offersAgain, name);
     assert.equal(calls.length, 1, `${name}: nothing is tried again by itself`);
   }
+
+  // A snapshot that omits the model supersedes an older value in the session's context.
+  calls.length = 0;
+  const session = { id: "snapshot", context: { model: "old" } };
+  const state = { connection: "connected", context: { model: "old" }, settingOffers: MODEL };
+  live.startSettingsDetails(session, state, "model");
+  live.choose(session.id, "model", "models", live.offerOf(state, "model").choices[1], false, { detail: 1 });
+  await settle();
+  state.context = {};
+  live.followSettings(session, state);
+  expire();
+  assert.equal(ui().notices.model, "Not known. The change was not confirmed.");
+  assert.equal(ui().fields.model.value, null);
 
   // "Try again" on an offer that is newer than the change.
   for (const [name, field, value, offers, fresh, sent, question, words] of [

@@ -56,7 +56,7 @@ test("live settings from snapshots", async t => {
   const offer = { id: "models", choices: [old, next, full] };
   const state = {
     connection: "connected",
-    context: { permission_mode: "default" },
+    context: { model: "Old", permission_mode: "default" },
     settingOffers: { model: offer, permission_mode: { id: "modes", choices: [edits, bypass] } },
   };
   const buttons = () => host.all(node => node.localName === "button");

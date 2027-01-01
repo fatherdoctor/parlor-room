@@ -265,7 +265,7 @@ export function renderFooter() {
   const waitLine = stop => menuOpen
     ? `Claude has a ${menuKind} open. Your message goes when it is answered.${stop ? " Stop says no and ends the turn." : ""}`
     : ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status)
-      ? statusWords(state.status, active, stop) : waitWords(active);
+      ? statusWords(state.status, active, stop) : waitWords(active, stop);
   const decision = state.feedback?.decision;
   // The chat shows what became of an unconfirmed decision: another word than "unsure", or its line is gone again because
   // the terminal was first. A line that never came says nothing: the server may not have reached the terminal at all.

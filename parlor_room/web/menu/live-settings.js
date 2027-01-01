@@ -71,6 +71,9 @@ export function reportedContext(session, state) {
   if (offerOf(state, "permission_mode")) {
     context.permission_mode = settingText(state.context?.permission_mode) ?? NOT_KNOWN;
   }
+  if (record(state?.context)) {
+    context.model = settingText(state.context?.model);
+  }
   return context;
 }
 
@@ -197,13 +200,15 @@ export function followSettings(session, state) {
       const { raw, value } = fields[field];
       const before = previous.fields[field];
       if (raw === before.raw && value === before.value) continue;
-      if (!next.late[field] && next.notices[field] !== TAKEN) continue;
+      if (!next.late[field] && next.notices[field] !== TAKEN && !next.notices[field]?.startsWith(NOW)) continue;
       next = isKnown(fields[field]) ? withNotice(next, field, `${NOW}${value}`)
-        : next.late[field] ? withLate(next, field, next.late[field]) : next;
+        : next.late[field] ? withLate(next, field, next.late[field]) : withNotice(next, field, NOT_KNOWN);
     }
     if (waiting) {
       const { raw, value } = fields[waiting.field];
-      if (isKnown(fields[waiting.field]) && (raw !== waiting.raw || value !== waiting.value)) {
+      const reported = fields[waiting.field];
+      if (isKnown(reported) && (raw !== waiting.raw || value !== waiting.value)
+          && currentChoice({ ...reported, offer: reported.offer ?? { choices: [waiting.choice] } })?.id === waiting.choice.id) {
         const close = next.open === waiting.field;
         next = withNotice({
           ...next, waiting: null, open: close ? null : next.open, question: close ? null : next.question,

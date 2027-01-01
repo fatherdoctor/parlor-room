@@ -394,7 +394,7 @@ async function test() {
   assert.equal(question.notice.textContent, "");
 
   // The line names Stop only for an open question without a card that has a Stop to offer. Approvals that wait for a
-  // decision keep their line, also beside a Stop. A draft puts Send in the place of Stop, so the line does not name it.
+  // decision name it when it is available. A draft puts Send in the place of Stop, so the line does not name it.
   const stopLine = /^Gemini waits .* Stop says no and ends the turn\.$/;
   const waits = /^Gemini waits for an answer/;
   const dialog = /^The program of Gemini shows a dialog/;
@@ -414,7 +414,7 @@ async function test() {
     ["another dialog", { canSend: false, status: "Respond to the dialog in the terminal.",
       controls: { active: true, stop: "one" } }, false],
     ["an approval that waits, beside a Stop", { status: "Working", pending: [{ id: "1", summary: "Run command" }],
-      controls: { active: true, stop: "one" } }, false],
+      controls: { active: true, stop: "one" } }, true],
   ]) {
     const h = makeHarness({}, overrides, draft);
     h.env.renderFooter();
