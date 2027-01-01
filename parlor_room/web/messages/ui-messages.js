@@ -4,6 +4,8 @@ import { PHONE, keepPhonePlace } from "../shell/phone.js";
 import { holdAnswered } from "../approvals/answered.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
+import { DateLine, dayLabel, dayOf } from "../room-feed/feed.js";
+import { html, render } from "../vendor/preact-htm.js";
 import { eventRows } from "./rows.js";
 import { didNotArrive, reconcileOutbox, rowsInOrder } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, shownChips } from "./transcript-view.js";
@@ -167,7 +169,7 @@ function saveMessageSelection(selection, next) {
 // The rows of `next` with a picture, a file or a waiting message that did not change are those of the page: a new one would
 // load its picture again, would close the fold of its file, and would take the focus out of its editor.
 function keepPictureRows(next, previous, rows) {
-  const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
+  const old = new Map([...events.querySelectorAll(":scope > .message[data-message-id]")].map(row => [row.dataset.messageId, row]));
   const before = new Map(previous.map(item => [item.id, item]));
   const same = new Set(rows.filter(item => (item.pictures?.length || item.file || item.change) && before.has(item.id)
     && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
@@ -198,8 +200,30 @@ function readingPlace() {
   return () => {
     const now = places();
     const kept = seen.find(({ id }) => now.has(id));
-    if (kept) conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+    if (!kept) return false;
+    conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+    return true;
   };
+}
+
+// One walk over the rows in their places: a date line goes before the first row whose day is later than that of the last
+// date line. A group of steps has the time of its first shown step with one. A row without a time, and the line of an
+// answered request, make no date line.
+function drawDateLines(list, rows) {
+  const times = new Map(rows.map(item => [String(item.id), item.timestamp]));
+  let last = "";
+  for (const node of [...list.children]) {
+    const ids = node.dataset.messageId !== undefined ? [node.dataset.messageId]
+      : Array.from(node.querySelectorAll("[data-activity-id]"), step => step.dataset.activityId);
+    const stamp = times.get(ids.find(id => dayOf(times.get(id)) !== null));
+    const day = dayOf(stamp);
+    // The days are written as YYYY-MM-DD, so their order is that of the text.
+    if (day === null || day <= last) continue;
+    last = day;
+    const host = document.createElement("div");
+    render(html`<${DateLine} day=${day} label=${dayLabel(stamp)} />`, host);
+    list.insertBefore(host.firstChild, node);
+  }
 }
 
 export function renderEvents(state, resetScroll = false) {
@@ -254,7 +278,14 @@ export function renderEvents(state, resetScroll = false) {
   if (append && (kept(displayedActivity.chips) !== kept(chips)
       || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
   const backToPlace = !append && sameView && !toEnd && [...previous, ...rows].some(didNotArrive) ? readingPlace() : null;
-  const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
+  let tail = null;
+  if (append && from < previous.length) {
+    let last = events.lastElementChild;
+    while (last && ["answered", "date-line", "newest"].some(name => last.classList.contains(name))) {
+      last = last.previousElementSibling;
+    }
+    if (last?.classList.contains("activity")) tail = last;
+  }
   // The message of a search result keeps its mark, and the focus, when its row is built again (search/open.js).
   const marked = sameView ? events.querySelector("[data-found]") : null;
   const markedFocus = Boolean(marked) && document.activeElement === marked;
@@ -344,7 +375,12 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
+  // Some page tests run this function without the date lines, or with a stand-in list that has no insertBefore.
+  const dated = typeof drawDateLines === "function" && Boolean(events.insertBefore);
+  // The old date lines go first: an answered line looks at the row that follows it to see whether it stands right.
+  if (dated) for (const node of [...events.children]) if (node.classList.contains("date-line")) node.remove();
   placeAnswered?.(rows, view.answered, Boolean(view.earlier));
+  if (dated) drawDateLines(events, rows);
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
   conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;
@@ -429,12 +465,14 @@ async function loadEarlier(state) {
     list.earlier = page.earlier;
     list.week = page.week === true;  // The history ends at the seven days and not at the start of the conversation.
     reconcileOutbox(state);
+    list.loadingEarlier = undefined;
     if (active?.id === id) {
+      const restore = typeof readingPlace === "function" ? readingPlace() : null;
       const height = conversationHistory.scrollHeight;
       const top = conversationHistory.scrollTop;
       renderEvents(state);
       renderSessionStatus(state, active.label);
-      conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
+      if (!restore?.()) conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
     }
   } catch {
     if (current() && active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
@@ -459,7 +497,7 @@ export function initReplyActions() {
   events.addEventListener("pointerdown", event => {
     suppressTap = false;
     if (!phone.matches || !event.isPrimary || event.button !== 0 ||
-        event.target.closest("button, a, pre, textarea") || !getSelection().isCollapsed) return;
+        event.target.closest("button, a, pre, textarea, .date-line") || !getSelection().isCollapsed) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
   });
   events.addEventListener("pointermove", event => {
@@ -498,7 +536,7 @@ export function initReplyActions() {
       event.preventDefault();
       return;
     }
-    if (phone.matches && !event.target.closest("button, a, summary, textarea") && getSelection().isCollapsed) {
+    if (phone.matches && !event.target.closest("button, a, summary, textarea, .date-line") && getSelection().isCollapsed) {
       toggleActions(event.target.closest(".message"));
     }
   }, true);

@@ -1,12 +1,15 @@
-// Date lines between the days of a room feed: table checks in a fixed time zone (including DST transitions) and
-// browser checks at 390x844 and 1280 wide with Playwright and Chromium (CHROMIUM_PATH names a system browser).
-// All names and messages are invented, and no request leaves this file.
+// Date lines between the days of a room feed and of the chat of one agent: table checks of the room in a fixed time zone
+// (including DST transitions), and browser checks at 390x844 and 1280 wide with Playwright and Chromium (CHROMIUM_PATH
+// names a system browser). The table checks of the chat are in test_date_lines_chat.js. All names and messages are
+// invented, and no request leaves this file.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { serveApp, web } = require("./web_source.js");
+// The table tests draw the real modules against a stand-in DOM; they need no browser and no python3, so the web folder
+// is worked out here. The browser helpers take serveApp from web_source.js only when a browser is present.
+const web = path.join(__dirname, "..", "parlor_room", "web");
 
 let chromium;
 try {
@@ -113,6 +116,7 @@ test("date lines follow device days, locales, hidden rows, clock changes, earlie
 
 async function withRoom(run, { viewport = { width: 1280, height: 720 }, locale = "en-US", timezoneId = ZONE,
   history, search } = {}) {
+  const { serveApp } = require("./web_source.js");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({ viewport, locale, timezoneId });
@@ -159,6 +163,72 @@ const scrollFeedTo = (page, value) => page.locator(".feed").evaluate((node, top)
   node.scrollTop = top;
 }), value);
 
+// The promises a date line keeps in a browser, once for the room and once for the chat of one agent: the list that
+// holds the lines, the row the first line ends at, and the boxes that must never scroll sideways.
+const PLACES = {
+  room: { list: ".feed", edge: '.feed .message[data-kind="message"] > .body', overflow: ["html", ".room", ".feed"] },
+  chat: { list: ".events", edge: '.events [data-message-id="e1"]', overflow: ["html", ".history", ".events"] },
+};
+
+// A screen reader reads each date once: role=separator with aria-label and an aria-hidden visual span.
+const a11yOf = (page, place) => page.locator(`${place.list} .date-line`).evaluateAll(nodes => nodes.map(node => ({
+  role: node.getAttribute("role"),
+  label: node.getAttribute("aria-label"),
+  visibleChildHidden: node.firstElementChild?.getAttribute("aria-hidden"),
+  unhiddenText: [...node.childNodes].filter(child => child.nodeType === 3 || child.getAttribute?.("aria-hidden") !== "true")
+    .map(child => child.textContent).join(""),
+})));
+
+// The first date line beside the row it stands above: its look, its two side lines, and the boxes around it.
+const lookOf = (page, place) => page.evaluate(({ list, edge, overflow }) => {
+  const line = document.querySelector(`${list} .date-line`);
+  const span = line.querySelector("span");
+  const message = document.querySelector(edge);
+  const probe = document.createElement("span");
+  probe.style.color = "var(--muted)";
+  probe.style.backgroundColor = "var(--line)";
+  line.parentElement.append(probe);
+  const expected = { color: getComputedStyle(probe).color, line: getComputedStyle(probe).backgroundColor };
+  probe.remove();
+  const range = document.createRange();
+  range.selectNodeContents(span);
+  const style = getComputedStyle(line);
+  const left = getComputedStyle(line, "::before");
+  const right = getComputedStyle(line, "::after");
+  const lineBox = line.getBoundingClientRect();
+  const messageBox = message.getBoundingClientRect();
+  return {
+    display: style.display,
+    color: style.color,
+    expectedColor: expected.color,
+    fontSize: parseFloat(style.fontSize),
+    leftLine: { width: parseFloat(left.width), height: parseFloat(left.height), color: left.backgroundColor },
+    rightLine: { width: parseFloat(right.width), height: parseFloat(right.height), color: right.backgroundColor },
+    expectedLineColor: expected.line,
+    leftDelta: Math.abs(lineBox.left - messageBox.left),
+    rightDelta: Math.abs(lineBox.right - messageBox.right),
+    spanRects: range.getClientRects().length,
+    overflow: overflow.filter(sel => {
+      const node = document.querySelector(sel);
+      return node.scrollWidth > node.clientWidth;
+    }),
+  };
+}, place);
+
+function assertLook(metrics, textSize, expectedFontPx) {
+  assert.equal(metrics.display, "flex", textSize);
+  assert.equal(metrics.color, metrics.expectedColor, `${textSize}: muted text color`);
+  assert.ok(Math.abs(metrics.fontSize - expectedFontPx) <= 0.5, `${textSize}: ${metrics.fontSize}`);
+  assert.equal(metrics.leftLine.color, metrics.expectedLineColor, textSize);
+  assert.equal(metrics.rightLine.color, metrics.expectedLineColor, textSize);
+  assert.equal(metrics.leftLine.height, 1, textSize);
+  assert.equal(metrics.rightLine.height, 1, textSize);
+  assert.ok(metrics.leftLine.width > 0 && metrics.rightLine.width > 0, `${textSize}: lines remain visible`);
+  assert.ok(metrics.leftDelta <= 1 && metrics.rightDelta <= 1, `${textSize}: lines end at message edges`);
+  assert.equal(metrics.spanRects, 1, `${textSize}: date does not wrap`);
+  assert.deepEqual(metrics.overflow, [], `${textSize}: no sideways scroll`);
+}
+
 for (const [width, height] of [[390, 844], [1280, 720]]) {
   browserTest(`at ${width}x${height} date lines align with messages, scale without wrapping on 390 px, break groups and never scroll sideways`,
     async () => {
@@ -171,17 +241,8 @@ for (const [width, height] of [[390, 844], [1280, 720]]) {
         ]));
         await page.locator('.feed [data-seq="4"]').waitFor();
 
-        const separators = page.locator('.feed .date-line');
-        assert.deepEqual(await separators.allTextContents(), ["Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
-        // A screen reader reads each date once: role=separator with aria-label and an aria-hidden visual span.
-        const a11y = await separators.evaluateAll(nodes => nodes.map(node => ({
-          role: node.getAttribute("role"),
-          label: node.getAttribute("aria-label"),
-          visibleChildHidden: node.firstElementChild?.getAttribute("aria-hidden"),
-          unhiddenText: [...node.childNodes].filter(child => child.nodeType === 3 || child.getAttribute?.("aria-hidden") !== "true")
-            .map(child => child.textContent).join(""),
-        })));
-        assert.deepEqual(a11y, [
+        assert.deepEqual(await page.locator(".feed .date-line").allTextContents(), ["Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
+        assert.deepEqual(await a11yOf(page, PLACES.room), [
           { role: "separator", label: "Wednesday, 12/30/2026", visibleChildHidden: "true", unhiddenText: "" },
           { role: "separator", label: "Thursday, 12/31/2026", visibleChildHidden: "true", unhiddenText: "" },
         ]);
@@ -194,51 +255,7 @@ for (const [width, height] of [[390, 844], [1280, 720]]) {
 
         for (const [textSize, expectedFontPx] of [["standard", 13], ["extra-large", 19.5]]) {
           await page.evaluate(size => { document.documentElement.dataset.textSize = size; }, textSize);
-          const metrics = await page.evaluate(() => {
-            const line = document.querySelector(".feed .date-line");
-            const span = line.querySelector("span");
-            const bubble = document.querySelector('.feed .message[data-kind="message"] > .body');
-            const probe = document.createElement("span");
-            probe.style.color = "var(--muted)";
-            probe.style.backgroundColor = "var(--line)";
-            line.parentElement.append(probe);
-            const expected = { color: getComputedStyle(probe).color, line: getComputedStyle(probe).backgroundColor };
-            probe.remove();
-            const range = document.createRange();
-            range.selectNodeContents(span);
-            const style = getComputedStyle(line);
-            const left = getComputedStyle(line, "::before");
-            const right = getComputedStyle(line, "::after");
-            const lineBox = line.getBoundingClientRect();
-            const bubbleBox = bubble.getBoundingClientRect();
-            return {
-              display: style.display,
-              color: style.color,
-              expectedColor: expected.color,
-              fontSize: parseFloat(style.fontSize),
-              leftLine: { width: parseFloat(left.width), height: parseFloat(left.height), color: left.backgroundColor },
-              rightLine: { width: parseFloat(right.width), height: parseFloat(right.height), color: right.backgroundColor },
-              expectedLineColor: expected.line,
-              leftDelta: Math.abs(lineBox.left - bubbleBox.left),
-              rightDelta: Math.abs(lineBox.right - bubbleBox.right),
-              spanRects: range.getClientRects().length,
-              overflow: ["html", ".room", ".feed"].filter(sel => {
-                const node = document.querySelector(sel);
-                return node.scrollWidth > node.clientWidth;
-              }),
-            };
-          });
-          assert.equal(metrics.display, "flex", textSize);
-          assert.equal(metrics.color, metrics.expectedColor, `${textSize}: muted text color`);
-          assert.ok(Math.abs(metrics.fontSize - expectedFontPx) <= 0.5, `${textSize}: ${metrics.fontSize}`);
-          assert.equal(metrics.leftLine.color, metrics.expectedLineColor, textSize);
-          assert.equal(metrics.rightLine.color, metrics.expectedLineColor, textSize);
-          assert.equal(metrics.leftLine.height, 1, textSize);
-          assert.equal(metrics.rightLine.height, 1, textSize);
-          assert.ok(metrics.leftLine.width > 0 && metrics.rightLine.width > 0, `${textSize}: lines remain visible`);
-          assert.ok(metrics.leftDelta <= 1 && metrics.rightDelta <= 1, `${textSize}: lines end at message edges`);
-          assert.equal(metrics.spanRects, 1, `${textSize}: date does not wrap`);
-          assert.deepEqual(metrics.overflow, [], `${textSize}: no sideways scroll`);
+          assertLook(await lookOf(page, PLACES.room), textSize, expectedFontPx);
         }
       }, { viewport: { width, height } });
     });
@@ -342,3 +359,123 @@ browserTest("an open page crossing midnight draws the new day's line and drops i
     assert.deepEqual(await page.locator(".feed .date-line").allTextContents(), ["Wednesday, 12/30/2026"]);
   });
 });
+
+// --- The chat of one agent in a browser ---
+
+const chatMsg = (id, timestamp, role = "assistant", extra = {}) =>
+  ({ id, kind: "message", role, text: `Message ${id}`, timestamp, ...extra });
+const chatSession = { id: "kite", label: "Kite", provider: "claude", kind: "session", send: true };
+const chatSnapshot = (events, extra = {}) => ({ status: "Connected", send: true, generation: "demo", pending: [], events, ...extra });
+
+async function withChat(run, { viewport = { width: 1280, height: 720 }, locale = "en-US", timezoneId = ZONE, history } = {}) {
+  const { serveApp } = require("./web_source.js");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const context = await browser.newContext({ viewport, locale, timezoneId });
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor(url) { super(); this.url = url; window.testStream = this; }
+        close() {}
+      };
+    });
+    await page.route(`${origin}/**`, route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/sessions") {
+        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [chatSession] } });
+      }
+      if (url.pathname === "/api/history" && history) {
+        return route.fulfill({ json: history(url.searchParams) });
+      }
+      return serveApp(route, url.pathname);
+    });
+    await page.goto(`${origin}/#s=kite`, { waitUntil: "load" });
+    await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+    const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
+      new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
+    await run({ page, emit });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}
+
+for (const [width, height] of [[390, 844], [1280, 720]]) {
+  browserTest(`at ${width}x${height} the chat date lines end at the messages, scale without wrapping on 390 px and never scroll sideways`,
+    async () => {
+      await withChat(async ({ page, emit }) => {
+        await emit(chatSnapshot([
+          chatMsg("e1", utc(2026, 12, 29, 18, 0), "user"),
+          chatMsg("e2", utc(2026, 12, 31, 5, 59)),   // Wednesday 12/30, 23:59 in the zone
+          chatMsg("e3", utc(2026, 12, 31, 6, 1)),    // Thursday 12/31, 00:01
+          chatMsg("e4", utc(2026, 12, 31, 6, 3), "user"),
+        ]));
+        await page.locator('.events [data-message-id="e4"]').waitFor();
+
+        assert.deepEqual(await page.locator(".events .date-line").allTextContents(),
+          ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"]);
+        const lines = page.locator(".events > .date-line");
+        assert.equal(await lines.locator("button").count(), 0);
+        assert.equal(await page.locator(".events > .date-line:is([data-message-id], [data-activity-id], [tabindex])").count(), 0);
+        assert.deepEqual(await a11yOf(page, PLACES.chat), [
+          { role: "separator", label: "Tuesday, 12/29/2026", visibleChildHidden: "true", unhiddenText: "" },
+          { role: "separator", label: "Wednesday, 12/30/2026", visibleChildHidden: "true", unhiddenText: "" },
+          { role: "separator", label: "Thursday, 12/31/2026", visibleChildHidden: "true", unhiddenText: "" },
+        ]);
+
+        for (const [textSize, expectedFontPx] of [["standard", 13], ["extra-large", 19.5]]) {
+          await page.evaluate(size => { document.documentElement.dataset.textSize = size; }, textSize);
+          assertLook(await lookOf(page, PLACES.chat), textSize, expectedFontPx);
+        }
+      }, { viewport: { width, height } });
+    });
+}
+
+browserTest("Earlier messages in the chat moves the day line above the first row of the day and keeps the reader's place",
+  async () => {
+    // Live rows e50..e73 on Dec 31 (Thursday), enough to fill the page. The older page holds e39 on Dec 29
+    // (Tuesday) and e40..e49 on Dec 30 (Wednesday) and Dec 31 morning (Thursday), so the Thursday line moves
+    // above e45, the first row of that day.
+    const live = Array.from({ length: 24 }, (_, index) => chatMsg(`e${50 + index}`, utc(2026, 12, 31, 20, index), index % 2 ? "assistant" : "user"));
+    await withChat(async ({ page, emit }) => {
+      const views = [
+        ["live chat", () => emit(chatSnapshot(live, { earlier: "e50" }))],
+        ["search window", () => page.evaluate(async rows => {
+          const { getState } = await import("/core/store.js");
+          const { renderEvents } = await import("/messages/ui-messages.js");
+          const state = getState().chats.kite;
+          state.found = { events: rows, earlier: "e50", week: false };
+          renderEvents(state);
+        }, live)],
+      ];
+      for (const [view, open] of views) {
+        await open();
+        await page.locator('.events [data-message-id="e61"]').waitFor();
+        const lines = page.locator(".events > .date-line");
+        assert.deepEqual(await lines.allTextContents(), ["Thursday, 12/31/2026"], view);
+        await page.locator(".history").evaluate(node => { node.scrollTop = 0; });
+        const first = page.locator('.events [data-message-id="e50"]');
+        const top = node => node.getBoundingClientRect().top;
+        const before = await first.evaluate(top);
+        await page.locator(".events .load-earlier").click();
+        await page.locator('.events [data-message-id="e39"]').waitFor({ state: "attached" });
+        const starts = await page.locator(".events > .date-line + .message")
+          .evaluateAll(nodes => nodes.map(node => node.dataset.messageId));
+        assert.deepEqual(starts, ["e39", "e40", "e45"], view);
+        assert.deepEqual(await lines.allTextContents(),
+          ["Tuesday, 12/29/2026", "Wednesday, 12/30/2026", "Thursday, 12/31/2026"], view);
+        assert.ok(Math.abs(await first.evaluate(top) - before) <= 2, view);
+      }
+    }, {
+      history: () => ({
+        events: [
+          chatMsg("e39", utc(2026, 12, 29, 18, 0), "user"),
+          ...Array.from({ length: 5 }, (_, index) => chatMsg(`e${40 + index}`, utc(2026, 12, 30, 14, index))),
+          ...Array.from({ length: 5 }, (_, index) => chatMsg(`e${45 + index}`, utc(2026, 12, 31, 12, index), "user")),
+        ],
+        earlier: null, week: false,
+      }),
+    });
+  });

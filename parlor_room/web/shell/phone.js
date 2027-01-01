@@ -18,6 +18,7 @@ export function keepPhonePlace(phone) {
       if (rows[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
       else high = mid;
     }
+    while (rows[low]?.classList.contains("date-line")) low++;
     const row = rows[low];
     place = row && {
       target, row, offset: row.getBoundingClientRect().top - top,

@@ -157,6 +157,8 @@ export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 export const isShown = item => item.kind === "message" || item.kind === "notice" || isNote(item);
 
 // --- Date lines between days ---
+// Shared with the chat of one agent (messages/ui-messages.js), which draws the same line with dayOf, dayLabel and
+// DateLine; neither works out a day twice.
 
 const DAY_LABEL = Object.freeze({ weekday: "long", year: "numeric", month: "numeric", day: "numeric" });
 const DAY_STAMP = Object.freeze({ year: "numeric", month: "2-digit", day: "2-digit" });
@@ -280,7 +282,7 @@ function EmptyRoom({ members, about, direct, everybody, onChoose }) {
 
 // The date line before the first shown message of a day. The inner span hides the text from the accessibility tree so a
 // screen reader reads the separator's label once.
-function DateLine({ day, label }) {
+export function DateLine({ day, label }) {
   return html`<div class="date-line" role="separator" aria-label=${label} data-day=${day}><span aria-hidden="true">${label}</span></div>`;
 }
 
