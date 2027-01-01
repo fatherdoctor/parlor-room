@@ -591,7 +591,7 @@ class RelayTests(unittest.TestCase):
             ("simultaneous answers", question, good, "race"),
             ("closed", question, good, "gone"),
             ("switch off", question, good, "off"),
-            ("oversize", {**question, "context": {**question["context"], "Question": "x" * MAX_ENTRY}},
+            ("oversize", {**question, "context": {**question["context"], "Question": "x" * 16 * 1024}},
              good, "unsupported"),
             ("longest answer", {**question, "fields": fields}, longest, "applied"),
         ]
