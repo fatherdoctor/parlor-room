@@ -313,22 +313,34 @@ test("Open chat shows the agent's own chat", async () => {
 });
 
 test("a nudge has its answer as one line in the menu", async () => {
-  const answers = [{ json: { state: "sent" } }, { json: { state: "busy" } }, { json: { state: "nothing" } },
-    { json: { state: "later" } }, { status: 409, json: { error: "muted" } }, { status: 404, json: { error: "not_found" } },
-    { status: 503, json: { error: "policy_unavailable" } }];
-  const words = ["Asked to look.", "Busy. It gets the message when it is done.", "It has read everything.",
-    "Asked a moment ago. Try again soon.", "Muted: it gets no nudge.", "Not available yet.", "This did not work. Try again."];
+  const refusal = (status, error) => ({ status, json: { error } });
+  // Two rows with the same line do not stand next to each other: the page could not show that the second one arrived.
+  const table = [
+    [{ json: { state: "sent" } }, "Asked to look."],
+    [{ json: { state: "busy" } }, "Busy. It gets the message when it is done."],
+    [{ json: { state: "nothing" } }, "It has no open ask to be reminded of. A new message with its @ name asks it."],
+    [{ json: { state: "later" } }, "Asked a moment ago. Try again soon."],
+    [refusal(409, "muted"), "Muted: it gets no nudge."],
+    [refusal(409, "room_paused"), "The room is paused. No agent gets a nudge."],
+    [refusal(409, "member_paused"), "This agent is paused. It gets no nudge."],
+    [refusal(409, "not_offered"), "This did not work. Try again."],
+    [refusal(404, "not_found"), "Not available yet."],
+    [refusal(503, "unavailable"), "It cannot be woken now. Look at its chat."],
+    [refusal(503, "policy_unavailable"), "This did not work. Try again."],
+  ];
   let next = 0;
   await withRoom(async ({ page, menu, choose, acts }) => {
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
-    for (const line of words) {
+    for (const [answer, line] of table) {
       await choose("Nudge");
       await page.waitForFunction(text => document.querySelector(".menu-note").textContent === text, line);
+      assert.doesNotMatch(line, /\bread\b/i, "no answer knows what the agent has read");
+      assert.equal(/muted/i.test(line), answer.json.error === "muted", line);
     }
     assert.deepEqual(acts[0], ["nudge", { room: "desk", member: "planner-b" }]);
-    assert.equal(acts.length, words.length);
+    assert.equal(acts.length, table.length);
     assert.equal(await menu.count(), 1);
-  }, { answer: () => answers[next++] });
+  }, { answer: () => table[next++][0] });
 });
 
 test("a refusal of the endpoint after the nudge shows in the open menu", async () => {

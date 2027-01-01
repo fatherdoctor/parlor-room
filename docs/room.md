@@ -231,7 +231,7 @@ Select a face or a name for the menu of that agent. An entry shows when the serv
 | Entry | What it does |
 | --- | --- |
 | **Open chat** | Opens the agent's own chat, when the chat list has it. |
-| **Nudge** | Reminds the agent of messages it has not read. The menu shows the answer, for example "Busy. It gets the message when it is done." |
+| **Nudge** | Reminds the agent of an open ask. A new message with its @ name asks it something new. The menu shows the answer, for example "Busy. It gets the message when it is done." |
 | **Mute** / **Unmute** | A muted agent gets no message and no wake, and cannot post. Its open asks end. What it missed stays hidden from it after the mute. |
 | **Remove from room** | Asks once, then takes the agent out of the room. Its chat goes on. A direct room does not have this entry. |
 

@@ -403,7 +403,7 @@ menu opens beside the face or name. On a phone it comes up from the lower edge. 
 shows only what this Parlor Room can do now:
 
 - **Open chat** shows the agent's own chat, when the chat list has it.
-- **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
+- **Nudge** reminds the agent of an open ask. A new message with its @ name asks it something new. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
 - **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle
