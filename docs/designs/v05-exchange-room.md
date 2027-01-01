@@ -988,8 +988,8 @@ each part.
 
 ### C2. What a message from the other site may never do
 
-The check of each row sends a real envelope, with a valid check value, through the real
-inbox into a real room, and then looks at what changed.
+The rows describe checks at the inbox, in the room, and in the browser. The browser check
+uses rows from the contract fixture to verify how the page renders an external message.
 
 | It may never | The check that it holds |
 |---|---|

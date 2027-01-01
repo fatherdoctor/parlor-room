@@ -476,7 +476,7 @@ with the verb `status`, as the terminal command does today.
 | An environment that other programs read | The environment of `git` holds the paths and no token. |
 | A log or an error | The carrier's errors are a result word and a short machine word; what `git` says is read only to find that word (`carrier_git.py:702-711`). The audit record has no field for text (3.6). The route answers `422 invalid_token` without the value. |
 | A backup that leaves the machine | It is not in the configuration, so not in its `.last-good` copy, and not in the room database or the key file. Parlor copies the carrier's state folder nowhere. The docs say to leave that folder out of a backup. |
-| The room, and what Parlor gives an agent | No route returns it, the snapshot of the room does not hold it, and no verb of a member's socket reaches the routes. A message that holds a token stays local (3.10, "Secrets checked before the push"); `parlor_room/masking.py:22-23` holds both shapes, and a test of the token at the carrier covers them (section 13). In an installation with one account, section 4.2 says what else can read the file. |
+| The room, and what Parlor gives an agent | No route returns it, the snapshot of the room does not hold it, and no verb of a member's socket reaches the routes. A message that holds a token stays local (3.10, "Secrets checked before the push"); `parlor_room/masking.py:22-23` holds both shapes, and section 13 calls for testing that a message containing either shape stays local. In an installation with one account, section 4.2 says what else can read the file. |
 | The other side | No envelope has a field for it (3.2), and C5 lists "any git credential/key" under "never leaves". |
 | The page, afterwards | The field is emptied when the answer comes. `GET /api/exchange/setup` answers "a token is stored" and the day, never the token. |
 
@@ -694,8 +694,8 @@ side's own branch with its expected tip (3.10). It is the one exception to "Parl
 `main`" (1.2), and it needs the owner's yes (point 2 of section 15). It holds no name of a site and no ID, so
 nothing leaves the house with it.
 
-That step 1 answers nothing for an empty repository is from memory; a test proves it on the installed `git` with
-a local bare repository, and the trial on GitHub.
+Step 1 assumes that an empty repository returns no answer. Verify this with the installed `git` against a local
+bare repository (section 13) and in the GitHub trial (section 12).
 
 ---
 
