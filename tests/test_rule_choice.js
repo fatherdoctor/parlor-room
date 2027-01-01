@@ -229,7 +229,8 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
       });
       const shot = (name, target = page) => process.env.SHOTS &&
         target.screenshot({ path: path.join(process.env.SHOTS, `rule-choice-${name}-${view}.png`) });
-      const dialog = page.locator("dialog[open]").filter({ has: page.locator("details summary") });
+      // By its own title: in Settings this dialog stands inside the open dialog of the settings.
+      const dialog = page.getByRole("dialog", { name: /^Tell .+ about Parlor\?$/ });
       const addNote = place => place.getByRole("button", { name: "Add note", exact: true });
       const inspect = async ({ text, additions }) => {
         const disclosure = dialog.locator("summary");
