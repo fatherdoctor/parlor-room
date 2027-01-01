@@ -186,12 +186,45 @@ test("the status line says what the search does and what it left out", async () 
     release(found([]));
     await says(place, "No messages found");
     await ask("many", "The newest 2 are shown. Write more words to find others.");
-    await ask("part", "No messages found Not all messages were searched in: Demo chat, Kite work, Desk and 2 more.");
+    // The scope of this search is All chats, so the line names the step of a narrower search.
+    await ask("part", "No messages found Not all messages were searched in: Demo chat, Kite work, Desk and 2 more."
+      + " Open one of them and choose This chat.");
     await ask("bad", "Search for 2 to 100 characters.");
     await ask("down", "Search failed. Try again.");
     await ask("none", "No messages found");
     assert.equal(await status(place).count(), 1);
   }, { chats, answer: ({ q }) => q === "slow" ? held : answers[q] });
+});
+
+test("the line about the chats that were not searched names the step that fits the scope", async () => {
+  // The word "tide" leaves Demo chat unread in a search of every chat and in a search of that chat, and the word
+  // "noon" finds a message and reads every chat of the list to its end.
+  const answer = ({ q }) => q === "noon" ? found([hit("demo", "one")]) : found([], false, ["demo"]);
+  const ONE = "No messages found Not all messages were searched in: Demo chat.";
+  // (the name of the case, the word typed, the scope of the row, the whole line). The two rows that leave a chat
+  // unread leave the same chat, so only the scope can tell the two steps apart.
+  const CASES = [
+    ["every chat of the list", "tide", "all", `${ONE} Open one of them and choose This chat.`],
+    ["the chat that is open", "tide", "this", `${ONE} Try again.`],
+    ["every chat was searched", "noon", "all", "1 message found"],
+  ];
+  await withPage(async (page, { asked }) => {
+    const place = rail(page);
+    const field = place.locator("input");
+    for (const [name, word, scope, words] of CASES) {
+      await field.fill("");
+      await page.waitForFunction(() => document.querySelector("#rail-search [role=status]")?.dataset.state === "idle");
+      await field.fill(word);
+      // The two choices stand under the field only while it has a text, and the scope of the row is chosen before the
+      // ask, so that no row reads a line another row left behind. A scope that changes asks at once, and Enter asks
+      // again with the same scope.
+      await place.getByRole("button", { name: scope === "this" ? "This chat" : "All chats" }).click();
+      await field.press("Enter");
+      await says(place, words);
+      assert.equal(await status(place).getAttribute("data-state"), "done", name);
+      assert.equal(asked.at(-1).chat, scope === "this" ? "demo" : null, `${name}: the line is the answer of a search of ${scope}`);
+    }
+  }, { answer });
 });
 
 test("the status line gives the seven days when the answer names a chat that ended there", async () => {

@@ -127,7 +127,9 @@ a phone. Type at least two characters: the page searches after a short pause,
 or at once with Enter. While the field has a text, the results take the place
 of the chat list and the quick links. Under the field, choose **All chats** or,
 with a chat open, **This chat**. A line says how many messages were found, and
-which chats were not searched to the end.
+which chats were not searched to the end. That line names the step: open one of
+those chats, which makes it the open chat, and choose **This chat**; when
+**This chat** is chosen already, the line says to try again.
 
 The chat of a Claude or Gemini agent is searched for the last 7 days, and the
 status line says so when older messages were left out. The messages that the
