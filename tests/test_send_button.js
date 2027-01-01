@@ -77,7 +77,8 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "heldItems", "terminalEntry", "terminalQuestion", "cardsCover",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "takeUnreadBack", "keepStaleDraft",
-      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "backToBox",
+      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "namedRefusal", "sendAgain", "backToBox",
+      "putAttached", "upload", "UPLOAD_KEPT_MS", "attachedSendFailed",
     ]) + moduleScript("messages/ui-outbox.js"),
     env,
   );
@@ -106,7 +107,11 @@ async function test() {
     ["unavailable", { status: "Terminal unavailable." },
       "Terminal unavailable."],
     ["slow", { status: "Terminal status is slow." },
-      "Terminal status is slow."],
+      "Waiting for Gemini…"],
+    ["provider_slow", { status: "Provider is slow." },
+      "Waiting for Gemini…"],
+    ["provider_unavailable", { status: "Provider unavailable" },
+      "Gemini is unreachable."],
     ["codex_unavailable", { status: "Codex unavailable" },
       "Codex unavailable"],
     ["view_only", { status: "View only. Send from the terminal." },
@@ -147,6 +152,10 @@ async function test() {
   const otherCases = [
     ["read_only", { send: false }, { status: "View only. Send from the terminal." }, "Hi",
       "View only. Send from the terminal."],
+    ["read_only_slow", { send: false, label: "Rivet" }, { status: "Provider is slow." }, "Hi",
+      "Waiting for Rivet…"],
+    ["read_only_provider_unavailable", { send: false, label: "Rivet" }, { status: "Provider unavailable" }, "Hi",
+      "Rivet is unreachable."],
     ["connecting", {}, { connection: "connecting" }, "Hi", "Connecting…"],
     ["stalled", {}, { connection: "stalled" }, "Hi", "No recent updates. Waiting for connection…"],
     ["disconnected", {}, { connection: "disconnected" }, "Hi", "Connection lost. Reconnecting…"],
@@ -194,7 +203,7 @@ async function test() {
   const recovering = makeHarness({}, { canSend: false, status: "Terminal status is slow." }, "Retry me");
   recovering.env.renderFooter();
   await recovering.env.sendMessage();
-  assert.equal(recovering.notice.textContent, "Terminal status is slow.");
+  assert.equal(recovering.notice.textContent, "Waiting for Gemini…");
   recovering.state.canSend = true;
   recovering.state.status = "Connected";
   recovering.env.renderFooter();
@@ -528,6 +537,48 @@ async function test() {
   staleQuestion.env.renderFooter();
   assert.match(staleQuestion.notice.textContent, /^Answer .*terminal/);
   assert.equal(staleQuestion.env.activityStatus.textContent, staleReason);
+
+  // Refusals that would say "provider" name the chat instead.
+  const named = makeHarness({ id: "rivet", label: "Rivet" }, {}, "");
+  vm.runInContext(declarations(["refuseLine", "refusedChange"]), named.env);
+  named.env.refuseLine();
+  assert.doesNotMatch(named.notice.textContent, /provider/i);
+  assert.equal(named.notice.textContent, "Rivet accepts one line. Send multiple lines from the terminal.");
+  // Both are at the server already, so the send is the one request.
+  const uploaded = { clientId: "c1", id: "0".repeat(32), at: Date.now(), file: {} };
+  const withPicture = { pictures: true, draftPictures: [{ ...uploaded, width: 1, height: 1 }] };
+  const withFile = { files: { kinds: ["txt"] }, draftFile: { ...uploaded, name: "notes.txt", kind: "txt", size: 4 } };
+  const oneLine = ["One\nline", "This provider accepts one line. Send multiple lines from the terminal.",
+    "Rivet accepts one line. Send multiple lines from the terminal."];
+  const command = ["/model", "Send provider commands from the terminal.", "Send Rivet commands from the terminal."];
+  for (const [name, attachment, [text, serverError, expected]] of [
+    ["lines", {}, oneLine],
+    ["a command", {}, command],
+    ["lines with a picture", withPicture, oneLine],
+    ["a command with a picture", withPicture, command],
+    ["lines with a file", withFile, oneLine],
+    ["a command with a file", withFile, command],
+  ]) {
+    const h = makeHarness({ id: "rivet", label: "Rivet" }, attachment, text);
+    let sends = 0;
+    h.env.request = async () => {
+      sends++;
+      throw Object.assign(new Error(serverError), { status: 422, error: serverError });
+    };
+    h.env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sends, 1, `${name}: the message went out once`);
+    const shown = h.state.outbox.length ? h.state.outbox[0].line : h.notice.textContent;
+    assert.doesNotMatch(shown, /provider/i, name);
+    assert.equal(shown, expected, name);
+  }
+  const editRefusal = named.env.refusedChange(
+    "edit",
+    { status: 422, message: "Send provider commands from the terminal." },
+    "Rivet",
+  );
+  assert.doesNotMatch(editRefusal.line, /provider/i);
+  assert.equal(editRefusal.line, "Not changed. Send Rivet commands from the terminal.");
 }
 
 test().then(() => console.log("Send button carries every disabled reason, clicks never fail silently, and permission banner shows only for open prompts."))

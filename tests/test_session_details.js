@@ -591,7 +591,7 @@ test("the details dialog lists the same provider details as the chips", async ()
   const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },
     { connection: "connected", context: { branch: "main", model: "m1" } }, "Connected");
   assert.deepEqual(rows, [
-    ["Chat", "Chat A"], ["Provider", "codex"], ["Status", "Connected"], ["Messages", "From the terminal only"],
+    ["Chat", "Chat A"], ["Agent", "codex"], ["Status", "Connected"], ["Messages", "From the terminal only"],
     ["Approvals", "In the terminal"], ["Branch", "main"], ["Model", "m1"],
   ]);
   assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");

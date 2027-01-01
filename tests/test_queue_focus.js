@@ -5,7 +5,7 @@ const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
 const signInPrompt = declarations(["GUIDE", "askOwner"], moduleScript("sessions/ui-sessions.js"));
-const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain"];
+const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "namedRefusal", "sendAgain"];
 const outbox = moduleScript("messages/ui-outbox.js");
 // Everything that waits for an answer has run.
 // An array of the page's own context, as one of this file.

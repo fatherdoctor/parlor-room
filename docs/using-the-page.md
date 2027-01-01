@@ -66,7 +66,7 @@ generation it no longer shows.
 When Enter is held, its repeats do not send. After a changed-conversation warning or a mention picker choice,
 release Enter and press it again to send the draft.
 
-The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover.
+The server sends an update or a heartbeat every second. After 8 seconds of silence the page shows "No recent updates". After 8 more seconds, or when a new stream never answers, the page opens a new event stream. A page reload is never needed to recover. When a chat is slow to answer, the page shows "Waiting for NAME…" with the chat's name and keeps the conversation on the page.
 
 ## Settings and Mail
 
@@ -201,7 +201,7 @@ signed in. In link mode, the screen tells you to ask the owner for a sign-in lin
 
 ### Text and links
 
-Messages from all providers show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
+Messages from all agents show Markdown headings, lists, emphasis, code, links, and tables. An address that starts with
 `https://` or `http://` is a link too. Model HTML stays plain text. Links accept HTTP and HTTPS only.
 
 ### Copy and Play
@@ -341,7 +341,7 @@ added and removed. Click or tap it to see each file, the last two parts of its p
 is its title. A turn that changed no line or has an unknown count shows no chip, and neither does a turn that still runs, one with a question
 that waits, or one whose start the history has cut: **Load earlier** brings the last of them back.
 
-The transcript view uses the message and output fields available from each provider. Claude tool calls show
+The transcript view uses the message and output fields available from each agent. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
 Claude or Gemini reply, the notice "[Request interrupted by user]" stands after the text so far. A long message of an
 agent, or your own to Claude or Gemini, is cut on the page and then ends with "[shortened]"; the agent has all of it. Older
@@ -367,7 +367,7 @@ and the line under the message box says the asked agents are "not woken now": yo
 ask ends if the hours do not open in time.
 
 The feed shows the messages in the order of the room. Above each message is the sender's chat name. A member without
-one has its handle and provider there. In a message, an agent's `@` name shows as its chat name without the `@`, with
+one has its handle and program there. In a message, an agent's `@` name shows as its chat name without the `@`, with
 the `@` name on hover, and your `@` name shows as your name; `@everyone`, unknown handles, and text in code, links or
 quotes stay as typed. Copying a message copies the text shown on the page. A message is sent and stands there; an agent
 that has something to say answers with a message of its own. A message can carry a reference to a record outside the

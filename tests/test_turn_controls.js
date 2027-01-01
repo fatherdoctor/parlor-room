@@ -122,8 +122,10 @@ env.renderSessionStatus(state, "Codex");
 console.log("The working fallback counts the helpers that run, and a status change alone re-runs the rows.");
 // The kind and the text for each status of the server. A session that is away keeps the server's own words.
 const lostText = "Codex did not come back. Its session does not run.";
-for (const [change, kind, text] of [
+for (const [change, kind, text, label = "Codex"] of [
   [{ status: "Codex unavailable" }, "offline", "Codex is unreachable"],
+  [{ status: "Provider unavailable" }, "offline", "Codex is unreachable"],
+  [{ status: "Session unavailable" }, "offline", "Codex is unreachable"],
   [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is unreachable"],
   [{ status: "Reconnecting…" }, "connecting", "Reconnecting…"],
   [{ status: "Reconnecting…", pendingCount: 1, controls: { active: true } }, "connecting", "Reconnecting…"],
@@ -131,14 +133,32 @@ for (const [change, kind, text] of [
   [{ status: `Reconnecting ${lostText}` }, "offline", `Reconnecting ${lostText}`],
   [{ status: "Reconnecting…", connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
   [{ status: lostText, connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
-  [{ status: "Terminal status is slow." }, "connecting", "Terminal status is slow."],
-  [{ status: "Provider is slow." }, "connecting", "Provider is slow."],
-  [{ status: "Provider is slow.", pendingCount: 1, controls: { active: true } }, "connecting", "Provider is slow."],
+  [{ status: "Terminal status is slow." }, "connecting", "Waiting for Rivet…", "Rivet"],
+  [{ status: "Provider is slow." }, "connecting", "Waiting for Codex…"],
+  [{ status: "Provider is slow.", pendingCount: 1, controls: { active: true } }, "connecting", "Waiting for Codex…"],
   [{ status: "Connected" }, "ready", "Connected"],
 ]) {
-  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, "Codex")), [kind, text],
+  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, label)), [kind, text],
     JSON.stringify(change));
 }
+// A failed list refresh marks each row unreachable without saying "provider".
+(async () => {
+  const row = { id: "rivet", label: "Rivet", summary: { status: "Connected", lastActivity: 100 } };
+  const listEnv = {
+    sessions: [row], moves: [], orderVersion: 0, refreshingSessions: false, document: { hidden: false },
+    performance: { now: () => 0 },
+    askSeen: () => ({ query: "", asked: new Map() }),
+    answered: promise => promise,
+    afterDrag: async () => {},
+    request: () => Promise.reject(new TypeError("offline")),
+    renderSessions() {}, refreshMovedList() {},
+  };
+  vm.runInNewContext(declarations(["refreshSessionSummaries"]), listEnv);
+  await listEnv.refreshSessionSummaries();
+  assert.doesNotMatch(row.summary.status, /provider/i);
+  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", status: row.summary.status }, row.label)),
+    ["offline", "Rivet is unreachable"]);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 assert.equal(env.stopButton.hidden, false);
 
 // What the page says after a press of Stop, from the server's answer and the stream.
