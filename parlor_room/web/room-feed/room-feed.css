@@ -344,9 +344,18 @@
 @media (any-pointer: coarse) and (not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem)))) {
   .member-menu .menu-items > button, .member-question button { min-width: 44px; min-height: 44px; }
 }
-.menu-body { padding: .5rem .75rem; }
-.menu-items { display: grid; }
-.menu-items > button { padding-inline: 0; border: 0; text-align: start; }
+.menu-body { --menu-side: .75rem; padding: .5rem var(--menu-side); }
+/* An entry reaches from edge to edge of the menu, and its words stay in line with the title. */
+.menu-items { display: grid; margin-inline: calc(-1 * var(--menu-side)); }
+.menu-items > button { padding-inline: var(--menu-side); border: 0; text-align: start; }
+/* The one highlight is the focus, which follows the mouse (not-sent.js, member-menu.js). So the general fill under the mouse
+   is not there. A look can draw a mark of its own in the place of the outline. */
+.member-menu .menu-items > [role="menuitem"]:is(:hover, :active) { background-color: transparent; }
+.member-menu .menu-items > [role="menuitem"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+  background-color: var(--current);
+}
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
 @media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .member-menu {
@@ -357,7 +366,7 @@
     margin: 0;
   }
   .member-menu::backdrop { background: var(--backdrop); }
-  .menu-body { padding: .75rem var(--sheet-side) max(.75rem, var(--corner-bottom)); }
+  .menu-body { --menu-side: var(--sheet-side); padding-block: .75rem max(.75rem, var(--corner-bottom)); }
   .menu-items > button { min-height: 3.25rem; }
 }
 /* Two halves: member-menu.js puts Remove on the one that was not pressed before. */

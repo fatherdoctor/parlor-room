@@ -243,6 +243,104 @@ for (const surface of ["chat", "room"]) {
   }
 }
 
+// How each menu opens, and what its words stand in line with: the title, or the head of the member with the face.
+const MENUS = [
+  ["message menu in a chat", "chat", ".menu-why > strong", async ({ page, emit, again }) => {
+    await emit(chatSnapshot([chatFirst]));
+    await page.waitForFunction(() => !document.querySelector("#message").disabled);
+    await page.locator("#message").fill("Check the plan");
+    await page.locator("#send").click();
+    await again.click();
+  }],
+  ["menu of a face in a room", "room", ".menu-body > .member", async ({ page, emit }) => {
+    await emit(roomBase);
+    await page.locator('.message[data-seq="414"] button.name').click();
+  }],
+];
+
+for (const [name, surface, head, open] of MENUS) {
+  for (const [label, size] of VIEWPORTS) {
+    for (const colorScheme of ["light", "dark"]) {
+      test(`${name} at ${label}, ${colorScheme}, has full rows and one highlight for the mouse and the keyboard`, async () => {
+        await withPage(surface, { ...size, colorScheme }, async tools => {
+          const { page, menu } = tools;
+          await open(tools);
+          await menu.waitFor();
+          assert.equal(await page.evaluate(() => document.documentElement.dataset.scheme), colorScheme);
+          const items = menu.locator("[role=menuitem]");
+          const count = await items.count();
+          assert.ok(count >= 3, `${count} entries`);
+
+          const places = await menu.evaluate((node, selector) => {
+            const wordsLeft = element => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return range.getBoundingClientRect().left;
+            };
+            const title = node.querySelector(selector);
+            return {
+              left: node.getBoundingClientRect().left + node.clientLeft, width: node.clientWidth,
+              title: title.matches(".member") ? title.getBoundingClientRect().left : wordsLeft(title),
+              rows: [...node.querySelectorAll("[role=menuitem]")].map(item => {
+                const { left, width } = item.getBoundingClientRect();
+                return { left, width, words: wordsLeft(item) };
+              }),
+            };
+          }, head);
+          for (const row of places.rows) {
+            for (const [key, expected] of [["left", places.left], ["width", places.width], ["words", places.title]]) {
+              assert.ok(Math.abs(row[key] - expected) <= .6, `${key}: ${row[key]}, not ${expected}`);
+            }
+          }
+          assert.ok(places.title - places.left >= 8, "there is room before the words");
+
+          const styles = () => items.evaluateAll(nodes => nodes.map(node => {
+            const { backgroundColor, boxShadow, outline, outlineStyle } = getComputedStyle(node);
+            return { backgroundColor, boxShadow, outline, outlineStyle };
+          }));
+          const wanted = await menu.evaluate(node => {
+            const probe = document.createElement("i");
+            probe.style.cssText = "background-color: var(--current); box-shadow: inset 4px 0 var(--signal)";
+            node.append(probe);
+            const { backgroundColor, boxShadow } = getComputedStyle(probe);
+            probe.remove();
+            return { backgroundColor, boxShadow };
+          });
+          const only = async (index, step) => {
+            const found = await styles();
+            for (const [at, { backgroundColor, boxShadow, outlineStyle }] of found.entries()) {
+              assert.deepEqual({ backgroundColor, boxShadow, outlineStyle }, at === index ? { ...wanted, outlineStyle: "none" }
+                : { backgroundColor: "rgba(0, 0, 0, 0)", boxShadow: "none", outlineStyle: "none" }, `${step}: entry ${at}`);
+            }
+            return found[index];
+          };
+          const moveTo = async index => {
+            const { x, y, width, height } = await items.nth(index).boundingBox();
+            await page.mouse.move(x + width / 2, y + height / 2);
+          };
+
+          const opened = await only(0, "after opening");
+          await moveTo(0);
+          assert.deepEqual(await only(0, "under the mouse"), opened);
+          await moveTo(1);
+          await only(1, "the mouse on the second entry");
+          // The mouse rests on the second entry while the keys move the highlight.
+          await page.keyboard.press("ArrowDown");
+          await only(2, "arrow down");
+          await page.keyboard.press("ArrowUp");
+          await page.keyboard.press("ArrowUp");
+          await only(0, "arrow up twice");
+          await items.nth(2).dispatchEvent("pointermove", { pointerType: "touch" });
+          await only(0, "a touch on the third entry");
+
+          await page.emulateMedia({ forcedColors: "active" });
+          assert.notEqual((await styles())[0].outlineStyle, "none", "forced colors keep an outline");
+        });
+      });
+    }
+  }
+}
+
 for (const [label, size] of VIEWPORTS) {
   test(`member menu opened from a room message row at ${label} stays modal across room refreshes`, async () => {
     await withPage("room", size, async ({ page, emit, menu, dialog, isModal, itemsClickable, hasFocus }) => {

@@ -46,12 +46,17 @@ export function NotSentMenu({ reason, entries, opener, onClose, title = "Not sen
     items.at((items.indexOf(document.activeElement) + step) % items.length)?.focus();
   }
 
+  // The focus is the one highlight, so it follows the mouse. A touch moves nothing.
+  function point({ pointerType, target }) {
+    if (pointerType === "mouse") target.closest("[role=menuitem]")?.focus({ preventScroll: true });
+  }
+
   return html`
     <dialog class="member-menu desktop-panel" ref=${dialog} aria-label=${title} aria-describedby="not-sent-reason"
       onClose=${onClose} onKeyDown=${press}>
       <div class="menu-body">
         <div class="menu-why"><strong>${title}</strong><span id="not-sent-reason">${reason}</span></div>
-        ${entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${title}>
+        ${entries.length > 0 && html`<div class="menu-items" role="menu" aria-label=${title} onPointerMove=${point}>
           ${entries.map(entry => html`<button type="button" class="quiet" role="menuitem" key=${entry.words}
             onClick=${() => run(entry)}>${entry.words}</button>`)}
         </div>`}
