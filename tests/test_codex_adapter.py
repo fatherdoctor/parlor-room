@@ -167,6 +167,39 @@ class LiveConnectionTests(unittest.TestCase):
                     view = self.adapter.snapshot()
                     self.assertEqual((view["status"], view["send"]), ("Working", True))
 
+    def test_a_thread_whose_last_answer_failed_still_takes_a_message(self):
+        reply = {"id": "one", "type": "agentMessage", "text": "Hello"}
+        inputs = {"turn/start", "turn/steer", "thread/queue/add"}
+        for status, live, taken in (("systemError", False, True), ("systemError", True, True),
+                                    ("notLoaded", False, False), ("another word", False, False),
+                                    (None, False, False)):
+            with self.subTest(status=status, live=live):
+                self.adapter.close()
+                self.fakes.clear()
+                self.server = {"next_read_events": [started(), completed(reply)]}
+                first = self.adapter.snapshot()
+                self.assertEqual(first["status"], "Working")
+                wire = self.fakes[0]
+                wire.status = status
+                if live:  # The word also comes as a notification, in front of the answer to the read.
+                    wire.next_read_events = [{"method": "thread/status/changed", "params": {
+                        "threadId": THREAD, "status": {"type": status}}}]
+                if taken:
+                    self.assertEqual(self.adapter.send("Sample", first["generation"]), "turn")
+                else:
+                    with self.assertRaises(ValueError):
+                        self.adapter.send("Sample", first["generation"])
+                sent = [row for row in wire.writes if row.get("method") in inputs]
+                self.assertEqual(len(sent), int(taken), "one message, once")
+                self.server = {"status": status}
+                expected = ("Connected", True) if taken else ("Codex unavailable", False)
+                view = self.adapter.snapshot()
+                self.assertEqual((view["status"], view["send"]), expected)
+                self.assertEqual([row["text"] for row in view["events"]], ["Hello"] if taken else [])
+                self.adapter.close()
+                view = self.adapter.snapshot()  # A first look at a thread that is already in this status.
+                self.assertEqual((view["status"], view["send"]), expected)
+
 
 class UnixWebSocketTests(unittest.TestCase):
     def test_wrong_local_owner_refuses_before_websocket_upgrade(self):

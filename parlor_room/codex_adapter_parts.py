@@ -530,6 +530,10 @@ def _status(self, deadline=None):
     # Only the owner or a notification on this connection can identify a running turn.
     if self._live_status is not None:
         state = self._live_status
+    if state == "systemError":
+        # The last answer failed for good. Codex keeps this word until the next turn starts: no turn runs, and a
+        # message starts one.
+        state = "idle"
     active = thread.get("activeTurn")
     current = thread.get("activeTurnId")
     if isinstance(active, dict):
