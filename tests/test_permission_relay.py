@@ -650,6 +650,21 @@ class RelayTests(unittest.TestCase):
         size = len(json.dumps({"id": "0" * 32, "context": {"command": ""}, "choices": CHOICES}))
         return {"context": {"command": "x" * (MAX_ENTRY - size + more)}}
 
+    def test_closed_records_cannot_overflow_an_admitted_list(self):
+        with self.world("claude") as world:
+            self.assertIsNone(world.provider.ask("first", **self.full()))
+            # Leave little room for the second entry and subsequent closed records.
+            second = self.full(-24 * 1024 - 500)
+            result = world.provider.ask("second", **second)
+            self.assertIn(result, (None, "full"))
+            for number in range(relay_module.MAX_LISTED_CLOSED):
+                if world.provider.ask(f"short{number}") is None:
+                    world.provider.say(type="close", request=f"short{number}")
+                    world.provider.hear("closed")
+                reply = world.gate.permissions.list(self.server)
+                self.assertTrue(reply["accepted"])
+                self.assertTrue(any(entry["context"] == self.full()["context"] for entry in reply["permissions"]))
+
     def test_the_real_client_reads_the_largest_list(self):
         for kind in KINDS:
             with self.subTest(provider=kind), self.world(kind) as world:

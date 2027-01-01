@@ -467,7 +467,7 @@ class PermissionRelay:
                     self.retire(held, "changed", GONE)
                 if content is None:
                     reason = "incomplete"
-                elif len(self.entries) >= MAX_ENTRIES or not self.fits(self.list_reply(content)):
+                elif len(self.entries) >= MAX_ENTRIES or not self.fits(self.list_reply(content), reserve=True):
                     reason = "full"
                 else:
                     self.entries[request] = Entry(request, content, time.monotonic() + message["lifetime"],
@@ -501,8 +501,12 @@ class PermissionRelay:
                 "closed_at": {identifier: second for identifier, (_, _, second) in ends}}
 
     @staticmethod
-    def fits(reply):
+    def fits(reply, reserve=False):
         # The handler adds the ID of the request and the line end.
+        if reserve:
+            # Closed records can grow after admission while other entries remain open.
+            reply = {**reply, "closed": {f"{n:032x}": UNCERTAIN for n in range(MAX_LISTED_CLOSED)},
+                     "closed_at": {f"{n:032x}": 99999999999999999999 for n in range(MAX_LISTED_CLOSED)}}
         return len(json.dumps({"id": "0" * 32, **reply})) + 1 <= MAX_PERMISSION_LIST
 
     def list(self, uid):
