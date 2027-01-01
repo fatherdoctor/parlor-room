@@ -24,6 +24,15 @@ WORD = "needle"
 SOCKET = Path("fixture.sock").resolve()
 GENERATION = "a" * 32
 NOW = 1797724800
+# One line that names a file, in the form a Codex send writes it: this is the walk of a session with no transcript
+# file, and the line of its send carries no "@" (`files.reference`). The search takes the question of such a message
+# beside the name of the file; its path and its ID are no text to find.
+FILE_ID = "b" * 32
+ID_PART = FILE_ID[:16]
+NAME = "Kite notes.md"
+QUESTION = "Read this and say what it holds"
+PATH = f"/invented/pictures/files/{FILE_ID}/{NAME}"
+LINE = f'Attached file: "{PATH}" (sent from the chat)'
 
 
 def message(name, text, **fields):
@@ -272,6 +281,38 @@ class KindTests(FakeCase):
         hits, whole = self.search(session)
         self.assertEqual([(hit.id, hit.preview.match) for hit in hits], [("dup", "NEEDLE"), ("last", "needle")])
         self.assertTrue(whole)
+
+
+class FileNameTests(FakeCase):
+    def test_a_file_is_found_by_its_name_and_never_by_its_path(self):
+        """(what the message holds, where it stands, the query, the IDs of the hits). A message that names a file is
+        searched as its question beside the name of the file, on an older page and on the newest one: the path and the
+        ID are no text to find, and no preview holds a path."""
+        # An older page holds the line as the adapter wrote it. On the newest page `Session.decorate_files` has taken
+        # that line out of the text and kept the name in the file of the event.
+        line = message("e", f"{QUESTION}\n\n{LINE}", role="user")
+        box = message("n", QUESTION, role="user", file={"name": NAME, "kind": "md", "unknown": True})
+        cases = (
+            ("a word of the question", line, "older", "holds", ["e"]),
+            ("the name of the file", line, "older", "notes.md", ["e"]),
+            ("a part of the path", line, "older", "pictures", []),
+            ("a part of the ID", line, "older", ID_PART, []),
+            ("a name with no question", message("e", LINE, role="user"), "older", "notes.md", ["e"]),
+            ("a word of the question", box, "newest", "holds", ["n"]),
+            ("the name of the file", box, "newest", "notes.md", ["n"]),
+            ("a name with no question", {**box, "text": ""}, "newest", "notes.md", ["n"]),
+        )
+        for what, event, place, query, found in cases:
+            with self.subTest(message=what, page=place):
+                if place == "newest":
+                    session = FakeSession(page([event]))
+                else:
+                    session = FakeSession(page([message("n", "an ordinary line")], "c1"), {"c1": page([event])})
+                hits, whole = self.search(session, query)
+                self.assertEqual([hit.id for hit in hits], found)
+                self.assertTrue(whole)
+                for hit in hits:
+                    self.assertNotIn("/", "".join(hit.preview), "A path stands in the preview of a hit")
 
 
 class TimestampTests(FakeCase):

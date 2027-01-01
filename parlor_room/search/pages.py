@@ -33,11 +33,22 @@ def search_pages(session, query, deadline):
                 whole = False  # the events below this one were not looked at
                 break
             text = event.get("text")
-            if event.get("kind") != "message" or not isinstance(text, str) or not text:
+            # An empty text can still have a file: the newest page holds a line with no question that way.
+            if event.get("kind") != "message" or not isinstance(text, str):
                 continue
-            # An older page comes from the adapter: the line that names a file, with its path, is no text to find.
-            if event.get("role") == "user" and (found := files.shown(text)):
-                text = found[0]
+            # A line that names a file: the search takes its name beside its question, and never its path or its ID.
+            # An older page holds that line as the adapter wrote it. The newest page has already had the line taken
+            # out of it (`Session.decorate_files`), so there the name comes from the file that the event names.
+            name = None
+            if event.get("role") == "user":
+                found = files.shown(text)
+                if found is None:
+                    file = event.get("file")
+                    name = file.get("name") if isinstance(file, dict) else None
+                else:
+                    text, name = found[0], found[2]
+            if name:
+                text = f"{text}\n{name}"
             preview = query.find(text)
             if preview is None:
                 continue
