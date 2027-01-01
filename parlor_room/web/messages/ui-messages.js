@@ -405,12 +405,15 @@ async function loadEarlier(state) {
   const id = active.id;
   const generation = state.generation;
   const before = list.earlier;
-  list.loadingEarlier = true;
+  const loading = {};
+  list.loadingEarlier = loading;
+  const current = () => list.loadingEarlier === loading && state.generation === generation
+    && (state.found ?? state) === list && list.earlier === before;
   renderEvents(state);
   try {
     const params = new URLSearchParams({ session: id, generation, before });
     const page = await request(`/api/history?${params}`);
-    if (state.generation !== generation || (state.found ?? state) !== list || list.earlier !== before) return;
+    if (!current()) return;
     const held = list === state ? [...(state.older ?? []), ...state.events] : list.events;
     const known = new Set(held.map(item => item.id));
     const added = page.events.filter(item => !known.has(item.id));
@@ -426,10 +429,12 @@ async function loadEarlier(state) {
       conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
     }
   } catch {
-    if (active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
+    if (current() && active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
   } finally {
-    list.loadingEarlier = false;
-    if (active?.id === id) renderEvents(state);
+    if (list.loadingEarlier === loading) {
+      list.loadingEarlier = undefined;
+      if (active?.id === id) renderEvents(state);
+    }
   }
 }
 
