@@ -16,10 +16,22 @@ export function seenMark(chat) {
   }
 }
 
-// True when the mark changed.
-export function setSeenMark(chat, { id, at }) {
+// Which of two marks came later. The time says it, unless two replies share a second: then the place of each in the
+// transcript of the window that writes decides, where it holds both. A message that window does not hold tells nothing
+// of the order, and then the mark it already holds stays.
+function later(known, next, transcript) {
+  if (next.at !== known.at) return next.at > known.at;
+  const place = id => transcript.findIndex(item => item?.id === id);
+  const seen = place(next.id), held = place(known.id);
+  return seen !== -1 && held !== -1 && seen > held;
+}
+
+// True when the mark changed. Another window of this device can have moved the mark past what this window has seen:
+// that advance stays until the stream of this window reaches it, so a reply that was read does not count again.
+export function setSeenMark(chat, { id, at }, transcript = []) {
   const known = seenMark(chat);
   if (known?.id === id && known.at === at) return false;
+  if (known && !later(known, { id, at }, transcript)) return false;
   try {
     localStorage.setItem(key(chat), JSON.stringify({ id, at }));
     unstored.delete(chat);

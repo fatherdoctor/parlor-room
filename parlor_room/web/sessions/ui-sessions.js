@@ -176,13 +176,15 @@ function renderQuickLinks() {
 
 // The open chat counts as shown when the newest line of its conversation is in view: not in a window of older messages,
 // behind another view (a hidden history has no height) or behind a dialog. Only a connected stream says that what is
-// drawn is current. True when the mark moved.
+// drawn is current. The transcript of this window goes with the mark, the older messages and the live ones as the rest
+// of the page reads it: two replies can share a second, and then only its order says which came later. True when the
+// mark moved.
 function markShown() {
   const state = active && active.kind !== "room" && states.get(active.id);
   if (!state || !state.lastReply || state.found || state.connection !== "connected") return false;
   if (document.hidden || !conversationHistory.clientHeight || !atEnd(conversationHistory)
       || document.querySelector("dialog:modal")) return false;
-  return setSeenMark(active.id, state.lastReply);
+  return setSeenMark(active.id, state.lastReply, [...(state.older ?? []), ...(state.events ?? [])]);
 }
 
 // For what brings the newest line into view without a new snapshot: a scroll, and a dialog that closes.
