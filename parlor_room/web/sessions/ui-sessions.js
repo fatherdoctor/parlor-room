@@ -374,7 +374,7 @@ function moveChat(chat, before) {
   showOrder();
   const entry = sessions.find(row => row.id === chat);
   const group = sessions.filter(row => roomGroup(row) === roomGroup(entry));
-  orderNotice.update(() => ({ text: `${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, failed: false }));
+  showOrderNotice(`${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, false);
   if (start) void saveMoves();
 }
 
@@ -407,7 +407,7 @@ async function saveMoves() {
       savedOrder = [...order, ...savedOrder.filter(id => !known.has(id))];
     }
     showOrder();
-    if (!order) orderNotice.update(() => ({ text: "Could not save the chat order.", failed: true }));
+    if (!order) showOrderNotice("Could not save the chat order.", true);
   }
   refreshMovedList();
 }
@@ -462,18 +462,36 @@ function mergeSessionList(rows) {
   else if (!active && lost) showChoice();
 }
 
+const STALE_LIST = "This list may be out of date. Trying again shortly.";
+
+// The notice of the list, not the one of the composer: each snapshot of the open chat writes that one again.
+// While the list is stale, `order` holds what the notice says about the chat order. Both texts show, because a move says
+// nothing about the list, and a list that is back says nothing about a move that failed.
+function withStaleList(order) {
+  return { text: `${STALE_LIST} ${order.text}`.trim(), failed: true, order };
+}
+
+function showStaleList() {
+  orderNotice.update(notice => notice.order ? notice : withStaleList(notice.failed ? notice : { text: "", failed: false }));
+}
+
+function clearStaleList() {
+  orderNotice.update(notice => !notice.order ? notice : notice.order.failed ? notice.order : { text: "", failed: false });
+}
+
+function showOrderNotice(text, failed) {
+  orderNotice.update(notice => notice.order ? withStaleList({ text, failed }) : { text, failed });
+}
+
 export async function refreshSessionSummaries() {
   if (refreshingSessions || moves.length || document.hidden) return;
   refreshingSessions = true;
   const current = sessions;
   const askedOrder = orderVersion;
-  let ended = false;
   try {
     const askedAt = performance.now();
     const { query, asked } = askSeen(current);
-    const list = request(`/api/sessions?${query}`);
-    list.then(() => { ended = true; }, () => { ended = true; });
-    const response = await answered(list, 4000);
+    const response = await answered(request(`/api/sessions?${query}`), 4000);
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
@@ -489,6 +507,7 @@ export async function refreshSessionSummaries() {
     signedOutShown = false;
     takeSeen(response.sessions, asked);
     mergeSessionList(response.sessions);
+    clearStaleList();
     // Another device can have named the open chat.
     if (active) element("session-title").textContent = active.label;
     renderSessions();
@@ -498,12 +517,8 @@ export async function refreshSessionSummaries() {
       if (sessions === current || sessions.length) return accessRequired();
       return;
     }
-    // An answer that is only late says nothing about the agents, so their rows stay as they are.
-    if (sessions !== current || !ended) return;
-    for (const session of sessions) {
-      session.summary = { status: "Session unavailable", lastActivity: session.summary?.lastActivity };
-    }
-    renderSessions();
+    // No answer, or a late one, says nothing about the agents: their rows keep the last status and unread number.
+    if (sessions === current || (sessions.length && !signedOutShown)) showStaleList();
   } finally {
     refreshingSessions = false;
     refreshMovedList();
