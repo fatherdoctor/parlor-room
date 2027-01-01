@@ -658,8 +658,9 @@ class RelayTests(unittest.TestCase):
                     world.provider.say(type="close", request="short")
                     world.provider.hear("closed")
                 self.assertIsNotNone(world.provider.ask("too large", **self.full(1)))
-                for number in range(MAX_ENTRIES):
-                    self.assertIsNone(world.provider.ask(f"r{number}", **self.full()))
+                sizes = [self.full(), *[self.full(-41 * 1024) for _ in range(MAX_ENTRIES - 1)]]
+                for number, entry in enumerate(sizes):
+                    self.assertIsNone(world.provider.ask(f"r{number}", **entry))
                 self.assertIsNotNone(world.provider.ask("one too many"))
                 with unix_server(world.gate.endpoint, world.handler) as server:
                     server.gate = world.gate
@@ -673,7 +674,7 @@ class RelayTests(unittest.TestCase):
                         self.assertEqual(reply["closed_at"].keys(), reply["closed"].keys())
                         self.assertLessEqual(len(json.dumps(reply)) + 1, MAX_PERMISSION_LIST)
                         self.assertEqual([entry["context"] for entry in reply["permissions"]],
-                                         [self.full()["context"]] * MAX_ENTRIES)
+                                         [entry["context"] for entry in sizes])
                         # The gate checks the size too.
                         with patch.object(relay_module, "MAX_PERMISSION_LIST", MAX_ENTRY):
                             reply = client.exchange({"type": "permission_list"}, timeout=WAIT)

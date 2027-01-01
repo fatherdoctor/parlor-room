@@ -156,9 +156,10 @@ for (const provider of ["claude", "gemini"]) {
         await allDisabled(buttons, true);
         await page.evaluate(() => window.testEmit("heartbeat", {}));
         await allDisabled(buttons, true);
-        // Fresh state says that the question is still open, so the person may choose again.
+        // A fresh snapshot cannot make an ambiguous decision safe to repeat.
         await emit([question]);
-        await allDisabled(buttons, false);
+        await allDisabled(buttons, kind === "unsure");
+        if (kind === "unsure") await pressTwice(buttons.first());
       }
       assert.equal(decisions.length, 1, `${name}: one request`);
       if (name === "410") {
@@ -193,6 +194,7 @@ test("the warning about an unconfirmed decision goes when the chat shows what be
     ["too late", 409, [[line("unsure")], [line("allowed")], undefined], true],
   ]) {
     const { page, decisions, emit, buttons, notice } = await open("claude");
+    if (name === "unsure") await page.clock.install();
     await emit([question]);
     await settled(page);
     await buttons.first().click();
@@ -203,6 +205,16 @@ test("the warning about an unconfirmed decision goes when the chat shows what be
     for (const answered of snapshots) await emit([], { answered });
     assert.equal(await notice.isVisible(), stays, name);
     if (stays) assert.equal(await notice.textContent(), before, name);
+    if (name === "unsure") {
+      assert.match(before, /checking/i);
+      for (let second = 0; second < 60; second += 5) {
+        await page.clock.fastForward(5000);
+        await page.evaluate(() => window.testEmit("heartbeat", {}));
+      }
+      assert.match(await notice.innerText(), /not known/i);
+      assert.equal(await notice.locator("button").count(), 0);
+      assert.equal(decisions.length, 1);
+    }
     await page.close();
   }
 });
@@ -539,8 +551,7 @@ test("a request that is not all there can only be denied", async () => {
   const { page, emit, cards, buttons, notice } = await open("claude", { width: 390, height: 844 });
   await emit([request([command(script)], { cut: true, choices: [deny] })]);
   assert.deepEqual(await buttons.allTextContents(), ["Deny"]);
-  assert.equal(await cards.locator(".approval-cut").textContent(),
-    "Not all of it can be shown here, so it cannot be allowed here. Read it in the terminal.");
+  assert.match(await cards.locator(".approval-cut").innerText(), /only.*denied/i);
   assert.equal(await notice.isVisible(), false);
   // The last line of the text says how much there was, and the sentence at the top takes its room from the box.
   const shortened = `${script}\n[shortened: 420 lines, 21000 characters in all]`;
@@ -577,3 +588,33 @@ test("an unchanged card keeps its scroll places, and a changed part builds new b
   await page.close();
 });
 
+
+test("the full tool input must be opened for this request before it can be allowed", async () => {
+  for (const [name, viewport, index] of [["phone", { width: 390, height: 844 }, 0],
+    ["wide", { width: 1600, height: 960 }, 1]]) {
+    const { page, emit, buttons, cards, decisions } = await open("claude", viewport);
+    const text = "echo <b>text</b>\n".repeat(2000) + "the end";
+    const parts = index ? [{ name: "File", text: "note" }, { name: "Content", text }] : [command(text)];
+    const question = request(parts);
+    await emit([question]);
+    const copy = cards.locator(".approval-text").nth(index);
+    const preview = await copy.innerText();
+    assert.ok(preview.startsWith("echo") && preview.length < text.length, name);
+    assert.equal(await buttons.count(), 2);
+    assert.match(await buttons.last().innerText(), /deny/i);
+    assert.doesNotMatch(await buttons.first().innerText(), /allow/i);
+    await settled(page);
+    await pressTwice(buttons.first());
+    await emit([question]);
+    assert.equal(await copy.innerText(), text);
+    assert.match(await buttons.first().innerText(), /allow/i);
+    assert.equal(decisions.length, 0);
+    await emit([request([...parts.slice(0, index), command(text + "!")])]);
+    assert.doesNotMatch(await buttons.first().innerText(), /allow/i);
+    await settled(page);
+    await buttons.last().click();
+    await arrived(decisions, 1);
+    assert.equal(decisions[0].body.decision, "deny");
+    await page.close();
+  }
+});

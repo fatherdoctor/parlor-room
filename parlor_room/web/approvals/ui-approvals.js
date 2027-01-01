@@ -128,6 +128,7 @@ function holdEnd() {
 
 // A longer text of a part, or one with line breaks, gets a box of its own.
 const LINE_LENGTH = 80;
+const PREVIEW_AFTER = 2048;
 
 function partBox({ name, text }) {
   const part = document.createElement("div");
@@ -157,9 +158,17 @@ export function partNodes(parts) {
 // The buttons of a permission request stay in sight while its card scrolls, and the one that allows is the main one.
 function permissionNodes(sessionId, id, question, content, feedback) {
   // The sentence about what is asked stands in the place of the name of the main part.
-  const [main, ...others] = question.parts ?? [];
+  const tool = !question.kind && !question.cut && question.choices.some(choice => choice.id === "allow");
+  const parts = question.parts?.map(part => tool && part.text.length > PREVIEW_AFTER
+    ? { ...part, text: part.text.slice(0, 512) + "…" } : part);
+  const [main, ...others] = parts ?? [];
   const nodes = main ? partNodes([{ ...main, name: question.summary }, ...others])
     : [textElement("p", question.summary, "copy")];
+  const previews = [];
+  parts?.forEach((part, index) => {
+    const full = question.parts[index].text;
+    if (part.text !== full) previews.push([nodes[index].querySelector(".approval-text"), full]);
+  });
   if (content) nodes.push(content.box);
   if (question.link) {
     nodes.push(textElement("p", question.link.host, "approval-name"),
@@ -169,7 +178,8 @@ function permissionNodes(sessionId, id, question, content, feedback) {
   if (question.cut) {
     // Before the parts, so that it is read first.
     nodes.unshift(textElement("p",
-      "Not all of it can be shown here, so it cannot be allowed here. Read it in the terminal.", "approval-cut"));
+      question.kind === "plan" ? "Not all of it can be shown here, so it cannot be allowed here. Read it in the terminal."
+        : "Not all of it can be shown, so it can only be denied.", "approval-cut"));
   }
   const actions = document.createElement("div");
   actions.className = "approval-actions approval-foot";
@@ -183,7 +193,20 @@ function permissionNodes(sessionId, id, question, content, feedback) {
     if (choice.scope.trim()) button.setAttribute("aria-description", choice.scope);
     takePresses(button, () => button.isConnected && button.getAttribute("aria-disabled") !== "true"
       && decide(sessionId, id, choice.id, choice.id === "answer" ? content?.values() : undefined));
-    actions.append(button);
+    if (previews.length && choice.id === "allow") {
+      const show = textElement("button", "Show all of it");
+      show.type = "button";
+      takePresses(show, () => {
+        if (!show.isConnected || show.disabled) return;
+        const toEnd = holdEnd();
+        for (const [box, text] of previews) box.textContent = text;
+        cardsChangedAt = performance.now();
+        show.replaceWith(button);
+        button.focus({ preventScroll: true });
+        toEnd();
+      });
+      actions.append(show);
+    } else actions.append(button);
   }
   return [...nodes, actions];
 }
@@ -239,6 +262,7 @@ function renderTerminalCard(session, state, item, question, old) {
     if (old) old.replaceWith(card);
     else approvals.append(card);
   }
+  if (state.unconfirmed?.has(id)) heldItems.add(item);
   const disabled = state.connection !== "connected" || state.deciding.has(id) || heldItems.has(item);
   for (const control of card.querySelectorAll("button, fieldset")) control.disabled = disabled;
   for (const link of card.querySelectorAll("a")) link.setAttribute("aria-disabled", String(disabled));
@@ -311,18 +335,25 @@ function decisionOutcome(error) {
   return [404, 409, 410].includes(error.status) ? "closed" : "unsure";
 }
 
+// The server keeps looking for a receipt for one minute. Only snapshots can settle a decision.
+export const CHECKING = "Checking whether it arrived…";
+export const UNKNOWN_DECISION = "It is not known whether your answer counted.";
+export const RECEIPT_WAIT_MS = 60000;
+
 const DECISION_LINES = {
   taken: { text: "Decision sent.", error: false },
   closed: { text: "Too late: this question closed before your answer came. Nothing changed.", error: false },
-  off: { text: "Answers from this page are off. Nothing was sent. Answer in the terminal.", error: true },
-  unsure: { text: "Decision could not be confirmed. Check the terminal.", error: true },
+  off: { text: "Answers from this page are off. Nothing was sent.", error: true },
+  unsure: { text: CHECKING, error: true },
 };
 
 // The lines for a legacy entry. Its refusals do not say that answers from this page are off.
+const LEGACY_WARNING = { text: "Decision could not be confirmed. Check the terminal.", error: true };
 const APPROVAL_LINES = {
   ...DECISION_LINES,
   closed: { text: "This approval is no longer pending.", error: false },
-  off: DECISION_LINES.unsure,
+  off: LEGACY_WARNING,
+  unsure: LEGACY_WARNING,
 };
 
 // Both kinds of entry. One press sends one request, and nothing here sends it again.
@@ -330,7 +361,7 @@ function decide(sessionId, id, decision, values) {
   const state = states.get(sessionId);
   if (active?.id !== sessionId || !state || state.connection !== "connected" || state.deciding.has(id)) return false;
   const item = state.pending.find(item => String(item.id) === id);
-  if (!item || heldItems.has(item)) return false;
+  if (!item || heldItems.has(item) || state.unconfirmed?.has(id)) return false;
   state.deciding.add(id);
   state.feedback = null;
   invalidQuestions.get(state)?.delete(id);
@@ -387,6 +418,15 @@ async function finishDecision(state, item, body) {
   // `unconfirmed` marks the warning that goes when the chat shows what became of the decision.
   state.feedback = { ...lines[outcome],
     decision: { id, list: state.pending, known, passed, unconfirmed: outcome === "unsure" } };
+  if (outcome === "unsure" && terminalEntry(item)) {
+    (state.unconfirmed ??= new Set()).add(id);
+    const feedback = state.feedback;
+    setTimeout(() => {
+      if (states.get(sessionId) !== state || state.feedback !== feedback) return;
+      feedback.text = UNKNOWN_DECISION;
+      if (active?.id === sessionId) renderFooter();
+    }, RECEIPT_WAIT_MS);
+  }
   renderSessions();
   if (active?.id === sessionId) renderFooter();
 }
