@@ -1,7 +1,8 @@
 """The pictures of the owner's folder and of one send, beside the server's list (`pictures.py`).
 
 - `Owner` is the folder of the account that runs an agent. `issue` fixes there whose picture it is, and `redeem` gives
-  the bytes only to the same session and the same tool call.
+  the bytes only to the same session and the same tool call. `show` keeps a picture for no chat yet, and `bind` gives
+  it to one session and one call, once; a picture that nobody bound in an hour goes.
 - One send goes out through `journal` and `attempt`, which write the files it uses, and `checked_paths` reads them back;
   `packet`, `names`, `validate_headers` and `receive` carry the bytes, and `read_reply` takes the answer.
 - The checks and limits shared by both halves are defined here. Runtime lookups use `pictures.py` so replacements
@@ -146,7 +147,7 @@ class Owner:
             files.insert(0, (f"{picture_id}.json", pictures.json.dumps(receipt).encode()))
         try:
             with self.locked(create=True) as folder:
-                if reuse:
+                if reuse and owner:
                     known = self.find_receipt(folder, owner["session"], owner["call"])
                     if known is not None:
                         return known
@@ -210,6 +211,50 @@ class Owner:
         if not pictures.is_name(session) or not pictures.is_name(call):
             raise pictures.Refusal(422, "invalid_message")
         return self.keep(data, caption, {"session": session, "call": call}, reuse)
+
+    def show(self, data, caption):
+        """Keep a picture that a `show` command of Codex took, for no chat yet, and return its new ID. Its receipt
+        names no session and no call, so neither `get` nor `redeem` gives it to anybody before `bind`."""
+        return self.keep(data, caption, {})
+
+    def unbound(self, picture_id, after=None):
+        """The receipt of a picture of `show` that no chat has yet, or None."""
+        from . import pictures
+
+        try:
+            receipt = pictures.json.loads(self.place.read(f"{picture_id}.json", pictures.MAX_RECORD, after) or b"null")
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(receipt, dict) or set(receipt) != {"id", "sha256"} or receipt["id"] != picture_id:
+            return None
+        return receipt
+
+    def bind(self, picture_id, session, call):
+        """Give a picture of `show` that no chat has yet to this session and this call, once and on the disk. True
+        when it is theirs now, also when it was before; False for every other ID, and for one that waited an hour.
+        A folder that cannot be used is a `Refusal`, so the caller can ask again."""
+        from . import pictures
+
+        if not pictures.is_id(picture_id) or not pictures.is_name(session) or not pictures.is_name(call):
+            return False
+        try:
+            with self.locked():
+                with pictures.suppress(pictures.Refusal):
+                    self.redeem(picture_id, session, call)
+                    return True
+                receipt = self.unbound(picture_id, self.clock() - pictures.WAITING_SECONDS)
+                if receipt is None:
+                    return False
+                with pictures.suppress(pictures.Refusal):
+                    if pictures.hashlib.sha256(self.load(picture_id)[0]).hexdigest() == receipt["sha256"]:
+                        bound = {"id": picture_id, "session": session, "call": call, "sha256": receipt["sha256"]}
+                        self.place.write(f"{picture_id}.json", pictures.json.dumps(bound).encode())
+                        return True
+                return False
+        except FileNotFoundError:
+            return False  # No folder: no picture.
+        except (OSError, ValueError) as error:
+            raise pictures.Refusal(503, "pictures_unavailable") from error
 
     def redeem(self, picture_id, session, call):
         """The bytes and the caption for the session and the call of the receipt, and for nobody else. Asking changes nothing,
@@ -284,6 +329,10 @@ class Owner:
             written = min(times or [info.st_mtime for info in entries.values()])
             temporary = pictures.TEMPORARY_NAME.fullmatch(group)
             lifetime = pictures.WAITING_SECONDS if temporary else pictures.KEEP_SECONDS
+            # A picture of `show` that no chat took waits as long as a temporary file, and then goes.
+            if (not temporary and written <= now - pictures.WAITING_SECONDS and f"{group}.json" in entries
+                    and self.unbound(group) is not None):
+                lifetime = pictures.WAITING_SECONDS
             if group not in reserved and written <= now - lifetime and remove(names):
                 continue
             size = sum(info.st_size for name, info in entries.items() if name not in incoming)
