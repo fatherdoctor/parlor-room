@@ -12,7 +12,7 @@ parts run together.
 - [ROADMAP.md](../../ROADMAP.md), v0.5, and its text on reply controls and mutes.
 - [docs/architecture.md](../architecture.md): the module map, the route table, the room pipeline, the rule "fail closed".
 - [docs/security-model.md](../security-model.md): every rule there stays.
-- The [room design](card-171.md) covers room kinds, standing, chat profiles, wakes, references.
+- The [room design](shared-room-v02.md) covers room kinds, standing, chat profiles, wakes, references.
 - The [sign-in design](card-172.md) covers accounts and roles (v0.3).
 - [docs/sources/index.md](../sources/index.md), the rows of v0.5.
 - The code under `parlor_room/` at this snapshot. Where this page says that something exists or is missing, it
