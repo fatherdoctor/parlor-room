@@ -16,12 +16,14 @@ async function main() {
     id: label.toLowerCase(), label, state: "allowed", program: "claude", handle: label.toLowerCase(),
   }));
   const preview = {
-    version: 1, question: "Project instructions?", answers: ["Add", "Decline"],
+    version: 1, program: "claude", question: "Project instructions?", answers: ["Add", "Decline"],
     text: "/project/" + "folder".repeat(18) + "\n<!-- exact instructions -->\n",
   };
   const kept = new Map([["kite", "yes"], ["scout", "no"]]);
   const posts = [];
   let fail = false;
+  const changedText = preview.text + "Changed on the host.\n";
+  let changed = false;
   const reply = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
   Object.assign(globalThis, {
     document: doc, localStorage: memoryStorage(), location: { hash: "" },
@@ -41,7 +43,8 @@ async function main() {
       if (url.startsWith("/api/agents/rules?")) {
         const agent = new URLSearchParams(url.split("?")[1]).get("agent");
         if (agent === "juniper") return reply({ error: "owner_says_no" }, 403);
-        return reply({ ...preview, agent, answer: kept.get(agent) ?? null });
+        return reply({ ...preview, agent, answer: kept.get(agent) ?? null,
+          text: changed && agent === "scout" ? changedText : preview.text });
       }
       if (url === "/api/agents/rules") {
         const body = JSON.parse(options.body);
@@ -67,66 +70,85 @@ async function main() {
     agent.id === "pebble" ? { ...agent, host: { id: "moss" } } : agent));
   await loadAgents();
   const host = new FakeNode("div");
+  doc.body.append(host);
   render(html`<${AgentsSetting} />`, host);
   await settle();
   const rows = () => host.all(node => /^(agents-setting-row|agents-setting-hidden)$/.test(node.getAttribute("class")));
-  const buttons = row => row.all(node => node.localName === "button" && preview.answers.includes(node.textContent));
-  for (const [index, offered] of [[0, true], [1, false], [2, false], [3, false], [4, false], [5, true]]) {
-    const row = rows()[index];
-    assert.equal(buttons(row).length, offered ? 2 : 0, row.textContent);
-    assert.equal(row.textContent.includes(preview.text), offered);
-    if (offered) {
-      const block = row.all(node => node.localName === "pre")[0];
-      assert.equal(block.textContent, preview.text);
-      assert.equal(block.style.whiteSpace, "pre-wrap");
-      assert.equal(block.style.overflowWrap, "anywhere");
-    }
-  }
-  for (const index of [3, 4]) assert.match(rows()[index].textContent, /host computer/);
   const click = (node, type = "click", detail = 1) => {
     assert.ok(node);
     for (const callback of node.listeners[type] ?? []) {
       callback.call(node, { type, detail, currentTarget: node, target: node, preventDefault() {} });
     }
   };
+  FakeNode.prototype.remove = function () { this.parentNode?.removeChild(this); };
+  FakeNode.prototype.close = function () { this.open = false; click(this, "close"); };
+  const modal = () => doc.all(node => node.localName === "dialog" && node.open &&
+    node !== doc.getElementById("settings-dialog"))[0];
   const select = (root, name) => root.all(node => node.localName === "button" && node.textContent === name)[0];
-  kept.set("rivet", "yes");
-  click(select(rows()[0], preview.answers[1]));
-  await settle();
-  assert.equal(posts.length, 0, "a saved answer from another browser wins over the open preview");
-  assert.equal(buttons(rows()[0]).length, 0);
+  const add = root => select(root, "Add note");
+  for (const [index, offered, remote] of [
+    [0, true, false], [1, false, false], [2, true, false],
+    [3, false, true], [4, false, true], [5, true, false],
+  ]) {
+    const row = rows()[index];
+    assert.equal(Boolean(add(row)), offered, row.textContent);
+    assert.equal(row.textContent.includes(preview.text), false);
+    assert.equal(row.textContent.includes("host computer"), remote);
+  }
+
+  for (const [index, change, needsReview] of [
+    [0, () => kept.set("rivet", "yes"), false],
+    [2, () => { changed = true; }, true],
+  ]) {
+    click(add(rows()[index]));
+    await settle();
+    change();
+    click(add(modal()));
+    await settle();
+    assert.equal(posts.length, 0, "a stale preview cannot write");
+    if (needsReview) {
+      click(select(modal(), "Review instructions"));
+      await settle();
+      assert.equal(modal().all(node => node.localName === "pre")[0].textContent, changedText);
+      click(select(modal(), "Not now"));
+      await settle();
+    } else {
+      assert.equal(modal(), undefined);
+      assert.equal(add(rows()[index]), undefined);
+    }
+  }
 
   fail = true;
-  const yes = select(rows()[5], preview.answers[0]);
+  click(add(rows()[5]));
+  await settle();
+  const yes = add(modal());
   click(yes);
   click(yes, "click", 2);
   click(yes);
   await settle();
   assert.equal(posts.length, 1);
-  assert.equal(buttons(rows()[5]).length, 0);
+  assert.ok(modal().all(node => node.getAttribute("role") === "alert").some(node => node.textContent));
+  click(select(modal(), "Not now"));
+  await settle();
   assert.ok(rows()[5].all(node => node.getAttribute("role") === "alert").some(node => node.textContent));
   fail = false;
   click(select(rows()[5], "Review instructions"));
   await settle();
   assert.equal(posts.length, 1);
-  assert.equal(buttons(rows()[5]).length, 2);
-  click(select(rows()[5], preview.answers[1]));
+  click(add(modal()));
   await settle();
-  assert.equal(kept.get("moss"), "no");
+  assert.equal(kept.get("moss"), "yes");
   render(null, host);
   render(html`<${AgentsSetting} />`, host);
   await settle();
-  assert.equal(rows().flatMap(buttons).length, 0);
+  assert.equal(add(rows()[5]), undefined);
+  assert.ok(add(rows()[2]));
 
-  FakeNode.prototype.remove = function () { this.parentNode?.removeChild(this); };
-  FakeNode.prototype.close = function () { this.open = false; click(this, "close"); };
   setMe({ ...me(getState()), mode: "passkey" });
   const join = new FakeNode("div");
   render(html`<${JoinCards} />`, join);
-  const modal = () => doc.all(node => node.localName === "dialog" && node.open &&
-    node.getAttribute("aria-labelledby") === "join-rules-title")[0];
   for (const [id, action, choice, opens] of [
-    ["rivet", "single", "no", true],
+    ["rivet", "single", "Not now", true],
     ["kite", "single", "dismiss", true],
     ["scout", "not-now", null, false],
     ["scout", "bulk", null, false],
@@ -147,27 +169,22 @@ async function main() {
       await settle();
       const dialog = modal();
       assert.ok(dialog);
-      assert.equal(dialog.all(node => node.localName === "pre")[0].textContent, preview.text);
-      assert.ok(buttons(dialog).every(button => button !== document.activeElement));
       assert.equal(location.hash, "");
+      assert.notEqual(add(dialog), document.activeElement);
       if (choice === "dismiss") dialog.close();
-      else click(select(dialog, preview.answers[1]));
+      else click(select(dialog, choice));
     } else {
       click(select(join, action === "bulk" ? "Allow all 2" : "Not now"));
     }
     await settle();
     assert.equal(modal(), undefined);
     assert.equal(location.hash, opens ? `s=${id}` : "");
-    assert.equal(posts.length, count + Number(choice === "no"));
-    assert.equal(kept.get(id), choice === "no" ? "no" : undefined);
-    const expectedState = action === "not-now" ? "not_now" : "allowed";
-    assert.equal(agents.find(agent => agent.id === id).state, expectedState);
-    if (action === "bulk") {
-      assert.equal(agents.find(agent => agent.id === "pebble").state, "allowed");
-      assert.equal(kept.get("pebble"), undefined);
-      const bulkRows = rows().filter(row => ["Scout", "Pebble"].some(label => row.textContent.startsWith(label)));
-      assert.equal(bulkRows.length, 2);
-      assert.ok(bulkRows.every(row => buttons(row).length === 2));
+    assert.equal(posts.length, count);
+    assert.equal(kept.get(id), undefined);
+    assert.equal(agents.find(agent => agent.id === id).state, action === "not-now" ? "not_now" : "allowed");
+    if (opens || action === "bulk") {
+      const labels = action === "bulk" ? ["Scout", "Pebble"] : [agents.find(agent => agent.id === id).label];
+      for (const label of labels) assert.ok(add(rows().find(row => row.textContent.startsWith(label))));
     }
   }
 }
@@ -212,63 +229,73 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
       });
       const shot = (name, target = page) => process.env.SHOTS &&
         target.screenshot({ path: path.join(process.env.SHOTS, `rule-choice-${name}-${view}.png`) });
-      // The preview stands before both buttons, whole and within the width.
-      const offers = async (place, { text, additions, answers: [yes, no] }) => {
-        const block = place.locator("pre");
+      const dialog = page.locator("dialog[open]").filter({ has: page.locator("details summary") });
+      const addNote = place => place.getByRole("button", { name: "Add note", exact: true });
+      const inspect = async ({ text, additions }) => {
+        const disclosure = dialog.locator("summary");
+        const block = dialog.locator("pre");
+        assert.equal(await block.isVisible(), false);
+        assert.equal(await hasFocus(addNote(dialog)), false);
+        await disclosure.focus();
+        await page.keyboard.press("Enter");
         await block.waitFor();
         assert.equal(await block.textContent(), text);
         for (const { path: destination } of additions) assert.ok(text.includes(destination));
         assert.ok(await block.evaluate(node => node.scrollWidth <= node.clientWidth));
-        const { y } = await block.boundingBox();
-        for (const name of [yes, no]) {
-          const button = place.getByRole("button", { name, exact: true });
-          assert.ok(await button.isVisible(), name);
-          assert.ok((await button.boundingBox()).y > y, name);
-          assert.equal(await hasFocus(button), false, name);
-        }
-        return y;
+        assert.ok((await dialog.boundingBox()).width <= Math.min(480, width - 32));
       };
-      const { height } = page.viewportSize();
 
       await showList();
       await cardIn(list, "Rivet").getByRole("button", { name: "Allow", exact: true }).click();
-      const dialog = page.locator("dialog").filter({ has: page.getByRole("heading", { name: /project instructions for Rivet/i }) });
+      await dialog.waitFor();
+      await shot("after-allow-collapsed");
       assert.equal(previews.claude.additions.length, 2);
-      assert.ok(await offers(dialog, previews.claude) < height, "the preview is in view when the choice opens");
-      await shot("after-allow");
+      await inspect(previews.claude);
+      const { height } = page.viewportSize();
       if (process.env.SHOTS) {
-        await page.setViewportSize({ width, height: 2400 });
-        await shot("after-allow-whole", dialog);
+        await page.setViewportSize({ width, height: 1500 });
+        await shot("after-allow-expanded", dialog);
         await page.setViewportSize({ width, height });
       }
-      await dialog.getByRole("button", { name: previews.claude.answers[1], exact: true }).focus();
+      await dialog.getByRole("button", { name: "Not now", exact: true }).focus();
       await page.keyboard.press("Enter");
       await dialog.waitFor({ state: "hidden" });
       await streamOf("claude-rivet");
-      assert.deepEqual([...answers], [["claude-rivet", "no"]]);
+      assert.equal(answers.size, 0);
 
+      const openSettings = async () => {
+        if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+        await page.locator("#rail-settings").click();
+        const settings = page.locator("#settings-dialog");
+        if (view === "desktop") await settings.getByRole("button", { name: "Agents", exact: true }).click();
+        return label => settings.locator(".agents-setting-row").filter({ hasText: label });
+      };
       await page.reload();
       await page.waitForFunction(() => document.documentElement.dataset.look);
       await list.getByText("Kite").first().waitFor({ state: "attached" });
-      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
-      await page.locator("#rail-settings").click();
-      const settings = page.locator("#settings-dialog");
-      if (view === "desktop") await settings.getByRole("button", { name: "Agents", exact: true }).click();
-      const row = label => settings.locator(".agents-setting-row").filter({ hasText: label });
-      await offers(row("Kite"), previews.claude);
-      await offers(row("Moss"), previews.codex);
-      await row("Rivet").getByText("Reading project instructions").waitFor({ state: "detached" });
-      assert.equal(await row("Rivet").locator("pre").count(), 0, "a declined offer stays away after a reload");
-      await row("Kite").scrollIntoViewIfNeeded();
+      const row = await openSettings();
+      await addNote(row("Rivet")).waitFor();
+      assert.equal(await row("Rivet").locator("pre").count(), 0);
+      await addNote(row("Moss")).scrollIntoViewIfNeeded();
       await shot("settings");
-      if (process.env.SHOTS) {
-        // The window of Settings scrolls inside. For a picture of one whole row it takes the height of its content.
-        await page.setViewportSize({ width, height: 2400 });
-        await page.addStyleTag({ content: `#settings-dialog, #settings-dialog .settings-main {
-          height: auto !important; max-height: none !important; overflow: visible !important; }` });
-        await shot("settings-row-whole", row("Kite"));
-        await shot("settings-row-short-block", row("Moss"));
-      }
+      await addNote(row("Moss")).click();
+      await dialog.waitFor();
+      await inspect(previews.codex);
+      await shot("short-block", dialog);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(await hasFocus(addNote(row("Moss"))), true);
+      assert.equal(answers.size, 0);
+      await addNote(row("Moss")).click();
+      await addNote(dialog).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.deepEqual([...answers.values()], ["yes"]);
+      await page.reload();
+      await page.waitForFunction(() => document.documentElement.dataset.look);
+      await list.getByText("Kite").first().waitFor({ state: "attached" });
+      const reloaded = await openSettings();
+      await addNote(reloaded("Rivet")).waitFor();
+      assert.equal(await addNote(reloaded("Moss")).count(), 0);
     }, { width, agents });
   });
 }

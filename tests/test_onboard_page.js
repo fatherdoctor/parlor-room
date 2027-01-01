@@ -79,6 +79,7 @@ async function withPage(run, { width = 1280, agents = [], chats = [demo], refuse
     await page.route(`${origin}/**`, route => {
       const { pathname } = new URL(route.request().url());
       if (route.request().method() === "POST") return route.fulfill(answerPost(pathname, route.request().postDataJSON()));
+      if (pathname === "/api/agents/rules") return route.fulfill({ status: 404, json: { error: "unknown_agent" } });
       if (pathname === "/api/agents") {
         server.asked += 1;
         return route.fulfill(refuse("GET", null, server) ?? { json: { agents: server.agents } });
