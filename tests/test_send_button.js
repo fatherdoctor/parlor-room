@@ -77,7 +77,8 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "setNotice", "sendBlockReason", "hasPermissionPrompt",
       "heldItems", "terminalEntry", "terminalQuestion", "cardsCover",
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "takeUnreadBack", "keepStaleDraft",
-      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain", "backToBox",
+      "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "namedRefusal", "sendAgain", "backToBox",
+      "putAttached", "upload", "UPLOAD_KEPT_MS", "attachedSendFailed",
     ]) + moduleScript("messages/ui-outbox.js"),
     env,
   );
@@ -543,19 +544,33 @@ async function test() {
   named.env.refuseLine();
   assert.doesNotMatch(named.notice.textContent, /provider/i);
   assert.equal(named.notice.textContent, "Rivet accepts one line. Send multiple lines from the terminal.");
-  for (const [text, serverError, expected] of [
-    ["One\nline", "This provider accepts one line. Send multiple lines from the terminal.",
-      "Rivet accepts one line. Send multiple lines from the terminal."],
-    ["/model", "Send provider commands from the terminal.",
-      "Send Rivet commands from the terminal."],
+  // Both are at the server already, so the send is the one request.
+  const uploaded = { clientId: "c1", id: "0".repeat(32), at: Date.now(), file: {} };
+  const withPicture = { pictures: true, draftPictures: [{ ...uploaded, width: 1, height: 1 }] };
+  const withFile = { files: { kinds: ["txt"] }, draftFile: { ...uploaded, name: "notes.txt", kind: "txt", size: 4 } };
+  const oneLine = ["One\nline", "This provider accepts one line. Send multiple lines from the terminal.",
+    "Rivet accepts one line. Send multiple lines from the terminal."];
+  const command = ["/model", "Send provider commands from the terminal.", "Send Rivet commands from the terminal."];
+  for (const [name, attachment, [text, serverError, expected]] of [
+    ["lines", {}, oneLine],
+    ["a command", {}, command],
+    ["lines with a picture", withPicture, oneLine],
+    ["a command with a picture", withPicture, command],
+    ["lines with a file", withFile, oneLine],
+    ["a command with a file", withFile, command],
   ]) {
-    const h = makeHarness({ id: "rivet", label: "Rivet" }, {}, text);
-    h.env.request = async () => { throw Object.assign(new Error(serverError), { status: 422 }); };
+    const h = makeHarness({ id: "rivet", label: "Rivet" }, attachment, text);
+    let sends = 0;
+    h.env.request = async () => {
+      sends++;
+      throw Object.assign(new Error(serverError), { status: 422, error: serverError });
+    };
     h.env.sendMessage();
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sends, 1, `${name}: the message went out once`);
     const shown = h.state.outbox.length ? h.state.outbox[0].line : h.notice.textContent;
-    assert.doesNotMatch(shown, /provider/i, text);
-    assert.equal(shown, expected, text);
+    assert.doesNotMatch(shown, /provider/i, name);
+    assert.equal(shown, expected, name);
   }
   const editRefusal = named.env.refusedChange(
     "edit",
