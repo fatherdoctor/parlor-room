@@ -122,7 +122,7 @@ async function testClaudeMenuWaiting() {
     vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt", "logBlockReason",
       "syncComposer", "renderFooter", "keepStaleDraft", "answered", "SEND_ANSWER_MS",
-      "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "waitForMenu",
+      "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
     ]), env);
 
     // While the menu is open, the notice names waiting and Stop, and queued messages (text, picture, file) do not send.
@@ -208,39 +208,51 @@ async function testClaudeMenuWaiting() {
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([attempts.length, state.outbox[0].delivery], [2, "delivered"], `${kind} short menu: goes`);
 
-    // Pictures or a file that met the menu: the answer names no reason, and the next snapshot names the menu.
+    // Pictures or a file: the answer itself says whether the message met a menu. The menu is gone before the next
+    // snapshot, so no status names it.
     vm.runInContext(declarations(["putAttached", "attachedSendFailed"]), env);
     env.upload = async () => {};
-    env.newPictureId = () => "b".repeat(32);
-    for (const [name, draft] of [["picture", { draftPictures: [{ clientId: "p1", id: "p1", file: {} }] }],
-      ["file", { draftFile: { clientId: "f1", id: "f1", file: {}, name: "note.md", reading: false } }]]) {
-      for (const meetsMenu of [true, false]) {
-        const label = `${kind} ${name}, ${meetsMenu ? "a menu" : "no menu"}`;
-        state.outbox = [];
-        state.status = closedStatus;
-        attempts.length = 0;
-        env.request = async (url, body) => {
-          attempts.push(body.submission);
-          return { state: attempts.length === 1 ? "unsent" : "delivered" };
-        };
-        Object.assign(state, draft, { draft: "Look at this", draftGeneration: state.generation });
-        env.message.value = state.draft;
-        env.sendMessage();
-        await new Promise(resolve => setImmediate(resolve));
-        assert.deepEqual([attempts.length, state.outbox[0].delivery], [1, "unsent"], label);
-        if (meetsMenu) {
-          state.status = statusText;
-          env.renderFooter();
-          await new Promise(resolve => setImmediate(resolve));
-          assert.deepEqual([attempts.length, state.outbox[0].stage], [1, "queued"], `${label}: waits`);
-          state.status = closedStatus;
-        }
+    env.newPictureId = () => crypto.randomUUID().replaceAll("-", "");
+    const picture = { draftPictures: [{ clientId: "p1", id: "p1", file: {} }] };
+    const file = { draftFile: { clientId: "f1", id: "f1", file: {}, name: "note.md", reading: false } };
+    for (const [name, draft, reason, away, waits] of [
+      ["a picture at a menu", picture, kind, false, true],
+      ["a file at a menu", file, kind, false, true],
+      ["a picture at a menu, another chat open", picture, kind, true, true],
+      ["a file at a menu, another chat open", file, kind, true, true],
+      ["a picture at a terminal draft", picture, "draft", false, false],
+      ["a file at a terminal draft", file, undefined, false, false],
+    ]) {
+      const label = `${kind}: ${name}`;
+      state.outbox = [];
+      state.status = closedStatus;
+      attempts.length = 0;
+      env.request = async (url, body) => {
+        attempts.push(body.submission);
+        return attempts.length === 1 ? { state: "unsent", reason } : { state: "delivered" };
+      };
+      Object.assign(state, draft, { draft: "Look at this", draftGeneration: state.generation });
+      env.message.value = state.draft;
+      env.sendMessage();
+      if (away) env.active = { id: "other", label: "Moss", send: true };
+      await new Promise(resolve => setImmediate(resolve));
+      env.active = active;
+      assert.deepEqual([attempts.length, state.outbox[0].stage, state.outbox[0].delivery],
+        waits ? [1, "queued", "sent"] : [1, "answered", "unsent"], label);
+      // A menu that opens later does not make a refused message wait.
+      if (!waits) {
+        state.status = statusText;
         env.renderFooter();
         await new Promise(resolve => setImmediate(resolve));
-        assert.deepEqual([attempts.length, state.outbox[0].delivery], meetsMenu ? [2, "delivered"] : [1, "unsent"], label);
-        // One submission ID is one send for ever.
-        assert.equal(new Set(attempts).size, attempts.length, label);
+        state.status = closedStatus;
       }
+      // The heartbeat.
+      state.answerPending = false;
+      env.renderFooter();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual([attempts.length, state.outbox[0].delivery], waits ? [2, "delivered"] : [1, "unsent"], label);
+      // One submission ID is one send for ever.
+      assert.equal(new Set(attempts).size, attempts.length, label);
     }
   }
 }

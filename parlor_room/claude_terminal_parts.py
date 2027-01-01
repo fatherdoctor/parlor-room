@@ -73,7 +73,8 @@ def claude_screen_for_send(gate, state, *, require_steady=True):
     """Look at the screen under `input_lock`, refuse an open Claude menu, and return `(cursor_x, cursor_y)` or None."""
     gate.menu_refusal = None
     _, seen = gate.inspect()
-    if seen != state[:2] or gate.look is None or gate.program() != state[2] or not gate.owner_current():
+    if (seen != state[:2] or gate.look is None or gate.program() != state[2]
+            or not gate.program_accepted(state[2]) or not gate.owner_current()):
         return None
     menu = gate.open_menu()
     if menu is not None:

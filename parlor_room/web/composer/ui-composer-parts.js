@@ -274,11 +274,18 @@ export async function putAttached(session, state, copy) {
     if (states.get(session.id) !== state) return;
     // "sent": the line with the file went to the agent, and its transcript will show whether it arrived.
     const known = ["delivered", "unsent", ...(copy.file ? ["sent"] : [])].includes(answer?.state) ? answer.state : "unsure";
-    settle(copy, known, known === "unsent" ? unsentLine(copy, answer) : answer?.queued === true ? QUEUED : "");
-    // The answer gives no reason when a menu of Claude was open: the next snapshot names it (waitForMenu).
-    if (known === "unsent" && !answer.reason) copy.refusedAt = Date.now();
+    // A menu of Claude met it: nothing was typed, and its uploads are free again at the server. It waits like a text
+    // message (put in ui-composer.js). One ID is one send for ever, so it gets a new one.
+    const atMenu = known === "unsent" && ["question", "plan"].includes(answer.reason);
+    if (atMenu) {
+      settle(copy, "sent", "", "queued");
+      copy.mark = newPictureId();
+      state.answerPending = true;
+    } else {
+      settle(copy, known, known === "unsent" ? unsentLine(copy, answer) : answer?.queued === true ? QUEUED : "");
+    }
     // The row goes when the conversation has the message, so these words stand under it.
-    if (answer?.aside === true && known !== "unsent") state.feedback = { text: PICTURE_ASIDE, error: false };
+    if (answer?.aside === true && (atMenu || known !== "unsent")) state.feedback = { text: PICTURE_ASIDE, error: false };
   } catch (error) {
     if (states.get(session.id) !== state) return;
     attachedSendFailed(copy, error);
@@ -286,19 +293,6 @@ export async function putAttached(session, state, copy) {
   }
   // A snapshot can have brought the message, or its state, before this answer.
   reconcileOutbox(state);
-}
-
-// A menu of Claude is open now. A message with pictures or a file that was refused a moment ago met that menu, so it
-// waits again like every other message. Nothing of it was typed, and its uploads are free again at the server. One ID
-// is one send for ever, so it gets a new one. True when a row changed.
-export function waitForMenu(state) {
-  const met = (state.outbox ?? []).filter(copy => copy.delivery === "unsent" && Date.now() - copy.refusedAt < 10000);
-  for (const copy of met) {
-    settle(copy, "sent", "", "queued");
-    Object.assign(copy, { mark: newPictureId(), refusedAt: undefined });
-  }
-  if (met.length) saveOutbox(state);
-  return met.length > 0;
 }
 
 // What an upload refusal says about the file, or "" for every other failure.

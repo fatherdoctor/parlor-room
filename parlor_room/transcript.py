@@ -62,6 +62,16 @@ LATE_RECEIPT_SECONDS = 120
 ENDED = "The agent has ended."
 CLAUDE_MENU_STATUS = {kind: f"Claude has a {kind} open. Your message goes when it is answered."
                       for kind in ("question", "plan")}
+
+
+class MenuRefusal(MessageError):
+    """A message that the gate refused at an open menu of Claude Code. `menu` is its kind."""
+
+    def __init__(self, menu):
+        super().__init__(CLAUDE_MENU_STATUS[menu])
+        self.menu = menu
+
+
 # In the place of a transcript's device and inode: the conversation has no file yet. Claude Code makes the file with
 # the first message, and after `/clear` the same process starts another one.
 NEW = "new"
@@ -629,7 +639,7 @@ class TranscriptAdapter:
         elif result.get("reason") == "attached":
             raise MessageError(PICTURE_LEFT)
         elif result.get("reason") in CLAUDE_MENU_STATUS:
-            raise MessageError(CLAUDE_MENU_STATUS[result["reason"]])
+            raise MenuRefusal(result["reason"])
         else:
             raise ValueError("The operator input gate did not accept the message")
         if message_id:

@@ -20,16 +20,16 @@ from parlor_room.claude_terminal import ClaudeHandler
 from parlor_room.messages import MessageError
 from parlor_room.room import wake_owner, wake_paste
 from parlor_room.room.wake_stamp import Taken
-from parlor_room.terminal_gate import DeliveryUnconfirmed
+from parlor_room.terminal_gate import AgentEnded, DeliveryUnconfirmed
 from parlor_room.transcript import TranscriptAdapter, process_start
 
 try:
     from . import test_claude_terminal, test_room_wake_paste
-    from .picture_delivery_rig import batch
+    from .picture_delivery_rig import PNG, batch
 except ImportError:  # `discover -s tests` loads each file as a top-level module.
     import test_claude_terminal
     import test_room_wake_paste
-    from picture_delivery_rig import batch
+    from picture_delivery_rig import PNG, batch
 
 
 WIDE = "─" * 100
@@ -168,6 +168,7 @@ class ClaudeMenuBlockTests(unittest.TestCase):
         store_folder = self.case.root / "files"
         store_folder.mkdir(mode=0o700)  # The list makes its database, never the folder of the access file.
         self.file_store = files.Files(store_folder)
+        self.picture_store = pictures.Pictures(store_folder)
         pid = os.getpid()
         self.adapter = TranscriptAdapter(
             self.case.transcript, "synthetic", provider="claude", input_uid=self.uid,
@@ -237,13 +238,19 @@ class ClaudeMenuBlockTests(unittest.TestCase):
                 self.assertEqual(reply, {"state": "unsent", "reason": kind})
                 self.assertEqual((self.terminal.pasted, self.terminal.entered), ([], []))
 
-                # File send types nothing.
+                # A picture and a file through the server: the answer to the page names the menu.
+                image = self.picture_store.save("rivet", "kite", secrets.token_hex(16), PNG, "image/png")
+                picture_reply = self.session.send_pictures(
+                    self.picture_store, "kite", "See the sketch", shown["generation"],
+                    secrets.token_hex(16), [image["id"]],
+                )
+                self.assertEqual(picture_reply, {"state": "unsent", "reason": kind})
                 record = self.file_store.save("rivet", "kite", secrets.token_hex(16), "notes.md", b"# Moss\n")
                 file_reply = self.session.send_file(
                     self.file_store, "kite", "Read this note", shown["generation"],
                     secrets.token_hex(16), record["id"],
                 )
-                self.assertEqual(file_reply, {"state": "unsent"})
+                self.assertEqual(file_reply, {"state": "unsent", "reason": kind})
                 self.assertEqual((self.terminal.pasted, self.terminal.entered), ([], []))
 
                 # After the menu closes (including via hook), the waiting message sends normally.
@@ -254,6 +261,40 @@ class ClaudeMenuBlockTests(unittest.TestCase):
                 self.assertNotIn("menu", after)
                 self.assertEqual(self.adapter.send("Carry on with Shed", self.snapshot()["generation"]), "confirmed")
                 self.assertEqual(self.terminal.pasted, ["Carry on with Shed"])
+                # The refused file is free for a new submission.
+                again = self.session.send_file(
+                    self.file_store, "kite", "Read this note", self.snapshot()["generation"],
+                    secrets.token_hex(16), record["id"],
+                )
+                self.assertEqual(again["state"], "sent")
+
+    def test_the_looks_before_paste_and_enter_ask_for_the_provider_program(self):
+        # The same name stands in front, but the process behind it now runs another program.
+        provider = ("node", ["node", "/opt/bin/claude"])
+        other = ("node", ["node", "/opt/server.js"])
+        for name, moment, pasted in (("before the paste", "load-buffer", []),
+                                     ("before Enter", "after_paste", ["Carry on"])):
+            with self.subTest(name):
+                self.fresh()
+                self.terminal.program = "node"
+                running = [provider]
+
+                def change():
+                    running[0] = other
+
+                if moment == "after_paste":
+                    self.terminal.after_paste = change
+                else:
+                    def call(command, *args, **kwargs):
+                        if command == "load-buffer":
+                            change()
+                        return self.terminal.call(command, *args, **kwargs)
+
+                    self.gate.call = call
+                with patch("parlor_room.terminal_owner.process_command", side_effect=lambda pid, uid: running[0]):
+                    with self.assertRaises(AgentEnded):
+                        self.case.send("Carry on")
+                self.assertEqual((self.terminal.pasted, self.terminal.entered), (pasted, []))
 
     def test_menu_opening_between_look_and_key_gets_no_text_or_enter(self):
         _, _, plan_screen = MENUS[-1]

@@ -16,7 +16,7 @@ import {
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
 import {
-  SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitForMenu, waitingPictures,
+  SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitingPictures,
 } from "./ui-composer-parts.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
@@ -245,7 +245,6 @@ export function renderFooter() {
   // The terminal can report a dialog independently of the permission cards.
   const menuOpen = /^Claude has a (?:question|plan) open\./.test(state.status ?? "");
   const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
-  if (menuOpen && waitForMenu(state)) renderEvents(state);
   const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait

@@ -348,7 +348,8 @@ class Session:
                 reply = self.adapter.send_pictures(message, generation, submission, records)
                 if reply.get("state") in ("unsent", "unsure", "delivered"):
                     answer = {"state": reply["state"]}
-                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off", "text_needed"):
+                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off", "text_needed",
+                                               "question", "plan"):
                         answer["reason"] = reply["reason"]
                     if reply.get("aside") is True:
                         answer["aside"] = True
@@ -382,6 +383,8 @@ class Session:
     def cross_file(self, store, device, message, generation, submission, file_id):
         # Until the adapter is asked to send, nothing can have reached the prompt of the agent.
         state = "unsent"
+        # Only a refusal at an open menu of Claude has a reason: the page then lets the message wait.
+        menu = None
         self.refreshed = 0
         self.file_store = store
         try:
@@ -398,12 +401,12 @@ class Session:
                         self.sent_id = submission
                         # The row stays open until the transcript shows the line (`Files.seen`).
                         return {"state": "sent", **({"queued": True} if word == "queue" else {})}
-        except ValueError:
-            state = "unsent"
+        except ValueError as error:
+            state, menu = "unsent", getattr(error, "menu", None)
         except (pictures.Refusal, OSError, RuntimeError):
             pass
         store.end(submission, state)
-        return {"state": state}
+        return {"state": state, **({"reason": menu} if menu else {})}
 
     def keep_generated(self, item, data):
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]
