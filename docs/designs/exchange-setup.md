@@ -565,7 +565,7 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
   (section 5). Before both pressed, a site takes
   `hello` and sends nothing else (3.3, C1.6).
 - **What changes for C1.7:** today no route shows an invitation. After this an owner's browser shows it once.
-  This is open (section 15, point 1). If the answer is no, the invitation stays at the terminal and
+  The project owner decides this (section 15, point 1). If the answer is no, the invitation stays at the terminal and
   the second screen says: "Run `parlor-room exchange invite` at the terminal, then come back here."
 
 ### 6.2 How both owners get the six digits
@@ -692,7 +692,7 @@ two sites of one release build the same commit with the same ID.
 
 This commit never moves again: the carrier has no other row that names `main`, and every other push names the
 side's own branch with its expected tip (3.10). It is the one exception to "Parlor Room writes nothing into
-`main`" (1.2), and it is still open (section 15, point 2). It holds no name of a site and no ID, so
+`main`" (1.2), and the project owner decides whether to approve it (section 15, point 2). It holds no name of a site and no ID, so
 nothing leaves the house with it.
 
 That step 1 answers nothing for an empty repository is from memory; the tests of part 2 (section 13) prove it on the
