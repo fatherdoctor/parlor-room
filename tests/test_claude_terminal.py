@@ -536,6 +536,47 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
 
+    def test_escaped_user_markers_in_an_interrupt_clear_current_turn(self):
+        turn = self.start_turn()
+        self.assertEqual(self.gate.status()["turn"], turn)
+        row = {"type": "user", "message": {"role": "user", "content": INTERRUPT}}
+        with self.transcript.open("a") as out:
+            out.write(json.dumps(row).replace('"user"', r'"\u0075ser"') + "\n")
+        self.assertIsNone(self.gate.status()["turn"])
+        self.assertFalse(self.press_stop(turn))
+        self.assertEqual(self.terminal.keys, [])
+
+    def press_stop(self, turn):
+        self.gate.last_escape -= 5
+        self.gate.clear_wait = 0
+        with redirect_stderr(StringIO()):
+            return self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                   "owner_generation": self.gate.generation}, os.geteuid())["accepted"]
+
+    def test_stop_in_a_turn_with_many_tool_results(self):
+        picture = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "synthetic" * 90_000}},
+                   {"type": "text", "text": "what is this?"}]
+        for name, content, count, size in (
+                ("1 MB behind the prompt", "the long prompt", 10, 100_000),
+                ("20 MB behind the prompt", "the long prompt", 200, 100_000),
+                ("a prompt with a picture", picture, 10, 100_000),
+                ("a prompt that is a very long row", "word " * 100_000, 10, 100_000),
+                ("very long rows behind the prompt", "the long prompt", 4, 700_000)):
+            with self.subTest(name):
+                self.fresh()
+                self.start_turn()
+                turn = "turn-0002-bbbb"
+                self.terminal.record(content, turn)
+                for _ in range(count):
+                    self.terminal.record([{"type": "tool_result", "tool_use_id": "tool", "content": "x" * size}])
+                status = self.gate.status()
+                self.assertEqual((status["turn"], status["controls"]["stop"]), (turn, True))
+                self.assertFalse(self.press_stop("turn-0001-aaaa"))
+                self.assertEqual((self.press_stop(turn), self.press_stop(turn)), (True, False))
+                self.assertEqual(self.terminal.keys, ["Escape"])
+                self.terminal.record(INTERRUPT)
+                self.assertIsNone(self.gate.status()["turn"])
+
     def test_screen_content_does_not_block_send(self):
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),
