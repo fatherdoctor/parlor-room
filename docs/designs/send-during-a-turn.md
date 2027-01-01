@@ -158,7 +158,7 @@ Tests that state today's behavior and must change by decision, not by accident: 
 **Before the build starts, all of this must be true:**
 
 1. The tries T1 to T6 and T9 are done for Claude Code, with the version written here, and a busy profile exists. Gemini is built queue-only until T7 and T8 are done; its in-turn send is a separate change.
-2. A decision on section 0: the registered gate refuses a question, a draft and an unknown screen from now on (this design assumes yes), and the queue takes those messages.
+2. The project owner's decision on section 0: the registered gate refuses a question, a draft and an unknown screen from now on (this design assumes yes), and the queue takes those messages.
 3. Parlor's queue of `docs/using-the-page.md` is in the code with its tests, or it is the first step of the build.
 4. The open state is tied to a provider version in the owner's profile. A version that was not tried is not open.
 5. `PARLOR_NO_TERMS=1 python3 -m unittest discover -s tests` passes before the first change.
