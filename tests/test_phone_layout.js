@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
-const { serveApp } = require("./web_source.js");
+const vm = require("node:vm");
+const { declarations, moduleScript, serveApp } = require("./web_source.js");
 const fixture = require("./fixtures/room_snapshot.json");
 
 const portrait = { width: 390, height: 844 };
@@ -28,6 +28,40 @@ const cases = [
   },
 ];
 
+test("an open settings list closes when its chat switches to the phone layout", () => {
+  const shell = moduleScript("shell/phone.js");
+  const list = moduleScript("menu/setting-list.js");
+  const setup = [
+    shell, declarations(["place", "List"], list), 'List({ ui: { fields: { model: {} } }, field: "model" });',
+  ].join("\n");
+  const phoneQuery = vm.runInNewContext(shell + "\nPHONE");
+
+  for (const [width, height, touch, closes, change = "resize"] of [
+    [390, 844, true, true], [844, 390, true, true],
+    [844, 390, false, false], [844, 700, true, false],
+    [844, 390, true, true, "change"],
+  ]) {
+    const window = new EventTarget();
+    const media = Object.assign(new EventTarget(), { matches: false });
+    const dialog = { open: false, showModal() { this.open = true; }, querySelector() {} };
+    let viewportWidth = change === "resize" ? 1024 : width;
+    const matchMedia = query => query === phoneQuery ? media : { matches: viewportWidth <= 704 };
+    vm.runInNewContext(setup, {
+      window, matchMedia, useRef: () => ({ current: dialog }),
+      useLayoutEffect: (effect, deps) => { if (deps) effect(); },
+      settingNote: () => ({}), html() {}, LABELS: {},
+      closeSettingList: () => { dialog.open = false; },
+      element: () => ({ querySelector() {} }),
+    });
+
+    assert.equal(dialog.open, true);
+    viewportWidth = width;
+    media.matches = width <= 704 || (touch && height <= 480 && width <= 960);
+    (change === "resize" ? window : media).dispatchEvent(new Event(change));
+    assert.equal(dialog.open, !closes, `${width}x${height} ${touch ? "touch" : "mouse"} ${change}`);
+  }
+});
+
 test("a phone held sideways keeps the facts, the ring and the message times of a phone", async () => {
   const entry = { id: "rivet", label: "Rivet", provider: "codex", kind: "session", send: true };
   const snapshot = {
@@ -39,6 +73,7 @@ test("a phone held sideways keeps the facts, the ring and the message times of a
   const families = { codex: {
     read_at: Math.floor(Date.now() / 1000), meters: [{ label: "All models", window: "week", used: 42, resets_at: null }],
   } };
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     for (const [width, height, touch, phone] of [
@@ -98,6 +133,7 @@ test("a phone held sideways keeps the facts, the ring and the message times of a
 });
 
 test("turning a phone keeps its draft, drawer, and place in the conversation", async () => {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     for (const { name, entry, snapshot, scroller } of cases) {
