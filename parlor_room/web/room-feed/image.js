@@ -177,7 +177,7 @@ export function MessageImage({ image, roomId, senderName }) {
   return html`
     <figure class="image" data-failed=${failed ? "true" : undefined}
       style=${{ "--image-ratio": String(image.width / image.height) }}>
-      <button type="button" class="image-open" aria-haspopup="dialog" title="Open at full size" onClick=${() => setOpen(true)}>
+      <button type="button" class="image-open" aria-haspopup="dialog" title="Open the image" onClick=${() => setOpen(true)}>
         <img key=${attempt} loading="lazy" decoding="async" width=${image.width} height=${image.height} alt=${alt}
           src=${src} onLoad=${() => setFailed(false)} onError=${() => setFailed(true)} />
       </button>

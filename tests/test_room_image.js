@@ -202,22 +202,39 @@ for (const [viewport, limit] of [[{ width: 390, height: 844 }, 130], [{ width: 1
   });
 }
 
-test("an image opens at its full size in the page, and closing it returns to the image", async () => {
+// The view is the one of a chat: tests/test_large_picture.js has the rest of it.
+test("an image opens whole in a view that covers the window, and closing it returns to the image", async () => {
   await withRoom(async ({ page, emit }) => {
-    await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1, 3000, 3000) }));
-    await page.getByRole("button", { name: "Image from You" }).click();
+    await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1) }));
     const view = page.locator("dialog.image-view[open]");
-    await view.waitFor();
-    assert.equal(await view.getAttribute("aria-label"), "Image from You");
-    const full = await view.locator("img").boundingBox();
-    assert.deepEqual([full.width, full.height], [3000, 3000]);
-    const outer = await view.boundingBox();
-    assert.ok(outer.width <= 1280 && outer.height <= 720, "the view stays in the window and its image scrolls");
-    assert.ok(await view.locator(".image-scroll").evaluate(node => node.scrollHeight > node.clientHeight));
-    await view.getByRole("button", { name: "Close" }).click();
-    await view.waitFor({ state: "detached" });
-    assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true);
-  });
+    const image = view.locator("img");
+    const width = async () => Math.round((await image.boundingBox()).width);
+    for (const [name, close] of [
+      ["the button", () => view.getByRole("button", { name: "Close" }).click()],
+      ["Escape", () => page.keyboard.press("Escape")],
+      ["a click beside the image", () => page.mouse.click(20, 820)],
+    ]) {
+      await page.getByRole("button", { name: "Image from You" }).click();
+      await view.waitFor();
+      assert.equal(await view.getAttribute("aria-label"), "Image from You");
+      assert.equal(await view.getByRole("heading").count(), 0, "there is no head");
+      assert.deepEqual(await view.boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
+      await until(() => image.evaluate(node => node.naturalWidth > 0), "the image");
+      const whole = await image.boundingBox();
+      assert.deepEqual([whole.x, whole.y, whole.width, whole.height].map(Math.round), [0, 227, 390, 390]);
+      assert.equal(await image.evaluate(node => getComputedStyle(node).borderTopLeftRadius), "0px", "no corner is cut");
+      const button = await view.getByRole("button", { name: "Close" }).boundingBox();
+      assert.deepEqual([button.width, button.height], [44, 44]);
+      await page.mouse.dblclick(195, 422);
+      await until(async () => await width() === 975, "the double click");
+      assert.deepEqual(await view.getByRole("button", { name: "Close" }).boundingBox(), button);
+      await page.mouse.dblclick(195, 422);
+      await until(async () => await width() === 390, "the next double click");
+      await close();
+      await view.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true, name);
+    }
+  }, { viewport: { width: 390, height: 844 } });
 });
 
 test("a removed image is words, and one that did not load can be loaded again", async () => {

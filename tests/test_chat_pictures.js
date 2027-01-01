@@ -513,7 +513,11 @@ for (const [viewport, limit] of [[{ width: 390, height: 844 }, 130], [{ width: 1
       const whole = page.locator("dialog.image-view[open] img");
       await until(() => whole.evaluate(node => node.naturalWidth > 0).catch(() => false), "the whole picture");
       const box = await whole.boundingBox();
-      assert.deepEqual([box.width, box.height], SHAPES[0].size);
+      // tests/test_large_picture.js has the rest of the large view.
+      const [width, height] = SHAPES[0].size;
+      const part = Math.min(1, viewport.width / width, viewport.height / height);
+      near(box.width, width * part, "the whole picture, the width");
+      near(box.height, height * part, "the whole picture, the height");
     }, { viewport, picture: (route, query) => {
       const [width, height] = SHAPES[(Number(query.get("id").slice(2)) - 10) % 3].size;
       return route.fulfill({ contentType: "image/png", body: png(width, height, COLORS[0]) });

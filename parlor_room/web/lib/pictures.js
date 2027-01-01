@@ -147,23 +147,169 @@ export async function madeSmall(file, side = 2000, limit = 1024 * 1024) {
 
 // --- The large view ---
 
+// The sums of the zoom, without the page. A place is { scale, x, y }: how many times the whole picture, and how far its middle
+// is from the middle of the window. Every point here counts from the middle of the window too.
+export const WHOLE = { scale: 1, x: 0, y: 0 };
+
+// The size of the whole picture in a window, never over its natural size, and `most`: the largest scale.
+export function wholeSize(picture, space) {
+  const part = Math.min(1, space.width / picture.width, space.height / picture.height);
+  return { width: picture.width * part, height: picture.height * part, most: Math.max(4, 1 / part) };
+}
+
+const between = (least, value, most) => Math.min(most, Math.max(least, value));
+
+// The nearest place that is allowed. A side that is smaller than the window stays in the middle.
+export function allowedPlace({ scale, x, y }, whole, space) {
+  const size = between(1, scale, whole.most);
+  const reach = side => Math.max(0, (whole[side] * size - space[side]) / 2);
+  return { scale: size, x: between(-reach("width"), x, reach("width")), y: between(-reach("height"), y, reach("height")) };
+}
+
+// One or two fingers as one grip: the point between them, and how far they are from each other.
+export const gripOf = ([one, two = one]) =>
+  ({ x: (one.x + two.x) / 2, y: (one.y + two.y) / 2, spread: Math.max(1, Math.hypot(one.x - two.x, one.y - two.y)) });
+
+// The place after a grip went from `start` to `now`: what was under it at the start is under it still.
+export function movedPlace(from, start, now, whole, space) {
+  const scale = between(1, from.scale * now.spread / start.spread, whole.most);
+  const grown = scale / from.scale;
+  return allowedPlace({ scale, x: now.x - (start.x - from.x) * grown, y: now.y - (start.y - from.y) * grown }, whole, space);
+}
+
+export const isOnPicture = (point, { scale, x, y }, whole) =>
+  Math.abs(point.x - x) <= whole.width * scale / 2 && Math.abs(point.y - y) <= whole.height * scale / 2;
+
+const DOUBLE_TAP = { scale: 2.5, ms: 350, distance: 30 };
+// A finger that goes further than this is no tap.
+const TAP_DISTANCE = 10;
+const KEY_ZOOM = 1.25;
+// A zoom by 0 ends at the smallest size.
+const ZOOM_KEYS = { "+": KEY_ZOOM, "=": KEY_ZOOM, "-": 1 / KEY_ZOOM, 0: 0 };
+const KEY_STEP = 60;
+const MOVE_KEYS = { ArrowLeft: [KEY_STEP, 0], ArrowRight: [-KEY_STEP, 0], ArrowUp: [0, KEY_STEP], ArrowDown: [0, -KEY_STEP] };
+
+const apart = (one, two) => Math.hypot(one.x - two.x, one.y - two.y);
+
 // The picture comes from `src`, or from `file` while only this page has it. `missing` is what the view says when it does not load.
-export function LargePicture({ src, file, alt, width, height, title = "Image", missing, onClose }) {
+export function LargePicture({ src, file, alt, width, height, missing, onClose }) {
   const dialog = useRef(null);
+  const ground = useRef(null);
+  const place = useRef(WHOLE);
+  // The fingers on the glass; the place and the grip at the last change of their number; the tap that this can still be; the
+  // tap before it; and whether the last tap was beside the picture.
+  const hand = useRef({ points: new Map(), from: WHOLE, start: null, tap: null, before: null, beside: false }).current;
   const [failed, setFailed] = useState(false);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
-  // The part that scrolls can take the focus, so the arrow keys move a large image.
+  const [, redraw] = useState(null);
+  const [space, setSpace] = useState({ width: 0, height: 0 });
+  // The stored size until the picture is there. That of a turned photo can be the size before the turn.
+  const [natural, setNatural] = useState({ width: width || 1, height: height || 1 });
+  useLayoutEffect(() => {
+    dialog.current.showModal();
+    const measure = () => setSpace({ width: ground.current.clientWidth, height: ground.current.clientHeight });
+    measure();
+    const observer = new ResizeObserver(() => ground.current && measure());
+    observer.observe(ground.current);
+    return () => observer.disconnect();
+  }, []);
+
+  const whole = wholeSize(natural, space);
+  // Another window or another size of the picture can have other limits.
+  place.current = allowedPlace(place.current, whole, space);
+  const { scale, x, y } = place.current;
+
+  const pointOf = event => ({ x: event.clientX - space.width / 2, y: event.clientY - space.height / 2 });
+  const hold = () => {
+    hand.from = place.current;
+    hand.start = hand.points.size ? gripOf([...hand.points.values()]) : null;
+  };
+  const show = next => {
+    place.current = next;
+    redraw({});
+  };
+  const zoom = (point, times) => {
+    show(movedPlace(place.current, { ...point, spread: 1 }, { ...point, spread: times }, whole, space));
+    hold();
+  };
+
+  function down(event) {
+    if (event.button !== 0) return;
+    // A mouse keeps its hold outside the window too.
+    ground.current.setPointerCapture(event.pointerId);
+    const point = pointOf(event);
+    hand.tap = hand.points.size ? null : point;
+    hand.beside = false;
+    hand.points.set(event.pointerId, point);
+    hold();
+  }
+  function move(event) {
+    if (!hand.points.has(event.pointerId)) return;
+    // The end of a press can be missing, for example after the menu of the browser.
+    if (!event.buttons) {
+      up(event);
+      return;
+    }
+    const point = pointOf(event);
+    hand.points.set(event.pointerId, point);
+    if (hand.tap && apart(hand.tap, point) > TAP_DISTANCE) hand.tap = null;
+    show(movedPlace(hand.from, hand.start, gripOf([...hand.points.values()]), whole, space));
+  }
+  function up(event) {
+    if (!hand.points.delete(event.pointerId)) return;
+    hold();
+    if (hand.points.size) return;
+    const { tap, before } = hand;
+    hand.tap = hand.before = null;
+    if (!tap || event.type !== "pointerup") return;
+    hand.beside = failed || !isOnPicture(tap, place.current, whole);
+    if (hand.beside) return;
+    if (before && event.timeStamp - before.at < DOUBLE_TAP.ms && apart(before, tap) < DOUBLE_TAP.distance) {
+      zoom(tap, place.current.scale > 1.01 ? 0 : DOUBLE_TAP.scale);
+    } else {
+      hand.before = { ...tap, at: event.timeStamp };
+    }
+  }
+  // Closed at the click and not before it: the click would else reach the page under the view.
+  function click() {
+    if (hand.beside) dialog.current.close();
+    hand.beside = false;
+  }
+  function wheel(event) {
+    event.preventDefault();
+    const pixels = event.deltaY * [1, 16, space.height][event.deltaMode];
+    // Two fingers on a touchpad come as a wheel with Ctrl, in small steps.
+    zoom(pointOf(event), Math.exp(-pixels * (event.ctrlKey ? .01 : .002)));
+  }
+  function press(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const times = ZOOM_KEYS[event.key];
+    const step = MOVE_KEYS[event.key];
+    if (times === undefined && !step) return;
+    event.preventDefault();
+    if (step) {
+      const { x: left, y: top } = place.current;
+      show(allowedPlace({ ...place.current, x: left + step[0], y: top + step[1] }, whole, space));
+      hold();
+    } else {
+      zoom({ x: 0, y: 0 }, times);
+    }
+  }
+
+  // The button is first, so it has the focus at the start. The ground can take it too: a press there must not take the keys away.
   return html`
-    <dialog class="room-dialog image-view" ref=${dialog} aria-label=${alt} onClose=${onClose}>
-      <div class="dialog-head">
-        <h2>${title}</h2>
-        <button type="button" class="icon-button" title="Close" aria-label="Close"
-          onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
-      </div>
-      <div class="image-scroll" role="region" aria-label="Full size" tabindex="0">
-        ${failed && missing ? html`<p>${missing}</p>`
-          : file ? html`<${PictureCanvas} file=${file} side=${Infinity} label=${alt} place />`
-          : html`<img src=${src} alt=${alt} width=${width} height=${height} onError=${() => setFailed(true)} />`}
+    <dialog class="image-view" ref=${dialog} aria-label=${alt} onClose=${onClose} onKeyDown=${press}>
+      <button type="button" class="icon-button image-close" title="Close" aria-label="Close"
+        onClick=${() => dialog.current.close()}><span class="close-cross" aria-hidden="true"></span></button>
+      <div class="image-scroll" ref=${ground} role="region" aria-label="Zoom and move" tabindex="0" onPointerDown=${down}
+        onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up} onClick=${click} onWheel=${wheel}
+        onDragStart=${event => event.preventDefault()}>
+        ${failed && missing ? html`<p>${missing}</p>` : html`
+          <div class="image-whole" style=${{ width: `${whole.width}px`, height: `${whole.height}px`,
+            transform: `translate(${x}px, ${y}px) scale(${scale})` }}>
+            ${file ? html`<${PictureCanvas} file=${file} side=${Infinity} label=${alt} place onSize=${size => size && setNatural(size)} />`
+              : html`<img src=${src} alt=${alt} onError=${() => setFailed(true)} onLoad=${({ currentTarget: image }) =>
+                setNatural({ width: image.naturalWidth || natural.width, height: image.naturalHeight || natural.height })} />`}
+          </div>`}
       </div>
     </dialog>
   `;
@@ -171,8 +317,9 @@ export function LargePicture({ src, file, alt, width, height, title = "Image", m
 
 let endShown = null;
 
-// Opens the large view outside the conversation, whose rows can be built again at any time. The close button, Escape and the
-// back key close it, and `opener` gets the focus. It goes with the chat it belongs to, so also when the sign-in ends.
+// Opens the large view outside the conversation, whose rows can be built again at any time. The close button, Escape, the
+// back key and a tap beside the picture close it, and `opener` gets the focus. It goes with the chat it belongs to, so also when
+// the sign-in ends.
 export function showLarge({ opener, ...picture }) {
   endShown?.();
   const host = document.createElement("div");
