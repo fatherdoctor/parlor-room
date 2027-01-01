@@ -19,7 +19,7 @@ from .access import Access
 # `sessions_parts.py`, and the names below moved whole to that file. They stay here so that every name of this
 # module still imports from it, as it did before the split.
 from .codex_adapter import CodexAdapter
-from .codex_adapter_third import MAX_HANDLES, Superseded, unlocked
+from .codex_adapter_third import MAX_HANDLES, NO_PICTURE, Superseded, unlocked
 from .codex_read_bridge import CodexBridgeAdapter
 from .onboard import powers
 from .registry import Registry, parse_grants
@@ -478,11 +478,14 @@ class Session:
 
     def decorate_pictures(self, result, history):
         store = self.picture_store
+        events = result.get("events", [])
+        # The mark of the adapter never reaches the page, also without a list.
+        cleared = {event.get("id") for event in events if event.pop(NO_PICTURE, False)}
         if store is None:
             return
-        events = result.get("events", [])
         native = getattr(self.adapter, "picture_messages", {})
         generated = getattr(self.adapter, "generated", {})
+        cleared -= generated.keys()  # A receipt is newer than a mark that it comes with.
         calls = {}
         users = {}
         for event in events:
@@ -501,8 +504,11 @@ class Session:
                     calls[value] = (event["call_id"], match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
-            messages = set(users.values()) | {call for call, _ in calls.values()}
+            messages = set(users.values()) | {call for call, _ in calls.values()} | cleared
             recent, attached = store.visible(self.id, messages)
+            for item in cleared:
+                if ("agent", item) in attached:
+                    self.keep_generated(item, None)
             if self.provider == "gemini" and not history and self.take_late(store, recent):
                 recent, attached = store.visible(self.id, messages)
         except pictures.Refusal:

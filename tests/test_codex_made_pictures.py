@@ -181,16 +181,44 @@ class LinkedPictureTests(PairedHistory, unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(owner)}))
         self.connect(True)
         store = self.session.picture_store = pictures.Pictures(self.home)
+        entries, receipts = set(), set()  # Every picture that the page or the owner's account had for the item.
         for record, expected in ((extension(png(1)), png(1)), (extension(png(2)), png(2)),
-                                 (extension(png(2), status="failed"), None)):
+                                 (extension(png(2), status="failed"), None), (extension(png(1)), png(1)),
+                                 (extension(), None)):
             with self.subTest(status=record["payload"]["item"]["status"], kept=expected is not None):
                 with self.path.open("ab") as stream:
                     stream.write(encode(record))
                 shown = [row for row in self.session.read()["events"] if row["id"] == NAME]
                 self.assertEqual([row["kind"] for row in shown], ["picture" if expected else "notice"])
-                found = [store.open("rivet", entry["id"], "kite")[1] for entry in shown[0].get("pictures", [])]
-                self.assertEqual(found, [expected] if expected else [])
-                self.assertEqual(len(list(owner.glob("*.png"))), 1)
+                now = {entry["id"] for entry in shown[0].get("pictures", [])}
+                self.assertEqual([store.open("rivet", entry, "kite")[1] for entry in now],
+                                 [expected] if expected else [])
+                self.assertEqual({row["id"] for row in store.describe("rivet", NAME)}, now)
+                for entry in entries - now:
+                    with self.assertRaises(pictures.Refusal):
+                        store.open("rivet", entry, "kite")
+                valid = set(self.owner.generated.values())
+                self.assertEqual(len(valid), len(now))
+                for receipt in receipts - valid:
+                    with self.assertRaises(pictures.Refusal):
+                        pictures.redeem(receipt, THREAD, NAME)
+                entries |= now
+                receipts |= valid
+
+    def test_a_missing_receipt_alone_removes_no_picture(self):
+        self.enterContext(patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.home / "owner")}))
+        self.connect(True)
+        store = self.session.picture_store = pictures.Pictures(self.home)
+        with self.path.open("ab") as stream:
+            stream.write(encode(extension(png(1))))
+        self.session.read()
+        kept = store.describe("rivet", NAME)
+        self.assertEqual(len(kept), 1)
+        self.owner.generated.clear()
+        with patch.object(pictures.Owner, "issue", side_effect=OSError):
+            self.session.read()
+        self.assertEqual(self.owner.generated, {})
+        self.assertEqual(store.describe("rivet", NAME), kept)
 
 
 if __name__ == "__main__":

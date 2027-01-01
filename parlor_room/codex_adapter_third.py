@@ -23,6 +23,9 @@ from .transcript_parts import codex_made, codex_makes
 
 MAX_HANDLES = 64  # The queued sends that stay editable. The oldest one goes first.
 INVALID_REQUEST = -32600
+# The key of a row whose newest record has no usable picture. It crosses the owner's bridge with the row, and the server
+# then clears the picture of an earlier record. A receipt that is only missing proves nothing: a folder can be full.
+NO_PICTURE = "no_picture"
 
 
 def put_file(self, generation, record, data):
@@ -332,6 +335,7 @@ def _reset_history(self):
     self._found_positions = {}  # Saved copies found by paging while a snapshot still uses their live positions.
     self._thread_path = None
     self._made_places = {}  # By the ID of an item: the place of the newest record whose picture was judged.
+    self._made_empty = set()  # The items whose newest judged record has no usable picture.
     if self._saved:
         self.picture_evidence.clear()
         self.generated.clear()
@@ -519,14 +523,24 @@ class Rollout(transcript.TranscriptAdapter):
         return rows, earlier, positions
 
 
+def _remove_receipt(owner, receipt):
+    """The receipt goes last: a picture without one would be open to every caller of `get`."""
+    for extension in (*pictures.images.EXTENSIONS.values(), "txt", "json"):
+        if not owner.place.delete(f"{receipt}.{extension}"):
+            break
+
+
 def _keep_made(self, images, thread):
-    """Keep pictures that Codex made for the owner-checked preview. The bytes alone say the type of each."""
+    """Keep pictures that Codex made for the owner-checked preview. The bytes alone say the type of each. An item
+    without a usable picture loses the one of its earlier record."""
     kept = {}
     for name, encoded in images.items():
         try:
             clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES)[1]
+            self._made_empty.discard(name)
         except (TypeError, ValueError, pictures.Refusal):
             clean = None
+            self._made_empty.add(name)
         try:
             if self.save_generated is not None:
                 self.save_generated(name, clean)
@@ -536,15 +550,23 @@ def _keep_made(self, images, thread):
                 owner = pictures.Owner()
                 receipt = owner.issue(clean, "", thread, name, reuse=True)
                 if owner.redeem(receipt, thread, name)[0] != clean:
-                    # The receipt goes last: a picture without one would be open to every caller of `get`.
-                    for extension in (*pictures.images.EXTENSIONS.values(), "txt", "json"):
-                        if not owner.place.delete(f"{receipt}.{extension}"):
-                            break
+                    _remove_receipt(owner, receipt)
                     receipt = owner.issue(clean, "", thread, name)
                 kept[name] = receipt
-        except (OSError, pictures.Refusal):
+            else:
+                owner = pictures.Owner()
+                with owner.locked() as folder:
+                    receipt = owner.find_receipt(folder, thread, name)
+                if receipt is not None:
+                    _remove_receipt(owner, receipt)
+        except (OSError, ValueError, pictures.Refusal):
             continue
     return kept
+
+
+def _mark_empty(self, rows):
+    """The same rows, with the mark on each item whose newest record has no usable picture."""
+    return {name: {**row, NO_PICTURE: True} if name in self._made_empty else row for name, row in rows.items()}
 
 
 def _shown_rows(self):
@@ -561,7 +583,7 @@ def _shown_rows(self):
             del waiting[:place + 1]
         rows[name] = self._live.get(name, row)
     rows.update((key, self._live[key]) for key in waiting if key not in self._events)
-    return rows
+    return _mark_empty(self, rows)
 
 
 def _place_live(self, shown):
@@ -689,7 +711,7 @@ def _saved_page(self, status, before=None):
             row.update(transcript_diff)
     if before is not None:
         from .codex_adapter_parts import display_events
-        return {"events": display_events(page_rows, self._turn_times), "earlier": earlier}
+        return {"events": display_events(_mark_empty(self, page_rows), self._turn_times), "earlier": earlier}
     self._events = rows
     return earlier, False, status
 
