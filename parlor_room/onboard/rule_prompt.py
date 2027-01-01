@@ -45,11 +45,16 @@ def review(record, again=False):
     if answer is None:
         return
     with member_files.locked():
-        if answer == YES:
-            add(record)
-        else:
-            remove(record)
-        member_files.put(record.path(ANSWER), {"answer": answer})
+        tell(save(record, answer))
+
+
+def save(record, answer):
+    """Apply the choice from join or Settings under the caller's member lock. Keep the answer last."""
+    if answer not in (YES, NO):
+        raise ValueError("Unknown answer")
+    results = add(record) if answer == YES else remove(record)
+    member_files.put(record.path(ANSWER), {"answer": answer})
+    return results
 
 
 def ask(question):
@@ -70,7 +75,7 @@ def add(record):
     results = rule_files.add(record.program, record.work, record.path(ADDED))
     absent = missing(record)
     # A file that already holds the lines needs no look, whatever kept it from a change.
-    tell((path, word) for path, word in zip(destinations(record), results) if path in absent)
+    return [(path, word) for path, word in zip(destinations(record), results) if path in absent]
 
 
 def remove(record):
@@ -79,16 +84,18 @@ def remove(record):
     fellows = [other for other in member_files.records()
                if (other.program, other.work) == (record.program, record.work)]
     if any(other.id != record.id and other.link is not None and said_yes(other) for other in fellows):
-        return
+        return []
+    results = []
     for owner in fellows:
         note = owner.path(ADDED)
         if os.path.lexists(note):
-            tell(zip(destinations(record), rule_files.remove(record.program, record.work, note)))
+            results.extend(zip(destinations(record), rule_files.remove(record.program, record.work, note)))
+    return results
 
 
 def take_back(record):
     """For `leave`: the lines first, then the answer."""
-    remove(record)
+    tell(remove(record))
     record.path(ANSWER).unlink(missing_ok=True)
 
 

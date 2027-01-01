@@ -29,6 +29,7 @@ MODULES = (
     "files_api",
     "mail_api",
     "onboard.allow_api",
+    "onboard.rule_api",
     "passkey_api",
     "pictures_api",
     "room.api",
@@ -154,6 +155,8 @@ PERMISSIONS = {
     ("POST", "/api/agents/allow"): ("owner", "touch"),
     ("POST", "/api/agents/not-now"): "owner",
     ("POST", "/api/agents/powers"): ("owner", "touch"),  # its rule: only when a switch is turned on
+    ("GET", "/api/agents/rules"): "owner",
+    ("POST", "/api/agents/rules"): ("owner", "touch"),
     ("POST", "/api/agents/take-back"): "owner",
 
     # The exchange room (docs/designs/v05-exchange-room.md, section 3.12). The cut never waits for a touch.
