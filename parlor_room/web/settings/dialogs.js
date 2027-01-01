@@ -1,6 +1,7 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot. Also the person and
 // the gear in the foot of the side menu.
 import { anchorDialog } from "../lib/anchored-dialog.js";
+import { PHONE } from "../shell/phone.js";
 import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
@@ -56,7 +57,8 @@ function Theme() {
   `;
 }
 
-const wideScreen = () => typeof window.matchMedia === "function" && window.matchMedia("(min-width: 44.0625rem)").matches;
+const WIDE = "(min-width: 44.0625rem)";
+const wideScreen = () => Boolean(window.matchMedia?.(WIDE).matches && !window.matchMedia(PHONE).matches);
 
 // One section for each entry of the slot, by order. An entry that draws nothing leaves its section empty, and
 // settings.css hides that section. The title holds `tabindex="-1"` so that openDialog can put the focus on it when the
@@ -70,10 +72,12 @@ function Settings() {
   const [selected, setSelected] = useState(null);
   useLayoutEffect(() => {
     if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(min-width: 44.0625rem)");
-    const update = () => setWide(media.matches);
-    media.addEventListener?.("change", update);
-    return () => media.removeEventListener?.("change", update);
+    const queries = [WIDE, PHONE].map(query => window.matchMedia(query));
+    const update = () => setWide(queries[0].matches && !queries[1].matches);
+    for (const media of queries) media.addEventListener?.("change", update);
+    return () => {
+      for (const media of queries) media.removeEventListener?.("change", update);
+    };
   }, []);
   useLayoutEffect(() => {
     if (!wide) return;
@@ -158,7 +162,7 @@ function openDialog(event) {
   }
   dialog.classList.add("desktop-panel");
   dialog.showModal();
-  anchorDialog(dialog, opener);
+  anchorDialog(dialog, opener, { phoneBackdrop: true });
   if (wideScreen()) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
 }
 
