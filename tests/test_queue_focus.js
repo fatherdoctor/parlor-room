@@ -148,7 +148,7 @@ async function test() {
   refused.requests[0].reject({ status: 409 });
   await settled();
   const [copy] = refused.state.outbox;
-  assert.deepEqual([copy.delivery, copy.line], ["unsent", "The message did not reach the agent."]);
+  assert.deepEqual([copy.delivery, copy.line], ["unsent", "This session takes no message now. Look at the chat before you choose Send again."]);
   refused.state.generation = "next";
   refused.env.sendAgain(refused.state, copy);
   assert.deepEqual(refused.requests.map(({ data }) => [data.text, data.generation]), [["First", "session"], ["First", "next"]]);

@@ -243,6 +243,14 @@ When a message did not arrive, the mark is a "!" with one line below:
 - **Not sure it arrived. Check options** opens the same menu. Look at the conversation or the terminal before choosing
   **Send again**. Opening the menu leaves the message as it is.
 
+When the server refused a text message, the reason in the menu says why:
+
+- "Writing to this agent is off." — the agent takes no messages from the page until writing to it is turned on again.
+- "This chat is no longer here." — the server does not have this chat any more.
+- "This session takes no message now. Look at the chat before you choose Send again." — for example, the conversation
+  changed, or input is off.
+- A sentence about the text itself, such as "Send Codex commands from the terminal."
+
 **Edit** moves the text back to an empty message box. **Remove** takes the row off this page. Both actions leave any
 earlier delivery as it was. If an attachment is lost, choose **Edit** to recover the text and add the attachment again.
 

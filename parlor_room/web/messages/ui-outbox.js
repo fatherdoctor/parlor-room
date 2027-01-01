@@ -18,6 +18,10 @@ import { newPictureId } from "../lib/pictures.js";
 // The agent has the message, and its row says so until the transcript shows it.
 export const QUEUED = "Queued: Codex reads it after this step";
 const UNSENT = "The message did not reach the agent.";
+// Why the server refused a send (refusedSend). WRITE_OFF is also the reason of a refused Edit or Remove.
+export const WRITE_OFF = "Writing to this agent is off.";
+const CHAT_GONE = "This chat is no longer here.";
+const TAKES_NONE = "This session takes no message now. Look at the chat before you choose Send again.";
 const UNSURE = "Not sure it arrived. Look before you send it again";
 const PICTURE_UNSENT = "The picture did not reach the agent. Nothing was sent.";
 const PICTURE_LEFT = "A picture is still in the box of the terminal. Remove it there.";
@@ -176,6 +180,13 @@ export function settle(copy, delivery, line = "", stage = "answered") {
   copy.stage = stage;
   copy.delivery = delivery;
   copy.line = { sent: line, unsent: line || UNSENT, unsure: UNSURE, delivered: line }[delivery] ?? "";
+}
+
+// The reason of a text that the server refused without words for the person, or "" when the status says no more than UNSENT.
+export function refusedSend({ status, error }) {
+  if (status === 404) return CHAT_GONE;
+  if (status !== 409) return "";
+  return error === "write_off" ? WRITE_OFF : TAKES_NONE;
 }
 
 // --- The change of a message that waits in the queue of Codex ---

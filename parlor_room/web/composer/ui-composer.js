@@ -12,7 +12,7 @@ import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
   CHANGE_DOUBT, NOT_SEEN, NOT_SEEN_BACK, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES,
   addToOutbox, askFor, attached, canChange, doubtChange, draftAttachments, editReference, lostLine, picturesLost,
-  NOT_REPEATED, reconcileOutbox, saveOutbox, sendOnceMore, settle,
+  NOT_REPEATED, WRITE_OFF, reconcileOutbox, refusedSend, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -414,7 +414,7 @@ async function put(session, state, copy) {
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
-    const reason = error.status === 422 ? namedRefusal(error.message, session.label) : "";
+    const reason = error.status === 422 ? namedRefusal(error.message, session.label) : refusedSend(error);
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, reason)) return;
     settle(copy, refused ? "unsent" : "unsure", reason, refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
@@ -508,7 +508,7 @@ function refusedChange(action, error, label) {
   if (!(error.status >= 400 && error.status < 500)) return { doubt: CHANGE_DOUBT[action] };
   if (error.error === "gone") return { doubt: NOT_SEEN, left: true };
   const fixed = error.error === "not_editable";
-  const why = fixed ? "It can no longer be changed here." : error.error === "write_off" ? "Writing to this agent is off."
+  const why = fixed ? "It can no longer be changed here." : error.error === "write_off" ? WRITE_OFF
     : error.status === 422 ? namedRefusal(error.message, label) : "Try again.";
   return { fixed, line: `${action === "edit" ? "Not changed." : "Not removed."} ${why}` };
 }
