@@ -84,7 +84,8 @@ def _steer(self, turn_id, text):
 def _queue_add(self, text, status, reference):
     """Add one text to the native queue and return the word of `send`. The caller holds the lock and made its checks.
     A text that waits keeps the ID that Codex gave it, under `reference`; without a usable ID only that is missing."""
-    start = self._saved and status == "idle"
+    # After an answer that failed for good the queue takes the message, and Codex starts the turn from there.
+    start = self._saved and status == "idle" and not self._answer_failed
     result = self._call("turn/start" if start else "thread/queue/add", {
         "threadId": self.thread_id,
         "clientUserMessageId": str(uuid.uuid4()),
@@ -329,6 +330,7 @@ def _reset_history(self):
     self._revision += 1
     self._rollout = None
     self._live_status = None
+    self._answer_failed = False  # The last `_status` read `systemError`, which it gives as `idle`.
     self._stopped = None
     self._positions = OrderedDict()
     self._placed = set()  # The names whose position is a place beside a live-only row, not one of the file.
@@ -629,6 +631,8 @@ def _with_live(self, rows, before):
 
 
 def _saved_page(self, status, before=None):
+    if status == "systemError":  # `_join_turn` gives the word of Codex itself when the answer fails during the join.
+        status = "idle"
     if status not in ("idle", "active"):
         self._disconnect()
         raise RuntimeError("The registered Codex thread is not loaded")

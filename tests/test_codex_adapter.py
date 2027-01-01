@@ -189,8 +189,8 @@ class LiveConnectionTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         self.adapter.send("Sample", first["generation"])
-                sent = [row for row in wire.writes if row.get("method") in inputs]
-                self.assertEqual(len(sent), int(taken), "one message, once")
+                sent = [row["method"] for row in wire.writes if row.get("method") in inputs]
+                self.assertEqual(sent, ["thread/queue/add"] if taken else [], "one message, once")
                 self.server = {"status": status}
                 expected = ("Connected", True) if taken else ("Codex unavailable", False)
                 view = self.adapter.snapshot()
@@ -199,6 +199,19 @@ class LiveConnectionTests(unittest.TestCase):
                 self.adapter.close()
                 view = self.adapter.snapshot()  # A first look at a thread that is already in this status.
                 self.assertEqual((view["status"], view["send"]), expected)
+
+    def test_an_answer_that_fails_while_the_page_joins_its_turn_keeps_the_chat_open(self):
+        for status, expected in (("systemError", ("Connected", True)), ("notLoaded", ("Codex unavailable", False))):
+            word = {"type": status}
+            for name, server in (
+                    ("the reply", {"outcomes": {"thread/resume": {"thread": {"id": THREAD, "status": word}}}}),
+                    ("a notification", {"resume_events": [{"method": "thread/status/changed", "params": {
+                        "threadId": THREAD, "status": word}}]})):
+                with self.subTest(name, status=status):
+                    self.adapter.close()
+                    self.server = {"next_read_events": [started()], **server}
+                    view = self.adapter.snapshot()
+                    self.assertEqual((view["status"], view["send"]), expected)
 
 
 class UnixWebSocketTests(unittest.TestCase):
