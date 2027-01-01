@@ -9,4 +9,4 @@ status: no line copied or adapted
 
 The room design names this file for a first row "Everyone" and for the roles of the rows. The file could not be opened
 when the picker was written, so the row, the roles and the keys are new code, written from the description in
-docs/designs/card-171.md. A later change that takes code from it adds its copyright lines and its license here.
+docs/designs/shared-room-v02.md. A later change that takes code from it adds its copyright lines and its license here.
