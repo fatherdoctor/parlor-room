@@ -476,7 +476,7 @@ with the verb `status`, as the terminal command does today.
 | A log or an error | The carrier's errors are a result word and a short machine word; what `git` says is read only to find that word (`carrier_git.py:702-711`). The audit record has no field for text (3.6). The route answers `422 invalid_token` without the value. |
 | A backup that leaves the machine | It is not in the configuration, so not in its `.last-good` copy, and not in the room database or the key file. Parlor copies the carrier's state folder nowhere. The docs will say to leave that folder out of a backup. |
 | The room, and what Parlor gives an agent | No route returns it, the snapshot of the room does not hold it, and no verb of a member's socket reaches the routes. A message that holds a token stays local (3.10, "Secrets checked before the push"); `parlor_room/masking.py:22-23` holds both shapes, and a test for them comes with the token (section 13, part 2). In an installation with one account, section 4.2 says what else can read the file. |
-| The other side | No envelope has a field for it (3.2), and C5 lists "any git credential/key" under "never leaves". |
+| The other side | No envelope has a field for it (3.2), and the exchange room design lists "any git credential/key" under "What leaves the house, and what never does". |
 | The page, afterwards | The field is emptied when the answer comes. `GET /api/exchange/setup` answers "a token is stored" and the day, never the token. |
 
 ### 4.6 Replace, remove, and a token that has ended
@@ -703,7 +703,7 @@ with a local bare repository, and the trial on GitHub.
 - Each side runs the three screens on its own computer, with its own way. One side may use its computer's
   access while the other uses a token.
 - **Neither side sees the access of the other.** No envelope has a field for the way, a token, an end date or
-  the repository address (3.2). C5 keeps "the repository URL" and "any git credential/key" under "never leaves".
+  the repository address (3.2). The exchange room design lists "the repository URL" and "any git credential/key" under "What leaves the house, and what never does".
   The other side's page has no line about it.
 - **Neither side needs it.** A side needs only that both can write the one repository. How the other side does
   it does not matter here.
