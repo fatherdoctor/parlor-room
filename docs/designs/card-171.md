@@ -13,8 +13,7 @@ build tasks, one pull request each.
 
 - The issue text, as given in the task brief. The issue itself is not in the repository.
 - [ROADMAP.md](../../ROADMAP.md), v0.2: the Room, reply controls and mute controls.
-- [docs/architecture.md](../architecture.md): the module map, the file owners, the pipeline order and the build
-  steps (A1 to A3, C1 to C7, R1 to R9). This page does not move a module or a file owner. It fills in what that page
+- [docs/architecture.md](../architecture.md): the module map, the file owners and the pipeline order. This page does not move a module or a file owner. It fills in what that page
   leaves open: table columns, state words, wire shapes and the path of each provider.
 - [docs/security-model.md](../security-model.md) and [docs/linking-agents.md](../linking-agents.md): every rule
   there stays (section 8).
@@ -144,8 +143,8 @@ file, next to `sessions` and `registrations`:
   own `read_socket` (section 4.4). A runner member must have one: the wake is the only way it ever runs.
 - The block is saved through `config_store.save_config`, so a bad edit is refused and the last good file stays.
 - A configuration without `room` runs exactly as v0.1 does.
-- A configuration with `room` refuses to start while any room module is a stub (architecture, section 4.4), and
-  refuses to start on a Windows host (section 4.5).
+- The original plan required a configuration with `room` to refuse to start while any room module was a stub.
+  A configuration with `room` refuses to start on a Windows host (architecture, section 4.4).
 
 ### 2.3 Several rooms, the room kind, the member kind and the profile **(new, 12-21)**
 
@@ -1640,7 +1639,7 @@ An **`ack` covering the trigger's `seq`** (`acked_through >= trigger_seq`), or t
 `cancelled` or `expired`, ends the wake work for that trigger. A `read` alone moves `deliveries` to `fetched` for
 visibility and does not stop the 30-minute repeat reminder, because a `read` response can be lost or cut off
 before the agent acknowledges it. An `ack` of an earlier message keeps the reminder for a later trigger
-(architecture, step R3).
+(section 4.4).
 
 ### 6.4 What the operator sees
 
@@ -2356,8 +2355,7 @@ Task 1 writes these into the architecture page, in its own pull request, before 
 7. The state words of `deliveries`, `reply_triggers` and `wake_state`, and the chip words (section 6).
 8. The defaults and ceilings marked **(new)** in section 7, the 60 minute trigger life, the 5 second controller
    timer, and the pruning rule.
-9. Step A1 is built as five pull requests (tasks 2 to 6), R1 as three, R2 as five, R3 and R5 as two each, A3 as
-   two and R4 as three. The files and their owners do not change.
+9. The files and their owners do not change.
 10. Two small additions outside `room/`, each in a file that its task already names: `local_socket.peer_identity`
     (the peer's PID with its UID; access module, task 8) and `Session.owner()` (sessions module, task 6)
     (section 4.3).
@@ -2523,9 +2521,9 @@ and updates the `docs/` page it touches.
 - **mech**: a move, a wiring change or a document. No new behavior. The review checks that nothing else changed.
 - **build**: new code against an interface that this page or the architecture fixes.
 - **deep**: holds a safety rule or an identity proof. The pull request states its safety reasoning, adds tests that
-  fail without the change, and gets a review by two different models (architecture, section 8).
+  fail without the change, and gets a review by two different models.
 
-"After" names the tasks that must merge first. "Step" is the step of architecture section 8.
+"After" names the tasks that must merge first. "Step" records the original build grouping for each task.
 
 **Changes of 2026-12-21.** Tasks 1 to 5 are done and task 6 is being built: their text below is as it was. A
 task from 7 on that changes has a line "**Changed 12-21**" that says how. Tasks 35 to 52 are new; each stands
