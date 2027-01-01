@@ -75,7 +75,7 @@ export function sessionStatus(state, label) {
   // The words of parlor_room/sessions.py and of parlor_room/transcript.py for a read that did not come in time. The
   // conversation stays on the page, so the dot is not green.
   if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
-    return ["connecting", state.status];
+    return ["connecting", `Waiting for ${label}…`];
   }
   // The words of parlor_room/link_health.py for a session that is away. The longer one starts with the session's name, so
   // it is read first: a name can hold any word.

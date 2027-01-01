@@ -54,14 +54,21 @@ export function sendBlockReason(session, state, draft = "") {
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
     return "Connection lost. Reconnecting…";
   }
-  if (!session.send) return state.status && state.status !== "Connected" ? state.status : "View-only agent.";
+  const statusReason = () => {
+    if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
+      return `Waiting for ${session.label}…`;
+    }
+    if (state.status === "Provider unavailable") return `${session.label} is unreachable.`;
+    return state.status;
+  };
+  if (!session.send) return state.status && state.status !== "Connected" ? statusReason() : "View-only agent.";
   const hasDraft = Boolean(draft.trim() || state.draftPictures?.length || state.draftFile);
   if (hasDraft && state.generation && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
   // A draft of another conversation does not wait while none is shown.
   if (!state.canSend && (state.delivery !== "pending"
     || (hasDraft && !state.generation && state.draftGeneration !== state.generation))) {
-    if (state.status &&state.status !== "Connected") return state.status;
+    if (state.status && state.status !== "Connected") return statusReason();
     return !state.lastGeneration ? "Send from the terminal." : "Cannot send right now.";
   }
   // The question never goes alone after a file that was refused, unless the person says so.
@@ -394,9 +401,14 @@ async function put(session, state, copy) {
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
-    if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
-    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? error.message : "",
-      refused ? "answered" : "asked");
+    const reason = error.status !== 422 ? ""
+      : error.message === "This provider accepts one line. Send multiple lines from the terminal."
+        ? `${session.label} accepts one line. Send multiple lines from the terminal.`
+        : error.message === "Send provider commands from the terminal."
+          ? `Send ${session.label} commands from the terminal.`
+          : error.message;
+    if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, reason)) return;
+    settle(copy, refused ? "unsent" : "unsure", reason, refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
   }
 }
@@ -484,12 +496,19 @@ const drawChat = state => {
 };
 
 // What the refusal of a change means. After no answer, or one of a server that failed, the change can have been made.
-function refusedChange(action, error) {
+function refusedChange(action, error, label) {
   if (!(error.status >= 400 && error.status < 500)) return { doubt: CHANGE_DOUBT[action] };
   if (error.error === "gone") return { doubt: NOT_SEEN, left: true };
   const fixed = error.error === "not_editable";
+  const reason = error.status === 422 && label
+    ? (error.message === "This provider accepts one line. Send multiple lines from the terminal."
+      ? `${label} accepts one line. Send multiple lines from the terminal.`
+      : error.message === "Send provider commands from the terminal."
+        ? `Send ${label} commands from the terminal.`
+        : error.message)
+    : error.message;
   const why = fixed ? "It can no longer be changed here." : error.error === "write_off" ? "Writing to this agent is off."
-    : error.status === 422 ? error.message : "Try again.";
+    : error.status === 422 ? reason : "Try again.";
   return { fixed, line: `${action === "edit" ? "Not changed." : "Not removed."} ${why}` };
 }
 
@@ -532,7 +551,7 @@ async function changeWaiting(state, copy, { edit, generation }, action, text = "
   } catch (error) {
     if (states.get(session.id) !== state) return;
     if (error.status === 401) return signInEnded(state);
-    refusal = refusedChange(action, error);
+    refusal = refusedChange(action, error, session.label);
   }
   if (states.get(session.id) !== state) return;
   if (selection !== chatSelection || !state.outbox?.includes(copy) || state.generation !== generation) {
@@ -605,7 +624,7 @@ function editDraft() {
 function refuseLine() {
   if (!active) return;
   const state = states.get(active.id);
-  state.feedback = { text: "This provider accepts one line. Send multiple lines from the terminal.", error: true };
+  state.feedback = { text: `${active.label} accepts one line. Send multiple lines from the terminal.`, error: true };
   renderFooter();
 }
 

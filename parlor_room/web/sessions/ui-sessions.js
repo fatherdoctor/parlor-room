@@ -501,7 +501,7 @@ export async function refreshSessionSummaries() {
     // An answer that is only late says nothing about the agents, so their rows stay as they are.
     if (sessions !== current || !ended) return;
     for (const session of sessions) {
-      session.summary = { status: "Provider unavailable", lastActivity: session.summary?.lastActivity };
+      session.summary = { status: "Session unavailable", lastActivity: session.summary?.lastActivity };
     }
     renderSessions();
   } finally {
