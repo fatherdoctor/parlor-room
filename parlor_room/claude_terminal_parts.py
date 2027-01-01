@@ -69,6 +69,23 @@ def drawn_row(rows, y):
     return last
 
 
+def claude_screen_for_send(gate, state, *, require_steady=True):
+    """Look at the screen under `input_lock`, refuse an open Claude menu, and return `(cursor_x, cursor_y)` or None."""
+    gate.menu_refusal = None
+    _, seen = gate.inspect()
+    if (seen != state[:2] or gate.look is None or gate.program() != state[2]
+            or not gate.program_accepted(state[2]) or not gate.owner_current()):
+        return None
+    menu = gate.open_menu()
+    if menu is not None:
+        gate.menu_refusal = menu
+        return None
+    if require_steady and not gate.cursor_steady:
+        return None
+    _, _, cursor_x, cursor_y, _ = gate.look
+    return cursor_x, cursor_y
+
+
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box.
 
@@ -94,8 +111,12 @@ class PictureSend:
             raise ValueError
         reason, seen = gate.inspect(input_off=off)
         marker = self.state[0].rsplit(":", 1)[0] + f":{int(off)}"
+        menu = gate.open_menu()
+        if menu is not None and not self.pasted:
+            self.attempt.reason = menu
         if (seen != (marker, self.state[1]) or not gate.look
-                or gate.pane != self.pane or reason == "dialog" or not gate.program_accepted(self.state[2])
+                or gate.pane != self.pane or reason == "dialog" or menu is not None
+                or not gate.program_accepted(self.state[2])
                 or gate.program() != self.state[2] or not gate.owner_current() or not gate.enabled()):
             raise ValueError
         _, rows, x, y, steady = gate.look

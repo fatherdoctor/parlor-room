@@ -274,9 +274,18 @@ export async function putAttached(session, state, copy) {
     if (states.get(session.id) !== state) return;
     // "sent": the line with the file went to the agent, and its transcript will show whether it arrived.
     const known = ["delivered", "unsent", ...(copy.file ? ["sent"] : [])].includes(answer?.state) ? answer.state : "unsure";
-    settle(copy, known, known === "unsent" ? unsentLine(copy, answer) : answer?.queued === true ? QUEUED : "");
+    // A menu of Claude met it: nothing was typed, and its uploads are free again at the server. It waits like a text
+    // message (put in ui-composer.js). One ID is one send for ever, so it gets a new one.
+    const atMenu = known === "unsent" && ["question", "plan"].includes(answer.reason);
+    if (atMenu) {
+      settle(copy, "sent", "", "queued");
+      copy.mark = newPictureId();
+      state.answerPending = state.menuWait = true;
+    } else {
+      settle(copy, known, known === "unsent" ? unsentLine(copy, answer) : answer?.queued === true ? QUEUED : "");
+    }
     // The row goes when the conversation has the message, so these words stand under it.
-    if (answer?.aside === true && known !== "unsent") state.feedback = { text: PICTURE_ASIDE, error: false };
+    if (answer?.aside === true && (atMenu || known !== "unsent")) state.feedback = { text: PICTURE_ASIDE, error: false };
   } catch (error) {
     if (states.get(session.id) !== state) return;
     attachedSendFailed(copy, error);

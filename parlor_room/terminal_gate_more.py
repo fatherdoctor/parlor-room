@@ -40,6 +40,15 @@ class GateScreen:
 
     # Stop
 
+    def open_menu(self):
+        """The kind of Claude menu open in the last look (`"question"` or `"plan"`), or None."""
+        if self.look is None:
+            return None
+        from . import terminal_gate
+
+        _, lines, cursor_x, cursor_y, _ = self.look
+        return terminal_gate.claude_menu(lines, cursor_x, cursor_y)
+
     def at_question(self):
         """True when the last look shows a question of Claude Code that Escape answers with no (`on_question`).
 

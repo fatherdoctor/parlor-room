@@ -2,6 +2,8 @@
 
 Send pastes one literal line into the verified foreground session. The
 transcript confirms delivery, which may happen after the current reply.
+The paste and its Enter each name the cursor of a look that saw no open menu:
+a question or a plan that opens after the look moves it, and no key goes out.
 
 Stop presses Escape once for the turn that the page showed. Escape names no
 turn, so the gate proves what it can: the screen shows a turn at work with the
@@ -31,7 +33,7 @@ from . import files, pictures
 from .audit import audit
 from .claude_terminal_parts import (
     LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
-    bare, drawn_row, last_number, shown_number,
+    bare, claude_screen_for_send, drawn_row, last_number, shown_number,
 )
 from .latest_turn import NO_TURN, LatestTurn
 from .local_socket import clear_socket, peer_identity, unix_server
@@ -103,6 +105,8 @@ def turn_prompt(row):
 
 class ClaudeGate(RegisteredGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
+    # The guards of a send name the cursor, and the output of a turn moves it.
+    looks = 8
     # The `PermissionRelay` that the helper attached, or None.
     permissions = None
 
@@ -136,6 +140,7 @@ class ClaudeGate(RegisteredGate):
         # Requests of the send socket pass one at a time; only a running picture send lets others go by.
         self.turnstile, self.picturing = threading.RLock(), False
         self.late_picture = None
+        self.menu_refusal = None
 
         # An attended gate starts through the helper instead of serve(). Its wake socket is separate.
         if hasattr(self, "helper") and not hasattr(self, "wake"):
@@ -157,6 +162,44 @@ class ClaudeGate(RegisteredGate):
         self.late_picture = None
         if getattr(self, "announced", False):
             self.announce()
+
+    def verify_submission(self):
+        """The state of `RegisteredGate.verify_submission`, and None while a Claude menu is open."""
+        self.menu_refusal = None
+        state = super().verify_submission()
+        # The cursor can move here, as it does in a turn: the guards of the paste and of Enter compare it.
+        if state is None or claude_screen_for_send(self, state, require_steady=False) is None:
+            return None
+        return state
+
+    def paste_guard(self, state):
+        """Bind a Claude paste to the cursor of a look that saw no open menu."""
+        cursor = claude_screen_for_send(self, state)
+        return (CURSOR_FORMAT, f"{state[0]}:{cursor[0]}:{cursor[1]}") if cursor is not None else None
+
+    def enter_guard(self, state, deadline):
+        """The same for Enter: on a menu that opened after the look, Enter would take the marked choice."""
+        try:
+            self.remaining(deadline)
+            return self.paste_guard(state)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def moved(self):
+        return self.menu_refusal is None and self.look is not None and not self.cursor_steady
+
+    def refused(self):
+        if self.agent_ended():
+            raise AgentEnded
+        if self.menu_refusal is None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                self.inspect()
+                self.menu_refusal = self.open_menu()
+        return False
+
+    def send(self, request, uid):
+        self.menu_refusal = None
+        return super().send(request, uid)
 
     def paste(self, message, state, deadline):
         if self.late_picture is None or self.trial.word is not None:
@@ -315,6 +358,10 @@ class ClaudeGate(RegisteredGate):
         result["pictures"] = result["files"] = True
         result["controls"] = self.controls()
         result["turn"] = None
+        menu = self.open_menu()
+        if menu is not None:
+            result["ready"] = False
+            result["menu"] = menu
         # A question that Stop can answer with no is open (`at_question`). The look gives it no phase when its
         # word is `dialog`, and its turn is not over: the turn is read for it too. No other `dialog` has this word.
         question = result["question"] = self.at_question()
@@ -451,6 +498,9 @@ class ClaudeGate(RegisteredGate):
             with held, contextlib.ExitStack() as stack:
                 stack.callback(setattr, self, "picturing", False)
                 state = self.verify_submission()
+                if self.menu_refusal is not None:
+                    attempt.reason = self.menu_refusal
+                    return
                 # A relink on trial takes one plain line and no other key.
                 if (state is None or self.trial.word is not None
                         or request.get("owner_generation") != self.generation):
@@ -649,6 +699,8 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     reply = {"accepted": accepted}
                     if accepted and getattr(gate, "queued", False) is True:
                         reply["queued"] = True
+                    elif not accepted and getattr(gate, "menu_refusal", None):
+                        reply["reason"] = gate.menu_refusal
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
