@@ -74,7 +74,10 @@ class GeminiPicturePath(unittest.TestCase):
     def test_which_entry_gets_the_pictures(self):
         for name, step, recorded, inode, apart, one_path, session, shown in (
                 ("another path", 14, 14, 0, 5, False, "rivet", True),
-                ("another path, nine minutes", 14, 14, 0, 540, False, "rivet", True),
+                ("another path, just inside the limit", 14, 14, 0, 599.8, False, "rivet", True),
+                ("another path, just inside the limit before", 14, 14, 0, -599.8, False, "rivet", True),
+                ("another path, just over the limit", 14, 14, 0, 600.3, False, "rivet", False),
+                ("another path, just over the limit before", 14, 14, 0, -600.3, False, "rivet", False),
                 ("one path", 14, 14, 0, 5, True, "rivet", True),
                 ("one path, an hour", 14, 14, 0, HOUR, True, "rivet", True),
                 ("another path, an hour later", 14, 14, 0, HOUR, False, "rivet", False),
@@ -84,7 +87,8 @@ class GeminiPicturePath(unittest.TestCase):
                 ("another inode", 14, 14, 1, 5, False, "rivet", False),
                 ("another session", 14, 14, 0, 5, False, "scout", False)):
             with self.subTest(name):
-                asked = time.time() - 2 * HOUR
+                # In the middle of a second: a time cut to whole seconds would be on the wrong side of the limit.
+                asked = int(time.time()) - 2 * HOUR + 0.5
                 chat = self.chat(asked)
                 chat.write(prompt(step, asked + apart))
                 submission, picture = chat.submit(session)
@@ -98,8 +102,9 @@ class GeminiPicturePath(unittest.TestCase):
                     self.assert_not_shown(view["events"])
 
     def test_an_older_page(self):
-        now = time.time()
-        for name, apart, shown in (("near", 5, True), ("an hour away", HOUR, False)):
+        now = int(time.time()) - 0.5
+        for name, apart, shown in (("near", 5, True), ("just inside the limit before", -599.8, True),
+                                   ("just over the limit", 600.3, False), ("an hour away", HOUR, False)):
             with self.subTest(name):
                 chat = self.chat(now - 4 * HOUR)
                 chat.write(prompt(14, chat.now + apart),

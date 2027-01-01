@@ -128,6 +128,10 @@ class Session:
         self.adapter: Adapter = factory(config)
         if isinstance(self.adapter, CodexAdapter) and picture_store is not None:
             self.adapter.save_generated = self.keep_generated
+        # The exact time of each Gemini entry with pictures, by its message ID and the whole second that its event shows.
+        self.picture_times = {}
+        if self.provider == "gemini" and hasattr(self.adapter, "parsed"):
+            self.adapter.parsed = self.noting_times(self.adapter.parsed)
         self.approvals_enabled = self.adapter.supports_approvals and config.get("approvals") is True
         # Held for every adapter call, so they run one at a time.
         self.lock = AdapterLock()
@@ -421,11 +425,24 @@ class Session:
                 store.end(submission, "delivered", message)
         return bool(found)
 
+    def noting_times(self, parsed):
+        """The `parsed` of the adapter, which also keeps the exact time of an entry with pictures: an event has only the
+        whole second, and that is too coarse for the limit in `Pictures.recorded`."""
+        def noted(line, offset, info=None):
+            record = parsed(line, offset, info)
+            if record is not None:
+                recorded, *_, proof = record
+                if proof is not None and recorded is not None:
+                    self.picture_times[proof.message, int(recorded)] = recorded
+            return record
+        return noted
+
     def look_up_gemini(self, store, events, native):
         """The message ID of each event with pictures, and what the store has for them. The gate can read the transcript by
         another path than this server; then the ID that the gate recorded takes the place of the one made here."""
         entries = [event for event in events if event.get("id") in native]
-        recorded = store.recorded(self.id, {native[event["id"]]: event.get("timestamp") for event in entries})
+        recorded = store.recorded(self.id, {
+            native[event["id"]]: self.picture_times.get((native[event["id"]], event.get("timestamp"))) for event in entries})
         users = {event["id"]: recorded.get(native[event["id"]], native[event["id"]]) for event in entries}
         return (users, *store.visible(self.id, set(users.values())))
 
