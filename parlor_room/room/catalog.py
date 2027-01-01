@@ -50,6 +50,8 @@ from ..audit import audit
 from ..site_config import (CATALOG_NAME, DELETED_NAME, MAX_NAME, MAX_ROOM_MEMBERS, RoomConfig, RoomMember,
                            plain_path, room_text, session_id)
 from . import store
+# The split moved uses of errno, filecmp, unicodedata, dataclass, field and room_path into catalog_parts.py.
+# These names were retained here to preserve imports from this module.
 from .catalog_parts import SCHEMA, Files, No, Row, label_key
 from .pipeline import Refusal
 

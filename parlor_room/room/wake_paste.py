@@ -65,6 +65,8 @@ from ..terminal_gate import (CURSOR_FORMAT, FIELDS, MAX_TRANSCRIPT_DELTA, PANE_F
 from ..terminal_readiness import (OPEN_DIALOG_WORDS, classify, has_dialog_word, is_rule_line, open_for_wake,
                                   plain_rows, screen_busy)
 from ..transcript import matches_receipt
+# The split moved uses of dataclass, Path and three transcript names into wake_paste_parts.py.
+# These names were retained here to preserve imports from this module.
 from .wake_paste_parts import FIRST_MARK, WAKE_LINE, FirstFile, Look, Pasted, Stop, TurnLook, queued_line
 
 

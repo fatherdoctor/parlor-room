@@ -19,7 +19,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# The limits, the records and `is_localhost` lie in the parts module.
+# The limits, the records and `is_localhost` lie in the parts module. After the split, this module retained
+# even names it did not read so that existing imports would continue to work.
 from .site_config_parts import (CATALOG_NAME, CHOSEN_HANDLE, DEFAULT_OPENSSL, DEFAULT_SITE, DELETED_NAME,
                                 DISPLAY_CHOICES, DOMAIN_NAME, EXCHANGE_KEYS, EXCHANGE_OPTIONAL_KEYS, LOOKS,
                                 MAX_CHAT_NAME, MAX_CHOSEN_HANDLE, MAX_DIRECT_ROOMS, MAX_EXCHANGE_ROOMS,
