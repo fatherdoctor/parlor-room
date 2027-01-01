@@ -83,8 +83,9 @@ export function sendBlockReason(session, state, draft = "") {
 }
 
 export function hasPermissionPrompt(state) {
-  return (state.pendingCount ?? state.pending?.length ?? 0) > 0 ||
-    ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
+  return (state.pendingCount ?? state.pending?.length ?? 0) > 0
+    || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")
+    || ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
 }
 
 // One console line each time the reason changes, so a report of a stuck Send names its cause.
@@ -240,7 +241,9 @@ export function renderFooter() {
   // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
   const answeredHere = !state.pending?.length && state.resolved?.size > 0;
   // The terminal can report a dialog independently of the permission cards.
-  const separateWait = state.status === "Respond to the dialog in the terminal."
+  const menuOpen = /^Claude has a (?:question|plan) open\./.test(state.status ?? "");
+  const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
+  const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait
     || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
@@ -267,16 +270,26 @@ export function renderFooter() {
     const anotherWaits = inTerminal && (decision
       ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
       : text !== "Stopping…" && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
-    setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
+    const waitLine = menuOpen
+      ? `Claude has a ${menuKind} open. Your message goes when it is answered.`
+      : "Answer permission prompts in the terminal.";
+    setNotice(anotherWaits ? `${text} ${waitLine}` : text, error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
     const token = state.controls?.stop;
-    setNotice(state.status === "A question is open in the terminal." && typeof token === "string"
-      && !message.value.trim() && !state.draftPictures?.length && !state.draftFile && state.stopPress?.token !== token
-      ?"Answer in the terminal, or press Stop: it says no and ends the turn."
-      : "Answer permission prompts in the terminal.");
+    const canStop = typeof token === "string" && state.stopPress?.token !== token;
+    if (menuOpen) {
+      setNotice(canStop
+        ? `Claude has a ${menuKind} open. Your message goes when it is answered. Stop says no and ends the turn.`
+        : `Claude has a ${menuKind} open. Your message goes when it is answered.`);
+    } else {
+      setNotice(state.status === "A question is open in the terminal." && canStop
+        && !message.value.trim() && !state.draftPictures?.length && !state.draftFile
+        ? "Answer in the terminal, or press Stop: it says no and ends the turn."
+        : "Answer permission prompts in the terminal.");
+    }
   } else {
     setNotice("");
   }
@@ -349,7 +362,7 @@ function showOwnMessage(state) {
 
 // Some sessions take no message before the last one is confirmed. What the stream brings after
 // an open answer says so: a snapshot, or a heartbeat when nothing changed.
-const mayTakeNext = state => !state.answerPending && (state.canSend || state.delivery !== "pending");
+const mayTakeNext = state => !state.answerPending && !/^Claude has a (?:question|plan) open\./.test(state.status ?? "") && (state.canSend || state.delivery !== "pending");
 
 // Sends the waiting messages one after the other, so that they keep their order. Nothing is ever sent again by itself.
 async function emptyOutbox(session, state) {
@@ -400,6 +413,14 @@ async function put(session, state, copy) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
     const text = error.status === 422 ? refusalText(error.message) : "";
+    if (error.status === 422 && /^Claude has a (?:question|plan) open\./.test(text)) {
+      copy.stage = "queued";
+      copy.delivery = "sent";
+      copy.line = "";
+      state.status = text;
+      state.answerPending = true;
+      return;
+    }
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, text)) return;
     settle(copy, refused ? "unsent" : "unsure", text, refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);

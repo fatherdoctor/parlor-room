@@ -88,4 +88,112 @@ async function test() {
   }
 }
 
-test().catch(error => { console.error(error); process.exitCode = 1; });
+async function testClaudeMenuWaiting() {
+  for (const [kind, closedStatus] of [["question", "Connected"], ["plan", "Working"]]) {
+    const statusText = `Claude has a ${kind} open. Your message goes when it is answered. Stop says no and ends the turn.`;
+    const state = {
+      id: "claude", draft: "", draftGeneration: null, generation: "gen-1", connection: "connected",
+      canSend: true, status: statusText, events: [], pending: [], resolved: new Set(),
+      controls: { active: true, stop: "stop-mark" }, pictures: true, files: { kinds: ["md"] },
+    };
+    const active = { id: "claude", label: "Rivet", send: true, provider: "claude" };
+    const attempts = [];
+    const notices = [];
+    const env = {
+      active, states: new Map([[active.id, state]]),
+      message: { value: "", focus() {} },
+      events: { dataset: {} },
+      conversationHistory: { scrollTop: 0, scrollHeight: 0 },
+      crypto, setTimeout: () => 0, clearTimeout() {}, browserSession: () => null,
+      takeUnreadBack() {}, showDraftRecovery() {}, renderSessionStatus() {}, renderApprovals() {},
+      renderTurnControls() {}, renderContextChips() {}, element: () => ({}), cardsCover: () => false,
+      renderActivity() {}, drawBox() {}, renderEvents() {},
+      setNotice(text, error) { notices.push([text, Boolean(error)]); },
+      async putAttached(session, st, copy) {
+        attempts.push([copy.file ? "file" : "pictures", copy.text]);
+        env.settle(copy, "delivered");
+      },
+      async request(url, body) {
+        attempts.push([url, JSON.parse(JSON.stringify(body))]);
+        return { ok: true, delivery: "confirmed" };
+      },
+    };
+    vm.createContext(env);
+    vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
+      "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt", "logBlockReason",
+      "syncComposer", "renderFooter", "keepStaleDraft", "answered", "SEND_ANSWER_MS",
+      "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
+    ]), env);
+
+    // While the menu is open, the notice names waiting and Stop, and queued messages (text, picture, file) do not send.
+    env.renderFooter();
+    assert.equal(env.hasPermissionPrompt(state), true, kind);
+    assert.equal(notices.at(-1)[0], statusText, kind);
+    assert.equal(notices.at(-1)[1], false, kind);
+
+    env.message.value = state.draft = "Carry on with Shed";
+    state.draftGeneration = state.generation;
+    env.sendMessage();
+    state.draftPictures = [{ clientId: "p1", file: {} }];
+    env.message.value = state.draft = "With picture";
+    state.draftGeneration = state.generation;
+    env.sendMessage();
+    state.draftFile = { clientId: "f1", file: {}, name: "note.md", reading: false };
+    env.message.value = state.draft = "With file";
+    state.draftGeneration = state.generation;
+    env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, 0, `${kind}: nothing sent while menu is open`);
+    assert.deepEqual(state.outbox.map(copy => copy.stage), ["queued", "queued", "queued"], kind);
+
+    // Closing the menu drains all waiting messages in order through the existing outbox path.
+    state.status = closedStatus;
+    state.controls = closedStatus === "Working" ? { active: true, stop: "stop-mark" } : null;
+    env.renderFooter();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, 3, `${kind}: all queued messages drained after menu closed`);
+    assert.equal(attempts[0][0], "/api/send");
+    assert.equal(attempts[0][1].text, "Carry on with Shed");
+    assert.deepEqual(attempts[1], ["pictures", "With picture"]);
+    assert.deepEqual(attempts[2], ["file", "With file"]);
+
+    // Race: a 422 Claude menu refusal during put() keeps the message queued until the menu closes.
+    state.outbox = [];
+    attempts.length = 0;
+    let rejectOnce = true;
+    env.request = async (url, body) => {
+      attempts.push([url, JSON.parse(JSON.stringify(body))]);
+      if (rejectOnce) {
+        rejectOnce = false;
+        const err = new Error(`Claude has a ${kind} open. Your message goes when it is answered.`);
+        err.status = 422;
+        throw err;
+      }
+      return { ok: true, delivery: "confirmed" };
+    };
+    env.message.value = state.draft = "Sent during race";
+    state.draftGeneration = state.generation;
+    env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, 1, `${kind} race: tried once`);
+    assert.equal(state.outbox[0].stage, "queued", `${kind} race: message stays queued`);
+    assert.equal(state.outbox[0].delivery, "sent", `${kind} race: message not marked unsent`);
+    assert.match(state.status, new RegExp(`^Claude has a ${kind} open\\.`));
+    // A heartbeat clearing answerPending does not retry while the menu status remains open.
+    state.answerPending = false;
+    env.renderFooter();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, 1, `${kind} race: does not retry before menu closes`);
+    // Once the menu closes, the queued message sends automatically.
+    state.status = "Connected";
+    env.renderFooter();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts.length, 2, `${kind} race: sends once menu closes`);
+    assert.equal(state.outbox[0].delivery, "delivered");
+  }
+}
+
+Promise.resolve().then(test).then(testClaudeMenuWaiting).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

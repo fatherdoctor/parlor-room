@@ -26,7 +26,7 @@ from .terminal_gate_parts import (
     SIZE_FORMAT, VIM_BADGES, AgentEnded, DeliveryUnconfirmed, Handler, owner_sweeps, rows_condition, serve,
 )
 from .terminal_readiness import (
-    classify_terminal, is_rule_line, on_empty_prompt, on_question, plain_rows, screen_busy,
+    claude_menu, classify_terminal, is_rule_line, on_empty_prompt, on_question, plain_rows, screen_busy,
 )
 from parlor_room.transcript import NEW, TRANSCRIPT_FORMATS, is_written, matches_receipt, new_place
 
@@ -73,6 +73,7 @@ class Gate(GateScreen):
         # The last look at a registered pane: `(reason, rows, cursor_x, cursor_y, steady)`, or None. `steady`
         # says that all pane fields, the cursor too, were equal before and after the capture.
         self.look = None
+        self.cursor_steady = False
         # After an Escape: what `clear_returned` compares, once.
         self.pressed = None
         self.clear_wait = CLEAR_WAIT
@@ -188,6 +189,7 @@ class Gate(GateScreen):
         `status_read_only` it searches for no other process, and it reads the switch through `status_switch`."""
         self.phase = None
         self.look = None
+        self.cursor_steady = False
         rediscovered = False
         find_again = (lambda: False) if status and self.status_read_only else self.find_again
         if not self.owner_current():
@@ -243,6 +245,7 @@ class Gate(GateScreen):
             reason = self.classify_screen(lines, pane["cursor_x"], pane["cursor_y"])
             self.phase = {"ready": "idle", "busy": "busy"}.get(reason)
             self.look = (reason, lines, pane["cursor_x"], pane["cursor_y"], after == marker)
+            self.cursor_steady = after.split(":")[8:10] == marker.split(":")[8:10]
             return reason, state
         if marker != after or not self.owner_current():
             return "unknown", None
@@ -414,6 +417,12 @@ class Gate(GateScreen):
         """The error for a pasted text that got no Enter."""
         return AgentEnded() if self.agent_ended() else DeliveryUnconfirmed()
 
+    def paste_guard(self, state):
+        """Check the pane once more after `load-buffer` and return `(pane_format, marker)` for the paste guard, or None."""
+        if self.inspect(for_send=True) != ("ready", state):
+            return None
+        return (INPUT_FORMAT if self.registered else PANE_FORMAT), state[0]
+
     def paste(self, message, state, deadline):
         """Paste the text, look at the program and its process again, then press Enter. False or `AgentEnded`
         before the paste means that nothing was typed. After it, a failure sends no key and tries nothing again.
@@ -423,20 +432,21 @@ class Gate(GateScreen):
         and keeps the plain command. Enter stays a separate key after the program check."""
         flags = "-p -r" if "\n" in message else "-p"
         marker = state[0]
-        pane_format = INPUT_FORMAT if self.registered else PANE_FORMAT
         # The state of a registered pane holds the accepted name. A scratch probe has no provider process: its
         # program is the one that stands behind the armed screen, which the look below compares again.
         name = state[2] if self.registered else self.program()
         buffer = f"parlor-room-probe-{os.getpid()}"
         self.call("load-buffer", "-b", buffer, "-", data=message.encode(), timeout=self.remaining(deadline))
         try:
-            if self.inspect(for_send=True) != ("ready", state):
+            guard = self.paste_guard(state)
+            if guard is None:
                 return self.refused()
+            pane_format, paste_marker = guard
             timeout = self.remaining(deadline)
             self.before_paste()
             try:
                 # One tmux command checks the program in front and pastes, with no wait between the two.
-                condition = self.pane_condition(pane_format, marker, name)
+                condition = self.pane_condition(pane_format, paste_marker, name)
                 result = self.call("if-shell", "-F", "-t", self.pane, condition,
                                    f"paste-buffer {flags} -b {buffer} -t {self.pane} ; display-message -p pasted",
                                    "display-message -p stale", timeout=timeout).strip()

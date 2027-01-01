@@ -60,6 +60,8 @@ RECEIPT_IDLE_SAMPLE_GAP = 2.5
 # the watch: a later send, or the terminal, is the place to check after that.
 LATE_RECEIPT_SECONDS = 120
 ENDED = "The agent has ended."
+CLAUDE_MENU_STATUS = {kind: f"Claude has a {kind} open. Your message goes when it is answered."
+                      for kind in ("question", "plan")}
 # In the place of a transcript's device and inode: the conversation has no file yet. Claude Code makes the file with
 # the first message, and after `/clear` the same process starts another one.
 NEW = "new"
@@ -428,13 +430,16 @@ class TranscriptAdapter:
                 if self.provider == "gemini":
                     # Its transcript does not hold these fields.
                     self.context = session_context(gate.get("context"))
-                can_send = gate.get("ready") is True
+                menu = gate.get("menu") if gate.get("menu") in CLAUDE_MENU_STATUS else None
+                can_send = gate.get("ready") is True or menu is not None
                 self.pictures = gate.get("pictures") is True
                 self.files = gate.get("files") is True
                 phase = gate.get("phase") if gate.get("phase") in ("idle", "busy") else None
                 stop = self.stop_token(gate, phase) if self.registered_input else None
                 self.check_receipt_deadline(phase)
-                if can_send:
+                if menu is not None:
+                    status = CLAUDE_MENU_STATUS[menu] + (" Stop says no and ends the turn." if stop else "")
+                elif can_send:
                     if gate.get("reason") == "dialog" or (stop and gate.get("question") is True):
                         # It blocks nothing: a message still sends, and the question stays open. A question
                         # with a Stop to offer is named also when the word of its screen is `busy`.
@@ -623,6 +628,8 @@ class TranscriptAdapter:
             raise MessageError(ENDED)
         elif result.get("reason") == "attached":
             raise MessageError(PICTURE_LEFT)
+        elif result.get("reason") in CLAUDE_MENU_STATUS:
+            raise MessageError(CLAUDE_MENU_STATUS[result["reason"]])
         else:
             raise ValueError("The operator input gate did not accept the message")
         if message_id:
