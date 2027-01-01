@@ -8,6 +8,7 @@ This file is also the program of the helper (`--helper ID`) and of a command out
 `ChosenWordTests`, `TakeBackRuleTests` and `LeaveAgainTests` stand in `test_onboard_join_more.py`.
 """
 
+import argparse
 import contextlib
 import hashlib
 import io
@@ -711,13 +712,31 @@ class StartWordsTests(unittest.TestCase):
     choices; Gemini CLI is not one of them, and it is not Antigravity either."""
 
     def test_a_plain_terminal_names_a_command_only_where_one_works(self):
-        # The program, and the word of the command that the line names. `report` shows no such line for Codex at all,
-        # and for Gemini CLI it names no command: the line says the two ways that work.
+        parser = argparse.ArgumentParser()
+        commands = parser.add_subparsers(dest="command", required=True)
+        start_agent.add_arguments(commands)
+        join.add_arguments(commands)
+        record = SimpleNamespace(name="Rivet")
+        place = SimpleNamespace(page_decides=False, site="", write=False, wake=False)
         for program, offered in (("claude", "claude"), ("codex", "codex"), ("agy", "agy"), ("gemini", None)):
-            said = say("plain_terminal", name="Rivet", program=program)
-            self.assertEqual(re.findall(r"parlor-room start-agent (\S+)", said), [offered] if offered else [])
-            # The word is one that the command takes, and only Gemini CLI stands in its own words.
-            self.assertEqual((offered in start_agent.PROGRAMS, "Gemini CLI" in said), (bool(offered), program == "gemini"))
+            with self.subTest(program=program):
+                said = say("plain_terminal", name="Rivet", program=program)
+                self.assertEqual(re.findall(r"parlor-room start-agent (\S+)", said), [offered] if offered else [])
+                output = io.StringIO()
+                agent = SimpleNamespace(program=program, pane=None)
+                with patch.object(join, "ask", return_value={"answer": "allowed"}), contextlib.redirect_stdout(output):
+                    self.assertEqual(join.report(record, agent, place), 0)
+                if program == "codex":
+                    self.assertNotIn("plain terminal", output.getvalue())
+                else:
+                    self.assertIn(said, output.getvalue())
+                if offered:
+                    args = parser.parse_args(shlex.split("start-agent " + offered))
+                    self.assertEqual((args.command, args.program), ("start-agent", offered))
+                else:
+                    for words in ("Gemini CLI", "parlor-room join", "Claude Code", "Codex", "Antigravity"):
+                        self.assertIn(words, said)
+                    self.assertEqual(parser.parse_args(["join"]).command, "join")
 
 
 if __name__ == "__main__":
