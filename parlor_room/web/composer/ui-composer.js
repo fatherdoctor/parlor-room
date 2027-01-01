@@ -6,6 +6,7 @@ import {
   activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
   textElement, upcalls,
 } from "../core/legacy-dom.js";
+import { statusWords, waitWords } from "../core/status-words.js";
 import { followPictures } from "../lib/pictures.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
@@ -56,21 +57,16 @@ export function sendBlockReason(session, state, draft = "") {
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
     return "Connection lost. Reconnecting…";
   }
-  const statusReason = () => {
-    if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
-      return `Waiting for ${session.label}…`;
-    }
-    if (state.status === "Provider unavailable") return `${session.label} is unreachable.`;
-    return state.status;
-  };
-  if (!session.send) return state.status && state.status !== "Connected" ? statusReason() : "View-only agent.";
+  if (!session.send) {
+    return state.status && state.status !== "Connected" ? statusWords(state.status, session) : "View-only agent.";
+  }
   const hasDraft = Boolean(draft.trim() || state.draftPictures?.length || state.draftFile);
   if (hasDraft && state.generation && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
   // A draft of another conversation does not wait while none is shown.
   if (!state.canSend && (state.delivery !== "pending"
     || (hasDraft && !state.generation && state.draftGeneration !== state.generation))) {
-    if (state.status && state.status !== "Connected") return statusReason();
+    if (state.status && state.status !== "Connected") return statusWords(state.status, session);
     return !state.lastGeneration ? "Send from the terminal." : "Cannot send right now.";
   }
   // The question never goes alone after a file that was refused, unless the person says so.
@@ -265,6 +261,11 @@ export function renderFooter() {
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait
     || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
+  // The line of such a wait. Without one of the two statuses it is an entry of `pending` that has no card.
+  const waitLine = stop => menuOpen
+    ? `Claude has a ${menuKind} open. Your message goes when it is answered.${stop ? " Stop says no and ends the turn." : ""}`
+    : ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status)
+      ? statusWords(state.status, active, stop) : waitWords(active, stop);
   const decision = state.feedback?.decision;
   // The chat shows what became of an unconfirmed decision: another word than "unsure", or its line is gone again because
   // the terminal was first. A line that never came says nothing: the server may not have reached the terminal at all.
@@ -291,30 +292,20 @@ export function renderFooter() {
     // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
     const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
     // Nor does any other line that stays, such as the word on a stop. Only "Stopping…" stands alone: its verdict comes.
-    // The line about a saved draft names the terminal too, but not the question.
+    // The line about a saved draft names the terminal too, but not the question. The reason of a blocked Send can be
+    // the line of the wait itself.
     const anotherWaits = inTerminal && (decision
       ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
-      : text !== "Stopping…" && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
-    const waitLine = menuOpen
-      ? `Claude has a ${menuKind} open. Your message goes when it is answered.`
-      : "Answer permission prompts in the terminal.";
-    setNotice(anotherWaits ? `${text} ${waitLine}` : text, error);
+      : text !== "Stopping…" && text !== waitLine() && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
+    setNotice(anotherWaits ? `${text} ${waitLine()}` : text, error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
-    // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
-    // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
+    // section 4). Stop never says yes. The line of an approval that waits for a decision (`pending`) does not name it,
+    // nor a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
     const token = state.controls?.stop;
     const canStop = typeof token === "string" && state.stopPress?.token !== token;
-    if (menuOpen) {
-      setNotice(canStop
-        ? `Claude has a ${menuKind} open. Your message goes when it is answered. Stop says no and ends the turn.`
-        : `Claude has a ${menuKind} open. Your message goes when it is answered.`);
-    } else {
-      setNotice(state.status === "A question is open in the terminal." && canStop
-        && !message.value.trim() && !state.draftPictures?.length && !state.draftFile
-        ? "Answer in the terminal, or press Stop: it says no and ends the turn."
-        : "Answer permission prompts in the terminal.");
-    }
+    const blank = !message.value.trim() && !state.draftPictures?.length && !state.draftFile;
+    setNotice(waitLine(canStop && (menuOpen || blank)));
   } else {
     setNotice("");
   }
@@ -415,9 +406,6 @@ async function emptyOutbox(session, state) {
 
 // The sentence of a refusal with the name of the chat in it. The server (parlor_room/messages.py) does not know that name.
 function namedRefusal(sentence, label) {
-  if (sentence === "This provider accepts one line. Send multiple lines from the terminal.") {
-    return `${label} accepts one line. Send multiple lines from the terminal.`;
-  }
   return sentence === "Send provider commands from the terminal." ? `Send ${label} commands from the terminal.` : sentence;
 }
 
@@ -659,10 +647,14 @@ function editDraft() {
   renderFooter();
 }
 
+// The box of a chat that takes no message adds no line either, and says why Send is off. Every agent that takes a message
+// takes several lines (TERMINAL_MULTILINE in parlor_room/messages.py), so a ready Send has nothing to say here.
 function refuseLine() {
   if (!active) return;
   const state = states.get(active.id);
-  state.feedback = { text: `${active.label} accepts one line. Send multiple lines from the terminal.`, error: true };
+  const reason = sendBlockReason(active, state, message.value);
+  if (!reason) return;
+  state.feedback = { text: reason, error: true, blocked: true };
   renderFooter();
 }
 

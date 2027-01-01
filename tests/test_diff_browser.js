@@ -152,7 +152,7 @@ async function main() {
       await page.getByText("The last change.").waitFor();
       assert.equal(await chip.count(), 0, "no chip while the turn runs");
       await emit(ending, { status: "View only. Send from the terminal." });
-      const viewOnlyStatus = page.getByText("View only. Send from the terminal.", { exact: true });
+      const viewOnlyStatus = page.getByText("View only.", { exact: true });
       await viewOnlyStatus.waitFor({ state: "attached" });
       assert.equal(await chip.count(), 0, "a positive diff in a live view-only turn needs proof of completion");
       await emit(ending);

@@ -119,7 +119,7 @@ async function testClaudeMenuWaiting() {
       },
     };
     vm.createContext(env);
-    vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
+    vm.runInContext(moduleScript("messages/ui-outbox.js") + moduleScript("core/status-words.js") + declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt", "logBlockReason",
       "syncComposer", "renderFooter", "keepStaleDraft", "answered", "SEND_ANSWER_MS",
       "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "namedRefusal", "put",

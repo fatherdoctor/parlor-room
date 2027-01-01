@@ -20,13 +20,13 @@ export const NOT_KNOWN = "Not known";
 const WAIT = "Wait until the agent finishes.";
 const ASKED = "Asked the session. Waiting for its answer.";
 const CHANGED = "The choices changed. Look again.";
-const TIMEOUT = "The session did not report a change. Look in the terminal.";
+const NOT_CONFIRMED = "The change was not confirmed.";
 const ANSWERS = new Map([
   ["busy", WAIT],
   ["gone", CHANGED],
   ["refused", "The change was not made."],
 ]);
-const TAKEN = "The session took the change. Look at the value here or in the terminal.";
+const TAKEN = `${NOT_KNOWN}. The session took the change.`;
 const UNKNOWN = "No answer. Look at the value here or in the terminal.";
 
 const NOW = "Now: ";
@@ -34,8 +34,9 @@ const NOW = "Now: ";
 const REPORT_MS = 15000;
 
 const name = "ui.liveSettings";
+// `late` has the choice of each field whose change nobody confirmed, for as long as its line stands.
 const empty = {
-  session: null, working: false, fields: {}, open: null, above: false, question: null, notices: {}, waiting: null,
+  session: null, working: false, fields: {}, open: null, above: false, question: null, notices: {}, late: {}, waiting: null,
 };
 const slice = createSlice(name, empty);
 export const settingsState = state => state[name];
@@ -69,6 +70,9 @@ export function reportedContext(session, state) {
   // Next to an offer only the snapshot counts: a session that no longer knows its permissions leaves them out.
   if (offerOf(state, "permission_mode")) {
     context.permission_mode = settingText(state.context?.permission_mode) ?? NOT_KNOWN;
+  }
+  if (record(state?.context)) {
+    context.model = settingText(state.context?.model);
   }
   return context;
 }
@@ -117,8 +121,23 @@ export function offerOf(state, field) {
   return { id: offer.id, choices };
 }
 
-function withNotice(ui, field, text) {
-  return { ...ui, notices: { ...ui.notices, [field]: text } };
+// The line of a field. Another line ends the offer to try an unconfirmed change again.
+function withNotice(ui, field, text, late = text === ui.notices[field] ? ui.late[field] : undefined) {
+  return { ...ui, notices: { ...ui.notices, [field]: text }, late: { ...ui.late, [field]: late } };
+}
+
+const isKnown = ({ raw, value }) => Boolean(value) && raw !== NOT_KNOWN;
+
+// The line after a change to `choice` that no report confirmed in time: what the last snapshot says of the field.
+function withLate(ui, field, choice) {
+  const reported = ui.fields[field];
+  if (isKnown(reported)) {
+    const now = currentChoice({ ...reported, offer: reported.offer ?? { choices: [choice] } });
+    return now?.id === choice.id ? withNotice(ui, field, `${NOW}${reported.value}`)
+      : withNotice(ui, field, `Still ${reported.value}. ${NOT_CONFIRMED}`, choice);
+  }
+  return field === "permission_mode" ? withNotice(ui, field, TAKEN)
+    : withNotice(ui, field, `${NOT_KNOWN}. ${NOT_CONFIRMED}`, choice);
 }
 
 function sameChoice(choice, other) {
@@ -166,7 +185,8 @@ export function followSettings(session, state) {
     let next = { ...previous, fields: sameFields ? previous.fields : fields, working };
     const { question, open, above, waiting } = next;
     // The answer in the open list was on the screen until now, when the busy line covers it: it does not come again.
-    if (open && !waiting && working && !previous.working) next = withNotice(next, open, "");
+    // An unconfirmed change does: it can still be tried again.
+    if (open && !waiting && working && !previous.working && !next.late[open]) next = withNotice(next, open, "");
     const offer = fields[open]?.offer;
     const kept = offer?.id === question?.offer && offer?.choices.some(choice => sameChoice(choice, question?.choice));
     if (question && !kept) {
@@ -175,9 +195,20 @@ export function followSettings(session, state) {
       // The list above a label stays for the answer to a change, also without choices: nothing else on the page has it.
       next = { ...next, open: null };
     }
+    // A report that came after the wait, of this change or of one from another device.
+    for (const field of Object.keys(LABELS)) {
+      const { raw, value } = fields[field];
+      const before = previous.fields[field];
+      if (raw === before.raw && value === before.value) continue;
+      if (!next.late[field] && next.notices[field] !== TAKEN && !next.notices[field]?.startsWith(NOW)) continue;
+      next = isKnown(fields[field]) ? withNotice(next, field, `${NOW}${value}`)
+        : next.late[field] ? withLate(next, field, next.late[field]) : withNotice(next, field, NOT_KNOWN);
+    }
     if (waiting) {
-      const { field, raw, value } = fields[waiting.field];
-      if (value && raw !== NOT_KNOWN && (raw !== waiting.raw || value !== waiting.value)) {
+      const { raw, value } = fields[waiting.field];
+      const reported = fields[waiting.field];
+      if (isKnown(reported) && (raw !== waiting.raw || value !== waiting.value)
+          && currentChoice({ ...reported, offer: reported.offer ?? { choices: [waiting.choice] } })?.id === waiting.choice.id) {
         const close = next.open === waiting.field;
         next = withNotice({
           ...next, waiting: null, open: close ? null : next.open, question: close ? null : next.question,
@@ -241,19 +272,30 @@ export function closeSettingList(field) {
 
 // The answer that another line covers in the open list. Nobody saw it, so it stays for the next time.
 function hidden(ui, field) {
-  return settingNote(ui, field).note === ui.notices[field] ? "" : unseen(ui, field);
+  return noteText(ui, field) === ui.notices[field] ? "" : unseen(ui, field);
 }
 
 export function cancelQuestion(question) {
   slice.update(ui => ui.question === question ? { ...ui, question: null } : ui);
 }
 
-// The line below the choices, and whether they are off.
-export function settingNote(ui, field) {
+function noteText(ui, field) {
   const waiting = ui.waiting?.field;
+  return ui.working && waiting !== field ? WAIT : waiting ? ASKED : ui.notices[field];
+}
+
+// "Try again" beside the line of a change that nobody confirmed, while the session takes one.
+function againButton(ui, field) {
+  if (!ui.late[field] || !ui.fields[field]?.offer || ui.working || ui.waiting) return null;
+  return html`<button type="button" onClick=${() => tryAgain(ui.session, field)}>Try again</button>`;
+}
+
+// The line below the choices, with its button when it has one, and whether the choices are off.
+export function settingNote(ui, field) {
+  const again = againButton(ui, field);
   return {
-    note: ui.working && waiting !== field ? WAIT : waiting ? ASKED : ui.notices[field],
-    disabled: ui.working || Boolean(waiting),
+    note: again ? html`${noteText(ui, field)} ${again}` : noteText(ui, field),
+    disabled: ui.working || Boolean(ui.waiting),
   };
 }
 
@@ -269,7 +311,7 @@ function finish(request, text) {
 
 async function ask(session, field, offer, choice, confirmed, reported) {
   const send = sender;
-  const request = { field, raw: reported.raw, value: reported.value };
+  const request = { field, choice, raw: reported.raw, value: reported.value };
   slice.update(ui => withNotice({ ...ui, question: null, waiting: request }, field, ASKED));
 
   let answer;
@@ -279,8 +321,37 @@ async function ask(session, field, offer, choice, confirmed, reported) {
     answer = undefined;
   }
   if (answer === "sent" && request.raw === NOT_KNOWN) finish(request, TAKEN); // No report may ever come.
-  else if (answer === "sent") setTimeout(() => finish(request, TIMEOUT), REPORT_MS);
+  else if (answer === "sent") setTimeout(() => finishLate(request), REPORT_MS);
   else finish(request, ANSWERS.get(answer) ?? UNKNOWN);
+}
+
+// Each snapshot of the wait was a new read of the value, so the last one is what is known now.
+function finishLate(request) {
+  slice.update(ui => ui.waiting === request ? withLate({ ...ui, waiting: null }, request.field, request.choice) : ui);
+}
+
+// Each change of the permissions, also to narrower ones, and full access. The server refuses these without the answer.
+const needsQuestion = (field, choice) => field === "permission_mode" || choice.full_access;
+
+// A press on "Try again". It takes the choices of now, and a change that needs its question asks it again.
+export function tryAgain(session, field) {
+  const ui = current();
+  const reported = ui.fields[field];
+  const wanted = ui.late[field];
+  if (ui.session !== session || !wanted || !reported?.offer || ui.working || ui.waiting) return;
+  const { id, choices } = reported.offer;
+  const choice = choices.find(item => item.id === wanted.id);
+  if (!choice) {
+    slice.update(now => withNotice(now, field, CHANGED));
+  } else if (choice === currentChoice(reported)) {
+    slice.update(now => withNotice(now, field, `${NOW}${reported.value}`));
+  } else if (needsQuestion(field, choice)) {
+    slice.update(now => withNotice({
+      ...now, open: field, above: now.above && now.open === field, question: { offer: id, choice },
+    }, field, ""));
+  } else {
+    void ask(session, field, id, choice, false, reported);
+  }
 }
 
 export function choose(session, field, offerId, choice, confirmed, event) {
@@ -293,8 +364,7 @@ export function choose(session, field, offerId, choice, confirmed, event) {
 
   if (confirmed) {
     if (event.detail > 1 || ui.question?.offer !== offerId || !sameChoice(ui.question.choice, latest)) return;
-  } else if (field === "permission_mode" || latest.full_access) {
-    // Also for a narrower permission. The server refuses each one without the answer.
+  } else if (needsQuestion(field, latest)) {
     slice.update(now => withNotice({ ...now, question: { offer: offerId, choice: latest } }, field, ""));
     return;
   }
@@ -321,7 +391,9 @@ export function SettingValue({ session, field, value, short }) {
   const open = Boolean(offer && ui.open === field && !ui.above);
   const question = open ? ui.question : null;
   const notice = own ? ui.notices[field] : "";
-  const { note, disabled } = open ? settingNote(ui, field) : { note: notice, disabled: false };
+  const note = open ? noteText(ui, field) : notice;
+  const disabled = open && (ui.working || Boolean(ui.waiting));
+  const again = own ? againButton(ui, field) : null;
   // A line that is there from the first draw is not announced, so the choices that are off name it.
   const noteId = `setting-note-${field}`;
   const label = LABELS[field];
@@ -383,5 +455,6 @@ export function SettingValue({ session, field, value, short }) {
             </button>`)}
         </div>`)}
       <p role="status" id=${noteId}>${note}</p>
+      ${again}
     </div>`;
 }

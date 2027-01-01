@@ -56,7 +56,7 @@ test("live settings from snapshots", async t => {
   const offer = { id: "models", choices: [old, next, full] };
   const state = {
     connection: "connected",
-    context: { permission_mode: "default" },
+    context: { model: "Old", permission_mode: "default" },
     settingOffers: { model: offer, permission_mode: { id: "modes", choices: [edits, bypass] } },
   };
   const buttons = () => host.all(node => node.localName === "button");
@@ -380,7 +380,7 @@ test("live settings from snapshots", async t => {
     await press("Change to Read only");
     assert.deepEqual(calls.pop(),
       { session: "chat", field: "permission_mode", offer: "modes", choice: ":read-only", confirmed: true });
-    assert.equal(status(), "The session took the change. Look at the value here or in the terminal.");
+    assert.equal(status(), "Not known. The session took the change.");
     assert.equal(buttons()[0].textContent, "Not known", "the choice that was sent is not a report");
 
     // A value that is no longer known is not the report of a change.
@@ -410,7 +410,7 @@ test("live settings from snapshots", async t => {
       ["refused", "The change was not made."],
       ["other", "No answer. Look at the value here or in the terminal."],
       [new Error("offline"), "No answer. Look at the value here or in the terminal."],
-      ["sent", "The session did not report a change. Look in the terminal."],
+      ["sent", "Still Old. The change was not confirmed."],
     ]) {
       respond = async () => {
         if (answer instanceof Error) throw answer;

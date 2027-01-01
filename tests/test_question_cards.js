@@ -138,7 +138,7 @@ for (const [name, { entry, values }, kept] of [
     const only = id => ({ ...entry, choices: entry.choices.filter(choice => choice.id === id) });
     await emit(only(kept === "answer" ? "deny" : "answer"));
     assert.equal(await card.count(), 0, "the other choice alone is no question of this shape");
-    assert.match(await page.locator("#notice").textContent(), /in the terminal/i);
+    assert.match(await page.locator("#notice").textContent(), /^Rivet waits for an answer/);
     await emit(only(kept));
     assert.equal(await card.locator("[data-decision]").count(), 1);
     assert.equal(await card.locator("a").count(), 0);
@@ -213,7 +213,7 @@ for (const [status, disappears] of [[409, true], [503, false]]) {
   });
 }
 
-test("field changes start the press guard again and unknown fields use the terminal", async t => {
+test("field changes start the press guard again and unknown fields leave the line of an open question", async t => {
   const { page, emit, card, pick, sent, reply, decisions } = await open(t);
   await emit(textFixture);
   await settled(page);
@@ -228,7 +228,7 @@ test("field changes start the press guard again and unknown fields use the termi
   await card.waitFor({ state: "detached" });
   await emit({ ...changed, fields: [{ ...changed.fields[0], type: "unknown" }] });
   assert.equal(await card.count(), 0);
-  assert.match(await page.locator("#notice").textContent(), /in the terminal/i);
+  assert.match(await page.locator("#notice").textContent(), /Rivet waits for an answer/);
 });
 
 const answeredLines = [
