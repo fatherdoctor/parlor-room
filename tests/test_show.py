@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import test_claude_terminal
-from parlor_room import pictures
+from parlor_room import pictures, show
 from parlor_room.claude_terminal import SHOW_TAIL
 from parlor_room.main import main
 from parlor_room.pictures import Owner
@@ -98,8 +98,10 @@ class ShowTests(unittest.TestCase):
         return str(path)
 
     def run_show(self, *arguments, before=()):
+        # Without the marks of Codex: a run of these tests inside a command of Codex is still a session with a gate.
+        own = {name: value for name, value in os.environ.items() if name not in show.CODEX_MARKS}
         return subprocess.run([*before, sys.executable, "-B", "-m", "parlor_room.show", *arguments], cwd=ROOT,
-                              env={**os.environ, pictures.FOLDER_VARIABLE: str(self.own)}, stdin=subprocess.DEVNULL,
+                              env={**own, pictures.FOLDER_VARIABLE: str(self.own)}, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=30)
 
     def shown(self, done):

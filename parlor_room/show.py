@@ -12,10 +12,18 @@ One request is one JSON line and then the bytes of the picture:
 The answer is one JSON line with the same `id`: `{"accepted": true, "picture": <32 hex>, "caption": ...}`, or
 `{"accepted": false, "reason": <a sentence>}`.
 
+**In a command of Codex** there is no gate, and the command needs no socket. It cleans the picture with the same check,
+writes it into the picture folder of its own account under a new random ID that no chat has yet, and prints the same
+line. The bridge of the linked thread binds that ID to the thread and the item when it sees the finished command
+item with this line as its output (`codex_adapter_parts.shown_picture`). The names of `CODEX_MARKS` in the
+environment only say that Codex runs the command: they bind nothing. A folder that the sandbox does not let the
+command write ends it with status 4, and nothing works around that.
+
 The module has the form of the commands in `onboard.commands()`: `add_arguments` and `run`.
 """
 
 import argparse
+import errno
 import json
 import os
 import secrets
@@ -24,12 +32,16 @@ import stat
 import sys
 
 from .local_socket import peer_uid
-from .pictures import SHOW_BYTES, Owner, is_id, one_line
+from .pictures import OWNER_FULL, SHOW_BYTES, Owner, Refusal, is_id, one_line, owner_pictures
 from .room import image_check
 from .terminal_owner import process_identity
 
 
-WRONG_USE, NO_GATE = 2, 3
+WRONG_USE, NO_GATE, NO_FOLDER = 2, 3, 4
+# What Codex sets in the environment of a command that it runs (seen in its source: the thread ID since 2026-02, the
+# two of the sandbox before that). They are only a way to know that no gate is to be looked for.
+CODEX_MARKS = ("CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
+DENIED = (errno.EACCES, errno.EPERM, errno.EROFS)
 WALK_STEPS = 32
 GATE_SECONDS = 15
 MAX_ANSWER = 4096
@@ -46,6 +58,10 @@ class Failed(Exception):
     def __init__(self, status, reason):
         super().__init__(reason)
         self.status = status
+
+
+class NoGate(Failed):
+    """No parent process of the command has a gate."""
 
 
 def read_picture(path):
@@ -95,7 +111,38 @@ def find_gate():
         if identity is None or identity[0] <= 0:
             break
         pid = identity[0]
-    raise Failed(NO_GATE, "No gate of this session takes pictures. Run the command inside the agent's session")
+    raise NoGate(NO_GATE, "No gate of this session takes pictures. Run the command inside the agent's session")
+
+
+def keep_unbound(data, caption):
+    """Keep the picture in the folder of this account for no chat yet; the answer has the form of a gate's."""
+    folder = None
+    try:
+        folder = owner_pictures()
+        return {"picture": Owner(folder).show(data, caption), "caption": caption}
+    except ValueError as error:
+        raise Failed(NO_FOLDER, str(error)) from None
+    except Refusal as refusal:
+        cause = refusal.__cause__
+        if isinstance(cause, OSError) and cause.errno in DENIED:
+            raise Failed(NO_FOLDER, f"This command may not write the picture folder {folder}. Nothing is shown. "
+                                    "Run the command again with the permission to write there") from None
+        if refusal.error == OWNER_FULL:
+            raise Failed(NO_FOLDER, OWNER_FULL) from None
+        if refusal.code in (413, 415, 422):
+            raise Failed(WRONG_USE, REASONS["invalid"]) from None
+        raise Failed(NO_FOLDER, f"The picture folder {folder} cannot be used. Nothing is shown") from None
+
+
+def place(data, caption):
+    """Give the picture to the gate of the session. A command of Codex, which has none, keeps it for its thread."""
+    try:
+        gate = find_gate()
+    except NoGate:
+        if not any(os.environ.get(name) for name in CODEX_MARKS):
+            raise
+        return keep_unbound(data, caption)
+    return ask(gate, data, caption)
 
 
 def ask(path, data, caption):
@@ -143,7 +190,7 @@ def add_arguments(commands):
 def run(args):
     try:
         data = read_picture(args.file)
-        reply = ask(find_gate(), data, one_line(args.caption))
+        reply = place(data, one_line(args.caption))
     except Failed as failure:
         print(f"parlor-room show: {failure}", file=sys.stderr)
         return failure.status

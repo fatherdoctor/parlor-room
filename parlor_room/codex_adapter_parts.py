@@ -1,7 +1,10 @@
 """Codex events, turn history, and shared protocol values."""
 
 import json
+import re
+import shlex
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from . import pictures
@@ -147,6 +150,146 @@ def keep_diff(event, other):
 
 class CodexRejected(RuntimeError):
     """The server explicitly rejected a known request."""
+
+
+# A picture that Codex showed with `parlor-room show` (`show.py`). The command kept it for no chat yet; the first
+# thread whose own finished command item is that command, with the printed line as its output, gets it, once.
+SHOWN_LINE = re.compile(r"Shown in the chat: ([0-9a-f]{32})(?: [^\n]*)?")
+SHELL_MARKS = frozenset("();<>|&")
+# How many records after the place of a row are read for the finished item of its command.
+SHOW_SCAN = 256
+MAX_SHOWN = 1024  # The items whose answer is kept in memory. The oldest one goes first.
+
+
+def show_command(command):
+    """True when this is one `parlor-room show FILE ["caption"]` and nothing beside it. A command is a text, or the
+    list of its words, and a shell with `-c` or `-lc` around it is taken away."""
+    try:
+        words = shlex.split(command) if isinstance(command, str) else command
+        if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
+            return False
+        script = words[2] if len(words) == 3 and words[1] in ("-c", "-lc") else shlex.join(words)
+        if "\n" in script or "\r" in script:
+            return False
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return False
+    if any(word and SHELL_MARKS.issuperset(word) for word in words):
+        return False  # A second command, a pipe or another target of the output.
+    while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0], re.S):
+        del words[0]  # A variable for this one command, as `PARLOR_ROOM_PICTURES`.
+    return len(words) in (3, 4) and words[0].rpartition("/")[2] == "parlor-room" and words[1] == "show"
+
+
+def shown_picture(item):
+    """The ID that a finished command item printed as its own `parlor-room show`, or None. The item has the form of a
+    live `commandExecution` or of a saved `CommandExecution`. A line in a message, in a printed file or in the
+    output of another command is none."""
+    if item.get("type") not in ("commandExecution", "CommandExecution") or item.get("status") != "completed":
+        return None
+    if item.get("exitCode", item.get("exit_code")) not in (0, None) or not show_command(item.get("command")):
+        return None
+    output = item.get("aggregatedOutput", item.get("aggregated_output"))
+    lines = [line for line in output.splitlines() if line.strip()] if isinstance(output, str) else []
+    found = [SHOWN_LINE.fullmatch(line.rstrip()) for line in lines]
+    return found[-1][1] if found and found[-1] and not any(found[:-1]) else None
+
+
+def bind_shown(self, name, item):
+    """Bind the picture of this finished item of the registered thread. The ID for `generated`; False when the item
+    shows none or its ID is not this item's to take; None when the folder could not say, so a later look asks again."""
+    receipt = shown_picture(item)
+    if receipt is None or not pictures.is_name(name):
+        return False
+    try:
+        return receipt if pictures.Owner().bind(receipt, self.thread_id, name) else False
+    except (OSError, ValueError, RuntimeError, ImportError, pictures.Refusal):
+        return None
+
+
+def keep_shown(self, name, receipt):
+    """Name the bound picture of an item in `generated`, beside the pictures that Codex made."""
+    self.generated[name] = receipt
+    # The read of the saved file judges the newest record of each item of `generated` as a picture that Codex made,
+    # and removes the receipt of an item without one (`_saved_page`, `_keep_made`). A place after every record
+    # keeps the records of this item from that judgment. `_reset_history` forgets both, and a view gives both again.
+    getattr(self, "_made_places", {})[name] = float("inf")
+
+
+def shown_live(self, item):
+    """A finished item that a notification of this thread brought. Only an adapter that keeps receipts binds: the
+    bridge of the owner."""
+    name = item.get("id")
+    if getattr(self, "save_generated", True) is not None or not isinstance(name, str):
+        return
+    if receipt := bind_shown(self, name, item):
+        keep_shown(self, name, receipt)
+
+
+def saved_item(self, name):
+    """The finished command item with this ID in the saved file of the thread, from the place of its row on. None
+    when the file has none yet; False when the record belongs to another thread."""
+    from . import transcript
+    from .codex_adapter_third import open_rollout
+
+    place = self._positions.get(name)
+    if type(place) is not int or name in self._placed or not self._thread_path:
+        return None
+    with open_rollout(self._root, self._thread_path, self._file_owner) as (source, _):
+        head = json.loads(source.readline(transcript.MAX_TAIL + 1))
+        if head.get("type") != "session_meta" or head["payload"].get("id") != self.thread_id:
+            return None
+        source.seek(place)
+        for _ in range(SHOW_SCAN):
+            line = source.readline(transcript.MAX_RECORD + 1)
+            if not line.endswith(b"\n"):
+                # The end of the file, or a record that is too long to be this one: go to its end.
+                while line and not line.endswith(b"\n"):
+                    line = source.readline(transcript.MAX_RECORD + 1)
+                if not line:
+                    return None
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            payload = row.get("payload") if isinstance(row, dict) and row.get("type") == "event_msg" else None
+            item = payload.get("item") if isinstance(payload, dict) and payload.get("type") == "item_completed" else None
+            if isinstance(item, dict) and item.get("id") == name and item.get("type") == "CommandExecution":
+                return item if payload.get("thread_id") == self.thread_id else False
+    return None
+
+
+def shown_saved(self, view):
+    """Give `generated` the pictures of the `parlor-room show` rows of this view, from the saved file of the thread;
+    the same view. An item is judged once in the life of this adapter, and the binding itself is on the disk, so a
+    new bridge finds it again."""
+    rows = view.get("events") if isinstance(view, dict) else None
+    if not isinstance(rows, list) or getattr(self, "_legacy", True):
+        return view
+    with self._lock:
+        known = vars(self).setdefault("_shown", OrderedDict())
+        for row in rows:
+            name = row.get("id") if isinstance(row, dict) else None
+            if (not isinstance(name, str) or row.get("kind") != "tool" or row.get("failed")
+                    or "parlor-room" not in str(row.get("text"))):
+                continue
+            if name not in known:
+                try:
+                    item = saved_item(self, name)
+                    found = item if item is None else bind_shown(self, name, item) if item else False
+                except (OSError, ValueError, RecursionError, TypeError, KeyError, AttributeError):
+                    found = None
+                if found is None:
+                    continue
+                known[name] = found
+                if len(known) > MAX_SHOWN:
+                    known.popitem(last=False)
+            if known[name]:
+                keep_shown(self, name, known[name])
+    return view
 
 
 def _remember_pictures(self, raw, notice, turn_id, text, names):
@@ -339,6 +482,7 @@ def _event(self, message):
                 and isinstance(item, dict) and item.get("type") == "fileChange" and isinstance(item.get("id"), str)):
             self._remember_changes((params["turnId"], item["id"]), item.get("changes"))
         if method == "item/completed" and isinstance(item, dict):
+            shown_live(self, item)
             for row in list(self._pending.values()):
                 if (row.turn, row.item) == (params.get("turnId"), item.get("id")):
                     self._resolve(row.request)
