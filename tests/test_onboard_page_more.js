@@ -250,6 +250,46 @@ function laterTests() {
     }, { chats: [] });
   });
 
+  test("copy confirmation follows the displayed command", async t => {
+    for (const timing of ["before completion", "after completion"]) {
+      await t.test(timing, async () => {
+        await withPage(async ({ page }) => {
+          const programs = page.locator("#events .programs").getByRole("button");
+          const command = page.locator("#events .command");
+          const code = command.locator("code");
+          const copy = command.getByRole("button");
+          const idle = await copy.textContent();
+          const original = await code.textContent();
+          const pasted = () => page.evaluate(() => window.copied);
+          if (timing === "before completion") {
+            await page.evaluate(() => {
+              const write = navigator.clipboard.writeText;
+              navigator.clipboard.writeText = words => {
+                navigator.clipboard.writeText = write;
+                return new Promise(resolve => {
+                  window.finishCopy = () => resolve(write(words));
+                });
+              };
+            });
+          }
+          await copy.click();
+          if (timing === "after completion") {
+            await until(async () => await copy.textContent() !== idle, "the first copy is confirmed");
+          }
+          await programs.nth(1).click();
+          const displayed = await code.textContent();
+          assert.notEqual(displayed, original);
+          if (timing === "before completion") await page.evaluate(() => window.finishCopy());
+          assert.equal(await pasted(), original);
+          assert.equal(await copy.textContent(), idle);
+          await copy.click();
+          await until(async () => await copy.textContent() !== idle, "the second copy is confirmed");
+          assert.equal(await pasted(), displayed);
+        }, { chats: [] });
+      });
+    }
+  });
+
   test("New room: a switch in the row of an agent that is not woken, and no @ with one agent", async () => {
     await withPage(async ({ page, server, streamOf }) => {
       await page.locator("#session-rail").getByRole("button", { name: "New room" }).click();

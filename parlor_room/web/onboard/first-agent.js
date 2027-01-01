@@ -25,6 +25,11 @@ export function JoinOrStart() {
 
 // A command to paste into a terminal, with "Copy". Without the clipboard the words are selected instead.
 export function Command({ words }) {
+  // Changing the command discards its confirmation and detaches the old code ref.
+  return html`<${CopyCommand} key=${words} words=${words} />`;
+}
+
+function CopyCommand({ words }) {
   const code = useRef(null);
   const timer = useRef(null);
   const [copied, setCopied] = useState(false);
@@ -33,12 +38,14 @@ export function Command({ words }) {
     try {
       await navigator.clipboard.writeText(words);
     } catch {
+      if (!code.current) return;
       const range = document.createRange();
       range.selectNodeContents(code.current);
       getSelection().removeAllRanges();
       getSelection().addRange(range);
       return;
     }
+    if (!code.current) return;
     setCopied(true);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), COPIED_MS);
