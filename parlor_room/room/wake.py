@@ -48,14 +48,15 @@ import threading
 import time
 
 from ..exchange import records as exchange_records
-from . import endpoint, in_order, pipeline
-from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
+from . import endpoint, in_order, pipeline  # noqa: F401  (`wake_more.py` reads `in_order` from this module)
+# `wake_more.py` reads `Message` and `Principal` from this module.
+from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext  # noqa: F401
 from .wake_more import Pass
 # `wake_parts.py` holds the table reads, the rows, the pairing check and the look table of this module, split for
 # the size of the files. The names this file does not use itself stay here too, so that every name of this module
 # can still be imported from it.
-from .wake_parts import (BUSY_LOOK, BUSY_LOOKS, CUT_REASON, EXTERNAL_SOURCE, OFF_FIRST, OFF_FIRST_LOOK, OFF_LOOK,
-                         PAIR_CONFIRMED, Cut, Look, Rows, Tables)
+from .wake_parts import (BUSY_LOOK, CUT_REASON, EXTERNAL_SOURCE, OFF_FIRST_LOOK, OFF_LOOK,  # noqa: F401
+                         Cut, Look, Rows, Tables)
 
 
 # The clock of the waits of the controller thread. A time in a table comes from `tx.now`. Tests replace it.

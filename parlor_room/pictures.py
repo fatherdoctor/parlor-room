@@ -14,31 +14,29 @@ The names of `pictures_more.py` still import from here, and so do the names this
 
 # Some names below serve only `pictures_more.py`; they stay so that every name of this module still imports from it.
 import hashlib
-import json
+import json  # noqa: F401
 import os
-import re
+import re  # noqa: F401
 import secrets
-import stat
 import threading
 import time
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from weakref import WeakKeyDictionary
 
-from .onboard.paths import NAME, own_folder
+from .onboard.paths import NAME, own_folder  # noqa: F401
 
 # Every name of `pictures_more.py` stands here too, so that a caller of this module may still take one from it.
-from .pictures_more import (
+from .pictures_more import (  # noqa: F401
     FOLDER_VARIABLE, HEX_ID, KEEP_SECONDS, MAX_CAPTION, MAX_PICTURES, MAX_RECORD, MAX_WAITING, MIB, MOVES, OWNER_FULL, PAGE_BYTES,
     ROOM_SECONDS, SHOW_BYTES, SWEEP_SECONDS, TEMPORARY_NAME, WAITING_SECONDS, Attempt, Owner, OwnPlace, attempt,
     checked_paths, cleaned, digest, issue, is_id, is_name, journal, names, no_picture, one_line, owner_pictures,
     owner_sweeps, packet, read_reply, receive, redeem, validate_headers,
 )
-from .pictures_parts import FILE_NAME, SCHEMA, ListDatabase, Place, Submission, Work, add_strip_hash
-from .room import image_check, images, store
-from .room.cli import clean_body
+from .pictures_parts import FILE_NAME, SCHEMA, ListDatabase, Place, Submission, Work, add_strip_hash  # noqa: F401
+from .room import image_check, images, store  # noqa: F401
+from .room.cli import clean_body  # noqa: F401
 from .room.pipeline import Refusal
 
 

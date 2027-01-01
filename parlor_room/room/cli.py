@@ -20,31 +20,25 @@ import math
 import os
 import re
 import secrets
-import shlex
 import signal
 import socket
 import stat
 import sys
 import time
-import unicodedata
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from pathlib import Path
 
 from ..local_socket import peer_uid
 from ..messages import MAX_JSON, MAX_MESSAGE
 from ..onboard import member_files
-from ..onboard.paths import image_folder
 # Every name of the other file, also those that only the callers of this one use.
-from .cli_parts import (
-    ANSWER_KEYS, ENTRY_KINDS, LOCAL_HEADER, NOTES_LINE, PREFIX, SHARED_HEADER, WORKING_LINE, NoAnswer, Refused,
-    RoomNeeded, _checked, _external_mark, _handle, _header, _in_room, _is_local, _item, _items, _key, _kinds, _label,
-    _mark, _notes, _number, _one_line, _person_new, _ref, _site, _trigger, _utc, _waiting, _whole, action_key,
-    clean_body, render, reply_id,
+from .cli_parts import (  # noqa: F401
+    LOCAL_HEADER, NOTES_LINE, PREFIX, SHARED_HEADER, NoAnswer, Refused, RoomNeeded, _checked, _handle, _header,
+    _in_room, _is_local, _item, _items, _key, _label, _notes, _one_line, _person_new, _ref, _trigger, _utc, _waiting,
+    _whole, action_key, clean_body, render, reply_id,
 )
 # The image part lies in the more module; this module still gives each of its names.
-from .cli_more import (_ImageFolder, _image_folder, _image_record, _receive_image, fetch_image)
+from .cli_more import (_ImageFolder, _image_folder, _receive_image, fetch_image)  # noqa: F401
 
 
 CLOCK = time.time

@@ -3,7 +3,6 @@
 import http.cookies
 import ipaddress
 import json
-import math
 import re
 import socket
 import socketserver
@@ -11,25 +10,21 @@ import ssl
 import sys
 import threading
 import time
-from collections import deque
-from contextlib import nullcontext
+from contextlib import nullcontext  # noqa: F401  (`server_more.py` reads it from this module)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
-from weakref import WeakKeyDictionary
 
 from . import assets, files, link_health, logout_api, pictures, touch
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
-from .enroll_limit import Limit
 from .logout_api import LOGOUT
 from .messages import MAX_JSON
 from .room.pipeline import Refusal
 from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
-from .server_parts import (HISTORY_SCANS, HISTORY_WINDOW_SECONDS, STREAMS_PER_ACCOUNT, AccountStreams,
-                           HistoryLimits, _limits, _limits_guard, limits_of, stream_closed)
-from .server_more import ANONYMOUS, SignIn
+from .server_parts import HistoryLimits, limits_of, stream_closed
+from .server_more import ANONYMOUS, SignIn  # noqa: F401  (`server_more.py` reads `ANONYMOUS` from this module)
 from .sessions_api import named_session
 
 
