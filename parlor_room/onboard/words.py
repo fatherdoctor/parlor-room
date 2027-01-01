@@ -35,6 +35,10 @@ SENTENCES = {
     "restarted": "{name} was started again. Run: parlor-room join (in its terminal)",
     "plain_terminal": "{name} runs in a plain terminal, so the page can only read it. "
                       "Next time start it with: parlor-room start-agent {program}",
+    # For a program outside `STARTS`. Antigravity (`agy`) has a start command of its own; Gemini CLI has none.
+    "plain_terminal_none": "{name} runs in a plain terminal, so the page can only read it. Gemini CLI has no start "
+                           "command: to read a session of it, run parlor-room join in its terminal; for a chat the "
+                           "page can write to, start Claude Code, Codex or Antigravity",
     "waits": "{name} waits for you. Open the page and press Allow.",
     "no_messages": '{name} gets no messages from the page: the switch "You can write to it" is off',
     "stopped": "{name} gets no messages from the page: its owner's stop file is set: parlor-room stop {short} --off",
@@ -135,9 +139,16 @@ CODEX_INSTRUCTION = ("For Codex, Parlor can display a generated picture when the
                      "A saved path alone is not enough.")
 GEMINI_INSTRUCTION = "A picture link stays text in Parlor. Send the picture your usual way."
 SHORT_LENGTH = 20
+# The programs that `parlor-room start-agent` takes (`start_agent.PROGRAMS`). `find.PROGRAMS` names `gemini` as well,
+# which the page calls Gemini CLI, and that command refuses it: its plain terminal says the two ways that work instead.
+STARTS = ("claude", "codex", "agy")
 
 
 def say(key, **values):
+    """The sentence of `key`, with `{site}` filled in. `plain_terminal` ends with the start command of the program that
+    the agent runs, or with the sentence of `plain_terminal_none` when that command does not take the program."""
+    if key == "plain_terminal" and values.get("program") not in STARTS:
+        key = "plain_terminal_none"
     return SENTENCES[key].format(**{"site": "", **values})
 
 

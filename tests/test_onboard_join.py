@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import select
 import shlex
 import shutil
@@ -30,7 +31,7 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, claude_permissions, find, join, member_files, paths, permission_rule, units
+from parlor_room.onboard import allow_api, claude_permissions, find, join, member_files, paths, permission_rule, start_agent, units
 from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
@@ -702,6 +703,21 @@ class SocketFolderTests(unittest.TestCase):
         self.assertIn("shorter", text)
         self.assertFalse(record.path(PERMISSIONS_MARK).exists())
         self.assertFalse(record.path(claude_permissions.SETTINGS).exists())
+
+
+class StartWordsTests(unittest.TestCase):
+    """The line that `join` prints for an agent that runs in a plain terminal, for each of the four programs that
+    `find` sees. `parlor-room start-agent` takes `start_agent.PROGRAMS` alone, which is what its parser holds as its
+    choices; Gemini CLI is not one of them, and it is not Antigravity either."""
+
+    def test_a_plain_terminal_names_a_command_only_where_one_works(self):
+        # The program, and the word of the command that the line names. `report` shows no such line for Codex at all,
+        # and for Gemini CLI it names no command: the line says the two ways that work.
+        for program, offered in (("claude", "claude"), ("codex", "codex"), ("agy", "agy"), ("gemini", None)):
+            said = say("plain_terminal", name="Rivet", program=program)
+            self.assertEqual(re.findall(r"parlor-room start-agent (\S+)", said), [offered] if offered else [])
+            # The word is one that the command takes, and only Gemini CLI stands in its own words.
+            self.assertEqual((offered in start_agent.PROGRAMS, "Gemini CLI" in said), (bool(offered), program == "gemini"))
 
 
 if __name__ == "__main__":

@@ -3,9 +3,10 @@
 // sign-in link: these checks moved whole and unchanged from tests/test_onboard_page.js, so that each of the two
 // files stays at most 600 working lines. This file takes its helpers (withPage, the invented agents and until)
 // from that file, which starts no test of its own when this file is started, so no check runs twice. Every name is
-// invented. The move did not change the count: the 12 declarations here were 12 tests, and the 13 declarations in
-// tests/test_onboard_page.js are 15 tests, so 27 ran after it. The read of the agents that gives no answer is new here,
-// two declarations and two tests, one of them on objects of its own: 14 here, and 29 run in all.
+// invented. Every declaration here is one test: 18 of them. The 13 declarations in tests/test_onboard_page.js are 15
+// tests, two of them standing in a loop over two widths, so 33 run in all. The read of the agents that gives no answer
+// is new here, two declarations and two tests, one of them on objects of its own, and the programs of a plain terminal
+// are new here too, one table and three tests, the last of them on objects of its own.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -13,7 +14,7 @@ const { pathToFileURL } = require("node:url");
 // The checks look for this name in a test file to know that it needs a browser.
 require("playwright");
 const { choose, png, snapshot, text } = require("./test_chat_files.js");
-const { agentOf, allowedOf, until, withPage } = require("./test_onboard_page.js");
+const { PLAIN, agentOf, allowedOf, until, withPage } = require("./test_onboard_page.js");
 const { web } = require("./web_source.js");
 
 // One module of the page as a node script, for the check of a read that gives no answer, which needs no browser.
@@ -207,6 +208,73 @@ function laterTests() {
       await lines.getByRole("switch").waitFor({ state: "detached" });
       assert.deepEqual(server.posts, [["powers", { agent: "claude-kite", write: true }]]);
     }, { agents: [allowedOf("Kite", { program: "codex", running: false, write: false })] });
+  });
+
+  // The four programs that `parlor_room/onboard/find.py` sees, and the command that `parlor-room start-agent` takes for
+  // each. tests/test_onboard_join.py holds the same table for the line of a plain terminal, and the word there is one
+  // of `start_agent.PROGRAMS`, which is what the parser of that command takes. Antigravity (`agy`) has a command of its
+  // own; Gemini CLI has none, and gets the words that work.
+  const PROGRAM_CASES = [["claude", "parlor-room start-agent claude"], ["codex", "parlor-room start-agent codex"],
+    ["agy", "parlor-room start-agent agy"], ["gemini", null]];
+
+  test("the lines at the box name a command that works, and for Gemini CLI the words that work", async () => {
+    for (const [program, command] of PROGRAM_CASES) {
+      await withPage(async ({ page, server, openChat }) => {
+        await openChat("claude-kite");
+        const lines = page.locator(".chat-lines");
+        const shown = command ? [command] : ["Gemini CLI has no start command", "parlor-room join", "Antigravity"];
+        for (const words of shown) await lines.getByText(words).first().waitFor();
+        // One copyable command in each of the two lines, and none at all for Gemini CLI.
+        assert.deepEqual(await lines.locator("code").allTextContents(), command ? [command, command] : []);
+        assert.deepEqual(server.posts, []);
+      }, { agents: [allowedOf("Kite", { program, running: false, write: false, ...PLAIN })] });
+    }
+    // The empty page offers the programs that it can start, and no button for Gemini CLI.
+    await withPage(async ({ page }) => {
+      const buttons = page.locator("#events .programs button");
+      await buttons.first().waitFor();
+      assert.deepEqual(await buttons.allTextContents(), ["Claude Code", "Codex", "Antigravity"]);
+    }, { chats: [] });
+  });
+
+  // The two lines after a first answer. They stand in the chat that this browser sent its first hello to, and the page
+  // reads that chat back from its own storage. So the check puts the browser there and answers the chat itself, instead
+  // of pressing "Say hello" and waiting for the message of the box: the two lines are what this table is about.
+  test("after a first reply with one writer the same command stands, or the same words", async () => {
+    for (const [program, command] of PROGRAM_CASES) {
+      await withPage(async ({ page, talk, openChat }) => {
+        await page.evaluate(id => localStorage.setItem("parlor-room:first-hello", id), "claude-kite");
+        await page.reload();
+        await openChat("claude-kite");
+        await talk([{ id: "1", role: "user", text: "Hello from Parlor Room.", timestamp: 1766412100 },
+          { id: "2", role: "assistant", text: "I work on the garden plan.", timestamp: 1766412101 }]);
+        const after = page.locator(".after-hello");
+        const shown = command ? [command] : ["Gemini CLI has no start command", "parlor-room join", "Antigravity"];
+        for (const words of shown) await after.getByText(words).first().waitFor();
+        // One copyable command, and none at all for Gemini CLI. The "New room" button stands only with two writers.
+        assert.deepEqual(await after.locator("code").allTextContents(), command ? [command] : []);
+        assert.equal(await after.getByRole("button", { name: "New room" }).count(), 0);
+      }, { agents: [allowedOf("Kite", { program })] });
+    }
+  });
+
+  // The command of a program, read from the module itself with no browser: the table above holds the words of each one,
+  // and the module answers with them. A program outside `STARTS` gets no command at all, so the lines say `NO_START`.
+  test("only a program that the command takes gets a command", async () => {
+    const { FakeNode, fakeDocument, memoryStorage } = require("./test_device_prefs.js");
+    const kept = { document: globalThis.document, localStorage: globalThis.localStorage, window: globalThis.window };
+    Object.assign(globalThis, { document: fakeDocument([]), localStorage: memoryStorage(),
+      window: Object.assign(new FakeNode("window"), { matchMedia: () => ({ matches: false }) }) });
+    try {
+      const { NO_START, startCommand } = await load("onboard/first-agent.js");
+      // The module of the page answers, and it holds the words: without both, the table below could pass on nothing.
+      assert.equal(typeof startCommand, "function", "the module of the page answers with a command");
+      assert.ok(NO_START.startsWith("Gemini CLI has no start command"), "the module holds the words");
+      assert.deepEqual(PROGRAM_CASES.map(([program]) => startCommand(program)), PROGRAM_CASES.map(([, word]) => word),
+        "each program gets the command of the table, and Gemini CLI gets none");
+    } finally {
+      Object.assign(globalThis, kept);
+    }
   });
 
   test("New room: a switch in the row of an agent that is not woken, and no @ with one agent", async () => {

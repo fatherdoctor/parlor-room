@@ -10,11 +10,16 @@ import { JoinCard, JoinCards, PROGRAMS, WaitingChats, agentsState, isAsking, isP
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
 const ASK_MS = 2000;
 const COPIED_MS = 1500;
-// The programs that `start-agent` takes. A button shows the name of its program, and the command keeps the word.
+// The programs that `start-agent` takes (`start_agent.PROGRAMS`). A button shows the name of its program, and the
+// command keeps the word.
 const STARTS = ["claude", "codex", "agy"];
 const PUT_OFF = { not_now: "Not now", taken_back: "Taken back" };
+// `find` sees one program more, `gemini`, and no command stands for it. It is Gemini CLI, and not Antigravity (`agy`),
+// which has a command of its own. The words then say how to read a session of it, and which program to start for a chat.
+export const NO_START = "Gemini CLI has no start command: to read a session of it, run parlor-room join in its "
+  + "terminal; for a chat the page can write to, start Claude Code, Codex or Antigravity.";
 
-export const startCommand = program => `parlor-room start-agent ${program}`;
+export const startCommand = program => STARTS.includes(program) ? `parlor-room start-agent ${program}` : null;
 
 // A command to paste into a terminal, with "Copy". Without the clipboard the words are selected instead.
 export function Command({ words }) {
