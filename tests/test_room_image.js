@@ -212,6 +212,7 @@ test("an image opens whole in a view that covers the window, and closing it retu
     for (const [name, close] of [
       ["the button", () => view.getByRole("button", { name: "Close" }).click()],
       ["Escape", () => page.keyboard.press("Escape")],
+      ["the back key", () => page.evaluate(() => window.history.back())],
       ["a click beside the image", () => page.mouse.click(20, 820)],
     ]) {
       await page.getByRole("button", { name: "Image from You" }).click();
@@ -232,8 +233,16 @@ test("an image opens whole in a view that covers the window, and closing it retu
       await until(async () => await width() === 390, "the next double click");
       await close();
       await view.waitFor({ state: "detached" });
+      await until(() => page.evaluate(() => !window.history.state?.largePicture), "the history");
       assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true, name);
     }
+    await page.getByRole("button", { name: "Image from You" }).click();
+    await view.waitFor();
+    await image.evaluate(node => node.dispatchEvent(new Event("error")));
+    const missing = view.getByText("Picture not available");
+    await missing.waitFor();
+    assert.equal(await missing.evaluate(node => getComputedStyle(node).color), "rgb(255, 255, 255)");
+    await view.getByRole("button", { name: "Close" }).click();
   }, { viewport: { width: 390, height: 844 } });
 });
 
