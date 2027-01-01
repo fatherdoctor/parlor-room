@@ -1,4 +1,5 @@
-// Run with Playwright and Chromium. The browser uses a fixed zone and an invented room history.
+// Run with playwright and Chromium: the checks on GitHub look for the first word. Set CHROMIUM_PATH to use a system browser.
+// The browser uses a fixed zone and an invented room history.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { lookLoaded, message, snapshotOf, waitForSeq, withRoom } = require("./test_room_feed.js");
@@ -78,9 +79,10 @@ for (const { label, width, locale, search, day, first, second, older } of [
     await withRoom(async ({ page, emit }) => {
       const browser = await page.context().newCDPSession(page);
       await browser.send("Emulation.setTimezoneOverride", { timezoneId: zone });
+      // Before the page loads again, so that each timer of the page belongs to this clock.
+      await page.clock.setFixedTime(new Date(first));
       await page.reload();
       await page.waitForFunction(() => window.testStream);
-      await page.clock.setFixedTime(new Date(first));
       if (search) {
         await page.route(/\/api\/search\?/, route => route.fulfill({ json: {
           results: [{ chat: "desk", id: held[5].id, at: "40", role: "assistant", before: "", match: "short",
@@ -89,15 +91,17 @@ for (const { label, width, locale, search, day, first, second, older } of [
         await emit(snapshotOf([row(40, afterClockChange)]));
         await waitForSeq(page, 40);
         await page.locator("#rail-search input").fill("short");
-        await page.locator(".search-result").click();
+        await page.locator("#rail-search .search-result").click();
         await page.locator(".feed [data-found]").waitFor();
       } else {
-        const hidden = row(18, "2026-12-28T18:00:00Z", "working");
-        const removed = row(17, "2026-12-27T18:00:00Z", "note");
-        await emit(snapshotOf([removed, hidden, ...held], { earlier: 20 }));
-        await waitForSeq(page, 17);
+        // The removed row is inside the snapshot: a row from before its first one stays in the list as an older message.
+        const hidden = row(17, "2026-12-27T18:00:00Z", "working");
+        const removed = row(18, "2026-12-28T18:00:00Z", "note");
+        await emit(snapshotOf([hidden, removed, ...held], { earlier: 20 }));
+        await waitForSeq(page, 18);
+        await datesBefore(page, [["2026-12-28", 18], [day, 20]], locale);
         await emit(snapshotOf([hidden, ...held], { earlier: 20 }));
-        await atSeq(page, 17).waitFor({ state: "detached" });
+        await atSeq(page, 18).waitFor({ state: "detached" });
       }
       await lookLoaded(page);
       await datesBefore(page, [[day, 20]], locale);

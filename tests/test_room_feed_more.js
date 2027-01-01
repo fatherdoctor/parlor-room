@@ -390,7 +390,7 @@ test("the times follow the setting of the reader, in the feed and in a notice", 
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
-      const times = await page.locator(".feed time").allTextContents();
+      const times = await page.locator(".feed .message time").allTextContents();
       assert.equal(times.length, 3);
       for (const time of times) assert.match(time, words, locale);
     }, { locale });
