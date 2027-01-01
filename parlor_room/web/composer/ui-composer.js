@@ -118,6 +118,7 @@ export function syncComposer() {
   const away = !active?.send && /^Reconnecting|did not come back/.test(state?.status ?? "");
   drawBox({
     text: message.value,
+    draftSaved: state?.draftSaved,
     // Only a missing, view-only or away agent locks the field. A field locked while connecting drops
     // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,

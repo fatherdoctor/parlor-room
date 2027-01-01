@@ -235,6 +235,49 @@ test("a typed text stays when the tab storage is empty, and goes when emptied, s
   });
 });
 
+for (const [id, otherId, fieldName] of [
+  ["rivet", "desk", "field"],
+  ["desk", "rivet", "roomField"],
+]) {
+  for (const saved of ["", "Earlier draft"]) {
+    test(`${id} warns when saving over ${saved ? "a saved draft" : "an empty draft"} fails`, async () => {
+      await withPage(async ({ open }) => {
+        const tab = await open(id);
+        const { page } = tab;
+        const field = tab[fieldName];
+        const warning = page.locator(".composer").getByText(/copy.*(closing|reload)/i);
+        if (saved) await field.fill(saved);
+        await page.evaluate(() => {
+          const set = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (name, value) {
+            if (window.refuseDraftWrite && this === localStorage && name.includes("draft:")) {
+              throw new DOMException("Storage is full", "QuotaExceededError");
+            }
+            return set.call(this, name, value);
+          };
+          window.refuseDraftWrite = true;
+        });
+        await field.fill("Unsaved edit");
+        await warning.waitFor({ timeout: 3000 });
+        await tab.choose(otherId);
+        await warning.waitFor({ state: "hidden" });
+        await tab.choose(id);
+        await warning.waitFor({ timeout: 3000 });
+        assert.equal(await field.inputValue(), "Unsaved edit");
+
+        await page.evaluate(() => { window.refuseDraftWrite = false; });
+        await field.fill("Latest saved edit");
+        await warning.waitFor({ state: "hidden" });
+        await page.close();
+
+        const reopened = await open(id);
+        assert.equal(await reopened[fieldName].inputValue(), "Latest saved edit");
+        assert.equal(await reopened.page.locator(".composer").getByText(/copy.*(closing|reload)/i).count(), 0);
+      });
+    });
+  }
+}
+
 test("two windows keep what each shows, and a new window gets the last write", async () => {
   await withPage(async ({ open }) => {
     const one = await open("rivet");

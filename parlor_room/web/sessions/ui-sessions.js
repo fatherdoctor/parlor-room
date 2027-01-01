@@ -282,8 +282,7 @@ function startSessionId() {
   return sessions.length === 1 ? sessions[0].id : null;
 }
 
-// This browser's storage follows each write of `draft`, whichever module makes it, so the typed text outlives
-// closing the app.
+// Keep the result with the draft so switching sessions keeps its warning.
 function newSessionState(id) {
   let draft = "";
   try {
@@ -297,6 +296,7 @@ function newSessionState(id) {
     status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
     outbox: [], matchedEventIds: new Set(),
+    draftSaved: true,
     get draft() { return draft; },
     set draft(text) {
       if (text === draft) return;
@@ -304,9 +304,9 @@ function newSessionState(id) {
       // A late answer can still write to a state that a sign-out dropped. That text must not come back into the storage.
       if (states.get(id) !== this) return;
       try {
-        saveDraft(id, text);
+        this.draftSaved = saveDraft(id, text);
       } catch {
-        // As above.
+        this.draftSaved = false;
       }
     },
   };

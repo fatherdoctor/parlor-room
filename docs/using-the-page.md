@@ -56,6 +56,10 @@ The chat keeps a closed row when the page confirms an answer or sees that the te
 
 ## When Send is blocked
 
+Typed drafts in chats and rooms survive closing or reloading when the browser saves them on this device.
+If saving fails, the latest text stays in the open page as you switch chats or rooms. Copy it before closing or
+reloading. The warning clears when a later edit saves successfully.
+
 Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
 
 A reconnect, a terminal that drops out for a moment, or a new conversation can give the live view a new generation.
