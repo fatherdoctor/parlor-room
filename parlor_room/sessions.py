@@ -421,6 +421,14 @@ class Session:
                 store.end(submission, "delivered", message)
         return bool(found)
 
+    def look_up_gemini(self, store, events, native):
+        """The message ID of each event with pictures, and what the store has for them. The gate can read the transcript by
+        another path than this server; then the ID that the gate recorded takes the place of the one made here."""
+        entries = [event for event in events if event.get("id") in native]
+        recorded = store.recorded(self.id, {native[event["id"]]: event.get("timestamp") for event in entries})
+        users = {event["id"]: recorded.get(native[event["id"]], native[event["id"]]) for event in entries}
+        return (users, *store.visible(self.id, set(users.values())))
+
     def decorate(self, result, history=False):
         """Attach only server records, keeping the adapter's receipt evidence off the page."""
         self.decorate_pictures(result, history)
@@ -481,9 +489,12 @@ class Session:
                     calls[value] = (event["call_id"], match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
-            messages = set(users.values()) | {call for call, _ in calls.values()}
-            recent, attached = store.visible(self.id, messages)
-            if self.provider == "gemini" and not history and self.take_late(store, recent):
+            if self.provider == "gemini":
+                users, recent, attached = self.look_up_gemini(store, events, native)
+                if not history and self.take_late(store, recent):
+                    users, recent, attached = self.look_up_gemini(store, events, native)
+            else:
+                messages = set(users.values()) | {call for call, _ in calls.values()}
                 recent, attached = store.visible(self.id, messages)
         except pictures.Refusal:
             return
