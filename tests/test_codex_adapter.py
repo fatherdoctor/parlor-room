@@ -307,6 +307,28 @@ class FrameLimitTests(unittest.TestCase):
         view = self.adapter.snapshot()
         self.assertEqual((view["status"], view["send"]), ("Codex unavailable", False))
 
+    def test_send_after_a_failed_turn(self):
+        self.server = {"status": "idle"}
+        idle = self.adapter.snapshot()
+        for status, can_send in (("systemError", True), ("notLoaded", False)):
+            with self.subTest(status=status):
+                self.server["status"] = status
+                for fake in self.fakes:
+                    fake.status = status
+                queued_before = sum(row.get("method") == "thread/queue/add"
+                                    for fake in self.fakes for row in fake.writes)
+                if can_send:
+                    self.assertEqual(self.adapter.send("Try again", idle["generation"]), "turn")
+                else:
+                    with self.assertRaises(ValueError):
+                        self.adapter.send("Try again", idle["generation"])
+                queued_after = sum(row.get("method") == "thread/queue/add"
+                                   for fake in self.fakes for row in fake.writes)
+                self.assertEqual(queued_after - queued_before, int(can_send))
+                view = self.adapter.snapshot()
+                self.assertEqual(view["send"], can_send)
+                self.assertEqual(view["status"] == idle["status"], can_send)
+
     def test_single_item_recovery_has_a_size_limit(self):
         self.history = [
             {"item": {"id": "huge", "type": "imageGeneration", "result": "x" * (MAX_ITEM_REPLY + 1)}},
