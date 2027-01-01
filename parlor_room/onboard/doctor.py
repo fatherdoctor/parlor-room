@@ -37,14 +37,15 @@ FREE, OURS, OTHER, UNVERIFIED = "free", "ours", "other", "unverified"
 UNCHECKED_PORT = ("Port {port} is held by a program that Parlor Room cannot check. "
                   "To see which one holds it, run: ss -ltnp")
 # The unit of the server, which `setup` writes, and the unit of each helper, which `join` writes, name the Python that
-# runs them and the folder of the package. Only the folder of the package names a checkout: it is the folder that made
-# the unit, and when it is another one than the checkout that runs this command, or is gone, the units go on running
-# the old folder. The cure rewrites both. `wizard.py` compares too, before it takes a running server for done. The
-# first line of each unit says who made it; a unit without one stays as it is.
+# runs them and the folder of the package. When one of the two is another one than that of this command, or is gone, the
+# cure rewrites both. `wizard.py` compares too, before it takes a running server for done. The first line of each unit
+# says who made it; a unit without one stays as it is.
 UNIT_MARKS = ("# Made by parlor-room setup.", "# Made by parlor-room.")
 UNIT_CURE = "To cure it, run ./parlor-room setup from this folder, then ./parlor-room join for each agent."
 UNIT_OTHER = "The unit {path} runs from {folder}, and this command runs from another folder. " + UNIT_CURE
 UNIT_GONE = "The unit {path} runs from {folder}, which is no longer there. " + UNIT_CURE
+PYTHON_OTHER = "The unit {path} runs with {python}, and this command runs with another Python. " + UNIT_CURE
+PYTHON_GONE = "The unit {path} runs with {python}, which is no longer there. " + UNIT_CURE
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -384,7 +385,7 @@ def unit_folder(text):
         if not line.startswith("Environment="):
             continue
         try:
-            words = shlex.split(line[len("Environment="):])
+            words = shlex.split(line[len("Environment="):].replace("%%", "%"))  # As `wizard.service_word` writes it.
         except ValueError:
             continue  # A quote that never ends: this line says nothing that can be used.
         for word in words:
@@ -393,12 +394,21 @@ def unit_folder(text):
     return None
 
 
-def unit_lines():
+def unit_python(text):
+    """The Python that a unit names, the first word of its command, or None when it names none."""
+    line = next((line for line in text.splitlines() if line.startswith("ExecStart=")), "")
+    try:
+        return next(iter(shlex.split(line[len("ExecStart="):].replace("%%", "%").replace("$$", "$"))), None)
+    except ValueError:
+        return None
+
+
+def unit_lines(paths=None):
     """One line for each unit of this copy that Parlor Room made and that runs another folder than this checkout, or
     one that is gone: it names the old folder and the cure that makes the units of this folder. A unit of another
     program is left alone, and so is one that names no folder."""
     lines = []
-    for path in unit_files():
+    for path in unit_files() if paths is None else paths:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -407,6 +417,10 @@ def unit_lines():
             continue  # A unit of another program stays as it is.
         folder = unit_folder(text)
         if folder is None or os.path.realpath(folder) == os.path.realpath(checkout()):
+            python = unit_python(text)  # The folder is right, so the Python is what can differ.
+            if python and os.path.realpath(python) != os.path.realpath(sys.executable):
+                lines.append(Line("units", (PYTHON_OTHER if os.path.exists(python) else PYTHON_GONE)
+                                  .format(path=path, python=python)))
             continue
         lines.append(Line("units", (UNIT_GONE if not os.path.exists(folder) else UNIT_OTHER)
                           .format(path=path, folder=folder)))

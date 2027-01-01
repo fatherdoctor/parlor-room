@@ -10,6 +10,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -55,7 +56,7 @@ CHECKOUT = str(Path(__file__).resolve().parents[1])
 def unit(mark, place):
     """A unit file as `setup` or `join` writes one: its first line, the command, and the folder of the package."""
     return (f"{mark}\n[Unit]\nDescription=Parlor Room\n\n[Service]\n"
-            f"ExecStart=\"/usr/bin/python3\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
+            f"ExecStart=\"{sys.executable}\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
             f"Environment=\"PYTHONPATH={place}\"\n")
 
 
@@ -361,6 +362,16 @@ class DoctorTests(unittest.TestCase):
                 want = [] if sentence is None else [sentence.format(path=path, folder=place) for path in places]
                 self.assertEqual((status, faults(lines)), (int(bool(want)), want))
                 self.assertEqual({path: path.read_text() for path in places}, wrote)  # Nothing is changed.
+
+    def test_a_unit_with_another_python_and_a_folder_with_a_percent_sign(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-")), "a.service")
+        for python, sentence in ((path, doctor.PYTHON_OTHER), (path.parent / "gone", doctor.PYTHON_GONE)):
+            path.write_text(unit(doctor.UNIT_MARKS[0], CHECKOUT).replace(sys.executable, str(python)))
+            line, = doctor.unit_lines([path])
+            self.assertEqual(line.sentence, sentence.format(path=path, python=python))
+        path.write_text(unit(doctor.UNIT_MARKS[0], "/srv/a%%b"))  # As `service_word` writes it.
+        with patch.object(doctor, "checkout", return_value="/srv/a%b"):
+            self.assertEqual(doctor.unit_lines([path]), [])
 
     def test_a_second_copy_compares_only_its_own_units(self):
         """The one name of the service belongs to the everyday copy, which alone writes it, and the name of a helper

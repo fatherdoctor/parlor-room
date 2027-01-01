@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -39,7 +40,7 @@ CHECKOUT = str(base.FILE.parents[1])
 def unit(mark, place):
     """A unit file as `setup` or `join` writes one: its first line, the command, and the folder of the package."""
     return (f"{mark}\n[Unit]\nDescription=Parlor Room\n\n[Service]\n"
-            f"ExecStart=\"/usr/bin/python3\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
+            f"ExecStart=\"{sys.executable}\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
             f"Environment=\"PYTHONPATH={place}\"\n")
 
 
@@ -442,6 +443,22 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(said.getvalue().splitlines(),
                                  [*want, wizard.WORDS["runs"].format(address="http://127.0.0.1")])
                 self.assertEqual({path: path.read_text() for path in places}, wrote)  # Nothing is changed.
+
+    def test_setup_renews_the_old_unit_of_a_running_server(self):
+        for status, restarted in ((0, True), (3, False)):  # Whether the unit runs the server, or another process.
+            with self.subTest(status):
+                self.new_home()
+                base.put_program(self.bin / "systemctl", "import os, sys\nopen(os.environ['HOME'] + '/calls', 'a')"
+                                 f".write(sys.argv[2])\nsys.exit({status} if 'is-active' in sys.argv else 0)\n")
+                self.unit.parent.mkdir(parents=True)
+                self.unit.write_text(unit(wizard.MARK, self.home / "gone"))
+                setup = wizard.Setup(SimpleNamespace(yes=True))
+                setup.settings = SimpleNamespace(port=8080)
+                with (patch.object(setup, "serves", return_value=True), patch.object(setup, "address", return_value="x"),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    self.assertTrue(setup.start())
+                self.assertEqual(doctor.unit_lines(), [])
+                self.assertIs("restart" in (self.home / "calls").read_text(), restarted)
 
     def test_the_unit_after_a_failed_update(self):
         """A unit that cannot start is taken back: the text it had, and whether it started at the sign-in before, stay;

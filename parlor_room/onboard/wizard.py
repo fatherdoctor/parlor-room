@@ -432,8 +432,10 @@ class Setup:
                 raise join.Stop(WORDS["port_held"].format(port=self.settings.port))
             self.start_server()
         else:
-            # A server that runs already needs nothing here, so first say when its units run another folder than this
-            # checkout: `setup` here would make the units of this one.
+            # A server that runs already needs nothing here, unless its unit runs another folder or Python than this
+            # command: then the unit is made anew. The helper units that differ are said, for `join` makes them.
+            if self.service_is_old() and (not self.asks or self.confirm(WORDS["start"])):
+                self.renew_service()
             for line in doctor.unit_lines():
                 self.tell(line.sentence)
         self.tell(WORDS["runs"].format(address=self.address() or f"port {self.settings.port}"))
@@ -447,9 +449,25 @@ class Setup:
                 return not answer.startswith("n")
             print(WORDS["yes_or_no"])
 
+    def service_is_old(self):
+        service = service_place()
+        return not self.second and is_ours(service) and bool(doctor.unit_lines([service]))
+
+    def renew_service(self):
+        """Make the unit of the server anew. Only a server that the unit runs is started again: another one holds the
+        port, so for that one the unit is written for its next start. With no clear answer nothing is changed."""
+        answer = units.call("systemctl", "--user", "is-active", SERVICE)
+        if answer is not None and answer.returncode == 0:
+            self.start_server()
+        elif answer is not None and answer.returncode == 3:  # systemd: the unit does not run.
+            write_atomic(service_place(), service_text(self.server_words(), join.helper_environment()), mode=0o600)
+            units.call("systemctl", "--user", "daemon-reload")
+
+    def server_words(self):
+        return [sys.executable, "-s", "-P", "-m", "parlor_room", "serve", str(self.path)]
+
     def start_server(self):
-        words = [sys.executable, "-s", "-P", "-m", "parlor_room", "serve", str(self.path)]
-        environ = join.helper_environment()
+        words, environ = self.server_words(), join.helper_environment()
         service = service_place()
         foreign = not self.second and os.path.lexists(service) and not is_ours(service)
         # The one name of the service belongs to the everyday copy.
