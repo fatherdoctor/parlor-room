@@ -32,8 +32,6 @@ moved only when the file itself names this room. A folder below `deleted` has a 
 each file stays at most 600 working lines; every name of that file can still be imported from here.
 """
 
-import errno
-import filecmp
 import hashlib
 import os
 import re
@@ -43,19 +41,18 @@ import stat
 import sys
 import threading
 import time
-import unicodedata
 from contextlib import closing, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 from ..audit import audit
 from ..site_config import (CATALOG_NAME, DELETED_NAME, MAX_NAME, MAX_ROOM_MEMBERS, RoomConfig, RoomMember,
-                           plain_path, room_path, room_text, session_id)
+                           plain_path, room_text, session_id)
 from . import store
-# Some names of these imports (`errno`, `filecmp`, `unicodedata`, `dataclass`, `field`, `room_path`) are used only in
-# `catalog_parts.py` now. They stay here so that every name of this module can still be imported from it.
-from .catalog_parts import PAGE_ID, SCHEMA, Files, No, Row, label_key
+# The split moved uses of errno, filecmp, unicodedata, dataclass, field and room_path into catalog_parts.py.
+# These names were retained here to preserve imports from this module.
+from .catalog_parts import SCHEMA, Files, No, Row, label_key
 from .pipeline import Refusal
 
 
