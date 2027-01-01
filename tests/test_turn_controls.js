@@ -141,8 +141,8 @@ for (const [change, kind, text, label = "Codex"] of [
   assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, label)), [kind, text],
     JSON.stringify(change));
 }
-// A failed list refresh says nothing about the agents: each row keeps its summary. The notice of the list says it, and
-// gives its place back to an older failure when the list is there again.
+// A failed list refresh says nothing about the agents: each row keeps its summary. The notice of the list says it beside an
+// older failure, which stands alone again when the list is back.
 (async () => {
   const summary = { status: "Connected", lastActivity: 100, newReplies: 2 };
   const row = { id: "rivet", label: "Rivet", summary };
@@ -160,18 +160,19 @@ for (const [change, kind, text, label = "Codex"] of [
     request: () => Promise.reject(new TypeError("offline")),
     renderSessions() {}, refreshMovedList() {},
   };
-  vm.runInNewContext(declarations(["STALE_LIST", "showStaleList", "clearStaleList", "refreshSessionSummaries"]), listEnv);
+  vm.runInNewContext(declarations(["STALE_LIST", "withStaleList", "showStaleList", "clearStaleList", "refreshSessionSummaries"]), listEnv);
   for (let failures = 0; failures < 2; failures += 1) {
     await listEnv.refreshSessionSummaries();
     assert.deepEqual(row.summary, { status: "Connected", lastActivity: 100, newReplies: 2 });
     assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", status: row.summary.status }, row.label)),
       ["ready", "Connected"]);
     assert.notEqual(shown.text, older.text);
+    assert.ok(shown.text.includes(older.text), "the older failure stays readable");
     assert.equal(shown.failed, true);
   }
   listEnv.request = async () => ({ sessions: [row] });
   await listEnv.refreshSessionSummaries();
-  assert.equal(shown, older);
+  assert.deepEqual([shown.text, shown.failed], [older.text, true]);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 assert.equal(env.stopButton.hidden, false);
 

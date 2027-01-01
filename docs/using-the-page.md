@@ -114,6 +114,9 @@ The row of an agent has the number of its messages that came since this device l
 your own messages do not count. Opening the chat at its newest message clears the number; while you read further up, it
 stays. A device that never showed a chat starts at zero.
 
+When the page cannot refresh the chat list, each row keeps its last number and status. The list then says "This list may
+be out of date. Trying again shortly." The page tries again by itself, and the line goes when the list is back.
+
 The row of a room has a number for the lines that are [for you](room.md#messages-to-you), and a small dot for other new
 messages and notes. All of this belongs to this device and browser: another device counts for itself.
 

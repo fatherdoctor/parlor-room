@@ -4,7 +4,8 @@ const { chromium } = require("playwright");
 const { serveApp } = require("./web_source.js");
 
 // The page: two chats, a stream that the test feeds, and a list that counts as the server does. `server` has the number
-// of the newest reply by chat, a status by chat, and `fail`, which answers a poll of the list in its own way.
+// of the newest reply by chat, a status by chat, `fail`, which answers a poll of the list in its own way, and `move`,
+// which answers a change of the chat order.
 async function withChats(server, run) {
   const { newest } = server, asked = [];
   const reply = id => newest[id] && { id: `${id}-${newest[id]}`, at: newest[id] };
@@ -16,6 +17,7 @@ async function withChats(server, run) {
     });
     await page.route("http://localhost/**", route => {
       const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname === "/api/settings/order") return server.move(route);
       if (pathname !== "/api/sessions") return serveApp(route, pathname);
       const marks = searchParams.getAll("seen").map(mark => JSON.parse(mark));
       if (searchParams.has("summary")) {
@@ -108,3 +110,29 @@ for (const [what, fail] of [
     });
   });
 }
+
+test("moving a chat keeps the guidance of a stale list, and the list that is back keeps a move that failed", async () => {
+  const unavailable = route => route.fulfill({ status: 503, json: { error: "none" } });
+  const server = { newest: { rivet: 1, moss: 9 }, fail: unavailable };
+  await withChats(server, async ({ page, row, poll, refresh }) => {
+    const note = hasText => page.locator('#session-list [role="status"]').filter({ hasText });
+    const guidance = note(/again|retry/i), failedMove = note(/could not save/i);
+    const first = id => page.waitForFunction(chat =>
+      document.querySelector("#session-list [data-session]")?.dataset.session === chat, id);
+    await poll(); await guidance.waitFor();
+
+    server.move = route => route.fulfill({ json: { order: ["moss", "rivet"] } });
+    const saved = page.waitForResponse(response => response.url().endsWith("/api/settings/order"));
+    await row("moss").press("Alt+ArrowUp"); await saved; await first("moss");
+    assert.equal(await guidance.isVisible(), true, "a move that was saved says nothing about the list");
+
+    server.move = unavailable;
+    await row("moss").press("Alt+ArrowDown");
+    await failedMove.waitFor();
+    assert.equal(await guidance.isVisible(), true, "a move that failed does not take the guidance away");
+
+    server.fail = null; await refresh();
+    await guidance.waitFor({ state: "detached" });
+    assert.equal(await failedMove.isVisible(), true, "the list that is back says nothing about the move");
+  });
+});

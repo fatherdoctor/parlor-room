@@ -374,7 +374,7 @@ function moveChat(chat, before) {
   showOrder();
   const entry = sessions.find(row => row.id === chat);
   const group = sessions.filter(row => roomGroup(row) === roomGroup(entry));
-  orderNotice.update(() => ({ text: `${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, failed: false }));
+  showOrderNotice(`${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, false);
   if (start) void saveMoves();
 }
 
@@ -407,7 +407,7 @@ async function saveMoves() {
       savedOrder = [...order, ...savedOrder.filter(id => !known.has(id))];
     }
     showOrder();
-    if (!order) orderNotice.update(() => ({ text: "Could not save the chat order.", failed: true }));
+    if (!order) showOrderNotice("Could not save the chat order.", true);
   }
   refreshMovedList();
 }
@@ -465,14 +465,22 @@ function mergeSessionList(rows) {
 const STALE_LIST = "This list may be out of date. Trying again shortly.";
 
 // The notice of the list, not the one of the composer: each snapshot of the open chat writes that one again.
-// `before` keeps a failure that stood there, because a list that is back says nothing about it.
+// While the list is stale, `order` holds what the notice says about the chat order. Both texts show, because a move says
+// nothing about the list, and a list that is back says nothing about a move that failed.
+function withStaleList(order) {
+  return { text: `${STALE_LIST} ${order.text}`.trim(), failed: true, order };
+}
+
 function showStaleList() {
-  orderNotice.update(notice => notice.text === STALE_LIST ? notice
-    : { text: STALE_LIST, failed: true, before: notice.failed ? notice : null });
+  orderNotice.update(notice => notice.order ? notice : withStaleList(notice.failed ? notice : { text: "", failed: false }));
 }
 
 function clearStaleList() {
-  orderNotice.update(notice => notice.text === STALE_LIST ? notice.before ?? { text: "", failed: false } : notice);
+  orderNotice.update(notice => !notice.order ? notice : notice.order.failed ? notice.order : { text: "", failed: false });
+}
+
+function showOrderNotice(text, failed) {
+  orderNotice.update(notice => notice.order ? withStaleList({ text, failed }) : { text, failed });
 }
 
 export async function refreshSessionSummaries() {
