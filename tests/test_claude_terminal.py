@@ -452,12 +452,9 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
             if command == "if-shell":
                 conditions.append((args[3], args[4]))
                 self.assertNotIn("history_size", args[3])
-                self.assertIn("pane_pid", args[3])
-                if "paste-buffer" in args[4]:
-                    self.assertIn("cursor_x", args[3])
-                    self.assertIn("cursor_y", args[3])
-                else:
-                    self.assertNotIn("cursor", args[3])
+                # The paste and Enter both name the cursor, so a menu that opens after the look gets neither.
+                for field in ("pane_pid", "cursor_x", "cursor_y"):
+                    self.assertIn(field, args[3])
             return original(command, *args, **kwargs)
 
         with patch.object(self.gate, "call", side_effect=move):

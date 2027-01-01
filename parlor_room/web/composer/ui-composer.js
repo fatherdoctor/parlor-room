@@ -15,7 +15,9 @@ import {
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
-import { SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitingPictures } from "./ui-composer-parts.js";
+import {
+  SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitForMenu, waitingPictures,
+} from "./ui-composer-parts.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -243,6 +245,7 @@ export function renderFooter() {
   // The terminal can report a dialog independently of the permission cards.
   const menuOpen = /^Claude has a (?:question|plan) open\./.test(state.status ?? "");
   const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
+  if (menuOpen && waitForMenu(state)) renderEvents(state);
   const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait
@@ -414,10 +417,9 @@ async function put(session, state, copy) {
     const refused = error.status >= 400 && error.status < 500;
     const text = error.status === 422 ? refusalText(error.message) : "";
     if (error.status === 422 && /^Claude has a (?:question|plan) open\./.test(text)) {
-      copy.stage = "queued";
-      copy.delivery = "sent";
-      copy.line = "";
-      state.status = text;
+      settle(copy, "sent", "", "queued");
+      // Only a snapshot changes the status. A menu that closed before the next one leaves no word of its end, so a
+      // status written here could hold the message for good. The next heartbeat lets it try again.
       state.answerPending = true;
       return;
     }

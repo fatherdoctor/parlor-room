@@ -2,6 +2,8 @@
 
 Send pastes one literal line into the verified foreground session. The
 transcript confirms delivery, which may happen after the current reply.
+The paste and its Enter each name the cursor of a look that saw no open menu:
+a question or a plan that opens after the look moves it, and no key goes out.
 
 Stop presses Escape once for the turn that the page showed. Escape names no
 turn, so the gate proves what it can: the screen shows a turn at work with the
@@ -103,6 +105,8 @@ def turn_prompt(row):
 
 class ClaudeGate(RegisteredGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
+    # The guards of a send name the cursor, and the output of a turn moves it.
+    looks = 8
     # The `PermissionRelay` that the helper attached, or None.
     permissions = None
 
@@ -163,20 +167,26 @@ class ClaudeGate(RegisteredGate):
         """The state of `RegisteredGate.verify_submission`, and None while a Claude menu is open."""
         self.menu_refusal = None
         state = super().verify_submission()
-        return state if state is not None and claude_screen_for_send(self, state) is not None else None
+        # The cursor can move here, as it does in a turn: the guards of the paste and of Enter compare it.
+        if state is None or claude_screen_for_send(self, state, require_steady=False) is None:
+            return None
+        return state
 
     def paste_guard(self, state):
         """Bind a Claude paste to the cursor of a look that saw no open menu."""
         cursor = claude_screen_for_send(self, state)
         return (CURSOR_FORMAT, f"{state[0]}:{cursor[0]}:{cursor[1]}") if cursor is not None else None
 
-    def unchanged(self, state, deadline):
-        """Refuse Enter when the process, program, or screen changed to an open menu after the paste."""
+    def enter_guard(self, state, deadline):
+        """The same for Enter: on a menu that opened after the look, Enter would take the marked choice."""
         try:
             self.remaining(deadline)
-            return claude_screen_for_send(self, state, require_steady=False) is not None
+            return self.paste_guard(state)
         except (OSError, ValueError, subprocess.SubprocessError):
-            return False
+            return None
+
+    def moved(self):
+        return self.menu_refusal is None and self.look is not None and not self.cursor_steady
 
     def refused(self):
         if self.agent_ended():

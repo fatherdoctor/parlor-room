@@ -122,13 +122,15 @@ async function testClaudeMenuWaiting() {
     vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations([
       "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason", "hasPermissionPrompt", "logBlockReason",
       "syncComposer", "renderFooter", "keepStaleDraft", "answered", "SEND_ANSWER_MS",
-      "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put",
+      "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "waitForMenu",
     ]), env);
 
     // While the menu is open, the notice names waiting and Stop, and queued messages (text, picture, file) do not send.
     env.renderFooter();
     assert.equal(env.hasPermissionPrompt(state), true, kind);
-    assert.equal(notices.at(-1)[0], statusText, kind);
+    for (const part of [`Claude has a ${kind} open`, "message goes", "Stop"]) {
+      assert.ok(notices.at(-1)[0].includes(part), `${kind}: ${notices.at(-1)[0]}`);
+    }
     assert.equal(notices.at(-1)[1], false, kind);
 
     env.message.value = state.draft = "Carry on with Shed";
@@ -161,11 +163,11 @@ async function testClaudeMenuWaiting() {
     // Race: a 422 Claude menu refusal during put() keeps the message queued until the menu closes.
     state.outbox = [];
     attempts.length = 0;
-    let rejectOnce = true;
+    let rejects = 1;
     env.request = async (url, body) => {
       attempts.push([url, JSON.parse(JSON.stringify(body))]);
-      if (rejectOnce) {
-        rejectOnce = false;
+      if (rejects) {
+        rejects -= 1;
         const err = new Error(`Claude has a ${kind} open. Your message goes when it is answered.`);
         err.status = 422;
         throw err;
@@ -179,8 +181,8 @@ async function testClaudeMenuWaiting() {
     assert.equal(attempts.length, 1, `${kind} race: tried once`);
     assert.equal(state.outbox[0].stage, "queued", `${kind} race: message stays queued`);
     assert.equal(state.outbox[0].delivery, "sent", `${kind} race: message not marked unsent`);
-    assert.match(state.status, new RegExp(`^Claude has a ${kind} open\\.`));
-    // A heartbeat clearing answerPending does not retry while the menu status remains open.
+    // The snapshot names the menu. A heartbeat clearing answerPending does not retry while that status stays.
+    state.status = statusText;
     state.answerPending = false;
     env.renderFooter();
     await new Promise(resolve => setImmediate(resolve));
@@ -191,6 +193,55 @@ async function testClaudeMenuWaiting() {
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(attempts.length, 2, `${kind} race: sends once menu closes`);
     assert.equal(state.outbox[0].delivery, "delivered");
+
+    // The menu opened and closed between two snapshots: no snapshot ever names it, and a heartbeat is all that comes.
+    state.outbox = [];
+    attempts.length = 0;
+    rejects = 1;
+    env.message.value = state.draft = "Sent at a short menu";
+    state.draftGeneration = state.generation;
+    env.sendMessage();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([attempts.length, state.outbox[0].stage], [1, "queued"], `${kind} short menu: waits`);
+    state.answerPending = false;
+    env.renderFooter();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([attempts.length, state.outbox[0].delivery], [2, "delivered"], `${kind} short menu: goes`);
+
+    // Pictures or a file that met the menu: the answer names no reason, and the next snapshot names the menu.
+    vm.runInContext(declarations(["putAttached", "attachedSendFailed"]), env);
+    env.upload = async () => {};
+    env.newPictureId = () => "b".repeat(32);
+    for (const [name, draft] of [["picture", { draftPictures: [{ clientId: "p1", id: "p1", file: {} }] }],
+      ["file", { draftFile: { clientId: "f1", id: "f1", file: {}, name: "note.md", reading: false } }]]) {
+      for (const meetsMenu of [true, false]) {
+        const label = `${kind} ${name}, ${meetsMenu ? "a menu" : "no menu"}`;
+        state.outbox = [];
+        state.status = closedStatus;
+        attempts.length = 0;
+        env.request = async (url, body) => {
+          attempts.push(body.submission);
+          return { state: attempts.length === 1 ? "unsent" : "delivered" };
+        };
+        Object.assign(state, draft, { draft: "Look at this", draftGeneration: state.generation });
+        env.message.value = state.draft;
+        env.sendMessage();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([attempts.length, state.outbox[0].delivery], [1, "unsent"], label);
+        if (meetsMenu) {
+          state.status = statusText;
+          env.renderFooter();
+          await new Promise(resolve => setImmediate(resolve));
+          assert.deepEqual([attempts.length, state.outbox[0].stage], [1, "queued"], `${label}: waits`);
+          state.status = closedStatus;
+        }
+        env.renderFooter();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual([attempts.length, state.outbox[0].delivery], meetsMenu ? [2, "delivered"] : [1, "unsent"], label);
+        // One submission ID is one send for ever.
+        assert.equal(new Set(attempts).size, attempts.length, label);
+      }
+    }
   }
 }
 

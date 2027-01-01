@@ -271,6 +271,43 @@ class ClaudeMenuBlockTests(unittest.TestCase):
         self.assertEqual((self.terminal.pasted, self.terminal.entered), (["Race before enter"], []))
         self.assertEqual(self.gate.menu_refusal, "plan")
 
+        # Between that look and Enter: the key would take the marked choice, "Yes, and use auto mode".
+        for name, _, screen in MENUS:
+            with self.subTest(name):
+                self.fresh()
+                self.terminal.before_enter = lambda screen=screen: self.show(screen)
+                with self.assertRaises(DeliveryUnconfirmed):
+                    self.case.send("Race at enter")
+                self.assertEqual((self.terminal.pasted, self.terminal.entered), (["Race at enter"], []))
+
+    def test_a_composer_that_moves_in_a_busy_turn_still_takes_the_message_once(self):
+        for moment in ("before_paste", "before_enter", "during the look"):
+            with self.subTest(moment):
+                self.fresh()
+                moves = []
+
+                def move():
+                    # One more row of output above the composer, once.
+                    if not moves:
+                        moves.append(moment)
+                        self.terminal.above_line = "✳ Churning…"
+
+                if moment == "during the look":
+                    screen = self.terminal.screen
+
+                    def moving_screen():
+                        rows = screen()
+                        if self.terminal.buffer is not None:
+                            move()
+                        return rows
+
+                    self.terminal.screen = moving_screen
+                else:
+                    setattr(self.terminal, moment, move)
+                self.assertTrue(self.case.send("Carry on"))
+                self.assertEqual((moves, self.terminal.pasted, self.terminal.entered),
+                                 ([moment], ["Carry on"], ["Carry on"]))
+
     def test_stop_still_cancels_each_menu(self):
         for name, _, screen in MENUS:
             with self.subTest(name):
