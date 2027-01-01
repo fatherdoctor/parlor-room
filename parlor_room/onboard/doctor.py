@@ -442,9 +442,9 @@ def unit_lines(paths=None):
         if text is None:
             continue
         folder, python = unit_folder(text), unit_python(text)
-        if folder is not None and not is_this_folder(folder):
+        if folder is not None and (not os.path.exists(folder) or not is_this_folder(folder)):
             sentence = UNIT_OTHER if os.path.exists(folder) else UNIT_GONE
-        elif python and not is_this_python(python):
+        elif python and (not os.path.exists(python) or not is_this_python(python)):
             sentence = PYTHON_OTHER if os.path.exists(python) else PYTHON_GONE
         else:
             continue

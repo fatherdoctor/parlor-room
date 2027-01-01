@@ -378,7 +378,19 @@ class DoctorTests(unittest.TestCase):
                 self.assertEqual([str(python) in line.sentence for line in doctor.unit_lines([path])], [True] * told)
         path.write_text(unit(doctor.UNIT_MARKS[0], "/srv/a%%b"))  # As `service_word` writes it.
         with patch.object(doctor, "checkout", return_value="/srv/a%b"):
-            self.assertEqual(doctor.unit_lines([path]), [])
+            with patch.object(os.path, "exists", return_value=True):
+                self.assertEqual(doctor.unit_lines([path]), [])
+
+    def test_a_missing_current_folder_or_python(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-")))
+        path = root / "unit.service"
+        missing = str(root / "gone")
+        path.write_text(unit(doctor.UNIT_MARKS[0], missing))
+        with patch.object(doctor, "checkout", return_value=missing):
+            self.assertIn(missing, doctor.unit_lines([path])[0].sentence)
+        path.write_text(unit(doctor.UNIT_MARKS[0], CHECKOUT).replace(sys.executable, missing))
+        with patch.object(sys, "executable", missing):
+            self.assertIn(missing, doctor.unit_lines([path])[0].sentence)
 
     def test_a_second_copy_compares_only_its_own_units(self):
         """The one name of the service belongs to the everyday copy, which alone writes it, and the name of a helper
