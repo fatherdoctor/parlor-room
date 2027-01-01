@@ -242,6 +242,8 @@ test("the room viewer fits the window and keeps zoom and movement on the picture
     }));
     assert.equal(await feedPosition(), scroll);
     await touch([["up", 2, 720, 360], ["move", 1, 520, 30], ["up", 1, 520, 30]]);
+    // Synthetic pointers make no click of their own.
+    await page.locator(".image-stage").dispatchEvent("click", { clientX: 520, clientY: 30 });
     assert.equal(await view.count(), 1);
     await page.keyboard.press("0");
     assert.deepEqual(await image.boundingBox(), start);

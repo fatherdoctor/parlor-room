@@ -234,9 +234,8 @@ function pictureControls(view, stage) {
       if (!points.delete(event.pointerId) || points.size) return;
       const at = point(event);
       const hit = document.elementFromPoint(event.clientX, event.clientY);
-      if (press.moved || Math.hypot(at.x - press.at.x, at.y - press.at.y) > 8) return;
-      if (press.ground && hit === stage) view.close();
-      if (press.ground || hit !== picture() || event.pointerType === "mouse") return;
+      if (Math.hypot(at.x - press.at.x, at.y - press.at.y) > 8) press.moved = true;
+      if (press.moved || press.ground || hit !== picture() || event.pointerType === "mouse") return;
       if (tap && event.timeStamp - tap.time < 320 && Math.hypot(at.x - tap.x, at.y - tap.y) < 24) {
         toggle(at);
         tap = null;
@@ -247,6 +246,10 @@ function pictureControls(view, stage) {
     pointercancel(event) {
       if (points.delete(event.pointerId)) press.moved = true;
       tap = null;
+    },
+    // Not at pointerup: the click of a touch comes later, and would reach the page under a view that is gone.
+    click(event) {
+      if (press?.ground && !press.moved && document.elementFromPoint(event.clientX, event.clientY) === stage) view.close();
     },
     dblclick(event) {
       if (press?.type === "mouse" && document.elementFromPoint(event.clientX, event.clientY) === picture()) toggle(point(event));
