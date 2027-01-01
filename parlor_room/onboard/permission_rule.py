@@ -12,6 +12,14 @@ another one, and nothing else of the file changes. Every other key stays, in its
   sentence for it without a change, and `doctor` prints it for an agent that may be woken.
 - A rule that this file added is noted in the agent's folder as `{"file", "rule"}` (`rule.json`), so that `leave` takes
   back that rule and no other. A rule that was there is the person's own, and gets no note.
+- `add` holds the working folder as `rule_files.lock` does, so it and a change of the project instructions never
+  write this file at the same time.
+
+`Show` is the second rule, `SHOW_RULE`, for the project instructions of a linked agent. It is as fixed as the first
+one. It writes no file itself: `rule_files.py` runs it with its own checks, its journal and its receipt, and
+`rule.json` has no part in it. It reads the settings more strictly than `add`: a field that stands twice, an entry of
+`permissions.allow` that is no text and a number that JSON does not know are refused. It changes `permissions.allow`
+and nothing else: no rule for `deny` or `ask`, and no sandbox setting.
 """
 
 import contextlib
@@ -20,10 +28,12 @@ import os
 import secrets
 import stat
 
+from . import rule_files
 from .member_files import put, read_private
 
 
 RULE = "Bash(parlor-room member:*)"
+SHOW_RULE = "Bash(parlor-room show:*)"
 FOLDER, NAME = ".claude", "settings.local.json"
 MAX_SETTINGS = 1024 * 1024
 TRIES = 3
@@ -156,16 +166,21 @@ def add(work, note):
     `failed`, and then the file is as it was.
     """
     try:
-        return _add(work, note)
+        if not isinstance(work, str) or not os.path.isabs(work):
+            return FAILED
+        holder = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            rule_files.lock(holder)
+            return _add(work, note)
+        finally:
+            os.close(holder)
     except Stays as stays:
         return str(stays)
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, rule_files.Stop):
         return FAILED
 
 
 def _add(work, note):
-    if not isinstance(work, str) or not os.path.isabs(work):
-        return FAILED
     folder = open_folder(work, make=True)
     try:
         for _ in range(TRIES):
@@ -229,3 +244,69 @@ def fault(work):
     except (OSError, TypeError, ValueError):
         return sentence(FAILED, work)
     return None
+
+
+# The rule for `parlor-room show`.
+
+def strict(raw):
+    """`(settings, permissions.allow or None)` of the bytes of a settings file, or `rule_files.Stop`."""
+    def pairs(items):
+        found = dict(items)
+        if len(found) != len(items):
+            raise ValueError("a field stands twice")
+        return found
+
+    def constant(name):
+        raise ValueError(name)
+
+    try:
+        settings = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+        allowed = allow_list(settings)
+        if allowed is None and "allow" in settings.get("permissions", {}):
+            raise ValueError("no list")
+        if not all(isinstance(entry, str) for entry in allowed or []):
+            raise ValueError("an entry is no text")
+    except (ValueError, RecursionError, Stays):
+        raise rule_files.Stop(rule_files.DAMAGED, "the settings are no JSON object with a list permissions.allow "
+                                                  "of texts, or a field stands twice") from None
+    return settings, allowed
+
+
+def as_bytes(settings):
+    return (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+class Show:
+    """The entry `SHOW_RULE` of `permissions.allow`, as a destination of `rule_files`. It takes no rule from a caller."""
+
+    kind = "entry"
+
+    def add(self, raw, proof):
+        """With the rule once more, or None when it stands there, by whose hand ever."""
+        settings, allowed = ({}, None) if raw is None else strict(raw)
+        if allowed is not None and SHOW_RULE in allowed:
+            return None
+        made = [key for key, missing in (("permissions", "permissions" not in settings), ("allow", allowed is None))
+                if missing]
+        settings.setdefault("permissions", {}).setdefault("allow", []).append(SHOW_RULE)
+        return as_bytes(settings), SHOW_RULE.encode("utf-8"), {"containers": made}
+
+    def take(self, raw, target):
+        """Without the one rule that the receipt names, and without the empty lists and objects that came with it. A
+        rule that stands there twice is not clearly Parlor's, so both stay."""
+        settings, allowed = strict(raw)
+        if rule_files.measure(SHOW_RULE.encode("utf-8")) != rule_files.owned(target):
+            raise rule_files.Stop(rule_files.CONFLICT, "the receipt names another rule")
+        count = (allowed or []).count(SHOW_RULE)
+        if count == 0:
+            return None
+        if count > 1:
+            raise rule_files.Stop(rule_files.CONFLICT, "the rule stands there more than once")
+        allowed.remove(SHOW_RULE)
+        made = target.get("containers") or []
+        if "allow" in made and not allowed:
+            del settings["permissions"]["allow"]
+        if "permissions" in made and not settings["permissions"]:
+            del settings["permissions"]
+        # Empty bytes: the file that Parlor made holds nothing else, so it goes.
+        return b"" if not settings and target["before"] is None else as_bytes(settings)

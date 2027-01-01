@@ -2,18 +2,25 @@
 
 The terminal and the page both show what `preview` returns, so a person sees the same words in both. It only looks: it
 writes no file, and nothing that a file of the project holds goes into its answer.
+
+`add` writes what a preview showed, for the agent of a private record (`member_files.Record`), and `remove` takes back
+what the receipt of that agent proves. Both give a `rule_files.Outcome`: a word and paths, never the text of a file.
+`rule_files.py` says how a file of the person is kept whole. A write that broke off leaves a journal that `fault`
+names for `doctor`, and that only `cleanup` ends.
 """
 
 import os
 from dataclasses import dataclass
 
-from . import permission_rule, words
+from . import permission_rule, rule_files, words
 
 
 # The version of `CATALOG`. Every change of a destination or of an added text raises it.
 VERSION = 1
-SHOW_RULE = "Bash(parlor-room show:*)"
+SHOW_RULE = permission_rule.SHOW_RULE
 ALLOW = "permissions.allow"
+PENDING = ("Parlor did not finish a change of the project instructions in {folder}. Nothing more is written there "
+           "until the change is checked and cleaned up.")
 
 
 def block(line):
@@ -93,3 +100,58 @@ def preview(program, folder):
     return Preview(VERSION, program, words.say("rules_question"),
                    "\n".join((*map(shown, additions), words.say("rules_notice"))),
                    (words.say("rules_yes"), words.say("rules_no")), additions)
+
+
+def plans(record):
+    """`(path below the working folder, how it is written)` for each addition of the agent's program, from the
+    catalog alone. None: the record names no program of the catalog."""
+    program = getattr(record, "program", None)
+    if not isinstance(program, str) or program not in CATALOG:
+        return None
+    found = []
+    for path, text, under in CATALOG[program]:
+        if under:
+            how = permission_rule.Show()
+        elif text.startswith(words.INSTRUCTIONS_BEGIN):
+            how = rule_files.Block(text, words.INSTRUCTIONS_BEGIN, words.INSTRUCTIONS_END)
+        else:
+            how = rule_files.Whole(text)
+        found.append((path, how))
+    return found
+
+
+def unknown():
+    return rule_files.Outcome(rule_files.UNSAFE, reason="the record names no program that Parlor has instructions for")
+
+
+def add(record, shown):
+    """Write the additions that the preview `shown` showed to the person who said yes. A preview of another version,
+    program or state of the folder is refused with `stale`: the person answers a new one."""
+    found = plans(record)
+    if found is None:
+        return unknown()
+
+    def fresh():
+        try:
+            return isinstance(shown, Preview) and shown == preview(record.program, record.work)
+        except ValueError:
+            return False
+
+    return rule_files.add(record, VERSION, found, fresh)
+
+
+def remove(record):
+    """Take back the additions that the receipt of this agent proves, and nothing that the person wrote."""
+    found = plans(record)
+    return unknown() if found is None else rule_files.remove(record, found)
+
+
+def cleanup(record):
+    """End a change that broke off, when the person asks for it: what is proven unchanged goes, the rest is named."""
+    found = plans(record)
+    return unknown() if found is None else rule_files.cleanup(record, found)
+
+
+def fault(record):
+    """For `doctor`: the sentence when a change of this agent broke off and is not checked yet, else None."""
+    return PENDING.format(folder=record.work) if rule_files.pending(record) else None
