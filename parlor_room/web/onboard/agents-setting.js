@@ -10,6 +10,7 @@ import { openNames, useAgents } from "../sessions/names.js";
 import { openTrophies } from "../trophies/window.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { agentsState } from "./join-card.js";
+import { RuleChoice } from "./rule-choice.js";
 
 // The page of the guide that holds the commands of the host computer for one agent.
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
@@ -21,6 +22,7 @@ export function AgentsSetting({ RemoveAccess }) {
   const { byEntry } = useAgents(entries);
   const { agents } = useStore(agentsState);
   const notice = useStore(state => state["ui.orderNotice"]);
+  const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState([]);
   const [busy, setBusy] = useState(null);
   const [message, setMessage] = useState("");
@@ -49,6 +51,7 @@ export function AgentsSetting({ RemoveAccess }) {
     mounted.current = true;
     const dialog = document.getElementById("settings-dialog");
     const look = () => {
+      setOpen(Boolean(dialog?.open));
       if (!dialog?.open) { dialogTurn.current++; focus.current = null; return; }
       if (!sending.current) setMessage("");
       void load();
@@ -129,6 +132,7 @@ export function AgentsSetting({ RemoveAccess }) {
       onClick=${() => before !== undefined && moveChat(entry.id, before)}>${step < 0 ? "↑" : "↓"}</button>`;
   };
   if (!rows.length && !hiddenRows.length && !message) return null;
+  const offered = new Set();
   return html`
     <div class="agents-setting" aria-busy=${String(busy !== null)}>
       <h3>Agents</h3>
@@ -139,6 +143,8 @@ export function AgentsSetting({ RemoveAccess }) {
         // A chat of another computer stays as it is: the page has no way to rename it, hide it, move it or give it a
         // trophy, and every one of those asks the server for a chat that it does not hold.
         const local = !entry.host;
+        const offerId = agent?.id ?? (!local ? entry.id : null);
+        const offer = open && offerId && !offered.has(offerId) && offered.add(offerId);
         // The chat name in the rooms stands below the name in small gray letters, and only when it is another one.
         const chat = person?.profile?.name;
         return html`<div class="agents-setting-row" key=${entry.id}>
@@ -165,12 +171,16 @@ export function AgentsSetting({ RemoveAccess }) {
           <div class="agents-setting-moves">
             ${local && html`${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}`}
           </div>
+          ${offer && html`<${RuleChoice} key=${offerId} id=${offerId}
+            label=${entry.label} remote=${!local} restoreFocus=${() => targets.current.get(entry.id)?.row?.focus()} />`}
         </div>`;
       })}
       ${hiddenRows.length > 0 && html`<h4>Hidden from the list</h4>`}
       ${hiddenRows.map(row => html`<div class="agents-setting-hidden" key=${row.id}>
         <span>${row.label}</span><button type="button" class="secondary" ref=${target(row.id, "show")}
           aria-disabled=${String(busy !== null)} onClick=${event => save(row, false, event.currentTarget)}>Show</button>
+        ${open && !offered.has(row.id) && agents.some(agent => agent.id === row.id && agent.state === "allowed") && html`<${RuleChoice}
+          id=${row.id} label=${row.label} restoreFocus=${() => targets.current.get(row.id)?.show?.focus()} />`}
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>

@@ -550,7 +550,10 @@ async function lateChatNodeTests() {
     window: Object.assign(new FakeNode("window"), { matchMedia: () => ({ matches: false }) }),
     fetch: async (url, options) => {
       const pathname = url.split("?")[0];
-      if (options?.method !== "POST") return pathname === "/api/agents" ? readAgents() : reply({});
+      if (options?.method !== "POST") {
+        if (pathname === "/api/agents/rules") return reply({ error: "unknown_agent" }, 404);
+        return pathname === "/api/agents" ? readAgents() : reply({});
+      }
       const body = JSON.parse(options.body);
       const word = pathname.split("/").at(-1);
       posts.push([word, body]);

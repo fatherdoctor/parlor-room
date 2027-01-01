@@ -15,6 +15,8 @@ import { ask, refreshUntil, refusal } from "../rooms/new-room.js";
 import { canName, nameAgent, openNames, skipName, useAgents } from "../sessions/names.js";
 import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
+import { offerRulesAfterJoin } from "./rule-choice.js";
+
 const ANSWER_MS = 8000;
 // A read that gave nothing at all. The page cannot say then who asks, so it says that it cannot read them and that it
 // asks again; it does not say that there are none, because the terminal of the agent tells its owner to press Allow.
@@ -378,6 +380,7 @@ export function JoinCard({ agent, onDone, focus = false }) {
     if (!result.done) return result.words ? refuse(result) : undefined;
     setDraft(id, null);
     onDone?.();
+    await offerRulesAfterJoin(agent);
     await openChat(id);
   }
 
