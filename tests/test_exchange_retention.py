@@ -512,7 +512,7 @@ class RetentionCase(unittest.TestCase):
                 self.assertEqual(self.cursor(tx, "rewrite"), 1)
 
     def test_the_clean_up_reads_the_highest_through_of_each_epoch(self):
-        """Section 3.10, task J4: the inbox keeps the highest `through` of each epoch of a receipt of the
+        """Section 3.10: the inbox keeps the highest `through` of each epoch of a receipt of the
         partner in `exchange_cursor` under a key of its own, and `clean_up` settles a row by that number: the
         row leaves the branch with its state still `unconfirmed`, and a row above every `through` stays."""
         # (name, the receipts of the partner in order as (epoch, n), the highest kept for each epoch,

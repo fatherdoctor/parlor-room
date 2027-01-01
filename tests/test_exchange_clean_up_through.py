@@ -1,5 +1,5 @@
-"""What holds after the card: the 14-day clean-up of an exchange branch reads the `through` of a receipt of the
-partner, and not the state of a row alone (docs/designs/v05-exchange-room.md, sections 3.10 and 8, task J4).
+"""The 14-day clean-up of an exchange branch reads the `through` of a receipt of the partner, and not the state of a
+row alone (docs/designs/v05-exchange-room.md, sections 3.10 and 8).
 
 A receipt of the partner settles every line of the branch up to its `through`, also a line that receipt does not
 name: it names at most `records.RECEIPT_NOT_TAKEN` refusals, and the older ones of them keep the state
