@@ -1,4 +1,7 @@
+// The browser cases need Playwright and Chromium; without them they are skipped. Set CHROMIUM_PATH to use a system browser.
+// Set SHOTS to an existing folder to save the review pictures of the choice after Allow and of the rows in Settings.
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { test } = require("node:test");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -171,35 +174,101 @@ async function main() {
 
 test("join and Settings use the host’s answer for each agent", main);
 
-const { agentOf, withPage } = require("./test_onboard_page.js");
+const { agentOf, allowedOf, withPage } = require("./test_onboard_page.js");
+// Loaded before the first test puts its stand-ins on the globals.
 const browserAvailable = (() => {
-  try { require.resolve("playwright"); return true; } catch { return false; }
+  try { require("playwright"); return true; } catch { return false; }
 })();
 
-test("the preview and choices fit on a phone", { skip: !browserAvailable }, async () => {
-  const agent = agentOf("Rivet");
-  const text = "/project/" + "pictures".repeat(28) + "/AGENTS.md\n<!-- exact instructions -->\n";
-  await withPage(async ({ page, list, cardIn, showList, streamOf }) => {
-    await page.route("**/api/agents/rules**", route => {
-      if (route.request().method() === "POST") {
-        const body = route.request().postDataJSON();
-        return route.fulfill({ json: { agent: body.agent, answer: body.answer, attention: [] } });
+// The words that the server sends, for an invented folder with a long path.
+function serverPreviews(folder, programs) {
+  return JSON.parse(execFileSync("python3", ["-I", "-B", "-c", [
+    "import json, os, sys, tempfile",
+    "from dataclasses import asdict",
+    "sys.path.insert(0, sys.argv[1])",
+    "from parlor_room.onboard import agent_rules",
+    "with tempfile.TemporaryDirectory() as made:",
+    "    real = os.path.realpath(made)",
+    "    found = {name: asdict(agent_rules.preview(name, real)) for name in sys.argv[3:]}",
+    "print(json.dumps(found).replace(real, sys.argv[2]))",
+  ].join("\n"), path.join(__dirname, ".."), folder, ...programs], { encoding: "utf8" }));
+}
+
+for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
+  test(`the choice after Allow and in Settings on a ${view}`, { skip: !browserAvailable }, async () => {
+    const previews = serverPreviews(`/project/${"pictures".repeat(14)}`, ["claude", "codex"]);
+    const agents = [agentOf("Rivet"), allowedOf("Moss", { program: "codex" }), allowedOf("Kite")];
+    const programs = new Map(agents.map(({ id, program }) => [id, program]));
+    const answers = new Map();
+    await withPage(async ({ page, list, cardIn, showList, streamOf, hasFocus }) => {
+      await page.route("**/api/agents/rules**", route => {
+        if (route.request().method() === "POST") {
+          const body = route.request().postDataJSON();
+          answers.set(body.agent, body.answer);
+          return route.fulfill({ json: { agent: body.agent, answer: body.answer, attention: [] } });
+        }
+        const id = new URL(route.request().url()).searchParams.get("agent");
+        return route.fulfill({ json: { agent: id, ...previews[programs.get(id)], answer: answers.get(id) ?? null } });
+      });
+      const shot = (name, target = page) => process.env.SHOTS &&
+        target.screenshot({ path: path.join(process.env.SHOTS, `rule-choice-${name}-${view}.png`) });
+      // The preview stands before both buttons, whole and within the width.
+      const offers = async (place, { text, additions, answers: [yes, no] }) => {
+        const block = place.locator("pre");
+        await block.waitFor();
+        assert.equal(await block.textContent(), text);
+        for (const { path: destination } of additions) assert.ok(text.includes(destination));
+        assert.ok(await block.evaluate(node => node.scrollWidth <= node.clientWidth));
+        const { y } = await block.boundingBox();
+        for (const name of [yes, no]) {
+          const button = place.getByRole("button", { name, exact: true });
+          assert.ok(await button.isVisible(), name);
+          assert.ok((await button.boundingBox()).y > y, name);
+          assert.equal(await hasFocus(button), false, name);
+        }
+        return y;
+      };
+      const { height } = page.viewportSize();
+
+      await showList();
+      await cardIn(list, "Rivet").getByRole("button", { name: "Allow", exact: true }).click();
+      const dialog = page.locator("dialog").filter({ has: page.getByRole("heading", { name: /project instructions for Rivet/i }) });
+      assert.equal(previews.claude.additions.length, 2);
+      assert.ok(await offers(dialog, previews.claude) < height, "the preview is in view when the choice opens");
+      await shot("after-allow");
+      if (process.env.SHOTS) {
+        await page.setViewportSize({ width, height: 2400 });
+        await shot("after-allow-whole", dialog);
+        await page.setViewportSize({ width, height });
       }
-      return route.fulfill({ json: {
-        agent: agent.id, version: 1, question: "Project instructions?", text, answers: ["Add", "Decline"], answer: null,
-      } });
-    });
-    await showList();
-    await cardIn(list, "Rivet").getByRole("button", { name: "Allow", exact: true }).click();
-    const dialog = page.locator("dialog").filter({ has: page.getByRole("heading", { name: /project instructions for Rivet/i }) });
-    const block = dialog.locator("pre");
-    await block.waitFor();
-    assert.equal(await block.textContent(), text);
-    assert.ok(await block.evaluate(node => node.scrollWidth <= node.clientWidth));
-    assert.ok(await dialog.getByRole("button", { name: "Add" }).isVisible());
-    await dialog.getByRole("button", { name: "Decline" }).focus();
-    await page.keyboard.press("Enter");
-    await dialog.waitFor({ state: "hidden" });
-    await streamOf(agent.id);
-  }, { width: 360, agents: [agent] });
-});
+      await dialog.getByRole("button", { name: previews.claude.answers[1], exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor({ state: "hidden" });
+      await streamOf("claude-rivet");
+      assert.deepEqual([...answers], [["claude-rivet", "no"]]);
+
+      await page.reload();
+      await page.waitForFunction(() => document.documentElement.dataset.look);
+      await list.getByText("Kite").first().waitFor({ state: "attached" });
+      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
+      const settings = page.locator("#settings-dialog");
+      if (view === "desktop") await settings.getByRole("button", { name: "Agents", exact: true }).click();
+      const row = label => settings.locator(".agents-setting-row").filter({ hasText: label });
+      await offers(row("Kite"), previews.claude);
+      await offers(row("Moss"), previews.codex);
+      await row("Rivet").getByText("Reading project instructions").waitFor({ state: "detached" });
+      assert.equal(await row("Rivet").locator("pre").count(), 0, "a declined offer stays away after a reload");
+      await row("Kite").scrollIntoViewIfNeeded();
+      await shot("settings");
+      if (process.env.SHOTS) {
+        // The window of Settings scrolls inside. For a picture of one whole row it takes the height of its content.
+        await page.setViewportSize({ width, height: 2400 });
+        await page.addStyleTag({ content: `#settings-dialog, #settings-dialog .settings-main {
+          height: auto !important; max-height: none !important; overflow: visible !important; }` });
+        await shot("settings-row-whole", row("Kite"));
+        await shot("settings-row-short-block", row("Moss"));
+      }
+    }, { width, agents });
+  });
+}
