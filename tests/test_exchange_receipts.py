@@ -1,4 +1,4 @@
-"""Receipts and the state of an own message (docs/designs/v05-exchange-room.md, section 7, task 11).
+"""Receipts and the state of an own message (docs/designs/v05-exchange-room.md).
 
 One table per promise, with the like cases together. Every site, member and text is invented, every pairing
 value is made at run time, and every folder is a temporary one. Nothing here reaches a host.

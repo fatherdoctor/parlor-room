@@ -1,4 +1,4 @@
-"""The seams of the exchange in the room (docs/designs/v05-exchange-room.md, section 7, task 4): the schema hook of
+"""The seams of the exchange in the room (docs/designs/v05-exchange-room.md): the schema hook of
 the store, the trigger source `external`, and the snapshot key `exchange`.
 
 The order of `pipeline.external_post` over a fake of each gate is in tests/test_room_pipeline.py. Here the store, the

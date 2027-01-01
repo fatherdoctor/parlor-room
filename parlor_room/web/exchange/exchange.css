@@ -1,4 +1,4 @@
-/* The exchange room of the page (docs/designs/v05-exchange-room.md, section 7, task 25). The bar above a shared room
+/* The exchange room of the page (docs/designs/v05-exchange-room.md). The bar above a shared room
    is there only while something is wrong with the link, and its lines are quiet, as the notices of the footer are. The
    menu entry and the Settings section take the styles of the menu and of the dialog. The colors are the tokens of
    app.css; this file names no color of its own. */

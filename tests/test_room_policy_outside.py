@@ -1,5 +1,4 @@
-"""The limits that a shared room holds for one outside member (docs/designs/v05-exchange-room.md, section 7,
-task 21).
+"""The limits that a shared room holds for one outside member (docs/designs/v05-exchange-room.md).
 
 One table per promise, with the like cases together. The room is a real shared one in a temporary folder, and the
 partner is the fake South of `exchange_fakes`, whose roster states the outside members. Every site, member and

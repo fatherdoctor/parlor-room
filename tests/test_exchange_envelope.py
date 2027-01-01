@@ -1,5 +1,5 @@
-"""The envelope and the chunk line of the exchange room (docs/designs/v05-exchange-room.md, section 7,
-task 6): sections 3.2 and 3.10, and steps 5 and 6 of section 3.6.
+"""The envelope and the chunk line of the exchange room (docs/designs/v05-exchange-room.md):
+sections 3.2 and 3.10, and steps 5 and 6 of section 3.6.
 
 One table per promise, over the envelopes of the contract fixture. Every site, member and text is invented,
 and each pairing value is made at run time by the fakes.

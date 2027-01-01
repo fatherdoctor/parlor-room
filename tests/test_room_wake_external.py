@@ -1,4 +1,4 @@
-"""An ask of the other site's operator is an automatic wake (docs/designs/v05-exchange-room.md, section 7, task 20).
+"""An ask of the other site's operator is an automatic wake (docs/designs/v05-exchange-room.md).
 
 The setup, the stand-ins and the simulated clock are those of `test_room_wake.py`, with one more room: a shared room
 with an exchange. Its key file is a real file in the folder of the test, written from the record of the fakes

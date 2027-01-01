@@ -1,4 +1,4 @@
-"""The outbox of the exchange room and its check for secrets (docs/designs/v05-exchange-room.md, section 7, task 8).
+"""The outbox of the exchange room and its check for secrets (docs/designs/v05-exchange-room.md).
 
 The room is a real one in a temporary folder, with a real key file, and the partner is the fake South, which holds
 the same pairing: what North numbers, South takes. Sites, members and text are invented, and every private value is

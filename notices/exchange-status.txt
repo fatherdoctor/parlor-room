@@ -1,7 +1,7 @@
 Sources of the exchange status in the page module: parlor_room/web/exchange/status.js
 
 One source is named for this file (docs/designs/v05-exchange-room.md, section 6, "Uncertain delivery across a
-reconnect", and section 7, task 26):
+reconnect"):
 
 - OpenClaw (MIT), ui/src/pages/chat/chat-outbox-retry.ts:17-73 at commit 45efc6cf1bad: a scheduler that keeps one
   retry timer for each key. Nothing of it is adapted or copied: the design takes no retry from the page, and

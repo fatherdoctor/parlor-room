@@ -1,5 +1,5 @@
 """The skeleton of the exchange room: the shared records, the start check, the contract fixture, the fakes and
-the stand-in server of the carrier socket (docs/designs/v05-exchange-room.md, section 7, task 2).
+the stand-in server of the carrier socket (docs/designs/v05-exchange-room.md).
 
 One table per promise, with the like cases together. Every site, member and text is invented, each pairing
 value is made at run time, and the only socket is a Unix socket in a temporary folder.

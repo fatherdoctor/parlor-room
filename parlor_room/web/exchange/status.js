@@ -1,5 +1,5 @@
 // The exchange room of the page: the bar above a shared room, the held banner, the habit stop, and the cut and the
-// removal at the end of the Exchange window (docs/designs/v05-exchange-room.md, section 7, task 26). The mark of a
+// removal at the end of the Exchange window (docs/designs/v05-exchange-room.md). The mark of a
 // message is drawn with its row (room-feed/message.js). The words below are the shared words of parlor_room/exchange/records.py; tests/test_exchange_status.js reads the real tuples from
 // that file, the removal words from parlor_room/exchange/api.py and the contract fixture from
 // tests/exchange_fakes.py, and compares them with the mirrors here, so a word added on one side alone turns
@@ -276,7 +276,7 @@ function openSharedId({ sessions = [], activeId = null, rooms = {} }) {
   return kind === "shared" ? entry.id : null;
 }
 
-// The part of the banner slot (task 25's slot "banner"): the bar of the open shared room. It shows what the person may
+// The part of the slot "banner": the bar of the open shared room. It shows what the person may
 // read and offers what they may write. index.js draws it in the part of that slot once the room's snapshot carries its
 // `exchange` key.
 export function ExchangeStatusBanner() {
