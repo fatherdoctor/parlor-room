@@ -8,7 +8,7 @@ import { followSessions, message, upcalls } from "./legacy-dom.js";
 import { identityEnded } from "./me.js";
 import { createSlice } from "./store.js";
 
-// `rooms[id]` is the last snapshot of a room, with the keys the server gave it, and `connection`: the same four words
+// `rooms[id]` is the last snapshot of a room, with the keys the server gave it, and `connection`: the same five words
 // a session's state uses. Only this module writes it.
 const roomsSlice = createSlice("rooms", {});
 
@@ -92,6 +92,7 @@ export function connectSession() {
   let rotationTimer = null;
   let heartbeatTimer = null;
   let checkingAccess = false;
+  let limited = false;
   function heard() {
     clearTimeout(heartbeatTimer);
     heartbeatTimer = setTimeout(silent, STALL_MS);
@@ -105,7 +106,7 @@ export function connectSession() {
       renderSessions();
       renderFooter();
       heartbeatTimer = setTimeout(silent, STALL_MS);
-    } else if (["stalled", "connecting", "disconnected"].includes(state.connection)) {
+    } else if (["stalled", "connecting", "disconnected", "limited"].includes(state.connection)) {
       console.info(`Parlor Room: no updates for ${id}; opening a new event stream`);
       connectSession();
     }
@@ -143,8 +144,20 @@ export function connectSession() {
       void disconnect();
     }, 3000);
   });
+  stream.addEventListener("too_many_streams", () => {
+    if (source !== stream) return;
+    limited = true;
+    heard();
+    clearTimeout(rotationTimer);
+    rotationTimer = null;
+    setConnection("limited");
+    state.pending = [];
+    renderSessions();
+    renderFooter();
+  });
   stream.addEventListener("heartbeat", () => {
     if (source !== stream) return;
+    limited = false;
     heard();
     const waited = state.answerPending;
     state.answerPending = false;
@@ -163,6 +176,7 @@ export function connectSession() {
       return;
     }
     if (!snapshot || typeof snapshot !== "object") return;
+    limited = false;
     heard();
     clearTimeout(rotationTimer);
     rotationTimer = null;
@@ -246,6 +260,17 @@ export function connectSession() {
     renderFooter();
   });
   stream.addEventListener("error", () => {
+    if (source !== stream) return;
+    if (limited) {
+      // The server ended this attempt right after `too_many_streams`; EventSource retries on its own.
+      limited = false;
+      if (typeof EventSource.CLOSED === "number" && stream.readyState === EventSource.CLOSED) {
+        setTimeout(() => {
+          if (source === stream && !document.hidden) connectSession();
+        }, 2000);
+      }
+      return;
+    }
     if (rotationTimer === null) void disconnect();
   });
 }

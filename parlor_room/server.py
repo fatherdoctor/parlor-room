@@ -499,14 +499,33 @@ class Handler(SignIn, BaseHTTPRequestHandler):
             self.json_response(429, {"error": "Too many history requests", "retry_after": wait}, retry_after=wait)
         return not wait
 
+    def wants_event_stream(self):
+        """Whether the request asked for an event stream, as browser EventSource does."""
+        return any(part.split(";", 1)[0].strip().lower() == "text/event-stream"
+                   for header in self.headers.get_all("Accept", [])
+                   for part in header.split(","))
+
+    def stream_limit(self):
+        """Tell a browser EventSource that no stream slot is free, without holding one; other clients keep 503."""
+        if not self.wants_event_stream():
+            self.json_response(503, {"error": "Too many streams"})
+            return
+        self.headers_for(200, "text/event-stream; charset=utf-8")
+        self.end_headers()
+        try:
+            self.wfile.write(b"retry: 2000\n\nevent: too_many_streams\ndata: {}\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
     def events(self, snapshots, principal):
         # The account first: a person at their own limit takes no stream of the site, not even for a moment.
         if not self.server.account_streams.acquire(principal.account_id):
-            self.json_response(503, {"error": "Too many streams"})
+            self.stream_limit()
             return
         try:
             if not self.server.streams.acquire(blocking=False):
-                self.json_response(503, {"error": "Too many streams"})
+                self.stream_limit()
                 return
             try:
                 self.stream(snapshots, lambda: self.stands_for(self.principal(), principal))
