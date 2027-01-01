@@ -99,7 +99,7 @@
 
 /* A wide page has calm grays, the same with every color set. They stand on `body`, because a color set writes its shades on
    the root element: here only its main color, and what follows it, reaches the page. */
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] body {
     --page: #212121;
     --text: #ececec;
@@ -153,13 +153,13 @@
 [data-look="clubhouse"] #mobile-session-list .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] #mobile-session-list .session-button strong { font-weight: 700; }
 [data-look="clubhouse"] #mobile-session-list .list-heading { padding-inline-start: calc(.65rem + 4px); }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
   [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
   [data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
   [data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
 }
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] :is(.wordmark, .topbar h1) { font-size: .8125rem; font-weight: 500; }
   [data-look="clubhouse"] .quick-links { border-block-start: 0; }
   [data-look="clubhouse"] .composer-context li { border-color: transparent; }
@@ -175,7 +175,7 @@
 
 /* The set "Charcoal" on a phone: the talk is a sheet with round corners below a darker head, and the round buttons have a
    ground. A wide page has the same form with every set. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .room-head) { position: relative; border-block-end: 0; }
   [data-look="clubhouse"][data-colors="charcoal"] .topbar { z-index: 3; }
   [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar:not(:has(~ .active-view > .active-view-body > .room)), .room-head)::after {
@@ -358,7 +358,7 @@
 [data-look="clubhouse"] .face-row .face { --face: 34px; }
 [data-look="clubhouse"] .room .open-members { color: var(--muted); font-weight: 700; }
 [data-look="clubhouse"] .room-side { border-inline-start: 1px solid var(--line); background: var(--panel); }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); }
   [data-look="clubhouse"] .room-title h1 {
     /* At a very large text size the name still has to fit between two buttons. */
@@ -368,7 +368,7 @@
     line-height: 1.1;
   }
 }
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] :is(.room-title h1, .room-side h2) { font-size: .8125rem; font-weight: 500; line-height: 1.25; }
 }
 
@@ -394,7 +394,7 @@
 }
 
 /* On a phone a message is a bubble. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; margin: 7px 0 0 9px; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
   [data-look="clubhouse"] .room[data-form="direct"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .face { justify-self: end; margin: 7px 9px 0 0; }
@@ -428,7 +428,7 @@
 }
 /* On a wide page a one-on-one chat has text on the page, and only the person's own message has a ground
    (messages/bubble.css). A group room keeps the bubbles (room-feed/room-feed.css), with the corners and the faces of a phone. */
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 1.625rem; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 1.625rem; margin-block-end: .1875rem; padding-inline-start: 2.125rem; }
   [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: 4px 14px 14px; }
@@ -454,7 +454,7 @@
 [data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { padding: 6px 10px 6px 0; vertical-align: top; border: 0; border-block-end: 1px solid var(--line); }
 [data-look="clubhouse"] .message[data-kind] .copy th { background: none; color: var(--muted); }
 [data-look="clubhouse"] .message[data-kind] .copy a { color: inherit; }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
   [data-look="clubhouse"] .message[data-kind] .copy pre {
     border: 0;
@@ -465,7 +465,7 @@
   [data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--page); }
   [data-look="clubhouse"] .message[data-kind] .copy a { font-weight: 700; }
 }
-@media (min-width: 44.0625rem) {
+@media not ((max-width: 44rem) or ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--mark); }
   [data-look="clubhouse"] .message[data-kind] .copy a { font-weight: 600; }
 }
@@ -506,7 +506,7 @@
   color: var(--text);
   box-shadow: 0 8px 24px var(--shadow);
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
 [data-look="clubhouse"] .room .menu-items button {
@@ -586,6 +586,6 @@
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
 }
-@media (min-width: 50rem) {
+@media (min-width: 50rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] { --face: 48px; }
 }

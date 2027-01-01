@@ -1,5 +1,6 @@
 // The shared room's view: its head, the feed, the members, and the operator's own post. The markup is the same for every
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
+import { PHONE } from "../shell/phone.js";
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
@@ -292,15 +293,16 @@ function RoomDialog({ title, onClose, children }) {
 // The faces in the head: each one is a button that opens the menu of its member at once. A phone has room for two full
 // faces beside the title, so the name of the room stands whole; with more members the rest stand behind the button
 // "+N", which opens the list. A wide page shows every face.
-const PHONE = "(max-width: 49.99rem)";
-const places = () => (matchMedia(PHONE).matches ? 2 : Infinity);
+const COMPACT_ROOM = "(max-width: 49.99rem)";
+const isCompactRoom = () => matchMedia(COMPACT_ROOM).matches || matchMedia(PHONE).matches;
+const places = () => (isCompactRoom() ? 2 : Infinity);
 function usePlaces() {
   const [count, setCount] = useState(places);
   useEffect(() => {
     const read = () => setCount(places());
-    const query = matchMedia(PHONE);
-    query.addEventListener("change", read);
-    return () => query.removeEventListener("change", read);
+    const queries = [COMPACT_ROOM, PHONE].map(query => matchMedia(query));
+    for (const query of queries) query.addEventListener("change", read);
+    return () => { for (const query of queries) query.removeEventListener("change", read); };
   }, []);
   return count;
 }
@@ -400,7 +402,7 @@ function KindEntry() {
 // The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+N".
 function MembersEntry() {
   const entry = activeRoom(getState());
-  if (!entry || !matchMedia(PHONE).matches) return null;
+  if (!entry || !isCompactRoom()) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     document.getElementById("open-menu").focus();
     setRoomUi("listing", entry.id, true);

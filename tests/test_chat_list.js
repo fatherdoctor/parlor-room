@@ -49,7 +49,7 @@ globalThis.document = {
   createTextNode: text => new Node(null, text),
 };
 
-const { css, declarations, web } = require("./web_source.js");
+const { css, declarations, moduleScript, web } = require("./web_source.js");
 const page = name => import(pathToFileURL(path.join(web, name)).href);
 
 // The body is not indented: it is one script that needs a function only to wait for the imports.
@@ -295,7 +295,12 @@ function makeEventTarget() {
   };
 }
 
-function makeChatListEnv({ mobile }) {
+function makeChatListEnv({ mobile, viewport }) {
+  const matches = query => query.split(",").some(part => {
+    const bounds = [...part.matchAll(/\(max-(width|height): (\d+)rem\)/g)];
+    return bounds.every(([, axis, limit]) => viewport[axis] <= Number(limit) * 16)
+      && (!part.includes("(pointer: coarse)") || viewport.touch);
+  });
   const body = { tag: "body" };
   let activeElement = body;
   let openDialog = false;
@@ -346,7 +351,7 @@ function makeChatListEnv({ mobile }) {
   };
 
   const chatEnv = {
-    window: { matchMedia: query => (assert.equal(query, "(max-width: 44rem)"), media) },
+    window: { matchMedia: query => viewport ? { ...media, matches: matches(query) } : media },
     document: doc,
     drawer: sessionDrawer,
     rail: sessionRail,
@@ -354,7 +359,7 @@ function makeChatListEnv({ mobile }) {
     refreshSessionSummaries: () => { refreshes += 1; },
   };
   vm.createContext(chatEnv);
-  vm.runInContext(declarations(["initSessionDrawer"]), chatEnv);
+  vm.runInContext(moduleScript("shell/phone.js") + "\n" + declarations(["initSessionDrawer"]), chatEnv);
   chatEnv.initSessionDrawer();
 
   return {
@@ -362,6 +367,20 @@ function makeChatListEnv({ mobile }) {
     setOpenDialog: value => { openDialog = value; },
     refreshes: () => refreshes,
   };
+}
+
+// The Chats button keeps opening the drawer when a phone turns sideways.
+for (const [width, height, touch, drawer] of [
+  [390, 844, true, true],
+  [844, 390, true, true],
+  [844, 390, false, false],
+  [844, 600, true, false],
+  [1024, 390, true, false],
+  [1280, 800, false, false],
+]) {
+  const env = makeChatListEnv({ viewport: { width, height, touch } });
+  env.sessionsButton.dispatch("click");
+  assert.equal(env.drawer.open, drawer, `Chats at ${width}x${height}, touch: ${touch}`);
 }
 
 // Mobile: open via menu button, ignore inside taps/drags, close on outside tap/click, restore focus, sync aria-expanded.

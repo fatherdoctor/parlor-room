@@ -1,5 +1,6 @@
 // The header menu: open and close, its entries with the `menu:*` slots, and the Connection details of the selected
 // session.
+import { PHONE } from "../shell/phone.js";
 import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { provide, useSlot } from "../core/slots.js";
@@ -48,7 +49,7 @@ function showDetails(field, sessionId) {
   const store = getState();
   const active = selectedEntry(store);
   const state = active && store.chats?.[active.id];
-  const narrow = matchMedia("(max-width: 44rem)").matches;
+  const narrow = matchMedia(PHONE).matches;
   const requested = narrow && sessionId === active?.id ? field : null;
   const rows = active ? detailRows(active, state, sessionStatus(state, active.label)[1], narrow)
     : [["Status", element("session-status-text").textContent]];
