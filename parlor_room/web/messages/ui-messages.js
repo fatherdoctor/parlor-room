@@ -212,7 +212,7 @@ export function renderEvents(state, resetScroll = false) {
   if (!found && drawnBefore?.found) resetScroll = true;
   // The one place that says which list is shown: the window, or the live one with what is on its way. Nothing works and
   // nothing waits in a window.
-  const view = found ? { ...state, older: undefined, events: found.events, earlier: found.earlier, outbox: undefined,
+  const view = found ? { ...state, older: undefined, events: found.events, earlier: found.earlier, week: found.week, outbox: undefined,
     answered: undefined, controls: null, status: "", pending: [], openChips: state.openChips ??= new Set() } : state;
   // The entry that brought the text of a message sent in this page takes over its mark. A picture that the agent shows is a
   // bubble of the agent, though its entry comes from a tool. The address of a picture needs the session.
@@ -317,6 +317,11 @@ export function renderEvents(state, resetScroll = false) {
   }
   events.querySelector(".load-earlier")?.remove();
   events.querySelector(".newest")?.remove();
+  events.querySelector(".week-end")?.remove();
+  // The mark belongs to the pages that were loaded: a live list that started again (`older` is gone) has none.
+  if (!view.earlier && view.week && (found || state.older)) {
+    events.prepend(textElement("p", "Older messages are not shown.", "empty week-end"));
+  }
   if (view.earlier) {
     const button = textElement("button", "Load earlier", "load-earlier");
     button.type = "button";
@@ -420,6 +425,7 @@ async function loadEarlier(state) {
     if (list === state) state.older = [...added, ...(state.older ?? [])];
     else list.events = [...added, ...list.events];
     list.earlier = page.earlier;
+    list.week = page.week === true;  // The history ends at the seven days and not at the start of the conversation.
     reconcileOutbox(state);
     if (active?.id === id) {
       const height = conversationHistory.scrollHeight;

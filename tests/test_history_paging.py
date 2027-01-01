@@ -184,6 +184,19 @@ class HistoryPagingTests(unittest.TestCase):
                 self.path.write_bytes(b"".join(encode(row) + b"\n" for row in rows))
                 self.check(expected)
 
+    def test_a_page_says_when_it_ends_at_the_seven_days(self):
+        """(the page, the hours of its records, whether it ends at the seven days, whether a page is before it)."""
+        cases = (("the seven days", [24 * 9, 5], True, False),
+                 ("the start", [5, 5], False, False),
+                 ("a cursor", [5] * (MAX_EVENTS + 1), False, True))
+        for name, ages, week, more in cases:
+            with self.subTest(end=name):
+                rows = [claude_row([f"message {number}"], hours) for number, hours in enumerate(ages)]
+                self.path.write_bytes(b"".join(encode(row) + b"\n" for row in rows))
+                adapter = TranscriptAdapter(self.path)
+                page = adapter.earlier_page(adapter.snapshot()["generation"], str(self.path.stat().st_size))
+                self.assertEqual((page["week"], page["earlier"] is not None), (week, more))
+
 
 class PictureTests(unittest.TestCase):
     """Claude records each picture as base64 text. It takes no place from the conversation."""

@@ -194,6 +194,25 @@ test("the status line says what the search does and what it left out", async () 
   }, { chats, answer: ({ q }) => q === "slow" ? held : answers[q] });
 });
 
+test("the status line gives the seven days when the answer names a chat that ended there", async () => {
+  const limit = "An agent's chat is searched for the last 7 days.";
+  const one = [hit("demo", "one")];
+  // (the text, the answer, the words).
+  const CASES = [
+    ["no hit and no such chat", { ...found([]), week: [] }, "No messages found"],
+    ["no hit and such a chat", { ...found([]), week: ["demo"] }, `No messages found ${limit}`],
+    ["a hit and no such chat", { ...found(one), week: [] }, "1 message found"],
+    ["a hit and two such chats", { ...found(one), week: ["demo", "other"] }, `1 message found ${limit}`],
+    ["a chat that left the list", { ...found([]), week: ["removed"] }, "No messages found"],
+  ];
+  await withPage(async page => {
+    for (const [text, , words] of CASES) {
+      await rail(page).locator("input").fill(text);
+      await says(rail(page), words);
+    }
+  }, { answer: ({ q }) => CASES.find(([text]) => text === q)[1] });
+});
+
 test("a chosen result opens its chat, and the drawer closes", async () => {
   const two = () => found([hit("other", "one"), hit("desk", "two")]);
   await withPage(async page => {

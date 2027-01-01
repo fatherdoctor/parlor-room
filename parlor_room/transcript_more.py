@@ -563,7 +563,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
     scan = _at("HistoryScan", HistoryScan)(
         _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - int(paging) - known.spent
     )
-    known.places = {}
+    # `ended`: this pass met a record older than the seven days, so its page is the last one and not the start.
+    known.places, known.ended = {}, False
     if self.format.record and not known.head:
         known.head = self.codex_head(source, info.st_size, scan)
         if not known.head:
@@ -618,6 +619,7 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
             if recorded is None:
                 continue
             if recorded < week:
+                known.ended = True
                 break
         display = [
             (index, entry)
@@ -690,7 +692,8 @@ def earlier_page(self, generation, end):
         raise ValueError("The conversation changed")
     # Only of Codex: the page is of a file that is no rollout of a known form, and has no rows.
     unsupported = {"unsupported": True} if isinstance(found, Unsupported) else {}
-    return {"events": found[0], "earlier": found[1], **unsupported}
+    # `week`: the page ends at the seven days, and older messages are not shown.
+    return {"events": found[0], "earlier": found[1], "week": self.before.ended, **unsupported}
 
 
 def decide(self, approval_id, decision, values=None, *, by=None):
