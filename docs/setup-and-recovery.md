@@ -105,9 +105,10 @@ If you cannot sign in on a browser after the update, add that device first befor
 
 - With passkeys on, sign in with a working passkey, or on another signed-in device open **Settings** > **Devices** >
   **Add a device** ([Sign-in with passkeys](sign-in.md#a-second-device)).
-- From your terminal, keep existing sign-ins and passkeys intact by running `./parlor-room enroll-device` for the
+- From your terminal, issue a link without resetting access by running `./parlor-room enroll-device` for the
   default site, or `./parlor-room enroll-device CONFIG` for an explicit configuration file (add `ORIGIN` if the site has
-  neither a `sign_in` block nor a loopback host, and `--account ID` if more than one account is enabled).
+  neither a `sign_in` block nor a loopback host, and `--account ID` if more than one account is enabled). At the
+  four-browser limit, completing passkey enrollment signs out the account's oldest browser; an ordinary link is refused.
 
 Reset access only when no working sign-in or passkey remains, and make sure the command targets the site you mean so
 you do not sign out a different site. **Warning:** resetting access revokes existing credentials on that site. In link
@@ -134,8 +135,9 @@ when working with an explicit configuration file. An isolated copy uses its [own
 With [passkeys](sign-in.md) on, `key` and `enroll-device` print a link that makes a passkey, and `key` removes the
 owner's passkeys first, after a question. What follows about links and cookies holds in both cases unless said there.
 
-To add a phone or desktop without ending existing sign-ins, run `./parlor-room enroll-device /path/to/local-config.json`
-from an operator terminal (or use **Settings** > **Devices** > **Add a device** on a signed-in passkey device). Reset
+To add a phone or desktop without resetting access, run `./parlor-room enroll-device /path/to/local-config.json`
+from an operator terminal (or use **Settings** > **Devices** > **Add a device** on a signed-in passkey device). At the
+four-browser limit, completing passkey enrollment signs out the account's oldest browser; an ordinary link is refused. Reset
 access only when you need to replace it, and pass the configuration path of the site you mean so you do not reset the
 default site: in link mode a reset revokes all sign-in links and browser sessions on that site immediately with no
 prompt, and in passkey mode it asks for confirmation and then removes the selected owner's passkeys, sessions and links
