@@ -423,6 +423,95 @@ test("wide settings text scales and color labels fit", async () => {
   } finally { await browser.close(); }
 });
 
+// The ways out of each window of the real page. A phone held sideways is wider than the wide page begins, and still has
+// the select and Done of a phone.
+const SCREENS = [["an upright phone", 390, 844, true], ["a phone held sideways", 932, 430, true],
+  ["a small phone held sideways", 844, 390, true], ["a computer", 1280, 800, false]];
+const WINDOWS = [["text-size", [["large", "Large"], ["small", "Small"], ["standard", "Standard"]]],
+  ["theme", [["dark", "Dark"], ["light", "Light"], ["system", "System"]]]];
+
+for (const [where, width, height, phone] of SCREENS) {
+  test(`on ${where}, ${width} x ${height}, every window of the settings can be closed`, async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try {
+      const page = await browser.newPage({ viewport: { width, height }, hasTouch: phone, isMobile: phone });
+      await page.addInitScript(() => {
+        window.EventSource = class extends EventTarget {
+          constructor() { super(); window.testStream = this; }
+          close() {}
+        };
+      });
+      await page.route("http://localhost/**", route => {
+        const file = new URL(route.request().url()).pathname;
+        if (file === "/api/sessions") {
+          return route.fulfill({ json: { site: {}, sessions: [{ id: "demo", label: "Demo chat", provider: "codex" }] } });
+        }
+        return serveApp(route, file);
+      });
+      await page.goto("http://localhost/#s=demo");
+      await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
+      await page.evaluate(() => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(
+        { status: "Ready", send: true, generation: "demo", events: [], pending: [] }) })));
+      const press = (x, y) => phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+      const closed = id => page.waitForFunction(name => !document.getElementById(name).open, id);
+
+      await page.locator("#open-menu").click();
+      await page.locator("#open-details").click();
+      await page.locator("#details-dialog[open]").waitFor();
+      await page.locator("#details-dialog form button").click();
+      await closed("details-dialog");
+
+      if (phone) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
+      for (const [name, choices] of WINDOWS) {
+        const id = `${name}-dialog`;
+        const dialog = page.locator(`#${id}`);
+        const done = dialog.getByRole("button", { name: "Done", exact: true });
+        const ways = [
+          ["Done", () => done.click()],
+          ["a press beside it", () => press(4, 4)],
+          ["Escape", () => page.keyboard.press("Escape")],
+        ].filter(([way]) => phone || way !== "Done");
+        for (const [index, [way, leave]] of ways.entries()) {
+          const words = `${where}, ${name}, ${way}`;
+          await page.locator(`#open-${name}`).click();
+          await dialog.and(page.locator("[open]")).waitFor();
+          const [value, label] = choices[index];
+          if (phone) await dialog.locator("select").selectOption(value);
+          else await dialog.getByRole("radio", { name: label, exact: true }).click();
+
+          const box = await dialog.boundingBox();
+          assert.ok(box.x > 4 && box.y > 4, `${words}: there is page beside the window: ${JSON.stringify(box)}`);
+          assert.equal(await done.isVisible(), phone, `${words}: Done is for a phone`);
+          if (phone) {
+            const button = await done.boundingBox();
+            assert.ok(button.y >= box.y && button.y + button.height <= Math.min(height, box.y + box.height),
+              `${words}: Done is in sight: ${JSON.stringify([button, box])}`);
+          }
+
+          // A tap becomes a click a moment later. This listener comes after the one of the page, so the page has answered.
+          await dialog.evaluate(node => {
+            window.pressed = null;
+            node.addEventListener("click", event => { window.pressed = event.target.id; }, { once: true });
+          });
+          await press(box.x + 6, box.y + box.height / 2);
+          await page.waitForFunction(() => window.pressed !== null);
+          assert.equal(await page.evaluate(() => window.pressed), id, `${words}: the press lands on the padding`);
+          assert.equal(await dialog.evaluate(node => node.open), true, `${words}: a press on the padding closes nothing`);
+
+          await leave();
+          await closed(id);
+          assert.equal(await dialog.locator("select").inputValue(), value, `${words}: the choice stays`);
+          if (name === "text-size") assert.equal(await page.evaluate(() => document.documentElement.dataset.textSize), value, words);
+          assert.equal(await page.locator("#settings-dialog").evaluate(node => node.open), true, `${words}: Settings stays open`);
+        }
+      }
+      await page.locator("#settings-dialog :is(.settings-close, .desktop-window-close) button:visible").click();
+      await closed("settings-dialog");
+    } finally { await browser.close(); }
+  });
+}
+
 test("the chat list opens Settings and each dialog returns focus to its button", async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   const sessions = Array.from({ length: 40 }, (_, i) => ({ id: `demo-${i}`, label: `Chat ${i}`, provider: "codex" }));

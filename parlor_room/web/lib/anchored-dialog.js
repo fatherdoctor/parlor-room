@@ -19,11 +19,8 @@ export function anchorDialog(dialog, opener, { phoneBackdrop = false } = {}) {
     dialog.style.top = `${top}px`;
   };
   const outside = event => {
-    if (event.target !== dialog) return;
-    if (phone.matches) {
-      if (phoneBackdrop) dialog.close();
-      return;
-    }
+    if (event.target !== dialog || (phone.matches && !phoneBackdrop)) return;
+    // A press on the padding of the dialog also lands on the dialog element, so its place decides.
     const box = dialog.getBoundingClientRect();
     if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
   };
