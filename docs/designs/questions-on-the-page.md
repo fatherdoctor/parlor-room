@@ -1,15 +1,17 @@
-# Questions on the page: the trials of card 5
+# Questions on the page: the trials and the entry shape
 
-Card 5 of this feature's board (the board runs from 2480 at card 1 to 2488 at card 9). It asks what a real Claude
-Code and a real Codex do with the asks that are not a tool permission — a question of the agent, a plan — and with
-the requests of the Codex app-server that are not `requestApproval`. Each ask gets a row: the version, what was
-done, what came, and **GO** or **HOLD**.
+This page asks what a real Claude Code and a real Codex do with the asks that are not a tool permission — a question
+of the agent, a plan — and with the requests of the Codex app-server that are not `requestApproval`. Each ask gets a
+row: the version, what was done, what came, and **GO** or **HOLD**.
+
+**It describes the code before the page could show these asks.** "Today" on this page means that state. What the page
+takes now is in `parlor_room/onboard/claude_permissions.py` for Claude, in `parlor_room/codex_approvals.py` for Codex,
+and in `parlor_room/questions.py` for the shape of a question.
 
 ## 1. Nothing was tried
 
-**No real Claude Code and no real Codex was started for this page.** The work that wrote it had no shell and no
-terminal of its own. It could read this repository, and nothing else. Both programs need a throwaway session on a
-host, and none could be made.
+**No real Claude Code and no real Codex was started for this page.** It rests on a reading of this repository alone.
+Both programs need a throwaway session on a host for the steps of section 5.
 
 So every row of the table in section 3 says **not tried**. No version is named anywhere on this page, because no
 version was read: the version column would hold the output of the program's own version flag, taken in the scratch
@@ -17,12 +19,11 @@ pane, and it holds nothing. No text, no time, no count and no transcript row on 
 marks say what each fact is:
 
 - **[code]** read in the files of this repository;
-- **[card]** the words of the card, not checked here;
+- **[given]** a rule or a quotation that this page starts from, not checked here;
 - **not tried** the step exists, and no one ran it.
 
-A row that was not tried is no finding either way. It is the absence of a measurement, and the rule of this card is
-that nothing is built on a guess. So each family stays in the terminal, and the cards behind this one do not start
-(section 6). No code changed with this page.
+A row that was not tried is no finding either way. It is the absence of a measurement, and this page draws no
+conclusion from it (section 6).
 
 ## 2. The families
 
@@ -39,8 +40,8 @@ that nothing is built on a guess. So each family stays in the terminal, and the 
 | F9 | Codex, its own question before a tool call | a question of Codex before a tool call | the labels of the question | not taken |
 | F10 | Codex, the question after a plan | a question that follows a plan | the labels of the question | not taken |
 
-F4 and F5 are not new: the adapter takes them already. They are on this page because the card asks for the fields
-that came and the answer that was taken, and neither was measured here.
+F4 and F5 are not new: the adapter takes them already. They are on this page because the fields that
+come and the answer that Codex takes belong to the same trials, and neither was measured here.
 
 ## 3. The trials: one table
 
@@ -169,14 +170,14 @@ Reach a plan in two separate scratch sessions. Use these hook replies.
 
 Record the resulting mode for each. Compare prompts for the same harmless changes in a fresh `default` session
   and after each plan allow, including actions covered by any permissions in the plan. Hold if any expected prompt
-  is skipped. The card's rule [card]: "Approve plan" may only be offered in a form after which Claude asks again before
+  is skipped. The rule [given]: "Approve plan" may only be offered in a form after which Claude asks again before
   each change that it would ask about in the mode `default`. A form that fails this is not offered, whatever the
   mode says afterwards.
 
-The card also quotes the hook reference at <https://code.claude.com/docs/en/hooks> as saying that a
+The hook reference at <https://code.claude.com/docs/en/hooks> is quoted here as saying that a
 `PermissionRequest` hook may allow both of these tools only with `updatedInput`, and that a question is answered by
-the original `questions` with an `answers` object from the question text to the label. **This page did not open that
-page**: no network was used. The quotation stands as **[card]**, and C1, C5 and the C8 trials are the steps that would test it.
+the original `questions` with an `answers` object from the question text to the label. **That reference was not opened
+for this page.** The quotation stands as **[given]**, and C1, C5 and the C8 trials are the steps that would test it.
 
 ### 5.4 X1 to X5: the way in
 
@@ -203,8 +204,8 @@ from a second connection of the same account, on a conversation that `thread/rea
   continues or asks arrive, and how long each lasts. From the second connection, unsubscribe and observe whether the
   thread unloads and work stops. Record the observation window if either is still running at its end.
 
-**HOLD if a conversation can go on working without its owner.** That is the rule of the card, and the reason X6
-stands on its own: a hold here drops cards 6, 7 and 8, and the Codex half of card 9.
+**HOLD if a conversation can go on working without its owner.** That is the reason X6 stands on its own: a hold here
+holds every Codex family that needs the second connection.
 
 ### 5.6 X7 to X13: the shapes
 
@@ -222,17 +223,15 @@ and the reply Codex accepted. Substitute invented values before publishing the o
 
 ## 6. What a hold does here
 
-- A hold leaves that family in the terminal. The page offers nothing for it, and the terminal asks as before.
-- With every row marked “not tried,” all dependent work stays on HOLD. This includes cards 6, 7 and 8 and
-  both providers’ work in card 9 wherever it depends on these trials.
-- When a family is tried and holds, its card is dropped or made smaller before it starts. When a family is tried and
-  goes, its card starts with the fields and the answers of that row, and with nothing else.
-- This page changes no code. What it records is that the trials are still to be run, and what each of them would
-  decide.
+- A hold means that the family belongs in the terminal: the page offers nothing for it, and the terminal asks as
+  before.
+- A row marked “not tried” gives this page no ground for a GO.
+- When a family is tried and goes, the page offers the fields and the answers of that row, and nothing else.
+- What this page records is the steps of the trials, and what each of them would decide.
 
-## 7. The entry shape of card 2
+## 7. The entry shape
 
-Card 2 builds the entry. Three shapes meet here, and they are not the same today [code]:
+Three shapes meet here, and they are not the same today [code]:
 
 - **The producer's line to the relay** (`parlor_room/permission_relay.py`). The Claude hook and the Gemini gate are
   producers: each opens, updates and closes requests, and the page answers through the relay. This is the shape of
@@ -245,8 +244,8 @@ Card 2 builds the entry. Three shapes meet here, and they are not the same today
   carries `{id, summary}` and nothing else, and the summary is one masked text that may hold more than one line: for
   a command approval the command and the directory on two lines, and for a file change a line that names the change
   and the change itself as JSON (`_approval_summary`, `_remember_changes`). So the examples of F4 to F10 show the
-  shape that card 2 would give those families **if** they came through the relay. That is a choice for card 2, not
-  what happens today.
+  shape that those families would have **if** they came through the relay. That is a choice for the build, not what
+  happens today.
 
 The examples use invented text and invented choice ids.
 
@@ -274,15 +273,15 @@ What the relay takes, and refuses the whole entry over [code, `read_content`]:
 `PERMISSION_TOOLS`, the choices are exactly the two of `PERMISSION_CHOICES` (Deny alone when `cut`), and the main
 part is not blank. **None** of the `Tool` names in the examples below is in that list today; the eight distinct ones
 are `claude Question`, `claude Plan`, `codex Command`, `codex File change`, `codex Tool question`, `codex
-Elicitation`, `codex Elicitation link` and `codex Question`, so card 2 must add the name of every family whose card
-it builds, and until it does, `permission_card` refuses that entry whole. The Codex families are a second question of
-their own: today their entries never reach `permission_card` at all (the bullet above), so adding a name to the list
-is not enough for them; card 2 must say which of the two paths they take.
+Elicitation`, `codex Elicitation link` and `codex Question`, so `permission_card` refuses each of these entries whole. A
+family needs its name in that list and its choices among those that `permission_card` takes. The Codex families are a
+second question of their own: today their entries never reach `permission_card` at all (the bullet above), so a change
+there is not enough for them, and the build must say which of the two paths they take.
 
-One thing the shape does not carry today, and card 2 must settle: the producer gets back **one** choice id and
+One thing the shape does not carry today, and the build must settle: the producer gets back **one** choice id and
 nothing else. That is enough for one tick, where each label is a choice of its own. It is not enough for several ticks
 (F2), a typed text (F1, F6) or the fields of a form (F7). For those the shape must grow, or the ask stays in the
-terminal; the examples below show the second. That is a question for card 2, not a measurement.
+terminal; the examples below show the second. That is a question of design, not a measurement.
 
 ### One example for each family
 
@@ -390,5 +389,5 @@ asks after it.
 One last thing of the shape, for every family: the `scope` line of a choice says what the terminal does when that
 choice **is** taken — the Gemini Deny row uses it for "Gemini stops what it was doing."
 (`parlor_room/transcript_more.py`, `GEMINI_PERMISSION_CHOICES`). It is optional today, and the examples above leave
-it out on some rows only by chance. Card 2 should give one for every choice, since a question of the agent stays open
+it out on some rows only by chance. Every choice should have one, since a question of the agent stays open
 until the person answers it in the terminal, and a line that says so is the only place the page can say it.
