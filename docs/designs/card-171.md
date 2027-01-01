@@ -1638,8 +1638,7 @@ expired in the meantime are gone. So a pause that ends never releases a burst.
 An **`ack` covering the trigger's `seq`** (`acked_through >= trigger_seq`), or the trigger becoming `consumed`,
 `cancelled` or `expired`, ends the wake work for that trigger. A `read` alone moves `deliveries` to `fetched` for
 visibility and does not stop the 30-minute repeat reminder, because a `read` response can be lost or cut off
-before the agent acknowledges it. An `ack` of an earlier message keeps the reminder for a later trigger
-(section 4.4).
+before the agent acknowledges it. An `ack` of an earlier message keeps the reminder for a later trigger.
 
 ### 6.4 What the operator sees
 
