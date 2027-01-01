@@ -117,9 +117,10 @@ def _hits(query, rows, info, step, at, recorded, room, seen, allowed=None):
         identifier = event_id(info, step, index)
         if identifier in seen or (allowed is not None and identifier not in allowed):
             continue
-        # The line that names a file, with its path, is no text to find.
+        # A line that names a file: the search takes its name beside its question, and never its path or its ID.
         named = row.role == "user" and files.shown(row.text)
-        preview = query.find(named[0] if named else row.text)
+        text = f"{named[0]}\n{named[2]}" if named else row.text
+        preview = query.find(text)
         if preview is None:
             continue
         if len(found) >= room:

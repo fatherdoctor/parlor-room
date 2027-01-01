@@ -24,6 +24,15 @@ from parlor_room.transcript_file import HISTORY_SECONDS, event_id, open_transcri
 
 COUNT = 300
 WORD = "needle"
+# One line that names a file, in the form a Claude or Gemini send writes it: this is the walk of a session with a
+# transcript file, and the line of its send carries the "@" (`files.reference`). The search takes the question of such
+# a message beside the name of the file; its path and its ID are no text to find.
+FILE_ID = "b" * 32
+ID_PART = FILE_ID[:16]
+NAME = "Kite notes.md"
+QUESTION = "Read this and say what it holds"
+PATH = f"/invented/pictures/files/{FILE_ID}/{NAME}"
+LINE = f'Attached file: "@{PATH}" (sent from the chat)'
 
 
 def stamp(seconds_ago):
@@ -248,6 +257,29 @@ class NotFoundTests(SearchTranscriptCase):
         self.assertEqual([hit.role for hit in hits], ["user"])
         self.assertEqual(hits[0].at, str(self.path.stat().st_size))
         self.assertTrue(complete)
+
+
+class FileNameTests(SearchTranscriptCase):
+    def test_a_file_is_found_by_its_name_and_never_by_its_path(self):
+        """(what the message holds, the query, the places of the rows of its record that give a hit). A message that
+        names a file is searched as its question beside the name of the file: the path and the ID are no text to find,
+        and no preview holds a path."""
+        cases = (
+            ("a word of the question", f"{QUESTION}\n\n{LINE}", "holds", [0]),
+            ("the name of the file", f"{QUESTION}\n\n{LINE}", "notes.md", [0]),
+            ("a part of the path", f"{QUESTION}\n\n{LINE}", "pictures", []),
+            ("a part of the ID", f"{QUESTION}\n\n{LINE}", ID_PART, []),
+            ("a name with no question", LINE, "notes.md", [0]),
+        )
+        for what, body, query, found in cases:
+            with self.subTest(message=what):
+                write(self.path, [claude_message(body, 10, 0, role="user")])
+                hits, complete = self.search(self.session(), query)
+                self.assertEqual([hit.id for hit in hits],
+                                 [f"{self.path.stat().st_ino}:{UUID(int=0)}:{place}" for place in found])
+                self.assertTrue(complete)
+                for hit in hits:
+                    self.assertNotIn("/", "".join(hit.preview), "A path stands in the preview of a hit")
 
 
 class WeekTests(SearchTranscriptCase):
