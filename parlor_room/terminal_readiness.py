@@ -373,8 +373,7 @@ def on_empty_prompt(rows, cursor_x, cursor_y, *, empty_rows=None, prompt_cursor_
             and (prompt_cursor_x is None or cursor_x == prompt_cursor_x))
 
 
-# A question of Claude Code that Stop may answer with Escape (docs/designs/stop-a-turn.md, section 4, step 2, and
-# the results for 2.1.356 and 2.1.358). The last row names the keys; the choices stand under the question.
+# Stop can dismiss a Claude Code question with Escape. The choices appear below the question, and the last row lists the keys.
 QUESTION_END = "esc to cancel"
 QUESTION_KEYS = ("tab to amend", "enter to confirm", "enter to select")
 QUESTION_HEAD = "Do you want to"
