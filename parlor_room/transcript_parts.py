@@ -762,7 +762,7 @@ def codex_made(item):
     complete has none."""
     if not codex_makes(item):
         return None
-    if item["type"] == "Extension" and (item.get("status") not in (None, "", "completed") or item.get("failure")):
+    if item["type"] == "Extension" and (item.get("status") != "completed" or item.get("failure")):
         return None
     result = item.get("result")
     if not isinstance(result, str):

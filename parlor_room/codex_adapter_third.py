@@ -19,7 +19,7 @@ from . import files, pictures, transcript
 from .codex_adapter_more import LIST_RETRY, SETTINGS, is_wider
 from .codex_adapter_parts import CodexRejected
 from .messages import validate_message
-from .transcript_parts import codex_made
+from .transcript_parts import codex_made, codex_makes
 
 MAX_HANDLES = 64  # The queued sends that stay editable. The oldest one goes first.
 INVALID_REQUEST = -32600
@@ -331,6 +331,7 @@ def _reset_history(self):
     self._placed = set()  # The names whose position is a place beside a live-only row, not one of the file.
     self._found_positions = {}  # Saved copies found by paging while a snapshot still uses their live positions.
     self._thread_path = None
+    self._made_places = {}  # By the ID of an item: the place of the newest record whose picture was judged.
     if self._saved:
         self.picture_evidence.clear()
         self.generated.clear()
@@ -397,6 +398,7 @@ class Rollout(transcript.TranscriptAdapter):
         self.evidence = {}
         self.made = set()  # The places of the pictures that Codex made.
         self.images = {}
+        self.judged = {}  # The place of the record behind each entry of `images`.
 
     def parsed(self, line, offset, info=None):
         try:
@@ -429,12 +431,14 @@ class Rollout(transcript.TranscriptAdapter):
                 if names:
                     self.evidence[item] = dict(names=names, hash=pictures.digest(text), time=stamp, turn=turn)
         made = row["payload"].get("item")
-        if item and isinstance(made, dict) and codex_made(made):
+        if item and isinstance(made, dict) and codex_makes(made):
             self.made.add(offset)
         self.identities[offset] = (item, turn)
         return stamp, offset, entries, context, None
 
-    def read(self, root, owner, previous, cursor, known=()):
+    def read(self, root, owner, previous, cursor, known=(), judged=None):
+        """`known` are the items whose picture is kept, and `judged` the places that earlier reads took pictures from."""
+        judged = judged or {}
         with open_rollout(root, self.path, owner) as (source, info):
             head = source.readline(transcript.MAX_TAIL + 1)
             if not head.endswith(b"\n"):
@@ -469,12 +473,18 @@ class Rollout(transcript.TranscriptAdapter):
             newest = {ids[0]: place for place, ids in sorted(self.identities.items())}
             for event in found[0]:
                 offset = int(event["id"].split(":")[1])
-                if (offset in self.made and (name := self.identities[offset][0]) not in known
-                        and newest[name] == offset):
+                name = self.identities[offset][0]
+                if not name or newest[name] != offset or not (offset in self.made or name in known):
+                    continue
+                # An older page can hold an earlier record of the item, after the later one left the newest window.
+                last = judged.get(name, -1)
+                if offset > last or (offset == last and name not in known):
                     # The scan drops the bytes of a picture, so its record is read again.
                     source.seek(offset)
                     made = json.loads(source.readline(transcript.MAX_RECORD + 1))
-                    self.images[name] = codex_made(made["payload"]["item"])
+                    item = made["payload"].get("item")
+                    self.images[name] = codex_made(item) if isinstance(item, dict) else None
+                    self.judged[name] = offset
             # A replacement during the scan can leave the first descriptor readable.
             with open_rollout(root, self.path, owner) as (check, now):
                 if ((now.st_dev, now.st_ino) != key or now.st_size < info.st_size
@@ -515,12 +525,24 @@ def _keep_made(self, images, thread):
     for name, encoded in images.items():
         try:
             clean = pictures.cleaned(base64.b64decode(encoded, validate=True), pictures.SHOW_BYTES)[1]
+        except (TypeError, ValueError, pictures.Refusal):
+            clean = None
+        try:
             if self.save_generated is not None:
                 self.save_generated(name, clean)
-                kept[name] = None
-            else:
-                kept[name] = pictures.Owner().issue(clean, "", thread, name, reuse=True)
-        except (TypeError, ValueError, OSError, pictures.Refusal):
+                if clean is not None:
+                    kept[name] = None
+            elif clean is not None:
+                owner = pictures.Owner()
+                receipt = owner.issue(clean, "", thread, name, reuse=True)
+                if owner.redeem(receipt, thread, name)[0] != clean:
+                    # The receipt goes last: a picture without one would be open to every caller of `get`.
+                    for extension in (*pictures.images.EXTENSIONS.values(), "txt", "json"):
+                        if not owner.place.delete(f"{receipt}.{extension}"):
+                            break
+                    receipt = owner.issue(clean, "", thread, name)
+                kept[name] = receipt
+        except (OSError, pictures.Refusal):
             continue
     return kept
 
@@ -602,12 +624,12 @@ def _saved_page(self, status, before=None):
     captured = identity()
     reader = Rollout(self._thread_path, self.thread_id)
     previous, cursor, known = self._rollout, self._positions.get(before), set(self.generated)
+    judged = self._made_places.copy()
     self._lock.release()
     try:
         with self.read_unlocked():
             try:
-                result = reader.read(self._root, self._file_owner, previous, cursor, known)
-                made = self._keep_made(reader.images, reader.thread)
+                result = reader.read(self._root, self._file_owner, previous, cursor, known, judged)
             except (OSError, ValueError, RecursionError, TypeError, KeyError):
                 result = False
     finally:
@@ -636,7 +658,12 @@ def _saved_page(self, status, before=None):
         positions[earlier] = position
     if before is None or self._rollout is previous:  # A late page never replaces what a newer refresh read.
         self._rollout = reader
-    self.generated.update(made)
+    if before is None or self._rollout is reader:
+        made = self._keep_made(reader.images, reader.thread)
+        for name in reader.images.keys() - made.keys():
+            self.generated.pop(name, None)
+        self.generated.update(made)
+        self._made_places.update(reader.judged)
     for name, position in positions.items():
         if before is not None and name in self._placed:
             self._found_positions[name] = position

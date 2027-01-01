@@ -430,7 +430,7 @@ class Session:
 
     def keep_generated(self, item, data):
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]
-        return self.picture_store.save_shown(self.id, item, receipt, data, "")
+        return self.picture_store.replace_generated(self.id, item, receipt, data)
 
     def take_late(self, store, recent):
         """Ask the gate of Gemini about the uncertain sends: only its account can compare the pictures. True for news."""
@@ -527,14 +527,16 @@ class Session:
                     event["message_id"] = users[value]
             elif value in calls:
                 call, receipt = calls[value]
+                # Codex on this account writes its picture straight into the list and gives no receipt. Over the link, a
+                # new receipt for the same item says that a later picture took the place of the kept one.
                 rows = [row for row in attached.get(("agent", call), [])
-                        if self.provider == "codex" or row["client_id"] == receipt]
+                        if receipt is None or row["client_id"] == receipt]
                 if not rows and receipt and left and (call, receipt) not in self.failed_pictures:
                     left -= 1
                     try:
                         data, caption = self.adapter.picture(receipt, call)
                         if self.provider == "codex":
-                            rows = [self.keep_generated(call, data)]
+                            rows = [store.replace_generated(self.id, call, receipt, data)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
                     except pictures.Refusal:
