@@ -68,7 +68,9 @@ function terminalQuestion({ summary, choices, parts, cut, kind, fields, link }) 
 export function cardsCover(session, state) {
   const pending = state.pending ?? [];
   return Boolean(session.approvals) && pending.length > 0 && pending.every(item =>
-    !heldItems.has(item) && (!terminalEntry(item) || terminalQuestion(item) !== null));
+    // The card of an unconfirmed answer stays there, with its buttons off.
+    (state.unconfirmed?.has(String(item.id)) || !heldItems.has(item))
+      && (!terminalEntry(item) || terminalQuestion(item) !== null));
 }
 
 // A card that comes, goes or changes can put another button under the finger. A press that began sooner than this after

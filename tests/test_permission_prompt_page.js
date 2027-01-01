@@ -216,7 +216,7 @@ test("the warning about an unconfirmed decision goes when the chat shows what be
     assert.equal(await notice.isVisible(), stays, name);
     if (stays) assert.equal(await notice.textContent(), before, name);
     if (name === "unsure") {
-      assert.match(before, /checking/i);
+      assert.equal(before, "Checking whether it arrived…");
       for (let second = 0; second < 60; second += 5) {
         await page.clock.fastForward(5000);
         await page.evaluate(() => window.testEmit("heartbeat", {}));
@@ -489,6 +489,8 @@ for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
     const { page, emit, buttons } = await open("gemini", viewport);
     const text = [`   ${longLine}`, `   ${"unbroken".repeat(40)}`, "     indented", "   the end"].join("\n");
     await emit([{ ...questions.gemini, parts: [command(text)] }]);
+    await settled(page);
+    await buttons.filter({ hasText: "Show all of it" }).click();
     await scrolling(page).waitFor();
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gemini-${view}.png` });
     assert.equal(await box(page).textContent(), text);
