@@ -8,7 +8,7 @@ import { SearchLine } from "./line.js";
 import { followChats, openFound } from "./open.js";
 
 const PAUSE_MS = 300;
-const NOTHING = Object.freeze({ state: "idle", results: [], more: false, unread: [], words: "" });
+const NOTHING = Object.freeze({ state: "idle", results: [], more: false, unread: [], week: [], words: "" });
 const EMPTY = Object.freeze({ text: "", scope: "all", ...NOTHING });
 
 export function init() {
@@ -18,10 +18,10 @@ export function init() {
 
   let quiet = false;  // true while an ask is only there to drop the one before it
   let shown = false;  // whether the last ask said its state at once
-  const finder = searcher(({ state, results, more, unread, words }) => {
+  const finder = searcher(({ state, results, more, unread, week, words }) => {
     if (quiet) return;
     shown = true;
-    change({ ...NOTHING, state, ...(results && { results, more, unread }), ...(words && { words }) });
+    change({ ...NOTHING, state, ...(results && { results, more, unread, week: week ?? [] }), ...(words && { words }) });
   });
 
   let timer = null;

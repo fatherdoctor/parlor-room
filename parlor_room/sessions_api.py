@@ -27,7 +27,8 @@ VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies"
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
                    "phase", "context", "last_reply")
 # `earlier` is the position of the page before this one: without it the page cannot ask for the next one.
-VIEWER_PAGE = ("events", "earlier")
+# `week` says when the history ended at the seven days and not at the start of the conversation.
+VIEWER_PAGE = ("events", "earlier", "week")
 # The values that a viewer always gets, whatever the session says.
 VIEWER_ROW_FIXED = {"send": False, "approvals": False}
 VIEWER_SNAPSHOT_FIXED = {"send": False, "pending": []}

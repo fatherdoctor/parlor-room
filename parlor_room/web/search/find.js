@@ -92,10 +92,10 @@ export function searcher(show) {
         words: outcome.trouble.status === 422 ? outcome.trouble.message : FAILED });
       return;
     }
-    // An answer that holds none of the three words shows no hit, no more and no chat left unread.
+    // An answer that holds none of the four words shows no hit, no more, no chat left unread and no seven-day end.
     const found = outcome?.answer ?? {};
     show({ text: now.text, chat: now.chat, state: "done", results: found.results ?? [],
-      more: found.more ?? false, unread: found.unread ?? [] });
+      more: found.more ?? false, unread: found.unread ?? [], week: Array.isArray(found.week) ? found.week : [] });
   }
 
   function ask(text, chat = null) {
@@ -171,5 +171,5 @@ export async function around(entry, hit, { generation, earlier } = {}) {
       people: Object.assign({}, ...oldest.map(item => item.people)),
     };
   }
-  return { events: oldest.flatMap(item => keep(item.events)), earlier: more };
+  return { events: oldest.flatMap(item => keep(item.events)), earlier: more, week: oldest.at(0).week === true };
 }

@@ -35,7 +35,7 @@ def rmtree_readonly(path):
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "guard"))
-import repo_guard  # noqa: E402
+import repo_guard
 
 ID = "AB" + "C-0" + "42"          # an invented work-item id
 TERM = "Lanternfish"              # an invented listed word

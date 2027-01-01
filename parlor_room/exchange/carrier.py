@@ -43,7 +43,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import module, records
-from .carrier_chunks import MAX_NUMBER, Branch, CarrierError, chunk_files, chunk_path
+from .carrier_chunks import MAX_NUMBER, Branch, CarrierError, chunk_files
 from .carrier_journal import Journal, matches, whole
 
 

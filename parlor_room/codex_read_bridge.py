@@ -27,6 +27,11 @@ the answer carries the adapter's own word: "edited", "removed", "gone", "refused
 before offers no change, answers such a packet with `{"accepted": false}`, and a refusal writes nothing, also not
 for a second request. Read-only clients, sends without a name and Stop stay on their existing paths.
 
+**A picture that Codex showed** (`parlor-room show`, docs/linking-agents.md). The command keeps the picture in the
+folder of this account for no chat yet. The bridge binds its ID to this thread and the item, once and on the disk,
+when the finished command item of this thread is that command and its output is the printed line; the `picture`
+request then gives the bytes as for a picture that Codex made. A bridge that starts later finds the binding again.
+
 **The reason of `health`** (docs/designs/relink-after-a-restart.md, section 8). `old_server`: the process of the note
 `app_server.json` answers at the app-server socket. The note lies beside the member file, and `onboard/attend.py`
 writes it. `not_open`: Codex answers, and the thread is not loaded in it. The bridge never loads one. Else None.
@@ -51,6 +56,7 @@ from pathlib import Path
 from . import files, pictures
 from .audit import audit
 from .codex_adapter import CodexAdapter, CodexRejected
+from .codex_adapter_parts import shown_saved
 # The size limit of a snapshot line and the small checks lie in the parts module; this module still gives each name.
 from .codex_read_bridge_parts import (CUT_MARK, SIZE_NOTICE, check_endpoint, checked_events, cut_text, input_enabled,
                                       recent_rows, server_at, snapshot_bytes, stamped_before, stamped_since, wire_json)
@@ -172,6 +178,14 @@ class HealthCodexAdapter(CodexAdapter):
 
         # Decisions hold the generation check across the adapter's own locking decide call.
         self._lock = threading.RLock()
+
+    # A view also binds the pictures of its finished `parlor-room show` commands to this thread (`shown_saved`).
+
+    def snapshot(self):
+        return shown_saved(self, super().snapshot())
+
+    def earlier_page(self, generation, before):
+        return shown_saved(self, super().earlier_page(generation, before))
 
     def _status(self, deadline=None):
         status = super()._status(deadline)

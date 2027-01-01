@@ -493,6 +493,40 @@ console.log("The active entry's kind picks a session's or a room's stream.");
   console.log("Resuming a chat keeps its history contiguous.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 
+// What stands above the oldest message after a page of history: the button, the line about older messages, or nothing.
+(async () => {
+  for (const [name, page, button, line] of [
+    ["a page that ends at the seven days", { earlier: null, week: true }, false, true],
+    ["a page that ends at the start", { earlier: null, week: false }, false, false],
+    ["a page with a cursor", { earlier: 2, week: false }, true, false],
+  ]) for (const view of ["live", "window", "opened"]) {
+    const list = {
+      dataset: {}, children: [], querySelectorAll: () => [],
+      querySelector: selector => list.children.find(node => `${node.className}`.split(" ").includes(selector.slice(1))) ?? null,
+      append(...nodes) { list.children.push(...nodes); },
+      prepend(...nodes) { list.children.unshift(...nodes); },
+      replaceChildren(...nodes) { list.children = nodes; },
+    };
+    const textElement = (tag, text, className) => ({ className, addEventListener() {},
+      remove() { list.children = list.children.filter(node => node !== this); } });
+    const env = {
+      active: { id: "codex" }, events: list, textElement, document: {}, URLSearchParams, sendAgain() {},
+      conversationHistory: { scrollHeight: 100, scrollTop: 0, clientHeight: 100 },
+      rowsInOrder: rows => rows, eventRows: rows => rows.map(() => textElement("article", "", "message")),
+      didNotArrive: () => false, isStep: () => false, hasPeerResultChanges: () => false, shownChips: () => new Map(),
+      helperCount: () => 0, reconcileOutbox() {}, renderSessionStatus() {}, setNotice: text => assert.fail(text),
+      request: async () => ({ events: [{ id: 3 }], ...page }),
+    };
+    vm.runInNewContext(`let displayedActivity = null;\n${declarations(["renderEvents", "sameTranscriptEvent", "loadEarlier"])}`, env);
+    const state = { generation: "g1", events: [{ id: 4 }], earlier: 4 };
+    if (view !== "live") state.found = { events: [{ id: 4 }], ...(view === "opened" ? page : { earlier: 4 }) };
+    if (view === "opened") env.renderEvents(state);
+    else await env.loadEarlier(state);
+    const shown = selector => list.querySelector(selector) !== null;
+    assert.deepEqual([shown(".load-earlier"), shown(".week-end")], [button, line], `${name}, ${view}`);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+
 // A touch in another tab ends the old cookie a moment before the browser has the new one: a 401 is asked again.
 (async () => {
   for (const [refusals, signIns] of [[1, 0], [2, 1]]) {

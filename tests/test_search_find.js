@@ -16,11 +16,11 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const WORD = "quokka";
 // The states as the page is told them, and the answer of a search.
 const hits = (id = "e1") => [{ chat: "alpha", id }];
-const answer = (results = hits(), more = false, unread = []) => ({ results, more, unread });
+const answer = (results = hits(), more = false, unread = [], week = []) => ({ results, more, unread, week });
 const busy = (text, chat = null) => ({ text, chat, state: "busy" });
 const idle = (text, chat = null) => ({ text, chat, state: "idle" });
-const done = (text, results = hits(), more = false, unread = [], chat = null) =>
-  ({ text, chat, state: "done", results, more, unread });
+const done = (text, results = hits(), more = false, unread = [], chat = null, week = []) =>
+  ({ text, chat, state: "done", results, more, unread, week });
 const failed = (text, words, chat = null) => ({ text, chat, state: "failed", words });
 
 // The query of an address as the page sent it, so a test can read one value of it without spelling out the encoding.
@@ -57,9 +57,9 @@ async function withServer(table, run) {
 // the item at their edge. The pages of a test answer by their cursor, so a wrong `before` fails the test.
 const event = id => ({ id, kind: "message", role: "assistant", text: `A line with ${id}` });
 const SESSION_PAGES = {
-  "100": { events: [event("e8"), event("e9")], earlier: "50" },
-  "50": { events: [event("e4"), event("e5"), event("e6"), event("e7")], earlier: "10" },
-  "10": { events: [event("e1"), event("e2"), event("e3")], earlier: null },
+  "100": { events: [event("e8"), event("e9")], earlier: "50", week: false },
+  "50": { events: [event("e4"), event("e5"), event("e6"), event("e7")], earlier: "10", week: false },
+  "10": { events: [event("e1"), event("e2"), event("e3")], earlier: null, week: false },
 };
 const sessionServer = {
   "/api/history": query => {
@@ -109,11 +109,17 @@ test("one ask names its text and its chat, and shows busy, done and failed", asy
     await ask(WORD);
     assert.deepEqual(shown, [busy(WORD), failed(WORD, "Search failed. Try again.")]);
   });
-  // An answer that holds none of the three words shows a search with no hit and no chat left unread.
+  // An answer that holds none of the four words shows a search with no hit, no chat left unread and no seven-day end.
   await withServer({ "/api/search": {} }, async () => {
     shown.length = 0;
     await ask(WORD);
     assert.deepEqual(shown, [busy(WORD), done(WORD, [], false, [])]);
+  });
+  // Chats whose walk ended at the seven days pass through to the page.
+  await withServer({ "/api/search": answer(hits(), false, [], ["alpha"]) }, async () => {
+    shown.length = 0;
+    await ask(WORD);
+    assert.deepEqual(shown, [busy(WORD), done(WORD, hits(), false, [], null, ["alpha"])]);
   });
 });
 
@@ -340,28 +346,34 @@ test("the pages around a hit of a session are joined oldest first, each event on
   await withServer(sessionServer, async asked => {
     // A hit on the first page that was read, and the `before` of the page below it.
     assert.deepEqual(await around(alpha, { id: "e9", at: "100" }, { generation: "g1" }),
-      { events: [event("e8"), event("e9")], earlier: "50" });
+      { events: [event("e8"), event("e9")], earlier: "50", week: false });
     assert.deepEqual(asked, ["/api/history?session=alpha&generation=g1&before=100"]);
     // A hit on the second page: the page above it is read too, and `earlier` is the one of the oldest page loaded.
     asked.length = 0;
     assert.deepEqual(await around(alpha, { id: "e7", at: "100" }, { generation: "g1" }),
-      { events: [event("e4"), event("e5"), event("e6"), event("e7"), event("e8"), event("e9")], earlier: "10" });
+      { events: [event("e4"), event("e5"), event("e6"), event("e7"), event("e8"), event("e9")], earlier: "10", week: false });
     assert.deepEqual(asked, ["/api/history?session=alpha&generation=g1&before=100",
       "/api/history?session=alpha&generation=g1&before=50"]);
     // A hit on the third page: every page down to the beginning is read and joined.
     asked.length = 0;
     assert.deepEqual(await around(alpha, { id: "e2", at: "100" }, { generation: "g1" }),
-      { events: ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"].map(event), earlier: null });
+      { events: ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"].map(event), earlier: null, week: false });
     // `at` is null: the walk begins where the messages that the page holds begin.
     asked.length = 0;
     assert.deepEqual(await around(alpha, { id: "e6", at: null }, { generation: "g1", earlier: "50" }),
-      { events: [event("e4"), event("e5"), event("e6"), event("e7")], earlier: "10" });
+      { events: [event("e4"), event("e5"), event("e6"), event("e7")], earlier: "10", week: false });
     assert.deepEqual(asked, ["/api/history?session=alpha&generation=g1&before=50"]);
     // No `at` and no `earlier`: there is no place to begin, so nothing is asked.
     asked.length = 0;
     assert.equal(await around(alpha, { id: "e9", at: null }, { generation: "g1", earlier: null }), null);
     assert.deepEqual(asked, []);
   });
+  // When the oldest loaded page ended at the seven days, the window keeps that flag.
+  await withServer({ "/api/history": () => Promise.resolve({ events: [event("e1")], earlier: null, week: true }) },
+    async () => {
+      assert.deepEqual(await around(alpha, { id: "e1", at: "10" }, { generation: "g1" }),
+        { events: [event("e1")], earlier: null, week: true });
+    });
 });
 
 test("the pages around a hit of a room join their messages, pictures and people", async () => {
@@ -429,7 +441,7 @@ test("a hit that no page holds gives null, four pages are the most, and an error
   const bare = query => (query.before === "100" ? { earlier: "50" } : SESSION_PAGES[query.before]);
   await withServer({ "/api/history": query => Promise.resolve(bare(query)) }, async asked => {
     assert.deepEqual(await around(alpha, { id: "e7", at: "100" }, { generation: "g1" }),
-      { events: [event("e4"), event("e5"), event("e6"), event("e7")], earlier: "10" });
+      { events: [event("e4"), event("e5"), event("e6"), event("e7")], earlier: "10", week: false });
     assert.deepEqual(asked.map(address => queryOf(address).before), ["100", "50"]);
   });
   // An error of a page goes to the caller and is not turned into null.

@@ -13,7 +13,7 @@ from ..room.pipeline import Refusal
 from ..sessions_api import hidden_ids
 from ..settings_api import read_hidden
 from ..transcript import TranscriptAdapter
-from .match import MAX_HITS
+from .match import MAX_HITS, WEEK
 from .pages import ENDED, search_pages
 from .room import search_room
 from .transcript import search_transcript
@@ -52,7 +52,9 @@ def search_chats(settings, query, chat=None):
             more = True  # the chat stopped at MAX_HITS with older messages unread
         else:
             unread.append(where)  # not read to its end: the page names the chat
-    return {"results": rows[:MAX_HITS], "more": more, "unread": unread}
+    # The chats that were read to the end of the seven days and have older messages: the page says that limit.
+    week = [where for where, _, whole in kept if whole == WEEK]
+    return {"results": rows[:MAX_HITS], "more": more, "unread": unread, "week": week}
 
 
 def _chats(settings, chat=None):

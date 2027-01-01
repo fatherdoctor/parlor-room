@@ -9,7 +9,11 @@ from typing import NamedTuple
 
 from .masking import mask_text
 from .messages import MessageError
-from .questions import _check_answer, entry_problem
+from .permission_cards import (
+    GEMINI_PERMISSION_CHOICES, MAX_SHORT, PERMISSION_CHOICES, PERMISSION_TOOLS, PERMISSION_WORDS, QUESTION_WORDS,
+    permission_card,
+)
+from .questions import _check_answer
 from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
@@ -32,31 +36,11 @@ MARK = 256
 # A run is looked at from its start only, so a long text costs one pass.
 PICTURE_TEXT = re.compile(rb"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16384,}")
 TURN_DURATION = object()
-# The permission requests that the page can show, by tool: the sentence of the card and the name of its main part.
-PERMISSION_TOOLS = {
-    "Bash": ("Claude wants to run a command", "Command"),
-    "Write": ("Claude wants to write a file", "File"),
-    "Edit": ("Claude wants to change a file", "File"),
-    "WebFetch": ("Claude wants to read a web page", "Address"),
-    "WebSearch": ("Claude wants to search the web", "Search for"),
-    "agy Command": ("Gemini wants to run a command", "Command"),
-    "agy Create file": ("Gemini wants to create a file", "File"),
-    "agy Pending edit": ("Gemini wants to change a file", "File"),
-    "agy File access": ("Gemini wants to access a file", "File"),
-}
-PERMISSION_CHOICES = [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}]
-GEMINI_PERMISSION_CHOICES = [PERMISSION_CHOICES[0], {**PERMISSION_CHOICES[1],
-                                                     "scope": "Gemini stops what it was doing."}]
-PERMISSION_WORDS = {"allow": "allowed", "deny": "denied"}
-QUESTION_TOOLS = {"AskUserQuestion": ("question", "Claude asks a question"),
-                  "ExitPlanMode": ("plan", "Claude wants to exit plan mode")}
-QUESTION_WORDS = {"answer": "answered", "allow": "approved", "deny": "declined"}
 # The lines about answered requests, which every snapshot carries: how many, how much text, how long the list is still
 # asked about one whose answer is unsure, and how long the line of one is.
 MAX_ANSWERED_LINES = 20
 MAX_ANSWERED_TEXT = 64_000
 UNSURE_SECONDS = 60
-MAX_SHORT = 120
 MAX_EVENTS = 80
 # A view with fewer messages than this reads further back, one bounded pass at each look.
 MIN_MESSAGES = 5
@@ -176,6 +160,8 @@ class ReadBefore:
         self.rows = self.unread = None
         self.upto = self.spent = 0  # `spent`: the bytes that this look took from the file, without picture text.
         self.places = {}  # The place of each row of the last pass, by the ID of the row.
+        self.ended = False  # True when the last pass stopped at a displayable record older than the seven days.
+        self.view_week = False  # True when the open view itself ended at the seven days with older records below.
         self.named = {}  # `picture_messages` of the rows that a view showed.
         # Of Codex: the thread of the verified first record, the last verified view, and by the place of a cursor the
         # rows without their other copy.
@@ -318,44 +304,6 @@ def codex_record(row, thread):
 
 
 CODEX_FORMAT = TranscriptFormat(lambda row: [], lambda row: None, "timestamp", record=codex_record)
-
-
-def permission_card(entry, provider="claude"):
-    """`(pending entry, short line)` for one entry of `permission_list`, or None. An entry is taken as a whole or not at
-    all: a card with a part or a choice less would be another question."""
-    if not isinstance(entry, dict) or set(entry) - {"cut", "kind", "fields"} != {"id", "context", "choices"}:
-        return None
-    identifier, context, cut = entry["id"], entry["context"], entry.get("cut", False)
-    if (not isinstance(identifier, str) or not re.fullmatch("[0-9a-f]{32}", identifier)
-            or "cut" in entry and cut is not True or not isinstance(context, dict) or next(iter(context), None) != "Tool"
-            or not all(isinstance(value, str) for value in context.values())):
-        return None
-    tool = context["Tool"]
-    card = {**{key: value for key, value in entry.items() if key != "context"},
-            "parts": [{"name": name, "text": value} for name, value in context.items() if name != "Tool"]}
-    if provider == "claude" and tool in QUESTION_TOOLS:
-        kind, card["summary"] = QUESTION_TOOLS[tool]
-        if card.get("kind") != kind or ("fields" in card) != (kind == "question") or entry_problem(card):
-            return None
-        whole = (context.get("Plan", "").strip() if kind == "plan"
-                 else next((part["text"].strip() for part in card["parts"] if part["text"].strip()), ""))
-    else:
-        gemini = provider == "gemini"
-        if (tool not in PERMISSION_TOOLS or {"kind", "fields"} & card.keys()
-                or gemini != tool.startswith("agy ") or gemini and cut):
-            return None
-        card["summary"], main = PERMISSION_TOOLS[tool]
-        choices = GEMINI_PERMISSION_CHOICES if gemini else PERMISSION_CHOICES[1:] if cut else PERMISSION_CHOICES
-        if card["choices"] != choices:
-            return None
-        whole = context.get(main, "").strip()
-    if not whole:
-        return None
-    short = whole.splitlines()[0].rstrip()
-    max_short = _at("MAX_SHORT", MAX_SHORT)
-    if short != whole or len(short) > max_short:
-        short = short[:max_short - 1] + "\u2026"
-    return card, short
 
 
 class GateUnreachable(OSError, RuntimeError):
@@ -540,6 +488,7 @@ def history(self, source, info, end, *, paging=False, before=None):
     if not paging and not isinstance(found, Unsupported):
         events, earlier = self.with_messages(source, info, *found)
         known.view = events, earlier
+        known.view_week = False if earlier is not None else (known.ended or known.view_week)
         # The session adds fields to snapshot rows. Keep the cached rows private.
         return [event.copy() for event in events], earlier
     return found
@@ -563,7 +512,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
     scan = _at("HistoryScan", HistoryScan)(
         _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - int(paging) - known.spent
     )
-    known.places = {}
+    # `ended`: this pass met a record older than the seven days, so its page is the last one and not the start.
+    known.places, known.ended = {}, False
     if self.format.record and not known.head:
         known.head = self.codex_head(source, info.st_size, scan)
         if not known.head:
@@ -614,11 +564,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
                 duration, timed = entries[2], None
                 ended = entries[1] if duration is None else None
             continue
-        if paging:
-            if recorded is None:
-                continue
-            if recorded < week:
-                break
+        if paging and recorded is None:
+            continue
         display = [
             (index, entry)
             for index, entry in enumerate(entries)
@@ -627,12 +574,17 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
         ]
         if not display:
             continue
+        if paging and recorded < week:
+            known.ended = True
+            break
         if len(newest_first) >= max_events:
             if recorded is None:
                 continue
             if paging or recorded < cutoff:
                 if recorded >= week:
                     earlier = stop + 1
+                else:
+                    known.ended = True
                 break
         for index, entry in reversed(display):
             if len(newest_first) >= max_events and (paging or (recorded is not None and recorded < cutoff)):
@@ -640,7 +592,10 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
                 self.picture_evidence.update(make_proofs(records[::-1]))
                 newest_first.reverse()
                 known.keep_copies(cursor, copies)
-                return newest_first, cursor if recorded is not None and recorded >= week else None
+                if recorded is not None and recorded >= week:
+                    return newest_first, cursor
+                known.ended = recorded is not None
+                return newest_first, None
             seen.add((step, index))
             event = {"id": make_id(info, step, index), "kind": entry.kind,
                      "role": entry.role, "text": entry.text}
@@ -690,7 +645,8 @@ def earlier_page(self, generation, end):
         raise ValueError("The conversation changed")
     # Only of Codex: the page is of a file that is no rollout of a known form, and has no rows.
     unsupported = {"unsupported": True} if isinstance(found, Unsupported) else {}
-    return {"events": found[0], "earlier": found[1], **unsupported}
+    # `week`: the page ends at the seven days, and older messages are not shown.
+    return {"events": found[0], "earlier": found[1], "week": self.before.ended, **unsupported}
 
 
 def decide(self, approval_id, decision, values=None, *, by=None):

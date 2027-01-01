@@ -14,7 +14,6 @@ from unittest.mock import patch
 from uuid import UUID
 
 from parlor_room import codex_read_bridge as bridge
-from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.local_socket import unix_server
 from parlor_room.sessions import Session
 from parlor_room.transcript import TranscriptAdapter

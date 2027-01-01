@@ -391,7 +391,7 @@ class RoomTests(SiteCase):
                 self.assertIs(listener.answer(second)["ok"], True)
 
     def test_no_token_reaches_an_answer_or_the_log(self):
-        room = self.rooms.create("Garden", ["scout"]).id
+        self.rooms.create("Garden", ["scout"])
         said = self.ask("read", token=OWN) + self.ask("read", token=SHARED) + self.ask("read", token=OWN, room="nowhere")
         for token in (OWN, SHARED, self.links["scout"].token_sha256):
             self.assertNotIn(token, said.decode() + self.log.getvalue())

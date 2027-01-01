@@ -129,6 +129,10 @@ of the chat list and the quick links. Under the field, choose **All chats** or,
 with a chat open, **This chat**. A line says how many messages were found, and
 which chats were not searched to the end.
 
+The chat of a Claude or Gemini agent is searched for the last 7 days, and the
+status line says so when older messages were left out. The messages that the
+chat shows when you open it are found also when they are older.
+
 If no answer comes within 15 seconds, the page says that the search failed or that
 the message could not be loaded. Press Enter to search again, or press the result again.
 
@@ -359,8 +363,8 @@ that waits, or one whose start the history has cut: **Load earlier** brings the 
 The transcript view uses the message and output fields available from each agent. Claude tool calls show
 their recorded inputs and text output. An image-only tool result shows an “Image not shown” label. When you stop a
 Claude or Gemini reply, the notice "[Request interrupted by user]" stands after the text so far. A long message of an
-agent, or your own to Claude or Gemini, is cut on the page and then ends with "[shortened]"; the agent has all of it. Older
-history still follows the session's normal history limits. Rapid requests for earlier messages are limited; the
+agent, or your own to Claude or Gemini, is cut on the page and then ends with "[shortened]"; the agent has all of it. In the
+chat of a Claude or Gemini agent, **Load earlier** goes back 7 days. When older messages are left out there, the line "Older messages are not shown." stands in its place. Rapid requests for earlier messages are limited; the
 page then says "Could not load earlier messages. Try again."
 
 ## A room

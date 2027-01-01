@@ -10,6 +10,9 @@ from ..messages import MessageError
 MIN_QUERY, MAX_QUERY = 2, 100     # characters of the query after its spaces were tidied
 MAX_HITS = 50                     # the most hits of one answer
 BEFORE, AFTER = 40, 120           # characters of a preview on each side of the match
+# In the place of True for "all was read": all of the last seven days was, and the walk ended there with older records
+# below it.
+WEEK = "week"
 
 _WHITESPACE = re.compile(r"\s+")
 _RUN = re.compile(r"[A-Za-z0-9]+")
