@@ -87,7 +87,8 @@ Each screen has one heading, one thing to do and one main button. A field has at
 Going back keeps what was typed, except a token and an invitation, which the page forgets when the screen closes.
 
 In the tables, **approved** marks words of the approved drawings; they are fixed. **Added** marks words that a
-case needs and the approved list does not have. The added words are still open (section 15, point 5).
+case needs and the approved list does not have. The builder shows the added words to the project owner with the first
+pictures of the page, and the project owner decides on them (section 15, point 5).
 
 ### 2.2 Screen 1: the repository and the way
 
@@ -1016,6 +1017,8 @@ Opened on 2026-12-29 unless a line says otherwise. Nothing was copied but the qu
 ---
 
 ## 15. Open points
+
+The project owner decides points 1 to 5.
 
 1. **The invitation in the page.** The approved second screen shows it. It ends the rule that no route shows a
    secret (section 6.1). **Recommendation:** yes. The two owners, the touches and the number stay.
