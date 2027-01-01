@@ -67,12 +67,12 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
   mask: radial-gradient(circle closest-side, transparent calc(100% - .21875rem), var(--text) calc(100% - .1875rem));
 }
 .gear { inline-size: 1.125rem; block-size: 1.125rem; fill: none; stroke: currentColor; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .rail-foot { block-size: 2.75rem; margin-inline: -.9rem; padding-inline: 1.55rem .4rem; }
   .rail-foot > .icon-button { margin-block-start: -1px; color: var(--muted); }
   #rail-settings span { display: none; }
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .rail-foot { padding-inline: max(.75rem, var(--corner-x), env(safe-area-inset-left, 0px)) max(.75rem, var(--corner-x)); }
   #rail-settings {
     display: inline-flex;
@@ -127,7 +127,7 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
 .own-color + .dialog-note { margin-block-end: .75rem; }
 
 .desktop-window-close, .settings-nav { display: none; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   dialog.desktop-window {
     max-width: calc(100% - 2rem);
     border-radius: .75rem;
@@ -160,7 +160,7 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
   .desktop-window-close { display: block; float: inline-end; margin: -.4rem -.8rem 0 .5rem; }
   .desktop-window-close button { min-width: 2.75rem; min-height: 2.75rem; border: 0; background: transparent; color: var(--muted); font-size: 1.5rem; cursor: pointer; }
 }
-@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) and (any-pointer: coarse) {
   dialog.desktop-window.settings-dialog { width: min(53.75rem, calc(100% - 2rem)); height: min(37.5rem, calc(var(--visible-height, 100vh) - 2rem)); }
   .settings-nav button, .device-link-window button { min-height: 44px; min-width: 44px; }
   .settings-section :is(.account > summary, .color-set) { min-block-size: 44px; }
@@ -168,7 +168,7 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
 }
 
 .display-choices { display: none; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   dialog.desktop-panel {
     position: fixed; inset: auto; margin: 0;
     max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
@@ -182,6 +182,6 @@ body:not(:has(.settings-section:not(:empty))) #rail-settings { display: none; }
   .display-choices button[aria-checked="true"] { background: var(--raised); font-weight: 700; }
   .display-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 }
-@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) and (any-pointer: coarse) {
   .desktop-panel button { min-height: 44px; min-width: 44px; }
 }

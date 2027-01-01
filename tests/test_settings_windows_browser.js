@@ -468,3 +468,80 @@ test("the chat list opens Settings and each dialog returns focus to its button",
     }
   } finally { await browser.close(); }
 });
+
+test("display settings can be dismissed on phones and on a wide page", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  const screens = [[390, 844, true], [932, 430, true], [844, 390, true], [1280, 800, false]];
+  const sessions = [1, 2].map(number => ({ id: `demo-${number}`, label: `Chat ${number}`, provider: "codex" }));
+  try {
+    for (const [width, height, hasTouch] of screens) {
+      const page = await browser.newPage({ viewport: { width, height }, hasTouch });
+      await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
+      await page.route("http://localhost/**", route => {
+        const file = new URL(route.request().url()).pathname;
+        if (file === "/api/sessions") return route.fulfill({ json: { site: {}, sessions } });
+        return serveApp(route, file);
+      });
+      await page.goto("http://localhost/");
+      await page.locator(".workspace[data-fresh]").waitFor();
+
+      const press = locator => hasTouch ? locator.tap() : locator.click();
+      const pressAt = (x, y) => hasTouch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+      const textSize = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+      const initialSize = await textSize();
+      await press(page.locator("#rail-settings"));
+      const settings = page.locator("#settings-dialog");
+      for (const id of ["text-size", "theme"]) {
+        const opener = settings.locator(`#open-${id}`);
+        const dialog = page.locator(`#${id}-dialog`);
+        const select = dialog.getByRole("combobox");
+        const done = dialog.locator('form[method="dialog"] button');
+        const where = `${id} at ${width} × ${height}`;
+
+        await press(opener);
+        await dialog.waitFor();
+        assert.equal(await select.isVisible(), hasTouch, where);
+        assert.equal(await done.isVisible(), hasTouch, where);
+        if (id === "text-size") {
+          if (hasTouch) await select.selectOption("large");
+          else await press(dialog.getByRole("radio", { name: "Large", exact: true }));
+          assert.ok(await textSize() > initialSize, where);
+        }
+        const chosenSize = await textSize();
+        const box = await dialog.boundingBox();
+        await pressAt(box.x + 4, box.y + 4);
+        assert.ok(await dialog.isVisible(), `${where}: padding keeps the window open`);
+
+        if (hasTouch) {
+          const inSight = await done.evaluate(button => {
+            const { left, right, top, bottom } = button.getBoundingClientRect();
+            return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight &&
+              button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+          });
+          assert.ok(inSight, `${where}: the close button is in sight`);
+          await press(done);
+          await dialog.waitFor({ state: "hidden" });
+          assert.equal(await textSize(), chosenSize, where);
+          await press(opener);
+        }
+
+        await pressAt(1, 1);
+        await dialog.waitFor({ state: "hidden" });
+        assert.equal(await textSize(), chosenSize, where);
+        await press(opener);
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        assert.equal(await textSize(), chosenSize, where);
+      }
+
+      await press(settings.locator('.settings-main > form[method="dialog"] button:visible'));
+      await settings.waitFor({ state: "hidden" });
+      await press(page.locator("#open-menu"));
+      await press(page.locator("#open-details"));
+      const details = page.locator("#details-dialog");
+      await press(details.locator('form[method="dialog"] button'));
+      await details.waitFor({ state: "hidden" });
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

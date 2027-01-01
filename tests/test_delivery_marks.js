@@ -606,7 +606,7 @@ function testNotSentMenu() {
     });
     vm.runInContext(`(() => {${read("vendor/preact-htm.js").replace(/export\s*\{([^}]*)\};?\s*$/,
       (_, names) => `Object.assign(globalThis, {${names.replace(/(\w+) as (\w+)/g, "$2: $1")}});`)}})();`, env);
-    for (const name of ["core/store.js", "lib/anchored-dialog.js", "messages/not-sent.js"]) {
+    for (const name of ["core/store.js", "shell/phone.js", "lib/anchored-dialog.js", "messages/not-sent.js"]) {
       vm.runInContext(read(name).replace(/^import .*;$/gm, "").replaceAll("export ", ""), env);
     }
     const activeSlice = env.createSlice("activeId", "rivet");
