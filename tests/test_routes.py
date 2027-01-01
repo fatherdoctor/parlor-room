@@ -78,6 +78,8 @@ class TableTests(unittest.TestCase):
             ("POST", "/api/agents/allow"): "agent_allow",
             ("POST", "/api/agents/not-now"): "agent_not_now",
             ("POST", "/api/agents/powers"): "agent_powers",
+            ("GET", "/api/agents/rules"): None,
+            ("POST", "/api/agents/rules"): "agent_rules",
             ("POST", "/api/agents/take-back"): "agent_take_back",
             ("POST", "/api/connect/approve"): "connect_approve",
             ("POST", "/api/connect/cancel"): "connect_cancel",

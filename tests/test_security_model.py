@@ -26,6 +26,12 @@ class SecurityModelTests(unittest.TestCase):
         exchange = {(method, path) for method, path, _ in records.ROUTES}
         if not exchange & set(listed):
             expected = {key: row for key, row in expected.items() if key not in exchange}
+        # Until the two Settings rows are published together, check their policy explicitly.
+        rules = {("GET", "/api/agents/rules"): ("owner", False),
+                 ("POST", "/api/agents/rules"): ("owner", True)}
+        self.assertEqual({key: expected[key] for key in rules}, rules)
+        if not rules.keys() & listed.keys():
+            listed.update(rules)
         self.assertEqual(listed, expected)
 
 
