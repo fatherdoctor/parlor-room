@@ -1,5 +1,5 @@
 // Disabled send button carries its exact reason on the button, a click never does nothing,
-// the terminal permission-prompt banner shows only when a permission prompt is open, and a refused text goes back
+// the line of an open question without a card shows only when such a question is open, and a refused text goes back
 // into an empty box only, keeping the generation it was sent with.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -8,6 +8,11 @@ const vm = require("node:vm");
 
 const { css, declarations, moduleScript } = require("./web_source.js");
 const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
+// The lines of a wait that the page cannot answer: an open question, and a dialog of the program itself.
+const WAITS = "Gemini waits for an answer that this page cannot show.";
+const DIALOG = "The program of Gemini shows a dialog of its own, such as a sign-in, a trust question or an update.";
+const UNREAD = "The screen of Gemini cannot be read now. Nothing was sent.";
+const names = text => text.includes(WAITS) || text.includes(DIALOG);
 
 function makeButton() {
   return {
@@ -79,7 +84,7 @@ function makeHarness(sessionOverrides = {}, stateOverrides = {}, draft = "Hello"
       "logBlockReason", "visibleBlockReason", "syncComposer", "renderActivity", "renderFooter", "takeUnreadBack", "keepStaleDraft",
       "answered", "SEND_ANSWER_MS", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "namedRefusal", "sendAgain", "backToBox",
       "putAttached", "upload", "UPLOAD_KEPT_MS", "attachedSendFailed",
-    ]) + moduleScript("messages/ui-outbox.js"),
+    ]) + moduleScript("messages/ui-outbox.js") + moduleScript("core/status-words.js"),
     env,
   );
   return { env, active, state, message, notice, sendButton, requests };
@@ -101,9 +106,9 @@ async function test() {
     ["draft", { status: "The terminal has a draft." },
       "The terminal has a draft."],
     ["dialog", { status: "Respond to the dialog in the terminal." },
-      "Respond to the dialog in the terminal."],
+      DIALOG],
     ["unknown", { status: "Terminal state is unknown. Send from the terminal. The reviewed Gemini screen could not be verified." },
-      "Terminal state is unknown. Send from the terminal. The reviewed Gemini screen could not be verified."],
+      UNREAD],
     ["unavailable", { status: "Terminal unavailable." },
       "Terminal unavailable."],
     ["slow", { status: "Terminal status is slow." },
@@ -115,7 +120,7 @@ async function test() {
     ["codex_unavailable", { status: "Codex unavailable" },
       "Codex unavailable"],
     ["view_only", { status: "View only. Send from the terminal." },
-      "View only. Send from the terminal."],
+      "View only."],
     ["no_last_generation", { status: "", lastGeneration: null },
       "Send from the terminal."],
   ];
@@ -151,7 +156,7 @@ async function test() {
   // 3. Other disabled reasons (read-only, connection states, stale draft, empty draft, no session).
   const otherCases = [
     ["read_only", { send: false }, { status: "View only. Send from the terminal." }, "Hi",
-      "View only. Send from the terminal."],
+      "View only."],
     ["read_only_slow", { send: false, label: "Rivet" }, { status: "Provider is slow." }, "Hi",
       "Waiting for Rivet…"],
     ["read_only_provider_unavailable", { send: false, label: "Rivet" }, { status: "Provider unavailable" }, "Hi",
@@ -242,7 +247,7 @@ async function test() {
   // 4c. Every reason that stops a typed draft is visible text, not only a title a phone never shows.
   const visibleCases = [
     [{ canSend: false, status: "Terminal state is unknown. Send from the terminal." },
-      "Terminal state is unknown. Send from the terminal."],
+      UNREAD],
     [{ connection: "stalled" }, "No recent updates. Waiting for connection…"],
     [{ connection: "connecting" }, "Connecting…"],
   ];
@@ -372,25 +377,27 @@ async function test() {
   );
   dialogOpen.env.renderFooter();
   assert.equal(dialogOpen.notice.hidden, false);
-  assert.equal(dialogOpen.notice.textContent, "Answer permission prompts in the terminal.");
+  assert.equal(dialogOpen.notice.textContent, DIALOG);
 
-  // A question that is open in the terminal is named, and a message still sends.
+  // An open question without a card is named, and a message still sends.
   const question = makeHarness({}, { status: "A question is open in the terminal." }, "Hi");
   question.env.renderFooter();
-  assert.equal(question.notice.textContent, "Answer permission prompts in the terminal.");
+  assert.equal(question.notice.textContent, WAITS);
   assert.equal(question.sendButton.getAttribute("aria-disabled"), null);
   await question.env.sendMessage();
   assert.equal(question.requests.length, 1);
   question.state.delivery = "confirmed";
   question.env.renderFooter();
-  assert.equal(question.notice.textContent, "Answer permission prompts in the terminal.");
+  assert.equal(question.notice.textContent, WAITS);
   question.state.status = "Connected";
   question.env.renderFooter();
   assert.equal(question.notice.textContent, "");
 
-  // The line names Stop only for a question in the terminal that has a Stop to offer. Approvals that wait for a
+  // The line names Stop only for an open question without a card that has a Stop to offer. Approvals that wait for a
   // decision keep their line, also beside a Stop. A draft puts Send in the place of Stop, so the line does not name it.
-  const stopLine = /press Stop/;
+  const stopLine = /^Gemini waits .* Stop says no and ends the turn\.$/;
+  const waits = /^Gemini waits for an answer/;
+  const dialog = /^The program of Gemini shows a dialog/;
   const open = "A question is open in the terminal.";
   for (const [name, overrides, offersStop, draft = ""] of [
     ["a question with a Stop", { status: open, controls: { active: true, stop: "one" } }, true],
@@ -413,7 +420,7 @@ async function test() {
     h.env.renderFooter();
     assert.equal(h.notice.hidden, false, `${name}: a line is shown`);
     assert.equal(stopLine.test(h.notice.textContent), offersStop, `${name}: ${h.notice.textContent}`);
-    assert.match(h.notice.textContent, /terminal/, name);
+    assert.match(h.notice.textContent, name === "another dialog" ? dialog : waits, name);
   }
   const working = makeHarness({}, { status: "Working", controls: { active: true, stop: "one" } }, "");
   working.env.renderFooter();
@@ -436,7 +443,7 @@ async function test() {
   );
   pendingWithoutWebApprovals.env.renderFooter();
   assert.equal(pendingWithoutWebApprovals.notice.hidden, false);
-  assert.equal(pendingWithoutWebApprovals.notice.textContent, "Answer permission prompts in the terminal.");
+  assert.equal(pendingWithoutWebApprovals.notice.textContent, WAITS);
 
   const pendingWithWebApprovals = makeHarness(
     { approvals: true },
@@ -446,24 +453,26 @@ async function test() {
   pendingWithWebApprovals.env.renderFooter();
   assert.equal(pendingWithWebApprovals.notice.hidden, true);
 
-  // A session that can show approvals names the terminal unless a card of the page answers all that waits.
+  // A session that can show approvals names the wait unless a card of the page answers all that waits.
   const card = { id: "1", summary: "Run command", choices: [{ id: "a", label: "Yes" }, { id: "b", label: "No", scope: "This time" }] };
   const broken = { ...card, id: "2", choices: [{ id: "a", label: "Yes" }, { id: "b" }] };
   const stop = { active: true, stop: "one" };
   for (const [name, session, overrides, line] of [
     ["a card", { approvals: true }, { status: open, pending: [card] }, null],
     ["a card beside a Stop", { approvals: true }, { status: open, pending: [card], controls: stop }, null],
-    ["no card", { approvals: true }, { status: open }, /terminal/],
+    ["no card", { approvals: true }, { status: open }, waits],
     ["no card, beside a Stop", { approvals: true }, { status: open, controls: stop }, stopLine],
-    ["another dialog and no card", { approvals: true }, { status: "Respond to the dialog in the terminal." }, /terminal/],
+    ["another dialog and no card", { approvals: true }, { status: "Respond to the dialog in the terminal." }, dialog],
     ["another dialog beside a card", { approvals: true },
-      { status: "Respond to the dialog in the terminal.", pending: [card] }, /terminal/],
-    ["more waits than cards", { approvals: true }, { status: open, pending: [card], pendingCount: 2 }, /terminal/],
-    ["a choice without a label", { approvals: true }, { pending: [broken] }, /terminal/],
-    ["no choices", { approvals: true }, { pending: [{ ...card, choices: [] }] }, /terminal/],
-    ["two choices with one ID", { approvals: true }, { pending: [{ ...card, choices: [card.choices[0], card.choices[0]] }] }, /terminal/],
-    ["one of two questions has a card", { approvals: true }, { pending: [card, broken] }, /terminal/],
-    ["a session that shows no approvals", { approvals: false }, { pending: [card] }, /terminal/],
+      { status: "Respond to the dialog in the terminal.", pending: [card] }, dialog],
+    ["a question of Codex that has no card, beside a Stop", { approvals: true, provider: "codex" },
+      { status: "Respond to the dialog in the terminal.", controls: stop }, stopLine],
+    ["more waits than cards", { approvals: true }, { status: open, pending: [card], pendingCount: 2 }, waits],
+    ["a choice without a label", { approvals: true }, { pending: [broken] }, waits],
+    ["no choices", { approvals: true }, { pending: [{ ...card, choices: [] }] }, waits],
+    ["two choices with one ID", { approvals: true }, { pending: [{ ...card, choices: [card.choices[0], card.choices[0]] }] }, waits],
+    ["one of two questions has a card", { approvals: true }, { pending: [card, broken] }, waits],
+    ["a session that shows no approvals", { approvals: false }, { pending: [card] }, waits],
   ]) {
     const h = makeHarness(session, overrides, "");
     h.env.renderFooter();
@@ -475,12 +484,12 @@ async function test() {
   const said = { text: "Earlier line", error: false };
   const decided = known => ({ ...said, decision: { id: "1", list: [], known } });
   for (const [name, feedback, change, line] of [
-    ["an older line and a question without a card", said, { status: open }, /^Answer .*terminal/],
+    ["an older line and a question without a card", said, { status: open }, waits],
     ["the words after a press of Stop, and the turn is still there", said,
-      { status: open, controls: stop, stopPress: { token: "one" } }, /^Earlier line Answer .*terminal/],
+      { status: open, controls: stop, stopPress: { token: "one" } }, /^Earlier line Gemini waits for an answer/],
     ["an older line and a question with a card", said, { status: open, pending: [card] }, /^Earlier/],
     ["the snapshot is older than the confirmed decision", decided([]), { status: open, pending: [], resolved: new Set(["1"]) }, /^Earlier/],
-    ["another question without a card after a decision", decided([]), { status: open, pending: [] }, /^Answer .*terminal/],
+    ["another question without a card after a decision", decided([]), { status: open, pending: [] }, waits],
     ["the card of a new question after a decision", decided(["1"]), { status: open, pending: [{ ...card, id: "3" }] }, /^$/],
     ["the same question after an uncertain decision", decided(["1"]), { status: open, pending: [card] }, /^Earlier/],
   ]) {
@@ -493,7 +502,7 @@ async function test() {
   }
 
   // The word on a decision, before any later snapshot: it stays, and a question that has no card is named beside it.
-  for (const [name, pending, passed, resolved, namesTerminal, status = open] of [
+  for (const [name, pending, passed, resolved, namesWait, status = open] of [
     ["the answered question was the only one", [], false, ["1"], false],
     ["the question closed, and the snapshot is from before that", [], false, [], false],
     ["a snapshot already brought another question without a card", [], true, [], true],
@@ -506,15 +515,15 @@ async function test() {
       { status, pending, resolved: new Set(resolved), feedback: { ...said, decision } }, "");
     h.env.renderFooter();
     assert.match(h.notice.textContent, /^Earlier/, name);
-    assert.equal(/terminal/.test(h.notice.textContent), namesTerminal, name);
+    assert.equal(names(h.notice.textContent), namesWait, name);
   }
 
-  // A line that comes while a question without a card is open names the terminal too. Only a stop on its way stands alone.
-  for (const [text, namesTerminal] of [["Stopping…", false], ["Stopped.", true], ["Could not stop. It still works.", true]]) {
+  // A line that comes while a question without a card is open names it too. Only a stop on its way stands alone.
+  for (const [text, namesWait] of [["Stopping…", false], ["Stopped.", true], ["Could not stop. It still works.", true]]) {
     const h = makeHarness({ approvals: true }, { status: open, feedback: { text, error: false } }, "");
     h.env.renderFooter();
     assert.ok(h.notice.textContent.startsWith(text), text);
-    assert.equal(/in the terminal/.test(h.notice.textContent), namesTerminal, text);
+    assert.equal(names(h.notice.textContent), namesWait, text);
   }
 
   // The line about a saved draft names the terminal for another reason, so it does not hide the question.
@@ -523,7 +532,7 @@ async function test() {
     const h = makeHarness({ approvals: true }, { status, feedback: { text: draftSaved, error: false } }, "");
     h.env.renderFooter();
     assert.ok(h.notice.textContent.startsWith(draftSaved), status);
-    assert.equal(h.notice.textContent.includes("Answer permission prompts"), asks, status);
+    assert.equal(names(h.notice.textContent), asks, status);
   }
 
   // Typing takes the line away, and the question that was answered here does not come back as one for the terminal.
@@ -535,28 +544,37 @@ async function test() {
   const staleQuestion = makeHarness({ approvals: true },
     { status: open, generation: "gen-2", feedback: { text: staleReason, error: true } }, "Hi");
   staleQuestion.env.renderFooter();
-  assert.match(staleQuestion.notice.textContent, /^Answer .*terminal/);
+  assert.match(staleQuestion.notice.textContent, waits);
   assert.equal(staleQuestion.env.activityStatus.textContent, staleReason);
+
+  // A line that the box refuses says why Send is off, and nothing while Send is ready.
+  for (const [overrides, expected] of [
+    [{ canSend: false, status: "Terminal state is unknown. Send from the terminal." }, UNREAD],
+    [{ canSend: false, status: "" }, "Cannot send right now."],
+    [{}, ""],
+  ]) {
+    const h = makeHarness({}, overrides, "Hi");
+    vm.runInContext(declarations(["refuseLine"]), h.env);
+    h.env.refuseLine();
+    assert.equal(h.notice.textContent, expected);
+  }
 
   // Refusals that would say "provider" name the chat instead.
   const named = makeHarness({ id: "rivet", label: "Rivet" }, {}, "");
-  vm.runInContext(declarations(["refuseLine", "refusedChange"]), named.env);
-  named.env.refuseLine();
-  assert.doesNotMatch(named.notice.textContent, /provider/i);
-  assert.equal(named.notice.textContent, "Rivet accepts one line. Send multiple lines from the terminal.");
+  vm.runInContext(declarations(["refusedChange"]), named.env);
   // Both are at the server already, so the send is the one request.
   const uploaded = { clientId: "c1", id: "0".repeat(32), at: Date.now(), file: {} };
   const withPicture = { pictures: true, draftPictures: [{ ...uploaded, width: 1, height: 1 }] };
   const withFile = { files: { kinds: ["txt"] }, draftFile: { ...uploaded, name: "notes.txt", kind: "txt", size: 4 } };
-  const oneLine = ["One\nline", "This provider accepts one line. Send multiple lines from the terminal.",
-    "Rivet accepts one line. Send multiple lines from the terminal."];
   const command = ["/model", "Send provider commands from the terminal.", "Send Rivet commands from the terminal."];
+  // A text of several lines goes back into the box, and its line stands in the notice.
+  const lines = ["/model\nnext", ...command.slice(1)];
   for (const [name, attachment, [text, serverError, expected]] of [
-    ["lines", {}, oneLine],
+    ["lines", {}, lines],
     ["a command", {}, command],
-    ["lines with a picture", withPicture, oneLine],
+    ["lines with a picture", withPicture, lines],
     ["a command with a picture", withPicture, command],
-    ["lines with a file", withFile, oneLine],
+    ["lines with a file", withFile, lines],
     ["a command with a file", withFile, command],
   ]) {
     const h = makeHarness({ id: "rivet", label: "Rivet" }, attachment, text);

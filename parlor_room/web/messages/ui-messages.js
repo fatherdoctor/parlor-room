@@ -4,6 +4,7 @@ import { PHONE, keepPhonePlace } from "../shell/phone.js";
 import { holdAnswered } from "../approvals/answered.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
+import { statusWords } from "../core/status-words.js";
 import { DateLine, dayLabel, dayOf } from "../room-feed/feed.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { eventRows } from "./rows.js";
@@ -75,18 +76,19 @@ export function sessionStatus(state, label) {
   if (state.connection === "connecting") return ["connecting", "Connecting…"];
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
   if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
+  // The chat list takes only the kind for another chat, so the words are always those of the open one.
+  const words = () => statusWords(state.status, { label, provider: active?.provider });
   // The words of parlor_room/sessions.py and of parlor_room/transcript.py for a read that did not come in time. The
   // conversation stays on the page, so the dot is not green.
   if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
-    return ["connecting", `Waiting for ${label}…`];
+    return ["connecting", words()];
   }
   // The words of parlor_room/link_health.py for a session that is away. The longer one starts with the session's name, so
   // it is read first: a name can hold any word.
   if (state.status?.includes("did not come back")) return ["offline", state.status];
   if (state.status?.startsWith("Reconnecting")) return ["connecting", state.status];
-  if (state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) {
-    return ["offline", `${label} is unreachable`];
-  }
+  if (state.status?.startsWith("Session moved")) return ["offline", words()];
+  if (state.status?.includes("unavailable")) return ["offline", `${label} is unreachable`];
   // The words of parlor_room/remote/adapter.py for a chat whose computer is not connected. Without this line the last
   // line of the function would take it for a ready chat, and the dot in the top bar would stay green.
   if (state.status === "Remote host disconnected") return ["offline", state.status];
@@ -97,7 +99,7 @@ export function sessionStatus(state, label) {
     return ["working", "Working"];
   }
   if (state.canSend && state.status === "Connected") return ["ready", "Ready for a message"];
-  return ["ready", state.status || "Connected"];
+  return ["ready", state.status ? words() : "Connected"];
 }
 
 export function renderSessionStatus(state, label) {

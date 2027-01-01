@@ -1,5 +1,5 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser. Set SHOTS to a folder to save the phone and
-// desktop pictures of the card and of the terminal fallback.
+// desktop pictures of the card and of the line of a question without a card.
 // The snapshots and the answers of the server are mocked. All commands and names are invented.
 // The lines of the chat that stay for answered requests (approvals/answered.js) moved whole and unchanged to
 // tests/test_permission_prompt_page_more.js, so that each of the two files stays at most 600 working lines. No test
@@ -12,6 +12,8 @@ const { serveApp } = require("./web_source.js");
 
 const origin = "http://localhost";
 const OPEN = "A question is open in the terminal.";
+// The line of an open question without a card.
+const WAITS = /chat waits for an answer/;
 const sessions = ["claude", "gemini", "codex"].map(provider => ({
   id: provider, label: `${provider} chat`, provider, kind: "session", send: true, approvals: true,
 }));
@@ -118,7 +120,7 @@ for (const [provider, labels, pressed, decision] of [
     // A snapshot from just before the decision does not bring the card back.
     await emit([question]);
     assert.equal(await cards.count(), 0);
-    assert.doesNotMatch(await notice.textContent(), /^Answer /, "nor does it send the person to the terminal");
+    assert.doesNotMatch(await notice.textContent(), WAITS, "nor does it say that an answer is still awaited");
     assert.deepEqual(decisions.map(item => item.body), [{ session: provider, id: question.id, decision }]);
     await page.close();
   });
@@ -167,7 +169,7 @@ for (const provider of ["claude", "gemini"]) {
       // A later question without a card is never hidden behind that line.
       await emit([]);
       await emit([], { status: OPEN });
-      assert.match(await notice.textContent(), /^Answer .*in the terminal/, name);
+      assert.match(await notice.textContent(), /^\w+ chat waits for an answer/, name);
       await page.close();
     }
     assert.match([...lines.closed].join(), /closed.*nothing changed/i);
@@ -243,10 +245,10 @@ for (const [name, answer] of [
     await emit([], { status: OPEN });
     assert.equal(await cards.count(), 0);
     const before = await notice.textContent();
-    assert.match(before, /terminal/);
+    assert.match(before, WAITS);
     await decisions[0].route.fulfill(answer);
     await page.waitForFunction(text => document.querySelector("#notice").textContent !== text, before);
-    assert.match(await notice.textContent(), /terminal/);
+    assert.match(await notice.textContent(), WAITS);
     assert.equal(await notice.isVisible(), true);
     await page.close();
   });
@@ -264,7 +266,7 @@ test("a card goes with its question, its chat and the sign-in, and a changed que
   assert.deepEqual(await buttons.allTextContents(), reversed.map(choice => choice.label));
   await emit([{ ...question, choices: [...reversed, { id: "no label" }] }]);
   assert.equal(await cards.count(), 0, "a question that is not whole has no card");
-  assert.match(await notice.textContent(), /terminal/);
+  assert.match(await notice.textContent(), WAITS);
   await emit([question]);
   await emit([]);
   assert.equal(await cards.count(), 0, "answered in the terminal");
@@ -549,7 +551,7 @@ test("a request that is not all there can only be denied", async () => {
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/request-phone-cut.png` });
   await emit([request([command(script)], { cut: true })]);
   assert.equal(await cards.count(), 0, "a cut request that offers to allow is not whole");
-  assert.match(await notice.textContent(), /terminal/);
+  assert.match(await notice.textContent(), WAITS);
   await page.close();
 });
 

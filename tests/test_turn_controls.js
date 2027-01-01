@@ -4,7 +4,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
-const code = "let workingClock = null; let workingSince = null;\n" + declarations(["sessionStatus",
+const code = "let workingClock = null; let workingSince = null;\n" + moduleScript("core/status-words.js") + declarations(["sessionStatus",
   "showWorkingTime", "workSince", "showWork", "renderSessionStatus", "setSessionStatus", "renderTurnControls",
   "judgeStop", "STALE_DRAFT", "sendBlockReason", "visibleBlockReason", "renderActivity"]);
 const statusElements = {
@@ -126,7 +126,7 @@ for (const [change, kind, text, label = "Codex"] of [
   [{ status: "Codex unavailable" }, "offline", "Codex is unreachable"],
   [{ status: "Provider unavailable" }, "offline", "Codex is unreachable"],
   [{ status: "Session unavailable" }, "offline", "Codex is unreachable"],
-  [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is unreachable"],
+  [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is not connected."],
   [{ status: "Reconnecting…" }, "connecting", "Reconnecting…"],
   [{ status: "Reconnecting…", pendingCount: 1, controls: { active: true } }, "connecting", "Reconnecting…"],
   [{ status: lostText }, "offline", lostText],
