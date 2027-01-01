@@ -686,6 +686,7 @@ def report(record, agent, place):
     state = None if answer is None else answer["answer"]
     print(say("server_down", site=place.site) if state is None else say(f"join_{state}", name=record.name))
     if plain:
+        # `say` names the program: its start command, or the words that work for one that `start-agent` does not take.
         print(say("plain_terminal", name=record.name, program=agent.program))
     elif state == "allowed":
         for power, switch in SWITCHES.items():

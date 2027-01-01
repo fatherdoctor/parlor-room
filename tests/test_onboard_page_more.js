@@ -1,11 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The states that come after the first agent, how often the page asks, the page of a site with passkeys and a
-// sign-in link: these checks moved whole and unchanged from tests/test_onboard_page.js, so that each of the two
-// files stays at most 600 working lines. This file takes its helpers (withPage, the invented agents and until)
-// from that file, which starts no test of its own when this file is started, so no check runs twice. Every name is
-// invented. The move did not change the count: the 12 declarations here were 12 tests, and the 13 declarations in
-// tests/test_onboard_page.js are 15 tests, so 27 ran after it. The read of the agents that gives no answer is new here,
-// two declarations and two tests, one of them on objects of its own: 14 here, and 29 run in all.
+// These tests cover chat onboarding, request polling, passkeys and sign-in links. They share the browser fixture
+// in tests/test_onboard_page.js, which registers its own tests only when run directly.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -13,7 +8,7 @@ const { pathToFileURL } = require("node:url");
 // The checks look for this name in a test file to know that it needs a browser.
 require("playwright");
 const { choose, png, snapshot, text } = require("./test_chat_files.js");
-const { agentOf, allowedOf, until, withPage } = require("./test_onboard_page.js");
+const { PLAIN, agentOf, allowedOf, until, withPage } = require("./test_onboard_page.js");
 const { web } = require("./web_source.js");
 
 // One module of the page as a node script, for the check of a read that gives no answer, which needs no browser.
@@ -207,6 +202,52 @@ function laterTests() {
       await lines.getByRole("switch").waitFor({ state: "detached" });
       assert.deepEqual(server.posts, [["powers", { agent: "claude-kite", write: true }]]);
     }, { agents: [allowedOf("Kite", { program: "codex", running: false, write: false })] });
+  });
+
+  test("chat prompts offer a usable next step for each detected program", async () => {
+    const cases = [
+      ["claude", ["parlor-room start-agent claude"]],
+      ["codex", ["parlor-room start-agent codex"]],
+      ["agy", ["parlor-room start-agent agy"]],
+      ["gemini", ["parlor-room join", "parlor-room start-agent claude"]],
+    ];
+    async function checkPrompt(prompt, program, commands) {
+      await prompt.getByText(commands[0], { exact: true }).waitFor();
+      assert.deepEqual(await prompt.locator("code").allTextContents(), commands, program);
+      if (program === "gemini") {
+        for (const meaning of [/Gemini CLI/i, /read/i, /terminal/i, /writ/i, /Codex/i, /Antigravity/i]) {
+          assert.match(await prompt.textContent(), meaning);
+        }
+      }
+    }
+    for (const [program, commands] of cases) {
+      await withPage(async ({ page, server, openChat }) => {
+        await openChat("claude-kite");
+        const lines = page.locator(".chat-lines");
+        await checkPrompt(lines.locator(":scope > p"), program, commands);
+        await checkPrompt(lines.locator(".write-off > p"), program, commands);
+        assert.deepEqual(server.posts, []);
+      }, { agents: [allowedOf("Kite", { program, running: false, write: false, ...PLAIN })] });
+
+      await withPage(async ({ page, talk, openChat }) => {
+        await page.evaluate(id => localStorage.setItem("parlor-room:first-hello", id), "claude-kite");
+        await page.reload();
+        await openChat("claude-kite");
+        await talk([{ id: "1", role: "user", text: "Hello from Parlor Room.", timestamp: 1766412100 },
+          { id: "2", role: "assistant", text: "I work on the garden plan.", timestamp: 1766412101 }]);
+        const after = page.locator(".after-hello");
+        await checkPrompt(after.locator("p").filter({ has: page.locator("code") }), program, commands);
+        assert.equal(await after.getByRole("button", { name: "New room" }).count(), 0);
+      }, { agents: [allowedOf("Kite", { program })] });
+    }
+  });
+
+  test("the empty page offers the three programs it can start", async () => {
+    await withPage(async ({ page }) => {
+      const buttons = page.locator("#events .programs button");
+      await buttons.first().waitFor();
+      assert.deepEqual(await buttons.allTextContents(), ["Claude Code", "Codex", "Antigravity"]);
+    }, { chats: [] });
   });
 
   test("New room: a switch in the row of an agent that is not woken, and no @ with one agent", async () => {

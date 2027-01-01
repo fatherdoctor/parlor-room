@@ -35,6 +35,11 @@ SENTENCES = {
     "restarted": "{name} was started again. Run: parlor-room join (in its terminal)",
     "plain_terminal": "{name} runs in a plain terminal, so the page can only read it. "
                       "Next time start it with: parlor-room start-agent {program}",
+    "plain_terminal_none": "{name} runs in a plain terminal, so the page can only read it. "
+                           "To read a running Gemini CLI session, use parlor-room join from a terminal in the same "
+                           "account, choose the session if prompted, and press Allow on the page. "
+                           "For a new writable chat, choose Claude Code, Codex or Antigravity under Add another agent. "
+                           "For example, in your work folder run: parlor-room start-agent claude",
     "waits": "{name} waits for you. Open the page and press Allow.",
     "no_messages": '{name} gets no messages from the page: the switch "You can write to it" is off',
     "stopped": "{name} gets no messages from the page: its owner's stop file is set: parlor-room stop {short} --off",
@@ -135,9 +140,16 @@ CODEX_INSTRUCTION = ("For Codex, Parlor can display a generated picture when the
                      "A saved path alone is not enough.")
 GEMINI_INSTRUCTION = "A picture link stays text in Parlor. Send the picture your usual way."
 SHORT_LENGTH = 20
+# The programs that `parlor-room start-agent` takes (`start_agent.PROGRAMS`). `find.PROGRAMS` names `gemini` as well,
+# which the page calls Gemini CLI, and that command refuses it: its plain terminal says the two ways that work instead.
+STARTS = ("claude", "codex", "agy")
 
 
 def say(key, **values):
+    """The sentence of `key`, with `{site}` filled in. `plain_terminal` ends with the start command of the program that
+    the agent runs, or with the sentence of `plain_terminal_none` when that command does not take the program."""
+    if key == "plain_terminal" and values.get("program") not in STARTS:
+        key = "plain_terminal_none"
     return SENTENCES[key].format(**{"site": "", **values})
 
 

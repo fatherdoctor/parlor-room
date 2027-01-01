@@ -6,7 +6,7 @@ import { browserStorage } from "../lib/device-prefs.js";
 import { isStep } from "../messages/transcript-view.js";
 import { canMakeRooms, change } from "../rooms/new-room.js";
 import { html, useEffect, useLayoutEffect, useState } from "../vendor/preact-htm.js";
-import { Command, startCommand } from "./first-agent.js";
+import { Command, JoinOrStart, startCommand } from "./first-agent.js";
 import { agentsState, openAgent } from "./join-card.js";
 
 const HELLO = "Hello from Parlor Room. Answer with one sentence.";
@@ -105,10 +105,12 @@ export function AfterHello() {
     if (shown) conversationHistory.scrollTop = conversationHistory.scrollHeight;
   }, [shown]);
   if (!shown) return null;
+  const command = startCommand(agent.program);
   return html`
     <p>This is the same session as in your terminal.</p>
-    ${!hasRoom && writers < 2 && html`<p>For a team chat you need two agents that the page can write to. Start one more:
-      ${" "}<${Command} words=${startCommand(agent.program)} /></p>`}
+    ${!hasRoom && writers < 2 && html`<p>For a team chat you need two agents that the page can write to. ${command
+      ? html`Start one more: ${" "}<${Command} words=${command} />`
+      : html`<${JoinOrStart} />`}</p>`}
     ${!hasRoom && writers >= 2 && makes && html`<button type="button" class="primary" aria-haspopup="dialog" onClick=${event => {
       // The dialog gives the focus back to it.
       event.currentTarget.focus();
