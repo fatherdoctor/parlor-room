@@ -23,6 +23,7 @@ reasons are the fixed words of `REASONS`. Output, paths and exceptions stay insi
 """
 
 import argparse
+import math
 import os
 import pwd
 import re
@@ -101,9 +102,13 @@ PREFLIGHT_SECONDS = 10.0
 REAP_SECONDS = 5.0
 MAX_OUTPUT = 256 * 1024
 LIMITS = ((resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, 60), (resource.RLIMIT_FSIZE, 64 * 1024 * 1024),
-          (resource.RLIMIT_NOFILE, 1024))
+          (resource.RLIMIT_NOFILE, 1024), (resource.RLIMIT_NPROC, 256),
+          (resource.RLIMIT_AS, 16 * 1024 ** 3))
 
-VERSION = re.compile(r"(?<![\w.+-])v?(\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.]{1,24})?)(?![\w.])")
+VERSION = re.compile(
+    r"(?<![\w.+-])v?([0-9]{1,9}(?:\.[0-9]{1,9}){1,3}"
+    r"(?:-[0-9A-Za-z.-]{1,48})?(?:\+[0-9A-Za-z.-]{1,48})?)(?![\w.+-])"
+)
 USAGE = re.compile(r"^\s*usage:\s*(.*)$", re.I | re.M)
 OPEN = stat.S_IWGRP | stat.S_IWOTH
 
@@ -136,7 +141,7 @@ class Outcome:
 class Report:
     provider: str
     version: str | None
-    checks: tuple
+    checks: tuple[Check, ...]
 
     @property
     def passed(self):
@@ -153,7 +158,7 @@ def _inside(path, root):
 
 def _trusted(path, kind):
     """The status of the resolved `path` when only root or this user can change it or a folder above it, else None.
-    A folder of root may be open to a group that root chose; nothing may be open to everyone."""
+    Every ancestor must also be a directory that those owners control."""
     owners = (0, os.getuid())
     info = os.lstat(path)
     if not kind(info.st_mode) or info.st_uid not in owners or info.st_mode & OPEN:
@@ -161,7 +166,7 @@ def _trusted(path, kind):
     while path != "/":
         path = os.path.dirname(path)
         above = os.lstat(path)
-        if above.st_uid not in owners or above.st_mode & stat.S_IWOTH or (above.st_uid and above.st_mode & stat.S_IWGRP):
+        if not stat.S_ISDIR(above.st_mode) or above.st_uid not in owners or above.st_mode & OPEN:
             return None
     return info
 
@@ -174,6 +179,10 @@ def _mark(path):
         return None
     if not stat.S_ISREG(info.st_mode):
         return None
+    return _fingerprint(info)
+
+
+def _fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns, info.st_ctime_ns)
 
 
@@ -197,34 +206,56 @@ def _temporary_roots():
     return {os.path.realpath(name) for name in names if os.path.isabs(name)}
 
 
-def _default_parent():
-    path = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir, strict=True)
-    for name in DEFAULT_PARENT:
-        path = os.path.join(path, name)
-        try:
-            os.mkdir(path, 0o700)
-        except FileExistsError:
-            pass
+def _workspace(path):
+    if (not isinstance(path, str) or not os.path.isabs(path) or "\0" in path or ".." in path.split("/")
+            or os.path.realpath(path, strict=True) != os.path.normpath(path)):
+        raise TrialError("unsafe_parent")
+    path = os.path.normpath(path)
+    info = _trusted(path, stat.S_ISDIR)
+    if info is None or info.st_uid != os.getuid() or any(_inside(path, root) for root in _temporary_roots()):
+        raise TrialError("unsafe_parent")
     return path
 
 
 def _safe_parent(parent):
-    """The folder that holds the folders of the trials: a real folder of this user, reached through no link, closed
-    to others, and outside every temporary tree."""
+    """Validate each default workspace component before creating anything below it."""
     try:
-        if parent is None:
-            parent = _default_parent()
-        if not isinstance(parent, str) or not os.path.isabs(parent) or "\0" in parent:
-            raise TrialError("unsafe_parent")
-        parent = os.path.normpath(parent)
-        if os.path.realpath(parent, strict=True) != parent:
-            raise TrialError("unsafe_parent")
-        info = _trusted(parent, stat.S_ISDIR)
+        if parent is not None:
+            return _workspace(parent)
+        path = _workspace(pwd.getpwuid(os.getuid()).pw_dir)
+        for name in DEFAULT_PARENT:
+            path = os.path.join(path, name)
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                pass
+            path = _workspace(path)
+        return path
     except (OSError, ValueError, KeyError):
         raise TrialError("unsafe_parent") from None
-    if info is None or info.st_uid != os.getuid() or any(_inside(parent, root) for root in _temporary_roots()):
-        raise TrialError("unsafe_parent")
-    return parent
+
+
+def _check_bundle(root):
+    """A read-only mount can still expose a live socket, so admit only ordinary program files."""
+    def refused(_error):
+        raise TrialError("untrusted_executable")
+
+    try:
+        home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+        if _inside(home, root):
+            raise TrialError("untrusted_executable")
+        for folder, dirs, files in os.walk(root, onerror=refused):
+            for name in (*dirs, *files):
+                path = os.path.join(folder, name)
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    if not _inside(os.path.realpath(path, strict=True), root):
+                        raise TrialError("untrusted_executable")
+                elif (not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+                      or info.st_uid not in (0, os.getuid()) or info.st_mode & OPEN):
+                    raise TrialError("untrusted_executable")
+    except (OSError, ValueError, KeyError):
+        raise TrialError("untrusted_executable") from None
 
 
 def _isolator():
@@ -241,13 +272,20 @@ def _isolator():
     raise TrialError("isolation_unavailable")
 
 
-def _limits():
-    """Runs in the child before the isolator starts."""
-    for name, value in LIMITS:
-        hard = resource.getrlimit(name)[1]
-        if hard != resource.RLIM_INFINITY:
-            value = min(value, hard)
-        resource.setrlimit(name, (value, value))
+# Set limits in a fresh interpreter because a pre-exec callback can deadlock in a threaded caller.
+LIMIT_PROGRAM = """
+import ast
+import os
+import resource
+import sys
+
+for name, value in ast.literal_eval(sys.argv[1]):
+    hard = resource.getrlimit(name)[1]
+    if hard != resource.RLIM_INFINITY:
+        value = min(value, hard)
+    resource.setrlimit(name, (value, value))
+os.execv(sys.argv[2], sys.argv[2:])
+"""
 
 
 def _read(process, deadline, kept):
@@ -277,7 +315,7 @@ def _read(process, deadline, kept):
                     kept.extend(data)
     # Both streams ended; the isolator ends with them, and its status is the status of the program.
     try:
-        return "ok" if process.wait(max(deadline - time.monotonic(), 0.1)) == 0 else "probe_failed"
+        return "ok" if process.wait(max(deadline - time.monotonic(), 0)) == 0 else "probe_failed"
     except subprocess.TimeoutExpired:
         return "timeout"
 
@@ -299,12 +337,13 @@ def _end(process):
     for stream in (process.stdout, process.stderr):
         os.set_blocking(stream.fileno(), False)
         while done:
+            if time.monotonic() >= limit:
+                done = False
+                break
             try:
                 if not os.read(stream.fileno(), 65536):
                     break
             except BlockingIOError:
-                if time.monotonic() >= limit:
-                    done = False
                 time.sleep(0.02)
         stream.close()
     return done
@@ -314,22 +353,34 @@ def _version(outcome):
     """`(version, reason)`: the one version that the output holds."""
     if outcome.reason != "ok":
         return None, outcome.reason
-    found = set(VERSION.findall(outcome.text))
+    found = VERSION.findall(outcome.text)
     if len(found) != 1:
         return None, "version_ambiguous" if found else "version_missing"
-    return found.pop(), "ok"
+    return found[0], "ok"
+
+
+OPTION_HEADING = re.compile(r"(?:[\w -]+ )?(?:options|flags):", re.I)
+OPTION = re.compile(r"(--[a-zA-Z0-9][a-zA-Z0-9-]*|-[a-zA-Z0-9])(?=$|[\s,=\[<])")
 
 
 def _flags(text):
-    """The flags that the option lists of a help text define. A line of a list begins with a flag, and two spaces
-    or a tab part the flags from the words about them, so a flag in a sentence defines nothing."""
+    """Read option declarations in option sections. Only commas join aliases."""
     found = set()
+    in_options = False
     for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("-"):
-            for word in re.split(r"\s{2,}|\t", line, maxsplit=1)[0].replace(",", " ").split():
-                if word.startswith("-"):
-                    found.add(re.split(r"[=\[<]", word, maxsplit=1)[0])
+        stripped = line.strip()
+        if OPTION_HEADING.fullmatch(stripped):
+            in_options = True
+        elif stripped and not line[0].isspace():
+            in_options = False
+        if not in_options:
+            continue
+        while match := OPTION.match(stripped):
+            found.add(match[1])
+            stripped = stripped[match.end():]
+            if not stripped.startswith(","):
+                break
+            stripped = stripped[1:].lstrip()
     return found
 
 
@@ -345,10 +396,13 @@ class Trial:
         self.provider = provider if provider in PROVIDERS else "unknown"
         self.cleanup = Check("cleanup", False, "not_run")
         self._asked = (provider, executable, scratch_parent, bundle)
-        self._seconds = min(max(float(seconds), 1.0), WALL_SECONDS)
+        seconds = float(seconds)
+        self._seconds = min(max(seconds, 1.0), WALL_SECONDS) if math.isfinite(seconds) else WALL_SECONDS
         self._tree = self._tree_mark = None
 
     def __enter__(self):
+        if self._tree is not None:
+            raise TrialError("argument_refused")
         try:
             self._open()
         except BaseException:
@@ -366,20 +420,22 @@ class Trial:
         provider, executable, parent, bundle = self._asked
         if not isinstance(provider, str) or provider not in PROVIDERS:
             raise TrialError("unknown_provider")
-        if os.getuid() == 0 or os.geteuid() == 0:
+        if os.getuid() == 0 or os.geteuid() != os.getuid() or os.getegid() != os.getgid():
             raise TrialError("privileged")
         self._program, info = _resolved(executable, stat.S_ISREG)
-        if not info.st_mode & stat.S_IXUSR or not os.access(self._program, os.X_OK):
+        if info.st_mode & (stat.S_ISUID | stat.S_ISGID) or not os.access(self._program, os.X_OK):
             raise TrialError("untrusted_executable")
-        self._program_mark = _mark(self._program)
+        self._program_mark = _fingerprint(info)
+        parent = _safe_parent(parent)
         shown, self._target = self._program, f"{IN_PROGRAM}/{provider}"
         if bundle is not None:
             shown = _resolved(bundle, stat.S_ISDIR)[0]
-            if shown == "/" or shown == self._program or not _inside(self._program, shown):
+            if not _inside(self._program, shown) or _inside(parent, shown):
                 raise TrialError("untrusted_executable")
+            _check_bundle(shown)
             self._target = IN_PROGRAM + self._program[len(shown):]
-        self._make_tree(_safe_parent(parent))
         isolator = _isolator()
+        self._make_tree(parent)
         self._isolation = self._arguments(isolator, shown)
         ready = self._spawn([*self._isolation, isolator, "--version"], PREFLIGHT_SECONDS)
         if ready.reason != "ok" or not VERSION.search(ready.text):
@@ -401,7 +457,7 @@ class Trial:
 
     def _arguments(self, isolator, shown):
         """The isolator with its words, up to the program. The root is empty; what follows is all that is there."""
-        words = [isolator, "--unshare-all", "--die-with-parent", "--new-session", "--hostname", "trial",
+        words = [isolator, "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session", "--hostname", "trial",
                  "--ro-bind", RUNTIME, RUNTIME]
         for path in RUNTIME_LINKS:
             if os.path.islink(path):
@@ -420,9 +476,10 @@ class Trial:
     def _spawn(self, words, seconds):
         deadline = time.monotonic() + seconds
         try:
-            process = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            command = [sys.executable, "-I", "-S", "-c", LIMIT_PROGRAM, repr(LIMITS), *words]
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, env=dict(ENVIRONMENT), cwd="/", close_fds=True,
-                                       start_new_session=True, preexec_fn=_limits)
+                                       start_new_session=True)
         except (OSError, ValueError, subprocess.SubprocessError):
             return Outcome("isolation_unavailable")
         kept, reaped = bytearray(), False
@@ -435,7 +492,10 @@ class Trial:
         return Outcome(reason, kept.decode("utf-8", "replace") if reason == "ok" else "")
 
     def run(self, arguments):
-        """Run the program once with one of the word lists of `PROBES`, inside the isolation and within the limits."""
+        """Run one allowed probe and return its status without its output."""
+        return Outcome(self._run(arguments).reason)
+
+    def _run(self, arguments):
         if self._tree is None:
             return Outcome("not_run")
         try:
@@ -454,21 +514,22 @@ class Trial:
     def probe(self):
         """`(version, checks)` of the program: its one version, its identity, and the flags of `HELP`."""
         checks = [Check(name, True, "ok") for name in ("executable", "workspace", "isolation")]
-        said = self.run(("--version",))
+        said = self._run(("--version",))
         version, reason = _version(said)
         checks.append(Check("version", reason == "ok", reason))
         identity = flags = "ok"
         others = set().union(*(names for provider, names in LABELS.items() if provider != self.provider))
-        if others & set(re.findall(r"[a-z]+", said.text.lower())):
+        labels = set(re.findall(r"[a-z]+", VERSION.sub("", said.text.lower())))
+        if others & labels or (version and self.provider != "agy" and not LABELS[self.provider] & labels):
             identity = "identity_mismatch"
         for arguments, needed in HELP[self.provider]:
-            outcome = self.run(arguments)
+            outcome = self._run(arguments)
             if outcome.reason != "ok":
                 identity, flags = _first(identity, outcome.reason), _first(flags, outcome.reason)
                 continue
             usage = USAGE.search(outcome.text)
-            names = [self.provider, *arguments[:-1]]
-            if usage is None or usage[1].split()[:len(names)] != names:
+            words = usage[1].lower().split() if usage else []
+            if not words or words[0] not in LABELS[self.provider] or words[1:len(arguments)] != list(arguments[:-1]):
                 identity = _first(identity, "identity_mismatch")
             if not set(needed) <= _flags(outcome.text):
                 flags = _first(flags, "flag_missing")
@@ -501,7 +562,10 @@ class Trial:
 
 def probe(provider, executable, scratch_parent=None, bundle=None, seconds=WALL_SECONDS):
     """The report of one trial. It never raises for what the program or the system did."""
-    trial = Trial(provider, executable, scratch_parent, bundle, seconds)
+    try:
+        trial = Trial(provider, executable, scratch_parent, bundle, seconds)
+    except (TypeError, ValueError, OverflowError):
+        return Report(provider if provider in PROVIDERS else "unknown", None, (Check("trial", False, "argument_refused"),))
     version, checks = None, []
     try:
         with trial:

@@ -11,7 +11,6 @@ The rows that run a program need bubblewrap and user namespaces; where the host 
 import contextlib
 import importlib.util
 import os
-import pwd
 import secrets
 import shutil
 import socket
@@ -133,13 +132,17 @@ ROWS = (
     ("the usage of another program", "claude", True,
      {"help": CLAUDE_HELP.replace("claude [", "claudette [")}, None, {"identity_mismatch"}),
     ("the version of another program", "claude", True, {"version": "codex-cli 0.179.0"}, None, {"identity_mismatch"}),
+    ("an unrelated version label", "claude", True, {"version": "utility 2.1.12"}, None, {"identity_mismatch"}),
     ("no version", "agy", True, {"version": "ready"}, None, {"version_missing"}),
     ("two versions", "claude", True, {"version": "2.1.12 and 2.1.13"}, None, {"version_ambiguous"}),
+    ("a repeated version", "claude", True, {"version": "Claude 2.1.12 and 2.1.12"}, None, {"version_ambiguous"}),
     ("a missing flag", "claude", True, {"help": CLAUDE_HELP.replace("--settings", "--other")}, None, {"flag_missing"}),
     ("a flag only inside a longer name and in a sentence", "claude", True,
      {"help": CLAUDE_HELP.replace("--continue ", "--continue-session ")
       + "  -x                               Like --continue, --continue\n\nUse --continue to go on.\n"},
      None, {"flag_missing"}),
+    ("flag text outside the options", "claude", True,
+     {"help": CLAUDE_HELP.replace("Options:", "Examples:")}, None, {"flag_missing"}),
     ("agy without its print flag", "agy", True,
      {"help": AGY_HELP.replace("-p, --print string   ", "-p, --prompt string  ")}, None, {"flag_missing"}),
     ("an app-server that listens under another name", "codex", True,
@@ -163,8 +166,9 @@ def host_isolates():
         info = os.stat(TOOL)
         if os.geteuid() == 0 or info.st_uid != 0 or info.st_mode & (stat.S_ISUID | stat.S_ISGID | 0o022):
             return False
-        done = subprocess.run([TOOL, "--unshare-all", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
-                               TOOL, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        done = subprocess.run([TOOL, "--unshare-all", "--unshare-user", "--disable-userns",
+                               "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+                               "--symlink", "usr/lib64", "/lib64", TOOL, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0 and PYTHON.startswith("/usr/")
@@ -186,17 +190,11 @@ def running(word):
 class VersionProbeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # The workspace of a trial is outside the temporary folders, so these tests work in the home of the account.
+        # Keep fixture writes in this checkout and apply the same workspace restrictions as the trial.
         try:
-            home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir, strict=True)
-            info = os.stat(home)
-        except (KeyError, OSError):
-            raise unittest.SkipTest("this account has no home folder") from None
-        temporary = os.path.realpath(tempfile.gettempdir())
-        if (info.st_uid != os.getuid() or info.st_mode & 0o022 or not os.access(home, os.W_OK)
-                or (home + "/").startswith(temporary + "/")):
-            raise unittest.SkipTest("the home folder of this account cannot hold a workspace")
-        cls.home = home
+            cls.home = version_probe._safe_parent(str(ROOT))
+        except version_probe.TrialError:
+            raise unittest.SkipTest("the checkout cannot hold an isolated trial workspace") from None
         cls.isolates = host_isolates()
 
     def setUp(self):
@@ -254,8 +252,7 @@ class VersionProbeTests(unittest.TestCase):
                 elif arrangement == "open":
                     os.chmod(path, 0o777)
                 elif arrangement == "temporary":
-                    parent = tempfile.mkdtemp(prefix="probe-test-")
-                    self.addCleanup(shutil.rmtree, parent, True)
+                    around.enter_context(patch.dict(os.environ, {"TMPDIR": parent}))
                 elif arrangement == "link":
                     os.symlink(parent, parent + " link")
                     parent += " link"
@@ -300,6 +297,32 @@ class VersionProbeTests(unittest.TestCase):
         self.assertEqual(codes, ["ok", *["argument_refused"] * 4, "executable_replaced"])
         self.assertEqual((os.listdir(parent), trial.cleanup.passed), ([], True))
         self.assertFalse(os.path.exists(self.mark))
+
+
+class ProbeReportTests(unittest.TestCase):
+    def test_reports(self):
+        # Exercise report construction even when the host cannot run the integration table.
+        for what, provider, runs, changes, arrangement, expected in ROWS:
+            if not runs or arrangement or "flood" in changes:
+                continue
+            with self.subTest(what):
+                version, text, more, parsed = GOOD[provider]
+                output = {"version": version, "help": text, "more": more, **changes}
+                replies = [version_probe.Outcome("ok", output["version"]), version_probe.Outcome("ok", output["help"])]
+                if provider == "codex":
+                    replies.append(version_probe.Outcome("ok", output["more"]))
+                with (patch.object(version_probe.Trial, "_open"),
+                      patch.object(version_probe.Trial, "_run", side_effect=replies)):
+                    report = version_probe.probe(provider, "/unused")
+                self.assertEqual({reason for _, reason in report.failures()}, expected)
+                if report.passed:
+                    self.assertEqual(report.version, parsed)
+
+    def test_unknown_provider_is_refused_without_starting_a_process(self):
+        with patch.object(version_probe.subprocess, "Popen") as start:
+            report = version_probe.probe("gemini", "/unused")
+        self.assertEqual({reason for _, reason in report.failures()}, {"unknown_provider"})
+        start.assert_not_called()
 
 
 if __name__ == "__main__":
