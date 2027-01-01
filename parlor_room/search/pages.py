@@ -33,7 +33,8 @@ def search_pages(session, query, deadline):
                 whole = False  # the events below this one were not looked at
                 break
             text = event.get("text")
-            if event.get("kind") != "message" or not isinstance(text, str) or not text:
+            # An empty text can still have a file: the newest page holds a line with no question that way.
+            if event.get("kind") != "message" or not isinstance(text, str):
                 continue
             # A line that names a file: the search takes its name beside its question, and never its path or its ID.
             # An older page holds that line as the adapter wrote it. The newest page has already had the line taken

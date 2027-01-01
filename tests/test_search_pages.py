@@ -300,6 +300,7 @@ class FileNameTests(FakeCase):
             ("a name with no question", message("e", LINE, role="user"), "older", "notes.md", ["e"]),
             ("a word of the question", box, "newest", "holds", ["n"]),
             ("the name of the file", box, "newest", "notes.md", ["n"]),
+            ("a name with no question", {**box, "text": ""}, "newest", "notes.md", ["n"]),
         )
         for what, event, place, query, found in cases:
             with self.subTest(message=what, page=place):
