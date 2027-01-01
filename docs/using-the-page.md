@@ -284,8 +284,11 @@ whose pictures had yet to reach the server gives only its text back.
 The pictures stand over the text of a message. A picture that the agent shows is a message of its own, with its caption. A
 picture has a low height in the conversation: at most a third of the width of the screen on a phone, and 12rem (192 pixels at
 the normal text size) on a wide page. A taller one keeps its width and shows only its middle; a room does the same. Tap
-a picture for the large view, which has the whole picture; the close button, Escape and the back key close it. The server removes a picture after 30 days
-at the latest, and its place then says "Picture removed". "Picture not available" means that it did not load; a tap tries again.
+a picture for the large view: it fills the window and shows the whole picture, with the close button on top. Zoom with two
+fingers, a double tap, the mouse wheel or the keys `+`, `-` and `0`, and move the enlarged picture with one finger, the
+mouse or the arrow keys. The close button, Escape, the back key and a tap beside the picture close it. The server removes
+a picture after 30 days at the latest, and its place then says "Picture removed". "Picture not available" means that it
+did not load; a tap tries again.
 
 ### Files
 

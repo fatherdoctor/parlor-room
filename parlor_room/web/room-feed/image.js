@@ -1,7 +1,7 @@
 // The image of a message and of a draft (room design, sections 3.4, 6.5 and 9.3). What a chat with one agent needs too is in
 // lib/pictures.js.
 import { createSlice, getState, useStore } from "../core/store.js";
-import { LargePicture, PictureCanvas, followPictures, pickPictures, postPicture } from "../lib/pictures.js";
+import { PictureCanvas, followPictures, pickPictures, postPicture, showLarge } from "../lib/pictures.js";
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const TYPES = ["image/png", "image/jpeg", "image/webp"];
@@ -164,7 +164,6 @@ const isSide = value => Number.isSafeInteger(value) && value > 0;
 // MessageImage({ item, image, roomId, senderName }), under the text of a message that the `images` key names. `image`
 // is its record, or { removed: true }. It draws `figure.image`.
 export function MessageImage({ image, roomId, senderName }) {
-  const [open, setOpen] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   if (image.removed === true) return html`<figure class="image" data-removed="true"><p>Image removed</p></figure>`;
@@ -177,7 +176,9 @@ export function MessageImage({ image, roomId, senderName }) {
   return html`
     <figure class="image" data-failed=${failed ? "true" : undefined}
       style=${{ "--image-ratio": String(image.width / image.height) }}>
-      <button type="button" class="image-open" aria-haspopup="dialog" title="Open at full size" onClick=${() => setOpen(true)}>
+      <button type="button" class="image-open" aria-haspopup="dialog" title="Open the image"
+        onClick=${event => showLarge({ opener: event.currentTarget, src, alt, width: image.width, height: image.height,
+          missing: "Picture not available" })}>
         <img key=${attempt} loading="lazy" decoding="async" width=${image.width} height=${image.height} alt=${alt}
           src=${src} onLoad=${() => setFailed(false)} onError=${() => setFailed(true)} />
       </button>
@@ -186,8 +187,6 @@ export function MessageImage({ image, roomId, senderName }) {
           setFailed(false);
           setAttempt(attempt + 1);
         }}>Load again</button></figcaption>`}
-      ${open && html`<${LargePicture} src=${src} alt=${alt} width=${image.width} height=${image.height}
-        onClose=${() => setOpen(false)} />`}
     </figure>
   `;
 }
