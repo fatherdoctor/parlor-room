@@ -56,6 +56,7 @@ class Preview:
     text: str  # everything that the person reads with the question, as plain text
     answers: tuple[str, str]  # yes, no
     additions: tuple[Addition, ...]
+    seen: tuple  # the folder and its files at this moment, as `look` names them
 
 
 def rule_exists(folder):
@@ -89,6 +90,22 @@ def shown(addition):
                       words.say(state), words.say("rules_allowance"), ""))
 
 
+def look(program, folder):
+    """Which folder this is, and which file stands at each destination: numbers only, so that `add` can refuse an answer
+    about another folder at the same path, or about files that changed since."""
+    try:
+        info = os.stat(folder)
+    except OSError:
+        raise ValueError("The working folder is not known") from None
+    found = [(info.st_dev, info.st_ino)]
+    for path, _, _ in CATALOG[program]:
+        try:
+            found.append(rule_files.identity(os.lstat(os.path.join(folder, path))))
+        except OSError:
+            found.append(None)
+    return tuple(found)
+
+
 def preview(program, folder):
     """What Parlor would add for this program in `folder`, the working folder that the caller verified for the agent.
     ValueError: an unknown program, or no such folder."""
@@ -99,7 +116,7 @@ def preview(program, folder):
                       for path, text, under in CATALOG[program])
     return Preview(VERSION, program, words.say("rules_question"),
                    "\n".join((*map(shown, additions), words.say("rules_notice"))),
-                   (words.say("rules_yes"), words.say("rules_no")), additions)
+                   (words.say("rules_yes"), words.say("rules_no")), additions, look(program, folder))
 
 
 def plans(record):
@@ -131,9 +148,10 @@ def add(record, shown):
     if found is None:
         return unknown()
 
-    def fresh():
+    def fresh(info):
         try:
-            return isinstance(shown, Preview) and shown == preview(record.program, record.work)
+            return (isinstance(shown, Preview) and shown.seen[0] == (info.st_dev, info.st_ino)
+                    and shown == preview(record.program, record.work))
         except ValueError:
             return False
 

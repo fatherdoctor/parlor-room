@@ -8,6 +8,7 @@ import dataclasses
 import errno
 import json
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -61,6 +62,7 @@ ROUND_TRIPS = (
     ("bytes that are no UTF-8", "codex", {AGENTS: b"\xff\xfe\n"}, DAMAGED, None),
     ("a file that is no text", "codex", {AGENTS: b"One\0Two\n"}, DAMAGED, None),
     ("more than 1 MiB", "codex", {AGENTS: b"x" * rule_files.MAX_BYTES + b"\n"}, DAMAGED, None),
+    ("more than 1 MiB with the block", "codex", {AGENTS: b"x" * (rule_files.MAX_BYTES - 1) + b"\n"}, DAMAGED, None),
     ("no Claude folder", "claude", {}, ADDED, None),
     ("settings with other values", "claude", {SETTINGS: as_json(OTHERS)}, ADDED, None),
     ("empty settings", "claude", {SETTINGS: b"{}"}, ADDED, None),
@@ -73,6 +75,9 @@ ROUND_TRIPS = (
     ("an allow that is no list", "claude", {SETTINGS: as_json({"permissions": {"allow": SHOW}})}, DAMAGED, None),
     ("an allow with a number", "claude", {SETTINGS: as_json({"permissions": {"allow": [1]}})}, DAMAGED, None),
     ("settings that are no UTF-8", "claude", {SETTINGS: b'{"model": "\xff"}'}, DAMAGED, None),
+    ("a number without end", "claude", {SETTINGS: b'{"size": 1e999}'}, DAMAGED, None),
+    ("a number that would lose digits", "claude", {SETTINGS: b'{"size": 0.12345678901234567890123}'}, DAMAGED, None),
+    ("half of a pair of characters", "claude", {SETTINGS: b'{"model": "\\ud800", "size": 1.50}'}, ADDED, None),
 )
 
 
@@ -135,6 +140,17 @@ class RuleFileTests(unittest.TestCase):
         member_files.put(folder / "agent.json", {"id": identifier, "program": program, "name": name, "folder": work})
         member_files.put(folder / "helper.json", {"id": identifier, "link": str(link)})
         return next(record for record in member_files.records() if record.id == identifier)
+
+    def can_exchange(self):
+        folder = self.root / "exchange"
+        folder.mkdir(exist_ok=True)
+        for name in ("one", "two"):
+            (folder / name).write_text(name)
+        descriptor = os.open(folder, os.O_RDONLY)
+        try:
+            return rule_files.exchange(descriptor, "one", "two")
+        finally:
+            os.close(descriptor)
 
     def add(self, record):
         """The person says yes to the preview of this moment. A folder that has none gets the one of another folder."""
@@ -246,8 +262,20 @@ class RuleFileTests(unittest.TestCase):
             Path(record.work, SETTINGS).write_bytes(as_json({"permissions": {"allow": [SHOW]}}))
             return shown
 
+        def edited(record, shown):
+            Path(record.work, SETTINGS).write_bytes(b'{"model": "moss"}')
+            return shown
+
+        def replaced(record, shown):
+            old = Path(record.work).with_name(f"old-{record.id}")
+            os.rename(record.work, old)
+            shutil.copytree(old, record.work)
+            return shown
+
         for name, change in (
             ("the person added the permission since", permitted),
+            ("the person changed the settings since", edited),
+            ("another folder with the same files", replaced),
             ("another program", lambda record, shown: agent_rules.preview("codex", record.work)),
             ("another version", lambda record, shown: dataclasses.replace(shown, version=shown.version + 1)),
             ("no preview", lambda record, shown: None),
@@ -263,21 +291,25 @@ class RuleFileTests(unittest.TestCase):
     def test_a_file_that_another_hand_replaces_during_the_write_stays(self):
         for name, program, relative, function, when in (
             ("before it is read again", "claude", SETTINGS, "read_target", 2),
-            ("right before the rename", "codex", AGENTS, "present", 1),
+            ("right before the rename", "codex", AGENTS, "read_target", 3),
+            ("after the last check", "codex", AGENTS, "exchange", 1),
+            ("after the last check of the second file", "claude", SETTINGS, "exchange", 1),
         ):
             with self.subTest(name):
+                if function == "exchange" and not self.can_exchange():
+                    self.skipTest("this system cannot exchange two names")
                 record = self.agent(program, {relative: b"{}\n"})
                 path = Path(record.work, relative)
                 before, foreign = state(Path(record.work)), b'{"model": "moss"}\n'
                 real, calls = getattr(rule_files, function), []
 
-                def meddle(folder, name):
-                    calls.append(name)
-                    if name == path.name and calls.count(name) == when:
+                def meddle(folder, *names):
+                    calls.append(names[-1])
+                    if names[-1] == path.name and calls.count(path.name) == when:
                         path.with_name("new").write_bytes(foreign)
                         path.with_name("new").chmod(0o640)
                         os.replace(path.with_name("new"), path)
-                    return real(folder, name)
+                    return real(folder, *names)
 
                 with patch.object(rule_files, function, meddle):
                     found = self.add(record)
@@ -299,8 +331,95 @@ class RuleFileTests(unittest.TestCase):
 
         with patch.object(rule_files, "put_target", fail):
             found = self.add(record)
-        self.assertEqual((found.word, found.changed, len(calls), state(Path(record.work)), agent_rules.fault(record)),
-                         (FAILED, (), 2, before, None))
+        self.assertEqual((found.word, found.changed, state(Path(record.work)), agent_rules.fault(record)),
+                         (FAILED, (), before, None))
+
+    def test_a_folder_that_is_replaced_during_the_change_gets_nothing(self):
+        for name, program, files in (
+            ("before the second write", "claude", {SETTINGS: as_json(OTHERS)}),
+            ("before the commit", "codex", {AGENTS: b"One\n"}),
+        ):
+            with self.subTest(name):
+                record = self.agent(program, files)
+                work = Path(record.work)
+                old, copy, before = work.with_name(f"old-{record.id}"), work.with_name(f"copy-{record.id}"), state(work)
+                shutil.copytree(work, copy)
+                real = rule_files.put_target
+
+                def meddle(*arguments):
+                    real(*arguments)
+                    if not old.exists():
+                        os.rename(work, old)
+                        os.rename(copy, work)
+
+                with patch.object(rule_files, "put_target", meddle):
+                    found = self.add(record)
+                self.assertEqual((found.word, found.changed, state(old), state(work), agent_rules.fault(record)),
+                                 (STALE, (), before, before, None))
+
+    def test_a_file_that_the_person_made_is_never_deleted(self):
+        """The person's file has the very text that Parlor writes, and only the private note can tell them apart."""
+        for name, broken, unresolved in (
+            ("instead of the file of Parlor", None, True),
+            ("after a stop before the write", (rule_files, "put_target"), False),
+            ("after a stop before the file got its name", (os, "link"), True),
+        ):
+            with self.subTest(name):
+                record = self.agent("claude", {SETTINGS: as_json(OTHERS)})
+                work = Path(record.work)
+                before = content(state(work))
+                if broken is None:
+                    self.assertEqual(self.add(record).word, ADDED)
+                    (work / RULES).unlink()
+                else:
+                    with patch.object(*broken, side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                        self.add(record)
+                    self.assertEqual(content(state(work)), before)
+                    self.assertIsNotNone(agent_rules.fault(record))
+                (work / RULES).parent.mkdir(exist_ok=True)
+                (work / RULES).parent.chmod(0o755)  # Whatever the mask of the test is.
+                (work / RULES).write_bytes(CLAUDE_TEXT)
+                found = (agent_rules.cleanup if broken else agent_rules.remove)(record)
+                self.assertEqual((found.unresolved, agent_rules.fault(record)),
+                                 ((str(work / RULES),) if unresolved else (), None))
+                self.assertEqual(content(state(work)), {**before, ".claude/rules": "other", RULES: CLAUDE_TEXT})
+
+    def test_a_stop_between_the_two_names_of_a_file_is_cleaned_up(self):
+        for program, files in (("codex", {}), ("codex", {AGENTS: b"One\n"}), ("claude", {})):
+            with self.subTest(program=program, files=files):
+                record = self.agent(program, files)
+                before = state(Path(record.work))
+                with patch.object(rule_files, "sweep", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    self.add(record)
+                self.assertNotEqual(state(Path(record.work)), before)
+                found = agent_rules.cleanup(record)
+                self.assertEqual((found.unresolved, state(Path(record.work)), agent_rules.fault(record)),
+                                 ((), before, None))
+
+    def test_what_was_added_can_go_later_too(self):
+        with self.subTest("settings that were damaged for a while"):
+            record = self.agent("claude", {SETTINGS: as_json(OTHERS)})
+            work = Path(record.work)
+            before = content(state(work))
+            self.add(record)
+            written = (work / SETTINGS).read_bytes()
+            (work / SETTINGS).write_bytes(b"{")
+            found = agent_rules.remove(record)
+            self.assertEqual((found.unresolved, (work / SETTINGS).read_bytes()), ((str(work / SETTINGS),), b"{"))
+            (work / SETTINGS).write_bytes(written)
+            self.assertEqual((agent_rules.remove(record).word, content(state(work))), (REMOVED, before))
+
+        with self.subTest("a block of an older version"):
+            record = self.agent("codex", {AGENTS: b"One\n"})
+            older = {"codex": ((AGENTS, agent_rules.block("An older line."), None),)}
+            with patch.dict(agent_rules.CATALOG, older):
+                self.assertEqual(self.add(record).word, ADDED)
+            written = state(Path(record.work))
+            # It is not made new without a word, and it still goes.
+            self.assertEqual((self.add(record).word, state(Path(record.work))), (CONFLICT, written))
+            self.assertEqual(agent_rules.remove(record).word, REMOVED)
+            self.assertEqual(Path(record.work, AGENTS).read_bytes(), b"One\n")
 
     def test_a_write_that_broke_off_at_its_end_waits_for_a_cleanup(self):
         for name, edited in (("nothing changed since", False), ("the person wrote into one file", True)):

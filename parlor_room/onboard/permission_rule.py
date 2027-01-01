@@ -12,21 +12,23 @@ another one, and nothing else of the file changes. Every other key stays, in its
   sentence for it without a change, and `doctor` prints it for an agent that may be woken.
 - A rule that this file added is noted in the agent's folder as `{"file", "rule"}` (`rule.json`), so that `leave` takes
   back that rule and no other. A rule that was there is the person's own, and gets no note.
-- `add` holds the working folder as `rule_files.lock` does, so it and a change of the project instructions never
-  write this file at the same time.
+- `add` holds the working folder as `rule_files.lock` does, and `replace` the folder `.claude`, so that they and a
+  change of the project instructions never write this file at the same time.
 
 `Show` is the second rule, `SHOW_RULE`, for the project instructions of a linked agent. It is as fixed as the first
 one. It writes no file itself: `rule_files.py` runs it with its own checks, its journal and its receipt, and
 `rule.json` has no part in it. It reads the settings more strictly than `add`: a field that stands twice, an entry of
-`permissions.allow` that is no text and a number that JSON does not know are refused. It changes `permissions.allow`
-and nothing else: no rule for `deny` or `ask`, and no sandbox setting.
+`permissions.allow` that is no text and a number that would not come back as it was are refused. It changes
+`permissions.allow` and nothing else: no rule for `deny` or `ask`, and no sandbox setting.
 """
 
 import contextlib
 import json
+import math
 import os
 import secrets
 import stat
+from decimal import Decimal
 
 from . import rule_files
 from .member_files import put, read_private
@@ -149,6 +151,10 @@ def replace(folder, settings, seen, mode):
             target.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
             target.flush()
             os.fsync(target.fileno())
+        try:
+            rule_files.lock(folder)  # `leave` comes here without the lock of the working folder.
+        except rule_files.Stop:
+            raise Stays(FAILED) from None
         if present(folder) != seen:
             return False
         os.replace(temporary, NAME, src_dir_fd=folder, dst_dir_fd=folder)
@@ -259,21 +265,34 @@ def strict(raw):
     def constant(name):
         raise ValueError(name)
 
+    def number(text):
+        value = float(text)
+        if not math.isfinite(value) or Decimal(repr(value)) != Decimal(text):
+            raise ValueError("a number would change when the file is written")
+        return value
+
     try:
-        settings = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
+        settings = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant,
+                              parse_float=number)
         allowed = allow_list(settings)
         if allowed is None and "allow" in settings.get("permissions", {}):
             raise ValueError("no list")
         if not all(isinstance(entry, str) for entry in allowed or []):
             raise ValueError("an entry is no text")
-    except (ValueError, RecursionError, Stays):
+    except (ValueError, ArithmeticError, RecursionError, Stays):
         raise rule_files.Stop(rule_files.DAMAGED, "the settings are no JSON object with a list permissions.allow "
-                                                  "of texts, or a field stands twice") from None
+                                                  "of texts, a field stands twice, or a number is too long") from None
     return settings, allowed
 
 
 def as_bytes(settings):
-    return (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        try:
+            return (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        except UnicodeEncodeError:  # Half of a pair, as in "\ud800": only its escape can stand in a file.
+            return (json.dumps(settings, indent=2) + "\n").encode("utf-8")
+    except RecursionError:
+        raise rule_files.Stop(rule_files.DAMAGED, "the settings are nested too deeply") from None
 
 
 class Show:
@@ -291,7 +310,7 @@ class Show:
         settings.setdefault("permissions", {}).setdefault("allow", []).append(SHOW_RULE)
         return as_bytes(settings), SHOW_RULE.encode("utf-8"), {"containers": made}
 
-    def take(self, raw, target):
+    def take(self, raw, target, made):
         """Without the one rule that the receipt names, and without the empty lists and objects that came with it. A
         rule that stands there twice is not clearly Parlor's, so both stay."""
         settings, allowed = strict(raw)
@@ -303,10 +322,10 @@ class Show:
         if count > 1:
             raise rule_files.Stop(rule_files.CONFLICT, "the rule stands there more than once")
         allowed.remove(SHOW_RULE)
-        made = target.get("containers") or []
-        if "allow" in made and not allowed:
+        containers = target.get("containers") or []
+        if "allow" in containers and not allowed:
             del settings["permissions"]["allow"]
-        if "permissions" in made and not settings["permissions"]:
+        if "permissions" in containers and not settings["permissions"]:
             del settings["permissions"]
         # Empty bytes: the file that Parlor made holds nothing else, so it goes.
-        return b"" if not settings and target["before"] is None else as_bytes(settings)
+        return b"" if made and not settings else as_bytes(settings)
