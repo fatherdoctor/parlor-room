@@ -38,6 +38,17 @@ import { PictureCanvas, fileFacts, isTextKind } from "../lib/pictures.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 
 const draftsSlice = createSlice("drafts", {});
+const unsavedDraftsSlice = createSlice("unsavedRoomDrafts", new Set());
+
+function markSaved(viewId, saved) {
+  unsavedDraftsSlice.update(unsaved => {
+    if (unsaved.has(viewId) === !saved) return unsaved;
+    const next = new Set(unsaved);
+    if (saved) next.delete(viewId);
+    else next.add(viewId);
+    return next;
+  });
+}
 // Room IDs whose saved draft was already read in this window, so switching back keeps what this window shows.
 const restored = new Set();
 
@@ -74,7 +85,7 @@ export function writeDraft(viewId, change) {
     const current = drafts[viewId] ?? "";
     const next = typeof change === "function" ? change(current) : change;
     if (next === current) return drafts;
-    saveDraft(viewId, next, true);
+    markSaved(viewId, saveDraft(viewId, next, true));
     if (next) return { ...drafts, [viewId]: next };
     const { [viewId]: _, ...rest } = drafts;
     return rest;
@@ -85,6 +96,7 @@ export function writeDraft(viewId, change) {
 export function forgetDraft(viewId) {
   restored.delete(viewId);
   saveDraft(viewId, "", true);
+  markSaved(viewId, true);
   draftsSlice.update(drafts => {
     if (!Object.hasOwn(drafts, viewId)) return drafts;
     const { [viewId]: _, ...rest } = drafts;
@@ -96,6 +108,7 @@ export function forgetDraft(viewId) {
 export function clearRoomDrafts() {
   restored.clear();
   clearDrafts();
+  unsavedDraftsSlice.update(unsaved => unsaved.size ? new Set() : unsaved);
   draftsSlice.update(drafts => Object.keys(drafts).length ? {} : drafts);
 }
 
@@ -229,11 +242,14 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
   const ids = room ? { field: `message-${encodeURIComponent(viewId)}` } : SESSION_IDS;
   const field = useRef(null);
   const draft = useStore(({ drafts }) => drafts[viewId] ?? "");
+  const roomUnsaved = useStore(({ unsavedRoomDrafts }) => room && unsavedRoomDrafts.has(viewId));
   useLayoutEffect(() => {
     if (room) restoreDraft(viewId);
   }, [room, viewId]);
   const extras = useSlot("composer-extra:room");
   const text = room ? draft : controls.text ?? "";
+  const unsaved = text && (room ? roomUnsaved : controls.draftSaved === false);
+  const warningId = `${ids.field}-save-warning`;
   const pictures = room ? null : controls.pictures;
   const waiting = pictures?.items ?? [];
   const addLabel = pictures?.label ?? "Add a picture";
@@ -307,6 +323,7 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
       ${pictures?.file ? html`<${WaitingFile} file=${pictures.file} files=${pictures.files} onRemove=${pictures.onRemoveFile} />` : null}
       <textarea id=${ids.field} name="message" rows="1" placeholder=${controls.placeholder ?? "Message"}
         autocorrect="on" autocapitalize="sentences" spellcheck="true" enterkeyhint=${enterKey}
+        aria-describedby=${unsaved ? warningId : null}
         disabled=${Boolean(controls.disabled)}
         ref=${field} onInput=${edit} onKeyDown=${press} ...${room ? { value: text } : {}} />
       <div class="composer-actions">
@@ -324,6 +341,9 @@ export function ComposerBox({ viewId, kind, onSubmit, controls }) {
           <span class="send-arrow" aria-hidden="true"></span>
         </button>
       </div>
+      <div id=${warningId} class="composer-extra notice" role="status">${unsaved
+        ? "Draft not saved on this device. Copy your text before closing or reloading."
+        : null}</div>
     </form>
   `;
 }
