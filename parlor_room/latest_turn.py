@@ -5,6 +5,7 @@ long, so a look at the last part of the file alone would miss its prompt, and th
 """
 
 import os
+from threading import Lock
 
 from .transcript import MAX_TAIL, ReadBefore
 
@@ -50,6 +51,7 @@ class LatestTurn:
 
     def __init__(self, decide):
         self.decide = decide
+        self.lock = Lock()
         self.forget()
 
     def forget(self):
@@ -60,6 +62,11 @@ class LatestTurn:
         self.turn = NO_TURN
 
     def read(self, source):
+        # Status and Stop can read the same gate's cache from different request threads.
+        with self.lock:
+            return self._read(source)
+
+    def _read(self, source):
         info = os.fstat(source.fileno())
         file, size, times = (info.st_dev, info.st_ino), info.st_size, (info.st_mtime_ns, info.st_ctime_ns)
         if (file, size, times) == (self.file, self.size, self.times):

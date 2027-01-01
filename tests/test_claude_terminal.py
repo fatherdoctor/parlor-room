@@ -536,6 +536,16 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
 
+    def test_escaped_user_markers_in_an_interrupt_clear_current_turn(self):
+        turn = self.start_turn()
+        self.assertEqual(self.gate.status()["turn"], turn)
+        row = {"type": "user", "message": {"role": "user", "content": INTERRUPT}}
+        with self.transcript.open("a") as out:
+            out.write(json.dumps(row).replace('"user"', r'"\u0075ser"') + "\n")
+        self.assertIsNone(self.gate.status()["turn"])
+        self.assertFalse(self.press_stop(turn))
+        self.assertEqual(self.terminal.keys, [])
+
     def press_stop(self, turn):
         self.gate.last_escape -= 5
         self.gate.clear_wait = 0

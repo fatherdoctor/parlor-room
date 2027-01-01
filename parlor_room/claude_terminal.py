@@ -259,8 +259,6 @@ class ClaudeGate(RegisteredGate):
 
     def turn_in(self, line):
         """What one row says about the latest turn, for `LatestTurn`."""
-        if b'"user"' not in line:
-            return None  # Prompts and interruptions are user records. The other rows need no parsing.
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
