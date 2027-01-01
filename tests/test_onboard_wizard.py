@@ -477,19 +477,23 @@ class SetupTests(unittest.TestCase):
                 restart = f"systemctl --user restart {units.instance('claude-rivet')}"
                 self.assertEqual(restart in said.getvalue(), told, said.getvalue())
 
-    def test_setup_renews_the_old_unit_of_a_running_server(self):
-        for status, restarted in ((0, True), (3, False)):  # Whether the unit runs the server, or another process.
-            with self.subTest(status):
+    def test_setup_renews_the_old_server_unit(self):
+        for serving, status, restarted in ((True, 0, True), (True, 3, False), (False, 3, True)):
+            with self.subTest(serving=serving, status=status):
                 self.new_home()
                 base.put_program(self.bin / "systemctl", "import os, sys\nopen(os.environ['HOME'] + '/calls', 'a')"
                                  f".write(sys.argv[2])\nsys.exit({status} if 'is-active' in sys.argv else 0)\n")
                 self.unit.parent.mkdir(parents=True)
-                self.unit.write_text(unit(wizard.MARK, self.home / "gone"))
+                old = self.home / "gone"
+                self.unit.write_text(unit(wizard.MARK, old))
                 setup = wizard.Setup(SimpleNamespace(yes=True))
-                setup.settings = SimpleNamespace(port=8080)
-                with (patch.object(setup, "serves", return_value=True), patch.object(setup, "address", return_value="x"),
-                      contextlib.redirect_stdout(io.StringIO())):
+                said = io.StringIO()
+                with (patch.object(setup, "serves", side_effect=[serving, True]),
+                      patch.object(setup, "holders", return_value={doctor.FREE}),
+                      patch.object(setup, "address", return_value="x"), contextlib.redirect_stdout(said)):
                     self.assertTrue(setup.start())
+                for folder in (str(old), CHECKOUT):
+                    self.assertEqual(said.getvalue().count(folder), int(restarted), said.getvalue())
                 self.assertEqual(doctor.unit_lines(), [])
                 self.assertIs("restart" in (self.home / "calls").read_text(), restarted)
 

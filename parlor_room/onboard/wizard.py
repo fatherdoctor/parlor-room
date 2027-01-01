@@ -472,8 +472,13 @@ class Setup:
         service = service_place()
         foreign = not self.second and os.path.lexists(service) and not is_ours(service)
         # The one name of the service belongs to the everyday copy.
-        if not self.second and not foreign and self.start_service(service, service_text(words, environ)):
+        use_service = not self.second and not foreign
+        before = doctor.made_unit(service) if use_service else None
+        old_folder = doctor.unit_folder(before) if before else None
+        if use_service and self.start_service(service, service_text(words, environ)):
             self.wait_for_server(WORDS["service_silent"])
+            if old_folder is not None and not doctor.is_this_folder(old_folder):
+                self.tell(f"The service ran from {old_folder} and now runs from {doctor.checkout()}.")
             self.tell(WORDS["service"].format(path=shlex.quote(str(service))))
             # The same look as in `units.advice`, which speaks of a helper.
             answer = units.call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
