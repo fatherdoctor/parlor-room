@@ -33,6 +33,9 @@ class Node {
     return item;
   }
   replaceChildren(...items) { this.children = []; this.append(...items); }
+  get lastElementChild() { return this.children.at(-1) ?? null; }
+  get classList() { return { contains: name => this.className.split(" ").includes(name) }; }
+  remove() { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); }
   querySelectorAll() { return []; }
   querySelector() { return null; }
   removeAttribute(key) { delete this[key]; }
@@ -136,6 +139,8 @@ function openPage(storage = new Map()) {
     waits: () => requests.length,
     // The line below each message that did not arrive.
     lines: () => env.events.children.flatMap(row => withClass(row, "again").map(node => node.textContent)),
+    // Every row in its order: the text of a message, or the words of a line of steps or of a diff.
+    layout: () => env.events.children.map(row => row.dataset.rawText ?? withClass(row, "activity-done")[0].textContent),
     // Each message on the page with the word of its mark, or null when it has none.
     marks() {
       return env.events.children.filter(row => classes(row).includes("message")).map(row => {
@@ -212,7 +217,7 @@ async function test() {
     assert.equal(page.env.message.value, "");
     assert.equal(page.notice.text, "");
     page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")], sent_as: { u2: mark } });
-    assert.deepEqual(page.marks(), [["Refused", null], ["Lost", "Received"], ["Refused", "Not sent"]],
+    assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Refused", null], ["Lost", "Received"]],
       "a refused message never left, so an equal text is another one");
     assert.equal(page.waits(), 0);
   }
@@ -258,7 +263,7 @@ async function test() {
     page.heartbeat();
     assert.equal(page.waits(), 1);
   }
-  // A message that arrives late stands above the one that was sent after it and failed, also after a reload.
+  // A message that arrives late keeps its place between the ones that were sent around it and failed, also after a reload.
   for (const [match, arrived] of [["text", "A"], ["sent_as", "Recorded A"]]) {
     const storage = new Map();
     const page = openPage(storage);
@@ -273,12 +278,12 @@ async function test() {
 
     const events = [before, said("u1", arrived), reply("a1", "Answer")];
     const sent_as = match === "sent_as" ? { u1: mark } : {};
-    const pair = view => view.marks().filter(([text]) => ["A", arrived, "B"].includes(text));
+    const order = mark => [["Before", null], ["C", "Not sent"], [arrived, mark], ["B", "Not sent"], ["Answer", null]];
     page.snapshot({ events, sent_as, delivery: null });
-    assert.deepEqual(pair(page), [[arrived, "Received"], ["B", "Not sent"]], match);
+    assert.deepEqual(page.marks(), order("Received"), match);
     const reloaded = openPage(storage);
     reloaded.snapshot({ events, sent_as });
-    assert.deepEqual(pair(reloaded), [[arrived, null], ["B", "Not sent"]], `${match} after a reload`);
+    assert.deepEqual(reloaded.marks(), order(null), `${match} after a reload`);
   }
   {
     // The answer was lost, and the server knows better.
@@ -297,9 +302,9 @@ async function test() {
     const mark = page.state.outbox[0].mark;
     const seconds = Math.floor(Date.now() / 1000);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }] });
-    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Yes", "Not sure"], ["Yes", null]]);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }, { ...said("u2", "Yes"), timestamp: seconds + 30 }] });
-    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", null], ["Yes", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Yes", "Not sure"], ["Yes", null], ["Yes", null]]);
     page.snapshot({ sent_as: { u2: mark } });
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Received"]]);
   }
@@ -328,7 +333,7 @@ async function test() {
     const mark = page.state.outbox[0].mark;
     page.snapshot({ events: [said("u1", "Yes")], sent_as: { u1: "ab".repeat(16) } });
     page.snapshot({ events: [said("u1", "Yes")], sent_as: undefined });
-    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Yes", "Not sure"], ["Yes", null]]);
     page.snapshot({ events: [said("u1", "Yes"), said("u2", "Other words")], sent_as: { u2: mark } });
     assert.deepEqual(page.marks(), [["Yes", null], ["Other words", "Received"]]);
   }
@@ -393,9 +398,9 @@ async function test() {
     await page.send("Repeat");
     assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Sent"]]);
     page.snapshot({ events: [said("u1", "Repeat")] });
-    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Received"]]);
     page.snapshot({ events: [said("u1", "Repeat"), said("u2", "Repeat")] });
-    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", null], ["Repeat", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Received"], ["Repeat", null]]);
   }
   {
     // A reconnect, with the same generation or a new one, changes no mark.
@@ -418,7 +423,7 @@ async function test() {
     page.snapshot({ generation: "gen-3", send: true, events: before });
     assert.deepEqual(page.marks(), marks);
     page.snapshot({ delivery: "confirmed", events: [...before, said("u3", "Third")] });
-    assert.deepEqual(page.marks(), [...marks.slice(0, 2), ["Third", "Received"], ["Second", "Not sure"]]);
+    assert.deepEqual(page.marks(), [...marks.slice(0, 3), ["Third", "Received"]]);
     // Another conversation shows none of them, and the text that did not arrive is kept as an earlier draft.
     page.snapshot({ generation: "gen-4", delivery: null, events: [said("n1", "Second")] });
     assert.deepEqual(page.marks(), [["Second", null]]);
@@ -445,20 +450,20 @@ async function test() {
 
     const reloaded = openPage(storage);
     reloaded.snapshot({ events, delivery: "pending" });
-    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Sent"], ["Refused", "Not sent"], ["On its way", "Not sure"],
-      ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Refused", "Not sent"], ["On its way", "Not sure"],
+      ["Waits behind it", "Not sent"], ["Taken", "Sent"]]);
     assert.equal(reloaded.lines().filter(line => /Check options/.test(line)).length, 3);
     assert.equal(reloaded.waits(), 0);
     reloaded.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
-    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", null], ["Refused", "Not sent"],
-      ["On its way", "Not sure"], ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["Refused", "Not sent"],
+      ["On its way", "Not sure"], ["Waits behind it", "Not sent"], ["On its way", null]]);
     reloaded.snapshot({ sent_as: { u2: mark } });
-    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", "Received"], ["Refused", "Not sent"],
-      ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["Refused", "Not sent"],
+      ["On its way", "Received"], ["Waits behind it", "Not sent"]]);
 
     const again = openPage(storage);
     again.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
-    assert.deepEqual(again.marks().slice(1), [["Taken", null], ["On its way", null], ["Refused", "Not sent"], ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(again.marks().slice(1), [["Taken", null], ["Refused", "Not sent"], ["On its way", null], ["Waits behind it", "Not sent"]]);
     const elsewhere = openPage(storage);
     elsewhere.snapshot({ events: [said("n1", "Another conversation")] });
     assert.deepEqual(elsewhere.marks(), [["Another conversation", null]]);
@@ -606,5 +611,10 @@ function testNotSentMenu() {
   }
 }
 
-test().then(() => console.log("Each message sent in this page has one mark: sent, received, not sent or not sure."))
-  .catch(error => { console.error(error); process.exitCode = 1; });
+// tests/test_failed_message_place.js takes the page from here; the checks run only when this file is started itself.
+module.exports = { openPage, reply, said };
+
+if (require.main === module) {
+  test().then(() => console.log("Each message sent in this page has one mark: sent, received, not sent or not sure."))
+    .catch(error => { console.error(error); process.exitCode = 1; });
+}

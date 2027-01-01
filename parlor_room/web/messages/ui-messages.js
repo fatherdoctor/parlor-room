@@ -4,7 +4,7 @@ import { holdAnswered } from "../approvals/answered.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
-import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
+import { didNotArrive, reconcileOutbox, rowsInOrder } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, shownChips } from "./transcript-view.js";
 
 
@@ -176,6 +176,29 @@ function keepPictureRows(next, previous, rows) {
   });
 }
 
+// Call it before the list is built again. The result puts the first row in sight back to its height on the screen, because a
+// message that did not arrive can come or go above it. When that row is gone, the next one that is still there counts.
+function readingPlace() {
+  const places = () => {
+    const found = new Map();
+    for (const node of events.querySelectorAll(".message, .activity:not([open]), .activity[open] .activity-item")) {
+      // A closed line of steps stands for each of its steps: it can be cut in two, or become one again.
+      const ids = node.classList.contains("activity")
+        ? Array.from(node.querySelectorAll("[data-activity-id]"), step => step.dataset.activityId)
+        : [node.dataset.messageId ?? node.dataset.activityId];
+      for (const id of ids) if (id !== undefined) found.set(id, node);
+    }
+    return found;
+  };
+  const edge = conversationHistory.getBoundingClientRect().top;
+  const seen = [...places()].map(([id, node]) => ({ id, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > edge);
+  return () => {
+    const now = places();
+    const kept = seen.find(({ id }) => now.has(id));
+    if (kept) conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+  };
+}
+
 export function renderEvents(state, resetScroll = false) {
   // `found` is a window of older messages around a search result (search/open.js). It is drawn in place of the live
   // list, and drawn again only when it changes itself: the live data goes on underneath and does not move it.
@@ -197,8 +220,12 @@ export function renderEvents(state, resetScroll = false) {
     return item.pictures?.length ? { ...shown, session: state.id } : shown;
   });
   // The page tests run this function without the change of a waiting message.
-  const rows = found ? transcript : [...transcript,
-    ...outboxRows(state, sendAgain, typeof changeWaiting === "function" ? changeWaiting : undefined)];
+  const rows = found ? transcript
+    : rowsInOrder(transcript, state, sendAgain, typeof changeWaiting === "function" ? changeWaiting : undefined);
+  // eventRows finds a chip by its place among the confirmed rows, and a message that did not arrive can stand between them.
+  // Without the outbox it counts every row. A row of the outbox starts and ends no turn (turnStarts), so the chips are the same.
+  const drawing = rows.some(didNotArrive)
+    ? { ...view, outbox: undefined, openChips: state.openChips ??= new Set() } : view;
   const sameView = drawnBefore !== null && drawnBefore.generation === state.generation && drawnBefore.found === found;
   const previous = sameView ? displayedActivity.rows : [];
   let append = !resetScroll && previous.length > 0 && previous.length <= rows.length
@@ -210,17 +237,19 @@ export function renderEvents(state, resetScroll = false) {
   const placeAnswered = typeof holdAnswered === "function" ? holdAnswered(events) : null;
   const selection = globalThis.getSelection?.();
   const selecting = sameView && selection?.anchorNode && !selection.isCollapsed && events.contains(selection.anchorNode);
+  const toEnd = resetScroll || (nearBottom && !selecting && !found);
   // New rows after a line of steps belong to that line, or end it. Only this line is built again.
   let from = previous.length;
   if (append && rows.length > from) while (from > 0 && isStep(previous[from - 1])) from--;
   // A chip of a row that stays can come, go or move with a new row, a late result or the status alone. The number of
   // helpers on the last line can change with the status alone. The whole list is then drawn again, as after a change
   // that is no append.
-  const chips = shownChips(view, transcript);
+  const chips = shownChips(view, rows);
   const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(view) : 0;
   const kept = all => JSON.stringify([...all].filter(([index]) => index < from));
   if (append && (kept(displayedActivity.chips) !== kept(chips)
       || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
+  const backToPlace = !append && sameView && !toEnd && [...previous, ...rows].some(didNotArrive) ? readingPlace() : null;
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   // The message of a search result keeps its mark, and the focus, when its row is built again (search/open.js).
   const marked = sameView ? events.querySelector("[data-found]") : null;
@@ -264,9 +293,9 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     tail?.remove();
-    events.append(...eventRows(rows, activityStates, from, view));
+    events.append(...eventRows(rows, activityStates, from, drawing));
   } else if (rows.length) {
-    const drawn = eventRows(rows, activityStates, 0, view);
+    const drawn = eventRows(rows, activityStates, 0, drawing);
     const next = previous.some(item => item.pictures?.length || item.file || item.change)
       ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
@@ -306,10 +335,11 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
-  placeAnswered?.([...transcript, ...rows.slice(transcript.length)], view.answered, Boolean(view.earlier));
+  placeAnswered?.(rows, view.answered, Boolean(view.earlier));
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
-  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting && !found) ? conversationHistory.scrollHeight : previousScroll;
+  conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;
+  backToPlace?.();
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {
