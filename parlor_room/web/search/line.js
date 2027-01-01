@@ -58,8 +58,8 @@ function Result({ result, entries, choose }) {
   </button></li>`;
 }
 
-// The sentences of the status line.
-function statusLines({ state, more, unread, week = [], words }, count, entries) {
+// The sentences of the status line. `scope` is the search that was asked: every chat of the list, or the open one.
+function statusLines({ state, more, unread, week = [], words, scope }, count, entries) {
   if (state === "busy") return ["Searching…"];
   if (state === "failed") return [words];
   if (state !== "done") return [];
@@ -68,7 +68,11 @@ function statusLines({ state, more, unread, week = [], words }, count, entries) 
   const names = unread.map(id => entries.get(id)?.label).filter(Boolean);
   if (names.length) {
     const rest = names.length > NAMED ? ` and ${names.length - NAMED} more` : "";
-    lines.push(`Not all messages were searched in: ${names.slice(0, NAMED).join(", ")}${rest}.`);
+    // The step fits the scope. With every chat searched there is a narrower search to go to: open one of the named
+    // chats, which makes it the open chat, and choose This chat. With This chat chosen already, that choice is the
+    // search that was asked, so the line says to try again.
+    const step = scope === "this" ? "Try again." : "Open one of them and choose This chat.";
+    lines.push(`Not all messages were searched in: ${names.slice(0, NAMED).join(", ")}${rest}. ${step}`);
   }
   // `week` names the chats with older messages that the search did not read.
   if (week.some(id => entries.has(id))) lines.push("An agent's chat is searched for the last 7 days.");
