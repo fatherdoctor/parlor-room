@@ -213,24 +213,24 @@ export function feedEntries(items, { grouped = true, locale, timeZone } = {}) {
   const shown = (Array.isArray(items) ? items : []).filter(isShown);
   const format = locale === undefined && timeZone === undefined ? undefined : { locale, timeZone };
   let lastDay = null;
-  const seen = new Map();
+  // An unsent post can still stand at the end after newer messages arrive.
+  const seen = new Set();
   return shown.map((item, index) => {
     const day = dayOf(item.timestamp, timeZone);
     let dateLine = null;
-    if (day !== null && day !== lastDay) {
-      lastDay = day;
-      const count = (seen.get(day) ?? 0) + 1;
-      seen.set(day, count);
+    if (day !== null && !seen.has(day)) {
+      seen.add(day);
       dateLine = {
-        id: count === 1 ? `date-${day}` : `date-${day}-${count}`,
+        id: `date-${day}`,
         day,
         label: dayLabel(item.timestamp, format),
       };
     }
     const before = shown[index - 1];
-    const follows = dateLine === null && (grouped
+    const follows = day === lastDay && (grouped
       ? sameGroup(before, item, timeZone)
       : sameAuthor(before, item));
+    lastDay = day;
     return { item, dateLine, follows };
   });
 }

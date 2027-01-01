@@ -51,6 +51,10 @@ test("date lines follow device days, locales, hidden rows, clock changes, earlie
     ["device time zone splits across local midnight even when UTC is one day, and breaks grouping",
       [msg(1, utc(2026, 12, 31, 5, 59)), msg(2, utc(2026, 12, 31, 6, 1)), msg(3, utc(2026, 12, 31, 6, 3))], {},
       [[1, "Wednesday, 12/30/2026", false], [2, "Thursday, 12/31/2026", false], [3, null, true]]],
+    ["a pending post from yesterday at the live end does not repeat yesterday's line",
+      [msg(1, utc(2026, 12, 31, 5, 59)), msg(2, utc(2026, 12, 31, 6, 1)),
+        msg(3, utc(2026, 12, 31, 5, 59, 30))], { grouped: false },
+      [[1, "Wednesday, 12/30/2026", false], [2, "Thursday, 12/31/2026", false], [3, null, false]]],
     ["direct room also resets follows after a date line",
       [msg(1, utc(2026, 12, 31, 5, 59)), msg(2, utc(2026, 12, 31, 6, 1)), msg(3, utc(2026, 12, 31, 8, 0))],
       { grouped: false },
@@ -239,6 +243,22 @@ for (const [width, height] of [[390, 844], [1280, 720]]) {
       }, { viewport: { width, height } });
     });
 }
+
+browserTest("a wide direct room shows the reader's face and name after a date line", async () => {
+  await withRoom(async ({ page, emit }) => {
+    const own = { role: "user", sender_id: "operator", text: "Hello." };
+    await emit(snapshotOf([
+      msg(1, utc(2026, 12, 31, 5, 59), own),
+      msg(2, utc(2026, 12, 31, 6, 1), own),
+      msg(3, utc(2026, 12, 31, 6, 2), own),
+    ], { room: { ...fixture.room, form: "direct" }, members: members.slice(0, 1) }));
+    await page.locator('.room[data-form="direct"] .feed [data-seq="3"]').waitFor();
+    for (const part of [".face", ".name"]) {
+      assert.equal(await page.locator(`.feed .date-line + [data-seq="2"] ${part}`).isVisible(), true);
+      assert.equal(await page.locator(`.feed [data-seq="3"] ${part}`).isVisible(), false);
+    }
+  });
+});
 
 browserTest("the browser language sets the date order in the page", async () => {
   await withRoom(async ({ page, emit }) => {
