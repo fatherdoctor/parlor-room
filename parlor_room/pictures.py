@@ -14,31 +14,29 @@ The names of `pictures_more.py` still import from here, and so do the names this
 
 # Some names below serve only `pictures_more.py`; they stay so that every name of this module still imports from it.
 import hashlib
-import json
+import json  # noqa: F401
 import os
-import re
+import re  # noqa: F401
 import secrets
-import stat
 import threading
 import time
 from contextlib import closing, contextmanager, suppress
-from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from weakref import WeakKeyDictionary
 
-from .onboard.paths import NAME, own_folder
+from .onboard.paths import NAME, own_folder  # noqa: F401
 
 # Every name of `pictures_more.py` stands here too, so that a caller of this module may still take one from it.
-from .pictures_more import (
+from .pictures_more import (  # noqa: F401
     FOLDER_VARIABLE, HEX_ID, KEEP_SECONDS, MAX_CAPTION, MAX_PICTURES, MAX_RECORD, MAX_WAITING, MIB, MOVES, OWNER_FULL, PAGE_BYTES,
     ROOM_SECONDS, SHOW_BYTES, SWEEP_SECONDS, TEMPORARY_NAME, WAITING_SECONDS, Attempt, Owner, OwnPlace, attempt,
     checked_paths, cleaned, digest, issue, is_id, is_name, journal, names, no_picture, one_line, owner_pictures,
     owner_sweeps, packet, read_reply, receive, redeem, validate_headers,
 )
-from .pictures_parts import FILE_NAME, SCHEMA, ListDatabase, Place, Submission, Work, add_strip_hash
-from .room import image_check, images, store
-from .room.cli import clean_body
+from .pictures_parts import FILE_NAME, SCHEMA, ListDatabase, Place, Submission, Work, add_strip_hash  # noqa: F401
+from .room import image_check, images, store  # noqa: F401
+from .room.cli import clean_body  # noqa: F401
 from .room.pipeline import Refusal
 
 
@@ -241,6 +239,31 @@ class Pictures:
             return self.record(self.add(work, clean, image.type, image.width, image.height, session=session,
                                         origin="agent", device="", client_id=receipt, message_id=call, place=place,
                                         caption=one_line(caption)))
+
+    def replace_generated(self, session, call, receipt, data):
+        """Keep the latest generated picture for a session and item, or clear it."""
+        if not is_name(session) or not is_name(call) or not is_id(receipt):
+            raise Refusal(422, "invalid_message")
+        image, clean = cleaned(data, SHOW_BYTES) if data is not None else (None, None)
+        with self.transaction() as work:
+            conflict = work.execute("SELECT 1 FROM pictures WHERE origin = 'agent' AND client_id = ?"
+                                    " AND (session != ? OR message_id != ?)", (receipt, session, call)).fetchone()
+            if conflict:
+                raise Refusal(409, "picture_conflict")
+            rows = work.execute("SELECT * FROM pictures WHERE origin = 'agent' AND session = ? AND message_id = ?",
+                                (session, call)).fetchall()
+            if clean is not None and len(rows) == 1 and (
+                    rows[0]["client_id"] == receipt and rows[0]["sha256"] == hashlib.sha256(clean).hexdigest()):
+                # The same picture once more. One that was removed for its age stays away, as in `save_shown`.
+                return self.repeated(rows[0])
+            self.remove(work, [row for row in rows if row["removed_at"] is None])
+            work.execute("DELETE FROM pictures WHERE origin = 'agent' AND session = ? AND message_id = ?",
+                         (session, call))
+            if clean is None:
+                return None
+            self.make_room(work, len(clean))
+            return self.record(self.add(work, clean, image.type, image.width, image.height, session=session,
+                                        origin="agent", device="", client_id=receipt, message_id=call, place=0))
 
     def open(self, session, picture_id, device):
         """The record and the bytes of one picture, for a page of this device that shows this session. A picture with a

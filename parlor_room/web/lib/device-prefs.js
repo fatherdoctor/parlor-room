@@ -86,14 +86,15 @@ export function readDraft(id, room = false, storage = browserStorage()) {
   }
 }
 
-// Saves a typed draft in this browser's storage, or removes it when empty.
+// Returns whether saving the draft or removing its empty text succeeded.
 export function saveDraft(id, text, room = false, storage = browserStorage()) {
-  if (!id) return;
+  if (!id || !storage) return false;
   try {
-    if (text) storage?.setItem(draftSlot(id, room), text);
-    else storage?.removeItem(draftSlot(id, room));
+    if (text) storage.setItem(draftSlot(id, room), text);
+    else storage.removeItem(draftSlot(id, room));
+    return true;
   } catch {
-    // As above.
+    return false;
   }
 }
 

@@ -22,10 +22,9 @@ import time
 from pathlib import Path
 
 from .audit import audit
-from .registry_parts import (MAX_FILE, absolute, check_handle, default_id, family_name, folder_tag, owned_by,
+from .registry_parts import (MAX_FILE, absolute, check_handle, default_id, family_name, folder_tag, owned_by,  # noqa: F401
                              read_file, safe_folder, suggestion, unique_label)
-from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle,
-                          session_id)
+from .site_config import MAX_NAME, TOKEN_SHA256, RoomMember, session_id
 from .transcript import TRANSCRIPT_FORMATS, new_place, process_start
 
 

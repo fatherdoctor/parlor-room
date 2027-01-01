@@ -40,12 +40,12 @@ import base64
 import hmac
 import json
 import secrets
-import socket
+import socket  # noqa: F401
 from pathlib import Path
 
 from parlor_room.exchange import records
 
-from exchange_fakes_more import Caller, FakeInbox, StandInServer, _read_json, ask, position, wire
+from exchange_fakes_more import Caller, FakeInbox, StandInServer, ask, position, wire  # noqa: F401
 from exchange_shapes import _epoch, _from
 
 

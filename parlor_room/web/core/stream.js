@@ -209,14 +209,17 @@ export function connectSession() {
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = state.found = state.finding = undefined;
+      state.loadingEarlier = undefined;
       if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
-    // Older rows, and a read with more above it that shares no row with the page: there can be a hole between the two.
-    // As in a room (`joinSnapshot`), the older rows go, and "Load earlier" reads from the new rows.
-    if (state.older && snapshot.earlier && readEvents.length > 0) {
-      const held = new Set([...state.older, ...(state.events ?? [])].map(item => item.id));
-      if (!readEvents.some(item => held.has(item.id))) state.older = undefined;
+    // A disjoint snapshot starts a new history window. An earlier page for the discarded window no longer fits.
+    if (previousGeneration === state.generation && readEvents.length > 0) {
+      const held = new Set([...(state.older ?? []), ...(state.events ?? [])].map(item => item.id));
+      if (!readEvents.some(item => held.has(item.id))) {
+        state.older = undefined;
+        state.loadingEarlier = undefined;
+      }
     }
     if (state.older === undefined && !foundNothing) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {

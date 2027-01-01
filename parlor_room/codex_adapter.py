@@ -19,21 +19,17 @@ import time
 import uuid
 from collections import OrderedDict, deque
 from contextvars import ContextVar
-from dataclasses import dataclass
 from pathlib import Path
 
 from . import client_version, files, pictures
 from .local_socket import peer_uid
 from .codex_adapter_third import WriteDenied, check_write
-from .masking import mask_text
-from .snapshot import (Snapshot, diff_counts, file_changes, line_count, session_context, shown_answer,
-                       transcript_detail)
-from .messages import MAX_TEXT, approval_field, display_text, validate_message
-from .codex_adapter_more import FULL_WARNING, LIST_RETRY, OWN_WARNING, PROFILES, SETTINGS, is_wider, short_line
-from .codex_adapter_parts import (
-    APPROVALS, MAX_EVENTS, MAX_FRAME, OPEN_SECONDS, TOOLS, TOO_LARGE_ID, TOO_LARGE_TEXT, CodexRejected,
-    FrameTooLarge, TurnTiming, change_row, display_events, item_clock, item_diff, keep_diff, reply_item,
-    tool_detail, turn_timing,
+from .snapshot import Snapshot
+from .messages import validate_message
+# Other files import `is_wider`, `TOO_LARGE_ID` and `TOO_LARGE_TEXT` from this module.
+from .codex_adapter_more import FULL_WARNING, OWN_WARNING, PROFILES, SETTINGS, is_wider, short_line  # noqa: F401
+from .codex_adapter_parts import (  # noqa: F401
+    MAX_FRAME, OPEN_SECONDS, TOO_LARGE_ID, TOO_LARGE_TEXT, CodexRejected, FrameTooLarge, display_events, keep_diff,
 )
 
 

@@ -16,7 +16,9 @@ import {
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
-import { SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitingPictures } from "./ui-composer-parts.js";
+import {
+  SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitingPictures,
+} from "./ui-composer-parts.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -89,8 +91,9 @@ export function sendBlockReason(session, state, draft = "") {
 }
 
 export function hasPermissionPrompt(state) {
-  return (state.pendingCount ?? state.pending?.length ?? 0) > 0 ||
-    ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
+  return (state.pendingCount ?? state.pending?.length ?? 0) > 0
+    || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")
+    || ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
 }
 
 // One console line each time the reason changes, so a report of a stuck Send names its cause.
@@ -118,6 +121,7 @@ export function syncComposer() {
   const away = !active?.send && /^Reconnecting|did not come back/.test(state?.status ?? "");
   drawBox({
     text: message.value,
+    draftSaved: state?.draftSaved,
     // Only a missing, view-only or away agent locks the field. A field locked while connecting drops
     // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,
@@ -253,7 +257,11 @@ export function renderFooter() {
   // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
   const answeredHere = !state.pending?.length && state.resolved?.size > 0;
   // The terminal can report a dialog independently of the permission cards.
-  const separateWait = state.status === "Respond to the dialog in the terminal."
+  const menuOpen = /^Claude has a (?:question|plan) open\./.test(state.status ?? "");
+  // From a menu on, also one that only an answer named, until a snapshot without one can send (mayTakeNext).
+  state.menuWait = menuOpen || Boolean(state.menuWait && (!state.canSend || state.answerPending));
+  const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
+  const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait
     || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
@@ -287,16 +295,26 @@ export function renderFooter() {
     const anotherWaits = inTerminal && (decision
       ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
       : text !== "Stopping…" && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
-    setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
+    const waitLine = menuOpen
+      ? `Claude has a ${menuKind} open. Your message goes when it is answered.`
+      : "Answer permission prompts in the terminal.";
+    setNotice(anotherWaits ? `${text} ${waitLine}` : text, error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
     const token = state.controls?.stop;
-    setNotice(state.status === "A question is open in the terminal." && typeof token === "string"
-      && !message.value.trim() && !state.draftPictures?.length && !state.draftFile && state.stopPress?.token !== token
-      ?"Answer in the terminal, or press Stop: it says no and ends the turn."
-      : "Answer permission prompts in the terminal.");
+    const canStop = typeof token === "string" && state.stopPress?.token !== token;
+    if (menuOpen) {
+      setNotice(canStop
+        ? `Claude has a ${menuKind} open. Your message goes when it is answered. Stop says no and ends the turn.`
+        : `Claude has a ${menuKind} open. Your message goes when it is answered.`);
+    } else {
+      setNotice(state.status === "A question is open in the terminal." && canStop
+        && !message.value.trim() && !state.draftPictures?.length && !state.draftFile
+        ? "Answer in the terminal, or press Stop: it says no and ends the turn."
+        : "Answer permission prompts in the terminal.");
+    }
   } else {
     setNotice("");
   }
@@ -370,7 +388,11 @@ function showOwnMessage(state) {
 
 // Some sessions take no message before the last one is confirmed. What the stream brings after
 // an open answer says so: a snapshot, or a heartbeat when nothing changed.
-const mayTakeNext = state => !state.answerPending && (state.canSend || state.delivery !== "pending");
+function mayTakeNext(state) {
+  if (state.answerPending || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")) return false;
+  // After a menu a snapshot that cannot send says nothing of its end: the terminal is scrolled, slow or away.
+  return state.canSend || (!state.menuWait && state.delivery !== "pending");
+}
 
 // Sends the waiting messages one after the other, so that they keep their order. Nothing is ever sent again by itself.
 async function emptyOutbox(session, state) {
@@ -422,6 +444,14 @@ async function put(session, state, copy) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
     const reason = error.status === 422 ? namedRefusal(error.message, session.label) : refusedSend(error);
+    if (error.status === 422 && /^Claude has a (?:question|plan) open\./.test(reason)) {
+      if (states.get(session.id) !== state) return;
+      settle(copy, "sent", "", "queued");
+      // Only a snapshot changes the status. A menu that closed before the next one leaves no word of its end, so a
+      // status written here could hold the message for good. The next heartbeat lets it try again.
+      state.answerPending = state.menuWait = true;
+      return;
+    }
     if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, reason)) return;
     settle(copy, refused ? "unsent" : "unsure", reason, refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);

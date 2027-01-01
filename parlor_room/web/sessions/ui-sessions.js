@@ -176,13 +176,15 @@ function renderQuickLinks() {
 
 // The open chat counts as shown when the newest line of its conversation is in view: not in a window of older messages,
 // behind another view (a hidden history has no height) or behind a dialog. Only a connected stream says that what is
-// drawn is current. True when the mark moved.
+// drawn is current. The transcript of this window goes with the mark, the older messages and the live ones as the rest
+// of the page reads it: two replies can share a second, and then only its order says which came later. True when the
+// mark moved.
 function markShown() {
   const state = active && active.kind !== "room" && states.get(active.id);
   if (!state || !state.lastReply || state.found || state.connection !== "connected") return false;
   if (document.hidden || !conversationHistory.clientHeight || !atEnd(conversationHistory)
       || document.querySelector("dialog:modal")) return false;
-  return setSeenMark(active.id, state.lastReply);
+  return setSeenMark(active.id, state.lastReply, [...(state.older ?? []), ...(state.events ?? [])]);
 }
 
 // For what brings the newest line into view without a new snapshot: a scroll, and a dialog that closes.
@@ -282,8 +284,7 @@ function startSessionId() {
   return sessions.length === 1 ? sessions[0].id : null;
 }
 
-// This browser's storage follows each write of `draft`, whichever module makes it, so the typed text outlives
-// closing the app.
+// Keep the result with the draft so switching sessions keeps its warning.
 function newSessionState(id) {
   let draft = "";
   try {
@@ -297,6 +298,7 @@ function newSessionState(id) {
     status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
     generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
     outbox: [], matchedEventIds: new Set(),
+    draftSaved: true,
     get draft() { return draft; },
     set draft(text) {
       if (text === draft) return;
@@ -304,9 +306,9 @@ function newSessionState(id) {
       // A late answer can still write to a state that a sign-out dropped. That text must not come back into the storage.
       if (states.get(id) !== this) return;
       try {
-        saveDraft(id, text);
+        this.draftSaved = saveDraft(id, text);
       } catch {
-        // As above.
+        this.draftSaved = false;
       }
     },
   };
@@ -374,7 +376,7 @@ function moveChat(chat, before) {
   showOrder();
   const entry = sessions.find(row => row.id === chat);
   const group = sessions.filter(row => roomGroup(row) === roomGroup(entry));
-  orderNotice.update(() => ({ text: `${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, failed: false }));
+  showOrderNotice(`${entry.label}, ${group.indexOf(entry) + 1} of ${group.length}`, false);
   if (start) void saveMoves();
 }
 
@@ -407,7 +409,7 @@ async function saveMoves() {
       savedOrder = [...order, ...savedOrder.filter(id => !known.has(id))];
     }
     showOrder();
-    if (!order) orderNotice.update(() => ({ text: "Could not save the chat order.", failed: true }));
+    if (!order) showOrderNotice("Could not save the chat order.", true);
   }
   refreshMovedList();
 }
@@ -462,18 +464,36 @@ function mergeSessionList(rows) {
   else if (!active && lost) showChoice();
 }
 
+const STALE_LIST = "This list may be out of date. Trying again shortly.";
+
+// The notice of the list, not the one of the composer: each snapshot of the open chat writes that one again.
+// While the list is stale, `order` holds what the notice says about the chat order. Both texts show, because a move says
+// nothing about the list, and a list that is back says nothing about a move that failed.
+function withStaleList(order) {
+  return { text: `${STALE_LIST} ${order.text}`.trim(), failed: true, order };
+}
+
+function showStaleList() {
+  orderNotice.update(notice => notice.order ? notice : withStaleList(notice.failed ? notice : { text: "", failed: false }));
+}
+
+function clearStaleList() {
+  orderNotice.update(notice => !notice.order ? notice : notice.order.failed ? notice.order : { text: "", failed: false });
+}
+
+function showOrderNotice(text, failed) {
+  orderNotice.update(notice => notice.order ? withStaleList({ text, failed }) : { text, failed });
+}
+
 export async function refreshSessionSummaries() {
   if (refreshingSessions || moves.length || document.hidden) return;
   refreshingSessions = true;
   const current = sessions;
   const askedOrder = orderVersion;
-  let ended = false;
   try {
     const askedAt = performance.now();
     const { query, asked } = askSeen(current);
-    const list = request(`/api/sessions?${query}`);
-    list.then(() => { ended = true; }, () => { ended = true; });
-    const response = await answered(list, 4000);
+    const response = await answered(request(`/api/sessions?${query}`), 4000);
     await afterDrag();
     if (askedOrder !== orderVersion) {
       // A list held through a drop can have both an older order and new rows. Ask again after saving.
@@ -489,6 +509,7 @@ export async function refreshSessionSummaries() {
     signedOutShown = false;
     takeSeen(response.sessions, asked);
     mergeSessionList(response.sessions);
+    clearStaleList();
     // Another device can have named the open chat.
     if (active) element("session-title").textContent = active.label;
     renderSessions();
@@ -498,12 +519,8 @@ export async function refreshSessionSummaries() {
       if (sessions === current || sessions.length) return accessRequired();
       return;
     }
-    // An answer that is only late says nothing about the agents, so their rows stay as they are.
-    if (sessions !== current || !ended) return;
-    for (const session of sessions) {
-      session.summary = { status: "Session unavailable", lastActivity: session.summary?.lastActivity };
-    }
-    renderSessions();
+    // No answer, or a late one, says nothing about the agents: their rows keep the last status and unread number.
+    if (sessions === current || (sessions.length && !signedOutShown)) showStaleList();
   } finally {
     refreshingSessions = false;
     refreshMovedList();

@@ -4,11 +4,6 @@
 `acknowledge` that these steps use. Names used by the moved methods are taken from `runner.py` at call time, so
 replacements there reach this code."""
 
-import os
-
-from ..messages import MAX_MESSAGE
-from .runner_parts import CUT_LINE, MAX_SECRETS, POST_LIFE, POST_WAITS, _read_private, _secret_parts
-
 
 class Posts:
     """Steps 6 and 7 of `runner.Runner`: post the answer of a call, or decline the triggers it left."""
@@ -128,4 +123,4 @@ class Posts:
 
 
 # At the end: runner.py imports the name above, so this module can also be the first of the two to be imported.
-from . import runner  # noqa: E402
+from . import runner

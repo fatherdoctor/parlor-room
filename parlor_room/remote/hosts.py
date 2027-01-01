@@ -25,12 +25,10 @@ from contextlib import contextmanager
 
 from .. import private
 from ..registry import LINK_ID, PROVIDERS
-from ..site_config import MAX_NAME
 from . import interfaces, protocol
 from .hosts_more import (CODE_BYTES, NEW_CHAT_ID, REMOVAL_ROOM, _absolute, _bury, _grant_arguments,
                          _grant_snapshot, _not_a_number, _unique)
-from .hosts_parts import (CHAT_FIELDS, CODE_FIELDS, GRANT_FIELDS, HOST_FIELDS, MAX_CODES, MIN_REVISION, SCHEMA,
-                          TOMB_FIELDS, _grants, _hex64, _host_id, _label, _valid, _valid_grant)
+from .hosts_parts import MAX_CODES, MIN_REVISION, SCHEMA, _grants, _host_id, _label, _valid
 
 
 MAX_STATE_BYTES = 64 * 1024  # the bounded state file: every record and every tombstone within it

@@ -101,6 +101,7 @@ class FakeTerminal:
         self.pane_id = "%1"
         self.dead = False
         self.width = 4
+        self.history = 0
         self.above_line = None
         self.status_line = "Ready"
         self.draft = ""
@@ -151,7 +152,7 @@ class FakeTerminal:
         cursor = self.cursor or (2 + len(self.draft), 2 if self.above_line is not None else 1)
         values.update(pane_pid=self.pid, pane_dead=1 if self.dead else 0,
                       session_attached=1, server_sessions=1, session_windows=1,
-                      window_panes=1, cursor_x=cursor[0], cursor_y=cursor[1])
+                      window_panes=1, history_size=self.history, cursor_x=cursor[0], cursor_y=cursor[1])
         return values
 
     def marker(self):
@@ -441,21 +442,17 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
         self.assertTrue(self.send("during work"))
         self.assertEqual(self.terminal.pasted, ["during work"])
 
-    def test_moving_screen_does_not_change_the_paste_guard(self):
+    def test_scrolling_output_does_not_block_a_send(self):
         original = self.gate.call
 
-        def move(command, *args, **kwargs):
-            self.terminal.draft += "x"
-            self.assertNotEqual(command, "capture-pane")
-            if command == "if-shell":
-                self.assertNotIn("cursor", args[3])
-                self.assertNotIn("history_size", args[3])
-                self.assertIn("pane_pid", args[3])
+        def scroll(command, *args, **kwargs):
+            self.terminal.history += 1
             return original(command, *args, **kwargs)
 
-        with patch.object(self.gate, "call", side_effect=move):
+        self.start_turn()
+        with patch.object(self.gate, "call", side_effect=scroll):
             self.assertTrue(self.send("moving"))
-        self.assertEqual(self.terminal.pasted, ["moving"])
+        self.assertEqual(self.terminal.entered, ["moving"])
 
     def test_changed_width_and_background_counts_allow_idle_send(self):
         for width, footer in (

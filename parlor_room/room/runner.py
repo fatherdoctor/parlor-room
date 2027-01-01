@@ -13,29 +13,24 @@ each file stays at most 600 working lines, and every name of those files still i
 
 # Some of the names below are read by no code in this file. They stay so that `parlor_room.room.runner` still gives
 # every name it gave before the split, which is how the tests read `runner.CUT_LINE` and `runner.MAX_NOTES`.
-import argparse
 import fcntl
 import json
 import math
 import os
-import re
-import socketserver
+import socketserver  # noqa: F401
 import sys
-import tempfile
 import threading
 import time
-from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from .. import private
 from ..audit import audit
-from ..local_socket import clear_socket, peer_uid, unix_server
-from ..messages import MAX_JSON, MAX_MESSAGE
-from ..terminal_owner import read_registration
+from ..local_socket import clear_socket, peer_uid, unix_server  # noqa: F401
+from ..messages import MAX_MESSAGE  # noqa: F401
 from . import cli, runner_cli, runner_proc, wake_stamp
-from .runner_parts import (ASK_AGAIN, CAUSES, CLAIMED, CUT_LINE, DAY, FLOOR_SECONDS, ID, MAX_IMAGES, MAX_NOTES,
-                           MAX_PROMPT, MAX_SECRETS, MAX_TRIGGERS, MAX_VOICE, NOT_PROVEN, OWNER_ACCESS, POST_LIFE,
-                           POST_WAITS, PROVIDERS, READ_LIMIT, READ_PAGES, SECRET_LINE, STATES, TIDY_BYTES, Config,
+from .runner_parts import (ASK_AGAIN, CLAIMED, CUT_LINE, FLOOR_SECONDS, MAX_IMAGES, MAX_NOTES,  # noqa: F401
+                           MAX_PROMPT, MAX_SECRETS, MAX_TRIGGERS, MAX_VOICE, NOT_PROVEN, POST_LIFE,
+                           POST_WAITS, READ_LIMIT, READ_PAGES, TIDY_BYTES, Config,
                            Feed, Journal, RunnerHandler, Turn, _answer, _is_id, _own_folder, _read_private,
                            _replace_file, _secret_parts, main)
 from .runner_more import Posts

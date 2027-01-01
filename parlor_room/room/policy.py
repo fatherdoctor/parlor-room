@@ -75,16 +75,14 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from importlib import import_module
-from zoneinfo import ZoneInfo
 
-from ..exchange import records
 from ..site_config import MAX_SESSION_ID, valid_time_zone
 from .pipeline import Decision, Refusal
 from .policy_parts import (
-    HOUR, INBOUND_GAP, INBOUND_KEYS, INBOUND_PER_HOUR, INBOUND_REPLY, LAST_REPLY, MEMBER_ANY,
-    MEMBER_KEYS, PRESETS, ROOM, ROOM_KEYS, SCHEMA, Window,
+    HOUR, INBOUND_GAP, INBOUND_KEYS,
+    INBOUND_PER_HOUR,  # noqa: F401  (`exchange/border.py` reads it from this module)
+    INBOUND_REPLY, LAST_REPLY, MEMBER_ANY, MEMBER_KEYS, ROOM, ROOM_KEYS, SCHEMA, Window,
 )
 
 

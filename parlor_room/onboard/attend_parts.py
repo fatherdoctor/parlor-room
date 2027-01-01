@@ -13,8 +13,6 @@ caller sets there counts here too.
 import contextlib
 
 try:
-    import fcntl
-
     from ..claude_terminal import ClaudeGate, ClaudeHandler
     from ..gemini_terminal import GeminiGate, GeminiHandler
     from ..room.wake_owner import ClaudeWakeGate, GeminiWakeGate, WakeConfig
@@ -322,5 +320,5 @@ if HOST:
 
 # At the end: `attend.py` imports the names above from this file, so they must be there first. It is imported with this
 # file and not at the first call, because another version can lie on the disk by then.
-from . import attend  # noqa: E402
+from . import attend
 

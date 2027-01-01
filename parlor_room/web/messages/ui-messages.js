@@ -87,6 +87,8 @@ export function sessionStatus(state, label) {
   // The words of parlor_room/remote/adapter.py for a chat whose computer is not connected. Without this line the last
   // line of the function would take it for a ready chat, and the dot in the top bar would stay green.
   if (state.status === "Remote host disconnected") return ["offline", state.status];
+  // The words of the same file for a connected computer that gave no usable snapshot of the chat yet, or not any more.
+  if (state.status === "Waiting for remote session") return ["connecting", state.status];
   if ((state.pendingCount ?? state.pending?.length) > 0) return ["approval", "Waiting for approval"];
   if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
     return ["working", "Working"];
@@ -403,12 +405,15 @@ async function loadEarlier(state) {
   const id = active.id;
   const generation = state.generation;
   const before = list.earlier;
-  list.loadingEarlier = true;
+  const loading = {};
+  list.loadingEarlier = loading;
+  const current = () => list.loadingEarlier === loading && state.generation === generation
+    && (state.found ?? state) === list && list.earlier === before;
   renderEvents(state);
   try {
     const params = new URLSearchParams({ session: id, generation, before });
     const page = await request(`/api/history?${params}`);
-    if (state.generation !== generation || (state.found ?? state) !== list || list.earlier !== before) return;
+    if (!current()) return;
     const held = list === state ? [...(state.older ?? []), ...state.events] : list.events;
     const known = new Set(held.map(item => item.id));
     const added = page.events.filter(item => !known.has(item.id));
@@ -424,10 +429,12 @@ async function loadEarlier(state) {
       conversationHistory.scrollTop = top + conversationHistory.scrollHeight - height;
     }
   } catch {
-    if (active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
+    if (current() && active?.id === id) setNotice("Could not load earlier messages. Try again.", true);
   } finally {
-    list.loadingEarlier = false;
-    if (active?.id === id) renderEvents(state);
+    if (list.loadingEarlier === loading) {
+      list.loadingEarlier = undefined;
+      if (active?.id === id) renderEvents(state);
+    }
   }
 }
 

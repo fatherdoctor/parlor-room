@@ -644,9 +644,10 @@ COMPACTED = "Context compacted"
 CODEX_CONTEXT = re.compile(r"\s*(?:<[a-z_]+[ >]|# AGENTS\.md)")
 CODEX_ROLES = {"UserMessage": "user", "AgentMessage": "assistant"}
 CODEX_STEPS = {"CommandExecution": "Command", "McpToolCall": "Tool call", "FileChange": "File change"}
-# The items that show as one quiet line. Their path and the data of a picture are never read.
+# The items that show as one quiet line. Their path is never read, and the line holds no data of a picture.
 CODEX_MARKS = {"ImageView": "Image viewed", "ImageGeneration": "Picture made", "Extension": "File saved",
                "ContextCompaction": COMPACTED}
+CODEX_PICTURE = "image_gen.generation"  # The kind of an extension that makes a picture.
 # How many rows wait for their other copy at a time, and for how many cursors they are kept.
 MAX_LOOSE = 32
 
@@ -741,9 +742,37 @@ def codex_call(payload):
     return [codex_tool("Command" if command else "Tool call", command or name, copy)]
 
 
+# The choice of the items in `codex_makes` and `codex_made`, and the cut of a data address, are adapted from
+# `image_generation_items`, `collect_generated_images` and `_inline_result`.
+# Source: https://github.com/fatherdoctor/ha_codex, codex-cli-worker/uploads.py
+# Revision: d4751b91d30e
+# License: MIT, its full text is in NOTICE.
+# Copyright (c) 2026 Yoav Mor
+# Copyright (c) 2026 The Backshop
+# Changed: the older item type counts too, and the saved file is never opened: only the bytes in the record are used.
+
+def codex_makes(item):
+    """True for the item of a picture that Codex made: a type of its own, or an extension (seen in 0.180.0)."""
+    return item.get("type") == "ImageGeneration" or (
+        item.get("type") == "Extension" and item.get("kind") == CODEX_PICTURE)
+
+
+def codex_made(item):
+    """Return the inline picture for a completed item. The old form can omit the status."""
+    if not codex_makes(item):
+        return None
+    default_status = "completed" if item["type"] == "ImageGeneration" else None
+    if item.get("status", default_status) != "completed" or item.get("failure"):
+        return None
+    result = item.get("result")
+    if not isinstance(result, str):
+        return None
+    return (result.split(",", 1)[-1] if result.startswith("data:") else result) or None
+
+
 def codex_item(payload):
     """The rows of an `item_completed` event: a message with its phase, a step, or a quiet line. Every other kind of
-    item has no row. An extension shows only when it saved something."""
+    item has no row. An extension shows only when it made a picture or saved something."""
     item = payload.get("item")
     kind = item.get("type") if isinstance(item, dict) else None
     if not isinstance(kind, str):
@@ -753,6 +782,8 @@ def codex_item(payload):
         return codex_message(CODEX_ROLES[kind], item.get("content"), copy, item.get("phase"))
     if kind in CODEX_STEPS:
         return [codex_step(kind, item, copy)]
+    if codex_makes(item):
+        return [DisplayRow("notice", "system", CODEX_MARKS["ImageGeneration"], copy=copy)]
     if kind in CODEX_MARKS and (kind != "Extension" or item.get("saved_path") or item.get("savedPath")):
         return [DisplayRow("notice", "system", CODEX_MARKS[kind], copy=copy)]
     return []

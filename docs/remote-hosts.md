@@ -111,6 +111,12 @@ and other visible chats on that host. A disconnected host can leave a chat unava
 A viewer sees the host label and connection state in the chat list and More. The state shown in More also
 reflects the current chat connection. The selected chat shows **Connecting…** in both places while its stream opens.
 
+When the computer is connected but the console has no usable snapshot of the chat, the chat shows **Waiting for
+remote session**. This can be before the first snapshot or after the console lost the session. The chat list shows
+it for every such chat, selected or not; for the selected chat, the conversation and More show it too. It changes to
+the state of the chat when a usable snapshot arrives. When the computer itself is not connected, the chat list and
+More show **Not connected** instead, and More shows **Never connected** for a computer that has not connected yet.
+
 ## Manage computers
 
 With remote access enabled, an owner can open **Settings** and find **Computers**. The list shows each computer's

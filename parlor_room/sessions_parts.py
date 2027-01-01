@@ -7,11 +7,11 @@ import ipaddress
 import sys
 import threading
 
-from . import room
-from .codex_adapter import CodexAdapter
-from .codex_read_bridge import CodexBridgeAdapter
-from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter
-from .windows_codex import PipeCodexAdapter
+# `_from_sessions` finds the four adapters by name in `globals()`.
+from .codex_adapter import CodexAdapter  # noqa: F401
+from .codex_read_bridge import CodexBridgeAdapter  # noqa: F401
+from .transcript import TRANSCRIPT_FORMATS, TranscriptAdapter  # noqa: F401
+from .windows_codex import PipeCodexAdapter  # noqa: F401
 
 
 def _from_sessions(name):

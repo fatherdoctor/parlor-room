@@ -56,6 +56,10 @@ The chat keeps a closed row when the page confirms an answer or sees that the te
 
 ## When Send is blocked
 
+Typed drafts in chats and rooms survive closing or reloading when the browser saves them on this device.
+If saving fails, the latest text stays in the open page as you switch chats or rooms. Copy it before closing or
+reloading. The warning clears when a later edit saves successfully.
+
 Send is gray while the box is empty. A blocked Send shows its reason as text above the composer whenever the field holds a draft, because a phone never shows a button's tooltip. The browser console also logs each change of the reason (`Parlor Room: Send blocked for <session>: <reason>`).
 
 A reconnect, a terminal that drops out for a moment, or a new conversation can give the live view a new generation.
@@ -109,6 +113,9 @@ end of their group. The owner can change the order, and the server keeps it for 
 The row of an agent has the number of its messages that came since this device last showed the chat. Steps, notices and
 your own messages do not count. Opening the chat at its newest message clears the number; while you read further up, it
 stays. A device that never showed a chat starts at zero.
+
+When the page cannot refresh the chat list, each row keeps its last number and status. The list then says "This list may
+be out of date. Trying again shortly." The page tries again by itself, and the line goes when the list is back.
 
 The row of a room has a number for the lines that are [for you](room.md#messages-to-you), and a small dot for other new
 messages and notes. All of this belongs to this device and browser: another device counts for itself.
@@ -403,7 +410,7 @@ menu opens beside the face or name. On a phone it comes up from the lower edge. 
 shows only what this Parlor Room can do now:
 
 - **Open chat** shows the agent's own chat, when the chat list has it.
-- **Nudge** reminds the agent of the messages it has not read. The answer is a line in the menu.
+- **Nudge** reminds the agent of an open ask. A new message with its @ name asks it something new. The answer is a line in the menu.
 - **Mute** and **Unmute** stop its messages and start them again.
 - **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms, on every device. An empty name and
   **Standard** give back what the configuration says. A face that another agent has now cannot be chosen. The handle

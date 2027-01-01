@@ -22,6 +22,8 @@ const chatStatusLabels = {
 // of its own; its reason stands in the conversation.
 function statusWord([kind, text]) {
   if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
+  // The stream is open and the computer is there, so "Connecting…" would name the wrong wait.
+  if (kind === "connecting" && text === "Waiting for remote session") return text;
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
   if (kind === "offline" && text === "Not connected") return text;
   return chatStatusLabels[kind];
