@@ -369,7 +369,12 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
-  placeAnswered?.(rows, view.answered, Boolean(view.earlier));
+  // Waiting outbox messages stay at the end, below every answered line and every date line.
+  const waiting = new Set((view.outbox ?? []).map(copy => copy.id));
+  const timedRows = waiting.size
+    ? rows.map(item => item.timestamp === undefined && waiting.has(item.id) && !didNotArrive(item) ? { ...item, timestamp: Infinity } : item)
+    : rows;
+  placeAnswered?.(timedRows, view.answered, Boolean(view.earlier));
   // The page tests run this function without the date lines.
   if (typeof drawDayLines === "function") drawDayLines(events, rows, view.answered);
   // The page tests run this function without the working line.

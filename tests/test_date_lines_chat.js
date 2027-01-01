@@ -44,14 +44,15 @@ function stand(tag, text = "") {
     append(...children) { for (const child of children) if (typeof child !== "string") child.parentNode = node; node.children.push(...children); },
     appendChild(child) { node.append(child); return child; },
     insertBefore(child, before) {
-      child.parentNode?.remove?.();
+      child.remove?.();
       const at = before ? node.children.indexOf(before) : node.children.length;
       node.children.splice(at < 0 ? node.children.length : at, 0, child);
       child.parentNode = node;
       return child;
     },
+    contains(target) { return target === node || node.children.some(child => typeof child !== "string" && child.contains(target)); },
     prepend(...children) { for (const child of children) node.insertBefore(child, node.children[0] ?? null); },
-    remove() { const siblings = node.parentNode?.children; if (siblings) siblings.splice(siblings.indexOf(node), 1); node.parentNode = null; },
+    remove() { const siblings = node.parentNode?.children; const at = siblings ? siblings.indexOf(node) : -1; if (at >= 0) siblings.splice(at, 1); node.parentNode = null; },
     removeChild(child) { const siblings = node.children; const at = siblings.indexOf(child); if (at >= 0) siblings.splice(at, 1); child.parentNode = null; return child; },
     replaceChildren(...children) { node.children = []; node.append(...children); },
     querySelectorAll(selector) {
@@ -192,6 +193,14 @@ test("date lines in the chat of one agent follow device days, hidden rows, rows 
         state.events = [chatMsg("e1", day0), chatMsg("e2", day2)]; state.answered = [line("a1", day0 + 60), line("a2", day1)]; draw(state);
       },
       [["line", labelOf(day0)], ["message", "e1"], ["answered"], ["line", labelOf(day1)], ["answered"], ["line", labelOf(day2)], ["message", "e2"]]],
+    ["a waiting message stays below an answered line and its later day's date line",
+      state => {
+        globalThis.ResizeObserver = class { observe() {} unobserve() {} };
+        const line = (id, at) => ({ id, at, word: "allowed", summary: "Run it?", short: "Run it?", parts: [{ name: "Command", text: "ls" }] });
+        state.events = [chatMsg("e1", day0)]; state.outbox = [waitingCopy(day1)]; draw(state);
+        state.answered = [line("a1", day1)]; draw(state);
+      },
+      [["line", labelOf(day0)], ["message", "e1"], ["line", labelOf(day1)], ["answered"], ["message", "sent-1"]]],
   ];
 
   for (const [label, script, expected] of cases) {
