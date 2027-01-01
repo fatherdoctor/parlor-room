@@ -109,7 +109,9 @@
   margin-block: 1rem .5rem;
   color: var(--muted);
   font-size: .8125rem;
-  white-space: nowrap;
+  line-height: 1.25rem;
+  text-align: center;
+  white-space: normal;
 }
 .date-line::before, .date-line::after {
   content: "";

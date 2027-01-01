@@ -22,7 +22,8 @@ const ownMark = (page, text, word) => page.locator('.feed .message[data-role="op
 const again = page => page.locator(".receipt .again");
 const menu = page => page.locator("dialog.member-menu[open]");
 const retry = page => menu(page).getByRole("menuitem", { name: "Send again" }).click();
-const stored = (seq, body) => message(seq, { role: "user", sender_id: "operator", text: body.text, client_msg_id: body.client_msg_id });
+const stored = (seq, body) => message(seq, { role: "user", sender_id: "operator", text: body.text, client_msg_id: body.client_msg_id,
+  timestamp: Math.floor(Date.now() / 1000) }); // The room dates the copy today, as the page dated the post.
 const sendsReach = async (sends, count) => {
   const end = Date.now() + 10000;
   while (sends.length < count) {
