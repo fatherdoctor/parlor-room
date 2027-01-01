@@ -1022,7 +1022,7 @@ configured repository** (`exchange.repository` of the room block, design section
 
 - **The server** holds the room and the pairing key. It opens no network connection of its own, starts no
   process for the exchange, and never sees, asks for or saves any git key or token. No file of the package
-  but `carrier_git.py` imports a process starter (the design's promise C1.2).
+  but `carrier_git.py` imports a process starter (the design’s rule that the server makes no network connection).
 - **The carrier** is a small separate process running under `carrier_uid` (`exchange.carrier_uid` of the room
   block). It talks to the server over the carrier socket of section 11.2 and to the shared repository through
   the `git` program with a fixed argument list, and it stores no new credential: by default it runs `git` with

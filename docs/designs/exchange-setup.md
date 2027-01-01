@@ -6,8 +6,7 @@ when the access breaks. The screens are not built yet. Section 13 lists what is 
 
 **What this page builds on**
 
-- The [exchange room design](v05-exchange-room.md). Section numbers such as "3.10" and promise numbers such as
-  "C5.4" name that page.
+- The [exchange room design](v05-exchange-room.md). Section numbers such as "3.10" name that page.
 - The [sign-in design](sign-in.md), section 8: one touch of a passkey for one act.
 - The code under `parlor_room/exchange/` and `parlor_room/web/exchange/` at this snapshot. Where this page says
   that something exists today, it names the file and the line.
@@ -27,14 +26,14 @@ the order of the pairing steps (section 6.2). The shared account option needs a 
 | Older point | Where | Now |
 |---|---|---|
 | The optional deploy key | 3.1 (`carrier_uid` row), 3.10, 4.1, section 6 | Gone. There are two ways and no third. |
-| "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, C5.4 | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
+| "Parlor never sees, asks for or saves a key" | 2.1, 3.10, 4.2, and what never leaves | One exception: the GitHub token that an owner chose to give. Section 4 says where it lives. Without a token the sentence holds as before. |
 | The sign-in notice at every opening of the Exchange window | 3.10 | Gone. The window of this snapshot has no such notice, and none comes back. |
 | The number is made from the pairing alone | 3.3, "Check digits" | The inviting site draws and sends a fresh value only after pinning the other site's `hello`, which announces a value of that site (section 6.2). |
-| The invitation lives 24 hours | 3.3, C1.7 | 2 hours, still open (section 15, point 4). |
+| The invitation lives 24 hours | 3.3 and pairing by two owners | 2 hours, still open (section 15, point 4). |
 
 **Two more points would change, and are still open** (section 15, points 1 and 2):
 
-- "None is a route: the page cannot make, show or replace a secret" (3.3, C1.7). The approved second screen has
+- "None is a route: the page cannot make, show or replace a secret" (3.3 and pairing by two owners). The approved second screen has
   the invitation in the page. This page gives it two routes, each with a touch, and keeps the terminal commands.
 - "Parlor Room writes nothing into `main`" (1.2). In a repository without any commit, this page proposes one
   commit on `main` (section 8).
@@ -194,7 +193,7 @@ own branch once. A good result says nothing, because "Access works" stands there
 | The other side has not come yet | nothing: the invitation stands there | |
 
 **Connect** stays off while the own branch could not be written. After **Connect** the setup goes on to the third
-screen. No message crosses before both sides pressed it (C1.6).
+screen. No message crosses before both sides pressed it (the rules for an unknown site).
 
 ### 2.4 Screen 3: your agents
 
@@ -372,7 +371,7 @@ connection and holds no git key today (2.1, 4.2); the carrier runs `git`. The qu
 | The server holds it | In memory, until the carrier took it, at most 120 seconds. Never in a file. | For as long as the exchange runs |
 | Who can read it at rest | Programs of the carrier account | Programs of the console account |
 | It crosses the carrier socket | Once for each token | At every pass |
-| C5.4, "Parlor's configuration, database and key file hold no git token" | Still true as written | False |
+| "Parlor's configuration, database and key file hold no git token" | Still true as written | False |
 | With a separate carrier account, 4.1 "a program of the console account cannot read a git credential stored in a separate carrier account" | Still true | False |
 | After a restart of the server or the carrier | Nothing to do | Nothing to do |
 | The carrier is moved to another machine | The person pastes a token again | Nothing to do |
@@ -562,8 +561,8 @@ and body (`parlor_room/touch.py:69`), so it is fresh by construction and cannot 
 - **Two owners are still needed, twice.** One owner makes the invitation with a touch, the other accepts it with
   a touch; then each compares the number and presses **Connect**, with a touch where the sign-in has a passkey
   (section 5). Before both pressed, a site takes
-  `hello` and sends nothing else (3.3, C1.6).
-- **What changes for C1.7:** today no route shows an invitation. After this an owner's browser shows it once.
+  `hello` and sends nothing else (3.3 and the rules for an unknown site).
+- **What changes for pairing by two owners:** today no route shows an invitation. After this an owner's browser shows it once.
   This is still open (section 15, point 1). If the answer is no, the invitation stays at the terminal and
   the second screen says: "Run `parlor-room exchange invite` at the terminal, then come back here."
 
@@ -709,9 +708,9 @@ with a local bare repository, and the trial on GitHub.
 - **Neither side needs it.** A side needs only that both can write the one repository. How the other side does
   it does not matter here.
 - **Neither side can change it.** Every route of section 5 changes this site alone, and no envelope changes a
-  setting (C2.3).
+  setting (the rule against changing settings or limits).
 - What a side does see of the other's trouble is what it sees today: its own messages stay "Published" and then
-  "Not confirmed" (F15). It is not told why.
+  "Not confirmed" (the failure state for an envelope that never arrives). It is not told why.
 
 ---
 
@@ -830,7 +829,7 @@ already. Today a new `hello` is numbered only for a new release (`running.py:192
 **The other side sees the new name.** The room already keeps the label of the newest `hello`
 (`parlor_room/exchange/roster.py:134-136`). The page reads the name from there, and from the key file where the
 room has none. Today the status and the rows of the chat read the key file alone (`api.py:130`,
-`parlor_room/room/fanout.py:117`). The key file does not change, so C2.3 holds as written.
+`parlor_room/room/fanout.py:117`). The key file does not change, so the rule against changing settings or limits holds as written.
 
 **The name of the other side comes from them.** It is shown on the second screen, beside the number: "North desk
 accepted. Do you both see this?" It cannot be changed here. No field and no route of this site sets it.
@@ -961,7 +960,7 @@ Five parts, one after another:
    `tests/test_exchange_setup_page.js` (new), `tests/test_exchange_people.js`, `tests/test_exchange_status.js`,
    `tests/test_exchange_page.js`.
    The first two screens and the way to the third; the window "Repair the access" and the section of Settings; the
-   Exchange window of section 7; the lines of 10.2 and of 3.5.
+   Exchange window of the browser interface; the lines of 10.2 and of 3.5.
    Tests in a browser under the real page security header, at 360 px and wide: each screen has one main button;
    the guest's warning stands before any button that goes to GitHub; the sentence about the token file stands
    before the token is given when the carrier has no account of its own; the address of the button holds the
