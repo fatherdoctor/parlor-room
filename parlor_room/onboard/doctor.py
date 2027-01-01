@@ -41,11 +41,15 @@ UNCHECKED_PORT = ("Port {port} is held by a program that Parlor Room cannot chec
 # cure rewrites both. `wizard.py` compares too, before it takes a running server for done. The first line of each unit
 # says who made it; a unit without one stays as it is.
 UNIT_MARKS = ("# Made by parlor-room setup.", "# Made by parlor-room.")
-UNIT_CURE = "To cure it, run ./parlor-room setup from this folder, then ./parlor-room join for each agent."
+UNIT_CURE = ("To cure it, run ./parlor-room setup from this folder, then ./parlor-room join for each agent. "
+             "After that, ./parlor-room doctor says whether a helper still runs from the old folder.")
 UNIT_OTHER = "The unit {path} runs from {folder}, and this command runs from another folder. " + UNIT_CURE
 UNIT_GONE = "The unit {path} runs from {folder}, which is no longer there. " + UNIT_CURE
 PYTHON_OTHER = "The unit {path} runs with {python}, and this command runs with another Python. " + UNIT_CURE
 PYTHON_GONE = "The unit {path} runs with {python}, which is no longer there. " + UNIT_CURE
+# `join` leaves a helper that answers as it is, so one that began before its unit was made anew goes on as it began.
+HELPER_OLD = ("The helper {unit} still runs from {folder} with {python}, and its unit names this folder already. "
+              "To start it again from this folder, run: systemctl --user restart {unit}")
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -403,27 +407,67 @@ def unit_python(text):
         return None
 
 
+def made_unit(path):
+    """The text of a unit that Parlor Room made, or None: no unit, one that cannot be read, or one of another program."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if text.startswith(UNIT_MARKS) else None
+
+
+def is_this_folder(folder):
+    return os.path.realpath(folder) == os.path.realpath(checkout())
+
+
+def python_place(path):
+    """The Python behind a path, and the virtual environment that the path belongs to, or None. The Python of a virtual
+    environment is mostly a link to that of the system, so the file alone does not tell two of them apart."""
+    folder = Path(os.path.abspath(path)).parent
+    home = next((place for place in (folder, folder.parent) if (place / "pyvenv.cfg").is_file()), None)
+    return os.path.realpath(path), home and os.path.realpath(home)
+
+
+def is_this_python(path):
+    return python_place(path) == python_place(sys.executable)
+
+
 def unit_lines(paths=None):
-    """One line for each unit of this copy that Parlor Room made and that runs another folder than this checkout, or
-    one that is gone: it names the old folder and the cure that makes the units of this folder. A unit of another
-    program is left alone, and so is one that names no folder."""
+    """One line for each unit of this copy that Parlor Room made and that runs another folder or another Python than this
+    command, or one that is gone: it names the old one and the cure that makes the units of this folder. A unit of
+    another program is left alone. Of a unit that names no folder only the Python is compared."""
     lines = []
     for path in unit_files() if paths is None else paths:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue  # No unit here, or one that cannot be read: there is nothing to compare.
-        if not text.startswith(UNIT_MARKS):
-            continue  # A unit of another program stays as it is.
-        folder = unit_folder(text)
-        if folder is None or os.path.realpath(folder) == os.path.realpath(checkout()):
-            python = unit_python(text)  # The folder is right, so the Python is what can differ.
-            if python and os.path.realpath(python) != os.path.realpath(sys.executable):
-                lines.append(Line("units", (PYTHON_OTHER if os.path.exists(python) else PYTHON_GONE)
-                                  .format(path=path, python=python)))
+        text = made_unit(path)
+        if text is None:
             continue
-        lines.append(Line("units", (UNIT_GONE if not os.path.exists(folder) else UNIT_OTHER)
-                          .format(path=path, folder=folder)))
+        folder, python = unit_folder(text), unit_python(text)
+        if folder is not None and not is_this_folder(folder):
+            sentence = UNIT_OTHER if os.path.exists(folder) else UNIT_GONE
+        elif python and not is_this_python(python):
+            sentence = PYTHON_OTHER if os.path.exists(python) else PYTHON_GONE
+        else:
+            continue
+        lines.append(Line("units", sentence.format(path=path, folder=folder, python=python)))
+    return lines
+
+
+def running_lines():
+    """One line for each helper that still runs from another folder or Python although its unit is right. While the unit
+    itself is old, a new start would take the old folder again, so `unit_lines` speaks first."""
+    from . import join  # `join` looks for the site with `default_site` of this file.
+    path, lines = units.user_file(), []
+    if made_unit(path) is None or unit_lines([path]):
+        return lines
+    for record in member_files.records():
+        if not units.is_enabled(record.id):
+            continue  # No unit keeps this helper.
+        for process in join.helpers(record.id):
+            folder = (find.environment("/proc", process.pid) or {}).get("PYTHONPATH", "").split(os.pathsep, 1)[0]
+            # Without a folder the process ended, or cannot be read: nothing can be said of it.
+            if folder and not (is_this_folder(folder) and is_this_python(process.argv[0])):
+                lines.append(Line("units", HELPER_OLD.format(unit=units.instance(record.id), folder=folder,
+                                                             python=process.argv[0])))
     return lines
 
 
@@ -621,7 +665,7 @@ def run(args, *, links=None, agents=find.agents):
         return write_screen(args.screen, found)
     lines = site_lines(config, site, implicit=args.config is None)
     lines.append(command_line(found))
-    lines += unit_lines()
+    lines += unit_lines() + running_lines()
     links = links or Links(found)
     for agent in found:
         lines += agent_lines(agent, links)

@@ -433,10 +433,11 @@ class Setup:
             self.start_server()
         else:
             # A server that runs already needs nothing here, unless its unit runs another folder or Python than this
-            # command: then the unit is made anew. The helper units that differ are said, for `join` makes them.
+            # command: then the unit is made anew. The helper units that differ are said, for `join` makes them, and so
+            # are the helpers that still run from the old folder.
             if self.service_is_old() and (not self.asks or self.confirm(WORDS["start"])):
                 self.renew_service()
-            for line in doctor.unit_lines():
+            for line in doctor.unit_lines() + doctor.running_lines():
                 self.tell(line.sentence)
         self.tell(WORDS["runs"].format(address=self.address() or f"port {self.settings.port}"))
         return True
