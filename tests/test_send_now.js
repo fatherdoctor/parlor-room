@@ -217,7 +217,7 @@ async function testClaudeMenuWaiting() {
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([attempts.length, state.outbox[0].delivery], [2, "delivered"], `${kind} short menu: goes`);
 
-    // A temporary picture refusal also waits in the outbox.
+    // A picture or a file that a menu refused also waits in the outbox.
     vm.runInContext(declarations(["putAttached", "attachedSendFailed"]), env);
     env.upload = async () => {};
     env.newPictureId = () => crypto.randomUUID().replaceAll("-", "");
@@ -226,6 +226,7 @@ async function testClaudeMenuWaiting() {
     for (const [name, draft, reason, away, waits] of [
       ["a picture at a menu", picture, "picture_later", false, true],
       ["a picture at a menu, another chat open", picture, "picture_later", true, true],
+      ["a file at a menu", file, "picture_later", false, true],
       ["a picture at a terminal draft", picture, "draft", false, false],
       ["a file at a terminal draft", file, undefined, false, false],
     ]) {

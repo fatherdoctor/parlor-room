@@ -28,6 +28,7 @@ from .sessions_parts import (ADAPTERS, PRIVATE_NETS, SNAPSHOT_WAIT_SECONDS, WORK
                              transcript_session)
 from .site_config import load_site_config, parse_rooms, parse_wake_ledger
 from .snapshot import Adapter, Snapshot
+from .terminal_gate_more import CLAUDE_MENU_STATUS
 from .transcript import MAX_ASKED, TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
 
@@ -404,7 +405,7 @@ class Session:
 
     def cross_file(self, store, device, message, generation, submission, file_id):
         # Until the adapter is asked to send, nothing can have reached the prompt of the agent.
-        state = "unsent"
+        answer = {"state": "unsent"}
         self.refreshed = 0
         self.file_store = store
         try:
@@ -416,17 +417,20 @@ class Session:
                 if isinstance(path, str):
                     text = f"{message}\n\n{files.reference(path, self.provider)}"
                     if files.split(text) == (message, record["id"], record["name"]):
-                        state = "unsure"
+                        answer = {"state": "unsure"}
                         word = self.adapter.send(text, generation, message_id=submission)
                         self.sent_id = submission
                         # The row stays open until the transcript shows the line (`Files.seen`).
                         return {"state": "sent", **({"queued": True} if word == "queue" else {})}
-        except ValueError:
-            state = "unsent"
+        except ValueError as error:
+            answer = {"state": "unsent"}
+            if str(error) in CLAUDE_MENU_STATUS.values():
+                # A menu of Claude is open. The same word as for pictures: the page keeps the message until it closes.
+                answer["reason"] = "picture_later"
         except (pictures.Refusal, OSError, RuntimeError):
             pass
-        store.end(submission, state)
-        return {"state": state}
+        store.end(submission, answer["state"])
+        return answer
 
     def keep_generated(self, item, data):
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]

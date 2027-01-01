@@ -6,7 +6,9 @@ import unittest
 
 from unittest.mock import patch
 
+import test_file_delivery as file_delivery
 from parlor_room.files import OwnFiles, reference
+from parlor_room.messages import MessageError
 from parlor_room.pictures import FOLDER_VARIABLE
 from parlor_room.room.wake_paste import paste_turn
 from parlor_room.terminal_gate import DeliveryUnconfirmed
@@ -172,6 +174,32 @@ class ClaudeMenuBlockTests(ClaudeGateFixture, unittest.TestCase):
                 self.terminal.rows, self.terminal.cursor = rows, (2, len(rows) - 3)
                 self.assertTrue(self.send(name))
                 self.assertEqual(self.terminal.entered[-1], name)
+
+
+class ClaudeMenuFileTests(file_delivery.Case):
+    def test_a_file_that_meets_a_menu_can_go_after_it_closes(self):
+        fixture, _ = self.gate()
+        session, pane = self.session(fixture), fixture.terminal
+        for name, screen in ((name, screen) for name, _, screen in (MENUS[0], MENUS[-1])):
+            with self.subTest(name):
+                def open_menu():
+                    pane.rows, pane.cursor = screen
+
+                record, generation = self.save(), session.read()["generation"]
+                # The menu opens after the snapshot and the last look.
+                pane.before_paste = open_menu
+                self.assertEqual(self.send(session, record, generation=generation),
+                                 {"state": "unsent", "reason": "picture_later"})
+                self.assertEqual((pane.pasted, pane.entered), ([], []))
+                pane.before_paste = pane.rows = pane.cursor = None
+                # The same upload, with a new submission.
+                self.assertEqual(self.send(session, record, generation=generation), {"state": "sent"})
+                self.assertEqual(len(pane.entered), 1)
+                pane.pasted.clear()
+                pane.entered.clear()
+        # Another refusal is no reason to wait.
+        with patch.object(session.adapter, "send", side_effect=MessageError("The terminal has a draft.")):
+            self.assertEqual(self.send(session, self.save()), {"state": "unsent"})
 
 
 class ClaudeMenuWakeTests(PaneCase):
