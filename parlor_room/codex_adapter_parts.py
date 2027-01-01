@@ -155,31 +155,39 @@ class CodexRejected(RuntimeError):
 # A picture that Codex showed with `parlor-room show` (`show.py`). The command kept it for no chat yet; the first
 # thread whose own finished command item is that command, with the printed line as its output, gets it, once.
 SHOWN_LINE = re.compile(r"Shown in the chat: ([0-9a-f]{32})(?: [^\n]*)?")
-SHELL_MARKS = frozenset("();<>|&")
+SHELLS = frozenset(("sh", "bash", "dash", "ksh", "zsh"))
+# Match quoted and escaped characters before checking for shell operators and command substitution.
+SHOW_SCRIPT = re.compile(r"""(?:'[^']*'|"(?:\\.|[^"\\`$]|\$(?!\())*"|\\.|[^'"\\();<>|&`#])+""")
 # How many records after the place of a row are read for the finished item of its command.
 SHOW_SCAN = 256
 MAX_SHOWN = 1024  # The items whose answer is kept in memory. The oldest one goes first.
+
+
+def is_show_script(script):
+    return "\n" not in script and "\r" not in script and SHOW_SCRIPT.fullmatch(script) is not None
 
 
 def show_command(command):
     """True when this is one `parlor-room show FILE ["caption"]` and nothing beside it. A command is a text, or the
     list of its words, and a shell with `-c` or `-lc` around it is taken away."""
     try:
-        words = shlex.split(command) if isinstance(command, str) else command
+        words = shlex.split(command, comments=False) if isinstance(command, str) else command
         if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
             return False
-        script = words[2] if len(words) == 3 and words[1] in ("-c", "-lc") else shlex.join(words)
-        if "\n" in script or "\r" in script:
-            return False
-        lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
+        script = command if isinstance(command, str) else None
+        if (len(words) == 3 and words[0].rpartition("/")[2] in SHELLS
+                and words[1] in ("-c", "-lc")):
+            script = words[2]
+            if isinstance(command, str) and not is_show_script(command):
+                return False
+        if script is not None:
+            if not is_show_script(script):
+                return False
+            words = shlex.split(script, comments=False)
+            while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+                words.pop(0)
     except ValueError:
         return False
-    if any(word and SHELL_MARKS.issuperset(word) for word in words):
-        return False  # A second command, a pipe or another target of the output.
-    while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0], re.S):
-        del words[0]  # A variable for this one command, as `PARLOR_ROOM_PICTURES`.
     return len(words) in (3, 4) and words[0].rpartition("/")[2] == "parlor-room" and words[1] == "show"
 
 

@@ -69,12 +69,12 @@ class Chat:
         self.endpoint.unlink(missing_ok=True)
         self.server = None
 
-    def show(self, data, folder=None):
+    def show(self, data, folder=None, caption="The shelf"):
         """Run the real command as Codex runs it, with no gate above it; the finished process."""
         file = self.case.home / f"{self.name}.png"
         file.write_bytes(data)
         env = {**os.environ, pictures.FOLDER_VARIABLE: str(folder or self.case.own), "CODEX_THREAD_ID": self.thread}
-        return subprocess.run([sys.executable, "-B", "-m", "parlor_room.show", str(file), "The shelf"], cwd=ROOT,
+        return subprocess.run([sys.executable, "-B", "-m", "parlor_room.show", str(file), caption], cwd=ROOT,
                               env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
 
     def record(self, *rows):
@@ -83,10 +83,11 @@ class Chat:
             for row in rows:
                 out.write(encode(row))
 
-    def command(self, name, words, output):
+    def command(self, name, words, output, *, wrap=True):
         """The finished command item of this thread, as Codex saves it."""
+        command = ["/bin/bash", "-lc", words] if wrap else words
         return event("item_completed", thread_id=self.thread, turn_id="turn-1",
-                     item={"type": "CommandExecution", "id": name, "command": ["/bin/bash", "-lc", words],
+                     item={"type": "CommandExecution", "id": name, "command": command,
                            "status": "completed", "exit_code": 0, "aggregated_output": output})
 
     def said(self, name, text):
@@ -160,6 +161,17 @@ class ShowCodexTests(unittest.TestCase):
                 for chat in (rivet, moss):
                     chat.start()
                 self.assertEqual((rivet.pictures(), moss.pictures()), (expected, []))
+
+    def test_command_recognition_preserves_shell_syntax(self):
+        rivet, moss = self.chats()
+        done = rivet.show(png(1), caption="|")
+        self.kept(done)
+        for number, command in enumerate((["printf", "-c", COMMAND], "parlor-room show ;true"), 1):
+            with self.subTest(command=command):
+                moss.record(moss.command(f"call-{number}", command, done.stdout, wrap=False))
+                self.assertEqual(moss.pictures(), [])
+        rivet.record(rivet.command("call-1", 'parlor-room show shelf.png "|"', done.stdout))
+        self.assertEqual(rivet.pictures(), [png(1)])
 
     def test_two_threads_at_once_show_each_its_own_picture(self):
         rivet, moss = self.chats()
