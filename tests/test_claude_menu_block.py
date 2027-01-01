@@ -165,7 +165,9 @@ class ClaudeMenuBlockTests(unittest.TestCase):
         self.turn = self.case.start_turn()
         self.owner = self.case.root / "owner"
         self.enterContext(patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.owner)}))
-        self.file_store = files.Files(self.case.root / "files")
+        store_folder = self.case.root / "files"
+        store_folder.mkdir(mode=0o700)  # The list makes its database, never the folder of the access file.
+        self.file_store = files.Files(store_folder)
         pid = os.getpid()
         self.adapter = TranscriptAdapter(
             self.case.transcript, "synthetic", provider="claude", input_uid=self.uid,
@@ -353,17 +355,18 @@ class ClaudeMenuBlockTests(unittest.TestCase):
                         pane.rows, pane.cursor = screen
                         self.assertFalse(gate.idle_now())
                         idle_reply = wake_paste.paste(gate, take_stamp, lambda line: None)
-                        turn_reply = wake_paste.paste_turn(gate, take_stamp, lambda line: None)
-                        self.assertEqual((idle_reply.outcome, idle_reply.reason, idle_reply.turn),
+                        # `turn_open` would offer the room a second request, into the running turn.
+                        self.assertEqual((idle_reply.result, idle_reply.reason, gate.turn_open),
                                          ("refused", "busy", False))
-                        self.assertEqual((turn_reply.outcome, turn_reply.reason), ("refused", "busy"))
+                        turn_reply = wake_paste.paste_turn(gate, take_stamp, lambda line: None)
+                        self.assertEqual((turn_reply.result, turn_reply.reason), ("refused", "busy"))
                         self.assertEqual((pane.pasted, pane.entered, stamps), ([], [], []))
 
                 # Once the menu closes and the composer is idle, the room wake succeeds.
                 pane.rows = pane.cursor = None
                 self.assertTrue(gate.idle_now())
                 ok = wake_paste.paste(gate, take_stamp, lambda line: None)
-                self.assertEqual(ok.outcome, "accepted")
+                self.assertEqual(ok.result, "accepted")
                 self.assertEqual(len(pane.entered), 1)
                 self.assertEqual(len(stamps), 1)
 

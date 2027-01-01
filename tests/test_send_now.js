@@ -144,7 +144,8 @@ async function testClaudeMenuWaiting() {
     env.sendMessage();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(attempts.length, 0, `${kind}: nothing sent while menu is open`);
-    assert.deepEqual(state.outbox.map(copy => copy.stage), ["queued", "queued", "queued"], kind);
+    // Array.from of this realm: the outbox is an array of the vm context, and a strict comparison sees that.
+    assert.deepEqual(Array.from(state.outbox, copy => copy.stage), ["queued", "queued", "queued"], kind);
 
     // Closing the menu drains all waiting messages in order through the existing outbox path.
     state.status = closedStatus;
