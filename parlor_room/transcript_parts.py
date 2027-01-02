@@ -10,6 +10,7 @@ from typing import Callable, Literal, NamedTuple
 from urllib.parse import unquote
 from uuid import UUID
 
+from . import files
 from . import pictures as media
 from .masking import mask_text
 from .messages import display_text
@@ -188,6 +189,35 @@ class HiddenPaths(NamedTuple):
     names: list
 
 
+def named_prompt(row):
+    """The words and the picture names of a user message that only names the pictures of the helper, or None.
+
+    The record has no image block and no `[Image #N]` marker: the message is the text, and every line that names a
+    picture of the helper is one of them, in the order in which they were attached. Claude Code puts line ends around
+    a text that it records as pasted, so the marks go away before the last line is read."""
+    queued = claude_queued(row)
+    if queued is not None and queued[0] == "human":
+        body = queued[1]
+    elif (row.get("type") == "user" and not claude_peer(row) and isinstance(row.get("message"), dict)
+          and row["message"].get("role") == "user"):
+        content = row["message"].get("content")
+        if isinstance(content, str):
+            body = content
+        elif isinstance(content, list):
+            body = "\n".join(block["text"] for block in content
+                             if isinstance(block, dict) and block.get("type") == "text"
+                             and isinstance(block.get("text"), str))
+        else:
+            return None
+    else:
+        return None
+    found = files.attached(claude_typed(body).strip()) if isinstance(body, str) else None
+    if found is None:
+        return None
+    question, names = found
+    return question, len(names), list(names)
+
+
 class PicturePrompt(NamedTuple):
     prompt: str | None
     names: list | None
@@ -211,6 +241,10 @@ def picture_record(row):
             paths = re.findall(r"\[Image(?: #\d+)?: (?:source: )?([^\]\n]+)\]", body)
         return HiddenPaths(prompt, media.names(paths))
     data = picture_prompt(row)
+    if data is None:
+        # A message that only names the pictures of the helper is a message of its own: no image block, and no
+        # marker of one. The names go in the order of the attachments, as the send bound them.
+        data = named_prompt(row)
     if data is None or claude_hidden(row):
         return None
     body, count, paths = data

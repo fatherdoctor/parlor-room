@@ -12,11 +12,12 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
 import test_claude_terminal as terminal
-from picture_delivery_rig import PNG, DeliveryRig, batch, value
+from picture_delivery_rig import PNG, DeliveryRig, batch, picture, value
 from test_codex_adapter import ScriptedWebSocket, THREAD, completed
-from parlor_room import pictures, sessions_api
+from parlor_room import files, pictures, sessions_api
 from parlor_room.claude_terminal import ClaudeHandler
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.codex_read_bridge import SnapshotRequest
@@ -374,6 +375,107 @@ class Delivery(DeliveryRig):
                         arrive()
                     states = {entry["id"]: entry["state"] for entry in session.read()["submissions"]}
                     self.assertEqual(states[submission], state)
+
+    def named(self, text, pasted=False):
+        """One record of Claude Code of a message that only names the pictures of the helper: the words, a blank line
+        and one line for each picture, with no image block and no marker of one. With two references the message
+        stands between two marks for pasted text, so the closing mark goes away before the last line is read."""
+        if pasted:
+            text = f'\n\n<pasted_content id="fa08">\n{text}\n</pasted_content id="fa08">\n'
+        row = {"type": "user", "uuid": value(), "timestamp": datetime.now(timezone.utc).isoformat(),
+               "message": {"role": "user", "content": text}}
+        with self.transcript.open("a") as out:
+            print(json.dumps(row), file=out)
+
+    def test_a_message_that_only_names_the_pictures(self):
+        """The words and the references go as ordinary text: no image paste and no marker of one. Such a record still
+        ends a send that is unsure, the page then shows the words and the pictures, and a text whose references name no
+        picture of this session stays the ordinary text that it is."""
+        session = self.claude()
+        for count in (1, 2):
+            with self.subTest(count=count):
+                ids = [self.store.save("rivet", "kite", value(), picture(count), "image/png")["id"]
+                       for _ in range(count)]
+                paths = [str(self.owner / f"{picture_id}.png") for picture_id in ids]
+                submission = value()
+                self.store.begin(submission, "rivet", "kite", ids, "Which shelf?", None)
+                self.store.end(submission, "unsure")
+                self.named(files.references("Which shelf?", paths, "claude"), pasted=count > 1)
+                session.refreshed = 0
+                view = session.read()
+                event = [entry for entry in view["events"] if entry["kind"] == "message"][-1]
+                self.assertEqual(event["text"], "Which shelf?")
+                self.assertEqual([row["id"] for row in event["pictures"]], ids)
+                # The send ended with the record, and the pictures belong to that message now.
+                self.assertEqual({row["id"]: row["state"] for row in view["submissions"]}[submission], "delivered")
+                self.assertEqual([row["id"] for row in self.store.describe("rivet", event["message_id"])], ids)
+        with self.subTest(count=0):
+            stray = str(self.owner / f"{value()}.png")
+            text = files.references("Which shelf?", [stray], "claude")
+            self.named(text)
+            session.refreshed = 0
+            event = [entry for entry in session.read()["events"] if entry["kind"] == "message"][-1]
+            self.assertEqual((event["text"], event.get("pictures"), event.get("message_id")), (text, None, None))
+
+    def codex_saved(self, body, item):
+        """A saved Codex file that shows one message of the person, with no picture part and no marker of one. The
+        record is the newest in its thread, so the look reads it as history."""
+        # The first record of a rollout names its thread as a UUID, and the app-server answers with the same one.
+        thread = str(UUID(int=7))
+        home = self.root / "home"
+        folder = home / "sessions"
+        folder.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(home)))
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [{"timestamp": now, "type": "session_meta", "payload": {"id": thread, "cli_version": "0.130.0"}},
+                {"timestamp": now, "type": "event_msg",
+                 "payload": {"type": "item_completed", "thread_id": thread, "turn_id": "turn-1",
+                             "item": {"id": item, "type": "UserMessage",
+                                      "content": [{"type": "text", "text": body}]}}}]
+        path = folder / "rollout.jsonl"
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+        wire = ScriptedWebSocket(None)
+        wire.return_thread = thread
+        wire.status = "idle"
+        wire.settings = {"path": str(path)}
+        session = Session({"id": "rivet", "provider": "codex", "label": "Rivet", "thread": thread,
+                           "socket": str(self.root / "socket"), "send": True}, self.store)
+        session.adapter._open = lambda: wire
+        return session
+
+    def test_a_saved_codex_message_that_only_names_the_pictures(self):
+        """A saved Codex record holds no picture marker either, and its message names the pictures of the helper in
+        its own text. The words before the first of those lines are the text that the send hashed, the IDs are in the
+        order of the attachments, and they still end a send that is unsure."""
+        picture_id = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+        submission = value()
+        self.store.begin(submission, "rivet", "kite", [picture_id], "Which shelf?", None)
+        self.store.end(submission, "unsure")
+        text = files.references("Which shelf?", [str(self.owner / f"{picture_id}.png")], "codex")
+        session = self.codex_saved(text, "Moss")
+        states = {row["id"]: row["state"] for row in session.read()["submissions"]}
+        self.assertEqual(states[submission], "delivered")
+        self.assertEqual([row["id"] for row in self.store.describe("rivet", "Moss")], [picture_id])
+
+    def test_a_live_codex_message_that_only_names_the_pictures(self):
+        """The same words and references in a live Codex item: the record still ends a send that is unsure."""
+        now = time.time()
+        picture_id = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+        submission = value()
+        self.store.begin(submission, "rivet", "kite", [picture_id], "Which shelf?", None)
+        self.store.end(submission, "unsure")
+        text = files.references("Which shelf?", [str(self.owner / f"{picture_id}.png")], "codex")
+        wire = ScriptedWebSocket(None)
+        wire.status = "idle"
+        session = Session({"id": "rivet", "provider": "codex", "label": "Rivet", "thread": THREAD,
+                           "socket": str(self.root / "socket"), "send": True}, self.store)
+        session.adapter._open = lambda: wire
+        wire.next_read_events = [completed({"id": "Moss", "type": "userMessage",
+                                            "startedAtMs": int(now * 1000),
+                                            "content": [{"type": "text", "text": text}]}, "Kite")]
+        states = {row["id"]: row["state"] for row in session.read()["submissions"]}
+        self.assertEqual(states[submission], "delivered")
+        self.assertEqual([row["id"] for row in self.store.describe("rivet", "Moss")], [picture_id])
 
     def test_codex(self):
         for active, outcome, state in ((False, {"turn": {"id": "Kite"}}, "unsure"), (True, "refused", "unsent"),

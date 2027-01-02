@@ -416,7 +416,8 @@ class Session:
                 path = self.adapter.put_file(generation, record, data)
                 # The path comes from the helper: it goes into the message only in the one form that reads back.
                 if isinstance(path, str):
-                    text = f"{message}\n\n{files.reference(path, self.provider)}"
+                    # The one form of a message that names its attachments, for one file and for many pictures.
+                    text = files.references(message, [path], self.provider)
                     if files.split(text) == (message, record["id"], record["name"]):
                         answer = {"state": "unsure"}
                         word = self.adapter.send(text, generation, message_id=submission)
@@ -530,6 +531,12 @@ class Session:
                     event["text"] = event["text"].removesuffix("Image not shown").removesuffix("\n")
                 if rows:
                     event["message_id"] = users[value]
+                    if event.get("role") == "user":
+                        # The message shows its own words and the pictures, and not the lines that name them. A text
+                        # that names no picture of this session stays the ordinary text that it is.
+                        words = event.get("text")
+                        if isinstance(words, str) and (found := files.attached(words.strip())):
+                            event["text"] = found[0]
             elif value in calls:
                 call, receipt = calls[value]
                 step = self.provider == "codex" and is_step(event)

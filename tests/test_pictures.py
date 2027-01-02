@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room import claude_terminal, gemini_terminal, pictures, terminal_gate
+from parlor_room import claude_terminal, files, gemini_terminal, pictures, terminal_gate
 from parlor_room.pictures import MIB, Owner, Pictures
 from parlor_room.room.pipeline import Refusal
 
@@ -102,8 +102,47 @@ class ListTests(PictureCase):
         self.save(9, device="tablet")
         self.now += 61 * MINUTE
         self.save(10)
+        # The window of the count is an hour, and the life of a picture is longer: one that waits is still there.
+        self.assertEqual(self.list.open("rivet", first[0], "phone")[1], png(1))
+        self.now = NOW + 25 * 3600 - 1
+        self.assertEqual(self.list.open("rivet", first[0], "phone")[1], png(1))
+        self.now += 1
+        self.list.sweep()
         self.refused(404, self.list.open, "rivet", first[0], "phone")
         self.assertEqual(len(self.files()), 1)
+
+    def test_a_picture_that_no_send_took_is_kept_under_pressure(self):
+        """One that waits is kept out of the way of a new upload, also past the first day, until its own time goes.
+        When the protected ones fill the place, the refusal of a full place stays."""
+        with patch.object(pictures, "TOTAL_BYTES", SIZE + 1):
+            waiting = self.save(1)
+            self.now += DAY + 1
+            self.refused(507, self.save, 2)
+            self.assertEqual(self.list.open("rivet", waiting, "phone")[1], png(1))
+            self.now = NOW + 25 * 3600 - 1
+            self.assertEqual(self.list.open("rivet", waiting, "phone")[1], png(1))
+            self.now = NOW + 25 * 3600
+            self.list.sweep()
+            self.refused(404, self.list.open, "rivet", waiting, "phone")
+            self.assertEqual(self.files(), set())
+            self.save(2)
+
+    def test_an_upload_answers_with_the_time_it_has_left(self):
+        """The answer of an upload carries the time that is left of it: the clock of this store, and the original
+        creation. A repeat reports the time left on the original row, and grants no renewal."""
+        first = self.list.save("rivet", "phone", number(1), png(1), "image/png")
+        self.assertEqual(first["expires_in"], 25 * 3600)
+        self.now += 3600
+        again = self.list.save("rivet", "phone", number(1), png(1), "image/png")
+        self.assertEqual((again["id"], again["expires_in"]), (first["id"], 24 * 3600))
+        self.now = NOW + 25 * 3600 - 1
+        self.assertEqual(self.list.save("rivet", "phone", number(1), png(1), "image/png")["expires_in"], 1)
+        for name, code, call in (
+                ("another byte", 409, lambda: self.list.save("rivet", "phone", number(1), png(2), "image/png")),
+                ("another device", 404, lambda: self.list.open("rivet", first["id"], "tablet")),
+                ("another session", 404, lambda: self.list.open("moss", first["id"], "phone"))):
+            with self.subTest(name):
+                self.refused(code, call)
 
     def test_a_device_has_twenty_uploads_in_ten_minutes(self):
         for value in range(1, 21):
@@ -123,7 +162,8 @@ class ListTests(PictureCase):
                 self.refused(code, self.begin, 2, wanted, **fields)
         # The refusals bound nothing, so the same pictures can still go, in the order of the request.
         self.assertEqual(self.begin(2, [ids[3], ids[1]]).pictures, (ids[3], ids[1]))
-        self.now += 61 * MINUTE
+        # A picture that no submission took is gone when its life is over, and one that a submission holds stays.
+        self.now = NOW + 25 * 3600
         self.refused(409, self.begin, 3, ids[:1])
         self.assertEqual(self.begin(2, [ids[3], ids[1]]).pictures, (ids[3], ids[1]))
 
@@ -434,6 +474,23 @@ class OpeningTests(PictureCase):
                 folder.unlink()
                 moved.rename(folder)
                 look(picture_id)
+
+
+class FilePolicyTests(PictureCase):
+    """The list of files inherits `expire` and `make_room` from the picture store and keeps its own policy."""
+
+    def test_an_ordinary_file_still_goes_after_an_hour(self):
+        ordinary = files.Files(self.folder, clock=lambda: self.now)
+        self.assertEqual((ordinary.waiting_seconds, ordinary.keep_waiting), (3600, False))
+        self.assertEqual((self.list.waiting_seconds, self.list.keep_waiting), (25 * 3600, True))
+        record = ordinary.save("rivet", "phone", number(1), "note.txt", b"x" * 40)
+        kept = self.folder / "images" / "files.sqlite" / f"{record['id']}.bin"
+        self.now += 3599
+        ordinary.sweep()
+        self.assertTrue(kept.exists())
+        self.now += 2
+        ordinary.sweep()
+        self.assertFalse(kept.exists())
 
 
 if __name__ == "__main__":

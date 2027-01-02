@@ -50,6 +50,9 @@ CONTROLS = re.compile("[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]")
 # The words after the path are needed: at the end of a message Claude Code opens its list of suggestions, and that
 # takes the Enter.
 REFERENCE = re.compile(r'Attached file: @?"[^"]*/files/([0-9a-f]{32})/([^/"]+)" \(sent from the chat\)')
+# The line of a picture that the helper of the agent keeps in its own folder: the folder, the ID and the image
+# extension, and nothing beside them. A picture has no kind of `checked_name`, so its line has another form.
+PICTURE_REFERENCE = re.compile(r'Attached file: @?"[^"]*/([0-9a-f]{32})\.(png|jpg|webp)" \(sent from the chat\)')
 FILE_NAME = re.compile(r"[0-9a-f]{32}\.bin")
 
 
@@ -148,6 +151,10 @@ class Files(pictures.Pictures):
     noun = "file"
     # A good send of a file stays "asked" until the transcript shows its line, and that line can stay away.
     repeatable = ("unsure", "asked")
+    # The policy of an ordinary file, which the picture store does not share: it waits an hour, and it makes no room
+    # for one that waits. `Pictures` sets its own, for `Files` inherits both `expire` and `make_room`.
+    waiting_seconds = pictures.WAITING_SECONDS
+    keep_waiting = False
     # No method gives the bytes to a page, and no agent puts a file here.
     open = save_shown = None
 
@@ -407,17 +414,30 @@ def reference(path, provider):
     return f'Attached file: {mention}"{path}" (sent from the chat)'
 
 
+def references(text, paths, provider):
+    """The message with the references of its attachments: one line after a blank line for each path, in the order in
+    which they were attached. The form of one file and of many pictures is this one form."""
+    for path in paths:
+        text = f"{text}\n\n{reference(path, provider)}"
+    return text
+
+
 def shown(text):
     """`split` of the text of an event. Claude Code puts line ends around a text that it records as pasted."""
     return split(text.strip("\n")) if isinstance(text, str) else None
 
 
-def split(text):
-    """`(question, file_id, name)` of a text whose last line is a reference, or None."""
+def split(text, picture=False):
+    """`(question, file_id, name)` of a text whose last line is a reference, or None.
+
+    With `picture`, the last line names a picture of the helper by its ID and its image extension, and the answer gives
+    that name; the words of a file kind are not checked then, for a picture is no kind of `checked_name`."""
     question, _, last = text.rpartition("\n")
-    match = REFERENCE.fullmatch(last)
+    match = (PICTURE_REFERENCE if picture else REFERENCE).fullmatch(last)
     if match is None:
         return None
+    if picture:
+        return question.removesuffix("\n"), match[1], f"{match[1]}.{match[2]}"
     file_id, name = match.groups()
     try:
         checked_name(name)
@@ -425,3 +445,17 @@ def split(text):
         return None
     # One line end went with the split; this is the blank line.
     return question.removesuffix("\n"), file_id, name
+
+
+def attached(text, picture=True):
+    """`(question, names)` of a text whose last lines are references, one after a blank line each, in the order in
+    which they were attached; None when its last line is no reference. The suffix goes in reverse order, one line at
+    a time, so the question is the exact text that went before the first reference and the names come back in the
+    order of the attachments."""
+    if not isinstance(text, str):
+        return None
+    names, question = [], text
+    while (found := split(question, picture)) is not None:
+        question, _, name = found
+        names.append(name)
+    return (question, list(reversed(names))) if names else None
