@@ -104,11 +104,21 @@ const notSent = (reason, entries) => ({ ...mark("Not sent", true), reason, entri
 const checkStopped = notSent("The secret check cannot run. It goes out by itself when that is repaired.", ["Remove"]);
 
 test("each state of an own message has its mark, or its reason and what the person can do", async () => {
-  for (const [entry, expected] of [
+  for (const [entry, expected, explanation] of [
     [{ state: "taken" }, mark("Received", true)],
     [{ state: "published" }, mark("Sent", true)],
-    [{ state: "unconfirmed" }, mark("Sent", true)],
-    [{ state: "not_taken", why: "rate" }, mark("Sent", true)],
+    [{ state: "unconfirmed" }, nothing, /^not confirmed\b/i],
+    [{ state: "not_taken", why: "rate" }, nothing, /^not taken.*limit/i],
+    [{ state: "not_taken", why: "paused" }, nothing, /^not taken.*paused/i],
+    [{ state: "not_taken", why: "muted" }, nothing, /^not taken.*muted/i],
+    [{ state: "not_taken", why: "window" }, nothing, /^not taken.*hours/i],
+    [{ state: "not_taken", why: "late" }, nothing, /^not taken.*late/i],
+    [{ state: "not_taken", why: "unknown_member" }, nothing, /^not taken.*not confirmed/i],
+    [{ state: "not_taken", why: "shape" }, nothing, /^not taken.*format/i],
+    [{ state: "not_taken", why: "unknown_type" }, nothing, /^not taken.*type.*not recognized/i],
+    [{ state: "not_taken", why: "unknown_kind" }, nothing, /^not taken.*kind.*not recognized/i],
+    [{ state: "not_taken", why: "skipped" }, nothing, /^not taken.*skipped/i],
+    [{ state: "not_taken" }, nothing, /^not taken/i],
     [{ state: "queued" }, mark("Sent", false)],
     [{ state: "waiting", why: "not_confirmed" }, mark("Sent", false)],
     [{ state: "waiting", why: "of a later release" }, mark("Sent", false)],
@@ -124,7 +134,12 @@ test("each state of an own message has its mark, or its reason and what the pers
     [undefined, nothing],
     [{ state: "of a later release" }, nothing],
   ]) {
-    assert.deepEqual(await draw([own(1)], { 1: entry }), [expected], JSON.stringify(entry));
+    const [shown] = await draw([own(1)], { 1: entry });
+    if (explanation) {
+      assert.match(shown.note, explanation, JSON.stringify(entry));
+      shown.note = "";
+    }
+    assert.deepEqual(shown, expected, JSON.stringify(entry));
   }
 });
 

@@ -255,7 +255,7 @@ test("Settings says where the exchange is managed while the site has a shared ro
   await settle();
 });
 
-test("an own message in a shared room has the open mark, and no sentence stands in a bubble", async () => {
+test("messages without an outbound receipt show no delivery status", async () => {
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
   const { Message } = await load("room-feed/message.js");
@@ -266,22 +266,18 @@ test("an own message in a shared room has the open mark, and no sentence stands 
     timestamp: 1797724790 };
   const crossed = { id: "1".repeat(32), role: "assistant", sender_id: "out.5d2e9a41c07b",
     text: "A line of the partner.", timestamp: 1797724760 };
-  // One table: one row of the feed, and the words of its mark. The state of an own message comes from the `outbound` key
-  // of the snapshot by its sequence (design 3.10); tests/test_exchange_state_words.js has every state.
   const rows = [
-    ["an own message that was published", { ...own, seq: 417 }, ["Sent"]],
-    ["an own message that was not taken over their limit", { ...own, seq: 415 }, ["Sent"]],
-    ["an own message the snapshot holds no row of", { ...own, seq: 419 }, []],
-    ["a message of the partner that crossed with own ones", { ...crossed, seq: 418 }, []],
-    ["a message of the partner that crossed with none", { ...crossed, seq: 420 }, []],
+    ["an own message the snapshot holds no row of", { ...own, seq: 419 }],
+    ["a message of the partner that crossed with own ones", { ...crossed, seq: 418 }],
+    ["a message of the partner that crossed with none", { ...crossed, seq: 420 }],
   ];
-  for (const [step, item, words] of rows) {
+  for (const [step, item] of rows) {
     const host = place();
     render(html`<${Message} item=${item} members=${[]} snapshot=${snapshot} roomId=${ROOM} feed=${feed}
       follows=${false} continuation=${false} direct=${false} opens=${() => false} />`, host);
     await settle();
     assert.deepEqual(notes(host), [], step);
-    assert.deepEqual(host.all(node => node.getAttribute("class") === "receipt").map(node => node.textContent), words, step);
+    assert.equal(host.all(node => node.getAttribute("class") === "receipt").length, 0, step);
   }
 });
 
