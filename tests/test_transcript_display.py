@@ -305,7 +305,7 @@ class TranscriptDisplayTests(unittest.TestCase):
                     client.sendall(answer(request["id"]))
 
         uid = 1000
-        idle ={"ready": True, "phase": "idle", "generation": "owner"}
+        idle = {"ready": True, "phase": "idle", "generation": "owner"}
         for name, unreadable in (
                 ("half a line", lambda ask: line(id=ask, **idle)[:-2]),
                 ("a whole answer with no line end", lambda ask: line(id=ask, **idle)[:-1]),

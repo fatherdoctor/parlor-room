@@ -317,14 +317,9 @@ class TranscriptAdapter:
         if path == self.path and not renewed:
             return
         self.renewed = False
-        self.generation = None
-        self.view = None
+        self.end_view()
         self.context = {}
         self.stop_offer = None
-        self.stop_shown = False
-        if self.receipt:
-            self.finish_receipt("unconfirmed")
-        self.end_queue()
         if path == self.path:
             # The same file goes on: what was read of it stays, and a late look still finds its text there.
             return
@@ -338,13 +333,17 @@ class TranscriptAdapter:
         for sent in self.followed:
             sent.over = True
 
-    def moved(self) -> Snapshot:
+    def end_view(self):
+        """The conversation or its process is another one now: the view, its Stop, its receipt and its queue end."""
         self.generation = None
         self.view = None
         self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
         self.end_queue()
+
+    def moved(self) -> Snapshot:
+        self.end_view()
         return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
                         send=False, generation=None, delivery=self.delivery, **self.followed_words())
 
