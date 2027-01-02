@@ -17,7 +17,8 @@ class SocketFolderTests(unittest.TestCase):
     """The folder of the sockets that `join` chooses, for a Claude link that can offer page permissions: the room
     for the producer socket of the hook, the longest path of the link, must fit. A folder of the grant that cannot
     hold it gives way to a shorter one that the grant covers; the folder of a `--site` link is the one the person
-    named, so there `join` stops. Each failure names the too-long path and the cure."""
+    named, so there `join` stops, but only while the page answers are on. Each failure names the too-long path and
+    the cure."""
 
     LONG, SHORT = 85, 40  # the lengths of the folders below; the producer name adds eleven more bytes
 
@@ -65,21 +66,25 @@ class SocketFolderTests(unittest.TestCase):
                 else:
                     self.assertEqual(self.choose(program, offset, first, roots, identifier), self.folder(wanted))
 
-    def test_the_site_folder_holds_the_whole_producer_path(self):
+    def test_the_site_folder_holds_the_producer_path_while_page_answers_are_on(self):
         """The `--site` link of a Claude agent whose page is another account is the one that really binds the
         producer socket, and its folder is the one the person named: no grant gives a shorter one to fall back on.
-        When the producer path does not fit, `join` stops and names the path and the cure; a link that cannot offer
-        page permissions keeps its folder as it is."""
+        When the producer path does not fit and the page answers are on, `join` stops and names the path and the
+        cure. With the answers off, and for a link that cannot offer them, the folder stays as it is."""
         cases = (
-            # the name, the program, the account of the page, the folder length, what happens
-            ("the producer path fits", "claude", 1, self.SHORT, self.SHORT),
-            ("the folder is too long for the producer path", "claude", 1, self.LONG, None),
-            ("a non-Claude link at the same base path length", "gemini", 1, self.LONG, self.LONG),
-            ("a Claude link of the same account", "claude", 0, self.LONG, self.LONG),
+            # the name, the program, the account of the page, the answers are on, the folder length, what happens
+            ("the producer path fits", "claude", 1, True, self.SHORT, self.SHORT),
+            ("the folder is too long for the producer path", "claude", 1, True, self.LONG, None),
+            ("the same folder with the answers off", "claude", 1, False, self.LONG, self.LONG),
+            ("a non-Claude link at the same base path length", "gemini", 1, True, self.LONG, self.LONG),
+            ("a Claude link of the same account", "claude", 0, True, self.LONG, self.LONG),
         )
-        for name, program, offset, length, wanted in cases:
+        for name, program, offset, answers, length, wanted in cases:
             with self.subTest(name):
                 folder = self.folder(length)
+                (folder / PERMISSIONS_MARK).unlink(missing_ok=True)
+                if answers:
+                    (folder / PERMISSIONS_MARK).touch()
                 agent = find.Agent(program, os.getpid(), 1, str(self.root), "Rivet", str(self.root / "c.jsonl"),
                                    None, None, "%1", None, True)
                 joined = join.Join(agent, [], join.Place(folder, str(self.root / "member"), os.geteuid() + offset,
