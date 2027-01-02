@@ -347,9 +347,10 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
   // focus, and it re-anchors to the row's new place. When the message goes out by itself, its "Not sent" button is gone
   // and the menu closes itself; it does not come back.
   function openOptions(button) {
+    const room = button.closest(".room");
     openNotSentMenu(button, unsent.reason, [
       unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
-        then: () => button.closest(".room")?.querySelector(".composer textarea")?.focus() },
+        then: () => room?.querySelector(".composer textarea")?.focus() },
       administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },
     ].filter(Boolean));
   }

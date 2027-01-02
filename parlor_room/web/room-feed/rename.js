@@ -56,29 +56,40 @@ function offerFor(name, present, taken) {
 
 const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";
 
-// `others` are the members that can hold the handle. One that was taken out is not among them; the server then names
-// the holder and the day in the answer of the refusal, also for a member who left the room.
-function refusal(error, handle, others) {
+// A name as the server compares it (chat_name_key in site_config.py). One that is missing gives "", which fits nobody.
+const nameKey = name => (text(name) ?? "").normalize("NFKC").toLowerCase().replace(/^[@ ]+/, "");
+
+// `others` and `removed` are the members of the open room, and both are empty in a dialog that is not of a room.
+function refusal(error, values = {}, others = [], removed = []) {
+  // Outside agents of a shared room have no local profile here and do not cause local name conflicts.
+  const roster = [...others.filter(other => other.site !== "outside"), ...removed];
+  const handle = typeof values.handle === "string" ? values.handle.toLowerCase() : values.handle;
+  const bringBack = (holder, name) => removed.includes(holder)
+    ? ` ${name} is out of this room. Bring it back from Agents first.` : "";
   if (error.error === "handle_reserved") {
-    for (const other of others) {
-      const kept = oldNames(other).find(entry => entry.handle.toLowerCase() === handle);
-      if (!kept) continue;
-      const name = memberName(other);
-      return { field: "handle", note: `@${handle} is kept for ${name} until ${day(kept.until)}. You can free it in ${name}'s dialog.` };
-    }
-    // A member who left keeps an old handle for its day. The answer names it (`agent`, `name`, `until`, roster.py); its
-    // dialog is out of the room, so the line says only who holds the name and until when. The page may not know which
-    // handle it asked for: an empty @ field sends none, and the server then takes the default back (roster.py). Then the
-    // line names the holder and the day, and not a handle that nobody asked for.
-    const { name, until } = error.answer ?? {};
-    if (text(name) && Number.isSafeInteger(until)) {
-      const asked = text(handle) ? `@${handle}` : "That @ name";
-      return { field: "handle", note: `${asked} is kept for ${name} until ${day(until)}.` };
+    const holder = error.agent && roster.find(other => other.id === error.agent);
+    const name = text(error.holderName);
+    const until = error.until;
+    if (name && Number.isSafeInteger(until) && Math.abs(until) <= 8.64e12) {
+      return { field: "handle", note: `${handle ? `@${handle}` : "This @ name"} is kept for ${name} until ${day(until)}.${
+        bringBack(holder, name)} You can free it in ${name}'s Name and icon dialog.` };
     }
     return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
   }
   const [field, note] = REFUSED[error.error] ?? ["", failed(error)];
-  return { field, note };
+  // These two refusals carry no holder. A member of the open room that has the name is one, since the server refuses a name
+  // for any of them. Without such a member the holder is not known here, for example one in another room: the note names nobody.
+  const asked = nameKey({ name_taken: values.name, handle_taken: handle }[error.error]);
+  const holder = asked && roster.find(other => [other.label, other.handle, other.profile?.name].some(name => nameKey(name) === asked));
+  if (!holder) return { field, note };
+  const name = memberName(holder);
+  const who = `${name}${text(holder.handle) ? ` (@${holder.handle})` : ""}`;
+  // No dialog changes the label, so to bring the agent back does not free that one.
+  if (nameKey(holder.label) === asked) {
+    return { field, note: `This is the standard name of ${who}, and stays its own.${removed.includes(holder)
+      ? ` ${name} is out of this room, and still has the name when you bring it back from Agents.` : ""} Choose another one.` };
+  }
+  return { field, note: `${who} has this name.${bringBack(holder, name)} You can change it in ${name}'s Name and icon dialog, or choose another one.` };
 }
 
 // The old handles of a member, each with the button that frees it. `free(handle)` asks the server.
@@ -200,7 +211,8 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
   const keepsOld = Array.isArray(subject.reserved);
   const others = members.filter(({ id }) => id !== subject.id);
   // A member that was taken out keeps its handle. An old handle of another member is free when it is not reserved.
-  const taken = [...others, ...others.flatMap(oldNames), ...(Array.isArray(removed) ? removed : [])]
+  const out = Array.isArray(removed) ? removed.filter(other => other?.id && other.id !== subject.id) : [];
+  const taken = [...others, ...others.flatMap(oldNames), ...out]
     .map(other => text(other?.handle)?.toLowerCase()).filter(Boolean);
   const offer = hasHandles && nameTyped ? offerFor(name, subject.handle, taken) : null;
 
@@ -252,7 +264,8 @@ export function RenameDialog({ subject, members = [], removed, title, hint, save
       await save(values);
     } catch (error) {
       sent.current = false;
-      setRefused(refusal(error, values.handle, others));
+      // Only the dialog of a room passes `removed`. The members of the chat list are of many rooms, so none is named there.
+      setRefused(Array.isArray(removed) ? refusal(error, values, others, out) : refusal(error, values));
       return;
     }
     dialog.current?.close();

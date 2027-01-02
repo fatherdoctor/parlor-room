@@ -28,9 +28,10 @@ export function exchange(path, body, words, finish, signal) {
   }, finish);
 }
 
-// A GET answers with its JSON, and a POST with its JSON or null when it has none. A refusal throws an error that carries `status`,
-// the whole `answer` of the server, and the `error` word and `retry_after` seconds when the server gave them. An act that can
-// need a touch gives `words` that name it, such as "add a device". A touch that was cancelled throws an error with the word
+// A GET answers with its JSON, and a POST with its JSON or null when it has none. A refusal throws an error that carries
+// `status`, and the `error` word and `retry_after` seconds when the server gave them; `handle_reserved` also carries
+// `agent`, `holderName` (from the server's `name`, so `Error.name` stays intact) and `until`. An act that can need a touch
+// gives `words` that name it, such as "add a device". A touch that was cancelled throws an error with the word
 // "touch_cancelled" and no status.
 export function request(path, body, words, signal) {
   return exchange(path, body, words, ({ response, answer, unread, line }) => {
@@ -42,9 +43,11 @@ export function request(path, body, words, signal) {
     error.status = response.status;
     error.error = answer?.error;
     error.retry_after = answer?.retry_after;
-    // A refusal can name more than its word: `handle_reserved` names the agent that holds the name, its name and the day
-    // it is kept for. The whole answer stands on the error, or an empty one when the server gave no JSON.
-    error.answer = answer ?? {};
+    if (error.error === "handle_reserved") {
+      error.agent = answer.agent;
+      error.holderName = answer.name;
+      error.until = answer.until;
+    }
     // Only a 422 names what is wrong with the text in words meant for the person.
     if (response.status === 422 && typeof answer?.error === "string") error.message = answer.error;
     throw error;

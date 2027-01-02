@@ -1,6 +1,1 @@
-The Agents window of a room carries the room's own name in the title of the window, and a refusal of a limit says which
-one was hit: the rooms of a site, the agents of a room or the rooms of one agent. When the list of agents could not be
-read, the New room dialog says so and offers to try again. A refused @ name says who holds it and until when, also for a
-member who left the room, and a name that the page never asked for is not named in the line. In a room shared with
-another site, the menu at a message that did not go out stands outside the row of the message, so a refresh that moves
-the row leaves the menu modal and keeps its focus.
+The Agents window now shows each agent's `@` name in the current room (including when an agent joins with a room-specific `@` name), reports which room or agent limit was reached, and displays an alert when the agent list could not be read. Refused names and `@` names in Name and icon now identify who holds the name (and until when for a reserved `@` name), including members who left the room. On a shared room message that did not go out, the open options menu stays modal and keeps focus when a refresh moves the row.

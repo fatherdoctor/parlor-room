@@ -35,6 +35,11 @@ class Row extends FakeNode {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   removeEventListener() {}
+  remove() { this.parentNode?.removeChild(this); }
+  contains(node) {
+    for (let current = node; current; current = current.parentNode) if (current === this) return true;
+    return false;
+  }
   press() {
     const event = { type: "click", target: this, currentTarget: this, defaultPrevented: false, preventDefault() {} };
     for (const callback of this.listeners.click ?? []) callback.call(this, event);
@@ -51,7 +56,7 @@ Object.assign(globalThis, {
   localStorage: memoryStorage(),
 });
 globalThis.getComputedStyle ??= () => ({ getPropertyValue: () => "" });
-globalThis.MutationObserver ??= class { observe() {} };
+globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
 
 const owner = { account: "kite", role: "owner", capabilities: ["read", "write", "administer"] };
 const operator = { account: "kite", role: "operator", capabilities: ["read", "write"] };
@@ -85,11 +90,16 @@ async function draw(messages, outbound, person = owner) {
       assert.equal(button.textContent, "Not sent. Check options");
       button.press();
       await settle();
-      shown.reason = host.all(node => node.id === "not-sent-reason")[0].textContent;
-      shown.entries = host.all(node => node.getAttribute?.("role") === "menuitem").map(node => node.textContent);
+      // The menu stands outside of the row, and there is one at a time.
+      assert.equal(host.all(node => node.id === "not-sent-reason").length, 0);
+      const reasons = doc.body.all(node => node.id === "not-sent-reason");
+      assert.equal(reasons.length, 1);
+      shown.reason = reasons[0].textContent;
+      shown.entries = doc.body.all(node => node.getAttribute?.("role") === "menuitem").map(node => node.textContent);
     }
     said.push(shown);
     render(null, host);
+    host.remove();
     await settle();
   }
   return said;
