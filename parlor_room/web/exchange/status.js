@@ -6,8 +6,8 @@
 // the test red.
 //
 // The design names OpenClaw · chat-outbox-retry.ts (MIT) as a source. Nothing of it is adapted here: that file is a
-// retry timer, and this page retries nothing (notices/exchange-status.txt). This module sets no timer, and every
-// write it can make is the owner's own press.
+// retry timer, and this page retries nothing by itself (notices/exchange-status.txt). This module sets no timer, and
+// every write it can make, and every second try of a failed read, is the owner's own press.
 import { request } from "../core/api.js";
 import { can } from "../core/me.js";
 import { useStore } from "../core/store.js";
@@ -178,6 +178,7 @@ const PURGE = "/api/exchange/purge-external";
 // can("administer").
 export function ExchangeStatus({ roomId, exchange, owner = false }) {
   const [revision, setRevision] = useState(null);
+  const [failed, setFailed] = useState(false);   // the newest read ended and brought no revision
   const turns = useRef(0);
   const sending = useRef(false);
   const link = exchange?.link ?? null;
@@ -190,12 +191,16 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
   const stopped = exchange?.link_reason === "habit_broken" && !isCut;
   const repairs = owner && (Boolean(heldText) || stopped);
 
-  // A failed read keeps the old number: the server refuses a stale write.
+  // A failed read keeps the old number: the server refuses a stale write. Without an old number the buttons stay shut,
+  // so the bar says that the read failed and offers it again.
   const read = () => {
     const turn = ++turns.current;
     return request(`/api/exchange/status?${new URLSearchParams({ room: roomId })}`).then(answer => {
-      if (turn === turns.current) setRevision(Number.isSafeInteger(answer?.revision) ? answer.revision : null);
-    }, () => {});
+      if (turn !== turns.current) return;
+      const known = Number.isSafeInteger(answer?.revision);
+      setRevision(known ? answer.revision : null);
+      setFailed(!known);
+    }, () => { if (turn === turns.current) setFailed(true); });
   };
   const { ready, note, setNote, write } = useWrites({ roomId, revision, readAgain: read, sending });
 
@@ -208,7 +213,10 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
   useEffect(() => {
     if (!repairs) return undefined;
     void read();
-    return () => { turns.current += 1; };
+    return () => {
+      turns.current += 1;
+      setFailed(false);
+    };
   }, [roomId, repairs, exchange?.pair, exchange?.state, link]);
 
   if (!linkText && !notice && !heldText) return null;
@@ -224,6 +232,9 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
       ${button("Fetch again", () => release("again"))}
       ${heldSkippable(held.why) ? button("Skip", () => release("skip")) : null}` : null}</p>` : null}
     ${owner && stopped ? html`<p class="exchange-note">${button("Clear the stop", clearStop)}</p>` : null}
+    ${repairs && failed && revision === null ? html`<p class="exchange-note">
+      <span role="status">Could not load what this repair needs.</span>${" "}
+      <button type="button" class="secondary" onClick=${() => read()}>Try again</button></p>` : null}
     ${note ? html`<p class="exchange-note" role="status">${note.words}</p>` : null}
   </section>`;
 }
