@@ -212,9 +212,9 @@ class ShowGate(RegisteredGate):
         """The verified capture of the box: the one of a send with pictures."""
         return PictureSend(self, state, deadline, attempt)
 
-    def box_parts(self, box):
-        """`(text, pictures)` of a box as its reader gives it."""
-        return IMAGE_SIGN.sub("", box), len(IMAGE_SIGN.findall(box))
+    def box_parts(self, box, width):
+        """`(text, pictures)` of a box as its reader gives it. The rows are joined while the signs still fill them."""
+        return IMAGE_SIGN.sub("", join_box_rows(box, width)), len(IMAGE_SIGN.findall(box))
 
     def box_key(self, box):
         """The key that takes the next part out of a box that holds something."""
@@ -285,12 +285,12 @@ class ShowGate(RegisteredGate):
         restore = verb == "box_restore"
         if verb == "box_look":
             self.box_salt = mark
-            text, pictures = self.box_parts(box)
+            text, pictures = self.box_parts(box, place[3][0] - 2 if place[3] else None)
             left = self.box_left
             if left and left[1:] != (self.box_identity(), box):
                 self.box_left = left = None
             unavailable = "narrow" if not wide else "unreadable" if place[4] is None else None
-            return {"text": join_box_rows(text, place[3][0] - 2) if place[3] else text, "pictures": pictures,
+            return {"text": text, "pictures": pictures,
                     "fingerprint": fingerprint, "aside": aside,
                     "clear": bool(box) and not aside and wide and place[4] is not None,
                     "restore": not box and aside and wide and place[4] is not None,

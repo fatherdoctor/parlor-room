@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import pictures, terminal_owner
 from .audit import audit
-from .claude_terminal import ClaudeGate, PictureSend, ShowGate
+from .claude_terminal import ClaudeGate, PictureSend, ShowGate, join_box_rows
 from .latest_turn import NO_TURN, LatestTurn
 from .messages import TERMINAL_MULTILINE, typed_text, validate_message
 from .room import image_check
@@ -666,8 +666,9 @@ class GeminiGate(ShowGate):
     def box_reader(self, state, deadline, attempt, request):
         return GeminiPictureSend(self, state, deadline, attempt, request)
 
-    def box_parts(self, box):
-        return box.lstrip(SIGN), box.count(SIGN)
+    def box_parts(self, box, width):
+        # The pictures stand over the box and take no cell of its rows.
+        return join_box_rows(box.lstrip(SIGN), width), box.count(SIGN)
 
     def box_key(self, box):
         """One Escape takes all attached pictures away and leaves the text, and it goes out only while the look shows

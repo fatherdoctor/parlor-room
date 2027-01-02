@@ -121,7 +121,7 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
                 self.assertEqual((self.terminal.keys, self.terminal.pasted, self.terminal.entered), ([], [], []))
                 self.assertEqual(self.terminal.draft, draft)
         # A sign that the end of a row broke is a picture, and no text.
-        self.assertEqual(self.gate.box_parts("a note\n[Image\n#1]"), ("a note\n", 1))
+        self.assertEqual(self.gate.box_parts("a note\n[Image\n#1]", 118), ("a note\n", 1))
 
     def test_look_recovers_lines_from_display_rows(self):
         address = "https://example.test/" + "a" * 97 + "b" * 118
@@ -134,6 +134,9 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
             ("line end", ["Kite", "Moss"], "Kite\nMoss"),
             ("blank row", [address[:118], "", "Moss"], address[:118] + "\n\nMoss"),
             ("wide cells", [wide, "界"], wide + " 界"),
+            ("a word that fits only without its space", ["Moss " * 22 + "Kite i", "is"], "Moss " * 22 + "Kite i is"),
+            ("address behind a picture", ["[Image #1] " + address[:107], address[107:225], address[225:]], address),
+            ("sentence behind a picture", ["[Image #1]" + " Moss" * 21, "ready."], "Moss " * 21 + "ready."),
         ):
             with self.subTest(name):
                 self.terminal.rows = [rule, "> " + rows[0],

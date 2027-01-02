@@ -49,14 +49,17 @@ def bare(text):
 
 
 def join_box_rows(text, width):
-    """Recover draft lines from the displayed text rows, after removing the two prompt cells."""
+    """Recover draft lines from the displayed rows, after removing the two prompt cells. A word behind a text needs one
+    more cell for its space. Without a width the rows stay as they are."""
+    if width is None:
+        return text
     rows = text.split("\n")
     draft = [rows[0]]
     for previous, current in zip(rows, rows[1:]):
         free = width - cells(previous)
         words = current.split()
         gap = "\n"
-        if previous.strip() and words and cells(words[0]) > free:
+        if previous.strip() and words and cells(words[0]) >= free:
             gap = " " if free > 0 else ""
         draft.extend((gap, current))
     return "".join(draft)
