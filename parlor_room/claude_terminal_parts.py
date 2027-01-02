@@ -68,6 +68,12 @@ def bare(text):
     return "".join(text.split())
 
 
+def signs_gone(text):
+    """A box with the signs of its pictures taken out and the white space with them. The terminal draws those signs,
+    and one of them can stand in the box after the last look that a paste took."""
+    return bare(IMAGE_SIGN.sub("", text))
+
+
 def join_box_rows(text, width):
     """Recover draft lines from the displayed rows, after removing the two prompt cells. `width` is what a row can hold.
     Claude Code 2.1.358 moves a word and its space down also when both would just fill the row, and it cuts only a word
@@ -339,9 +345,18 @@ class PictureSend:
                 self.ours = seen
             raise
 
-    def guarded(self, key):
+    def takes_sign(self, box):
+        """True when `box` is the box of this send with the sign of one of its pictures drawn or taken away. The
+        terminal draws that sign after the look before, so the clear takes it with the rest of the box."""
+        return bool(box) and self.ours is not None and signs_gone(box) == signs_gone(self.ours)
+
+    def guarded(self, key, *, signs=False):
+        """One guarded key. `signs` lets the box differ from `self.ours` only by the sign of a picture, which the
+        terminal can draw between two looks of the clear."""
         gate = self.gate
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
+        if signs and self.takes_sign(box):
+            self.ours = box
         if box != self.ours or not box:
             return False
         condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
@@ -357,6 +372,8 @@ class PictureSend:
             time.sleep(0.1)
             # Keep the retry well inside the independent input restore timer.
             box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + 0.5), off=True)
+            if signs and self.takes_sign(box):
+                self.ours = box
             if box != self.ours:
                 return False
             gate.remaining(self.deadline)
@@ -428,13 +445,18 @@ class PictureSend:
             box = self.look()[0]
         else:
             box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
+            # The terminal can draw the sign of a picture after the last look that `paste` took, also between two looks
+            # of the clear. The text of the box is the text of this send, so the clear takes that sign with it and the
+            # next message starts in an empty box. A box that holds other text is not ours, and it stays.
+            if signs_gone(box) == signs_gone(self.ours):
+                self.ours = box
         while box and box == self.ours and time.monotonic() < self.deadline:
-            if not self.guarded("C-u"):
+            if not self.guarded("C-u", signs=True):
                 return
             previous = box
             self.expect(lambda seen: seen != previous, (previous,))
             box = self.ours
-            if not bare(previous).startswith(bare(box)):
+            if not signs_gone(previous).startswith(signs_gone(box)):
                 self.ours = None
                 return
         if not box:

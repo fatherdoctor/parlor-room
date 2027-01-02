@@ -9,16 +9,22 @@ import os
 import re
 import secrets
 import socket
+import struct
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
+import zlib
 from contextlib import redirect_stderr
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from parlor_room.claude_terminal import ClaudeGate
+from parlor_room import pictures
+from parlor_room.claude_terminal import ClaudeGate, PictureSend
 from parlor_room.terminal_gate import AgentEnded, DeliveryUnconfirmed, FIELDS
 from parlor_room.transcript import process_start
 
@@ -589,6 +595,154 @@ class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
         self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
+
+
+class PictureBox(FakeTerminal):
+    """The composer with the pane input switch that a guarded key turns, as the real tmux keeps it."""
+
+    off = False  # `select-pane -d` turns it off, and the key of a guarded command turns it on again.
+    # What Claude Code draws between two looks of a clear, or None to draw nothing new.
+    frozen = None  # the box while the pane is frozen for a guarded key
+    again = None  # the box it draws once more right after a Ctrl+U emptied it
+
+    def values(self):
+        return dict(super().values(), pane_input_off=int(self.off))
+
+    def call(self, command, *args, **kwargs):
+        # The restore of a guarded key turns the switch on again, and tmux answers no text for it.
+        if command == "select-pane":
+            self.off = False
+            return b""
+        if command != "if-shell":
+            # Every other command leaves the switch as it is, as the real tmux keeps it.
+            return super().call(command, *args, **kwargs)
+        # A condition that does not hold reaches the base, which answers `stale` for it.
+        action = args[4] if self.condition_holds(args[3]) else ""
+        self.off = "select-pane -d" in action
+        if self.off:
+            if self.frozen is not None:
+                self.draft = self.frozen
+            return b"frozen\n"
+        if " C-u " in action:
+            self.keys.append("C-u")
+            self.draft = ""
+            # Once, so that a sign drawn again cannot keep the clear going for ever.
+            again, self.again = self.again, None
+            if again is not None:
+                self.draft = again
+            return b"cleared\n"
+        return super().call(command, *args, **kwargs)
+
+
+@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
+class LatePictureTests(ClaudeGateFixture, unittest.TestCase):
+    """The clear of a send that pasted, when the terminal draws the sign of that picture after the looks the send
+    took of the box."""
+
+    def setUp(self):
+        super().setUp()
+        self.terminal = PictureBox(os.getpid(), self.tag, self.transcript)
+        self.gate.call = self.terminal.call
+
+    def test_a_picture_of_a_send_that_went_nowhere_leaves_the_box(self):
+        attempt = SimpleNamespace(files=[], state="unsent", reason="", aside=False)
+        # `ours` is the box as the last look of the send saw it, `draft` what stands in the box now, and `left`
+        # whether the send still counts a paste of its own in the box: a box that the clear emptied holds nothing,
+        # while a box that keeps the text of somebody else is left as it stands, and the send cannot say what is in
+        # it. Every case starts with the pane input on, as tmux keeps it.
+        for name, ours, draft, keys, end, left in (
+                ("a sign alone", "", "[Image #1]", ["C-u"], "", False),
+                ("a sign before our text", "Moss", "[Image #1]Moss", ["C-u"], "", False),
+                ("a sign after our text", "Moss", "Moss [Image #2]", ["C-u"], "", False),
+                ("a text of somebody else", "Moss", "Kite", [], "Kite", True),
+                ("a sign of somebody else", "Moss", "Kite [Image #1]", [], "Kite [Image #1]", True)):
+            with self.subTest(name):
+                self.terminal.keys, self.terminal.draft, self.terminal.off = [], draft, False
+                delivery = PictureSend(self.gate, self.gate.verify_submission(), time.monotonic() + 8, attempt)
+                delivery.pasted, delivery.ours = True, ours
+                delivery.cleanup()
+                self.assertEqual((self.terminal.keys, self.terminal.draft, delivery.pasted), (keys, end, left))
+
+    def test_a_picture_drawn_between_two_looks_of_the_clear_leaves_the_box(self):
+        """The sign of the own picture of a send can be drawn between two looks of its clear. The clear takes it with
+        the rest of the box, whether it comes while the pane is frozen for the Ctrl+U or right after it, and every
+        case ends in an empty box with no paste of its own left in it."""
+        attempt = SimpleNamespace(files=[], state="unsent", reason="", aside=False)
+        # `frozen` is the box while the pane is frozen for the Ctrl+U, and `again` the one drawn after the Ctrl+U.
+        for name, frozen, again, keys, end in (
+                ("while the pane is frozen", "[Image #1]Moss", None, ["C-u"], ""),
+                ("right after the Ctrl+U", None, "[Image #1]", ["C-u", "C-u"], "")):
+            with self.subTest(name):
+                self.terminal.keys, self.terminal.draft, self.terminal.off = [], "Moss", False
+                self.terminal.frozen, self.terminal.again = frozen, again
+                delivery = PictureSend(self.gate, self.gate.verify_submission(), time.monotonic() + 8, attempt)
+                delivery.pasted, delivery.ours = True, "Moss"
+                delivery.cleanup()
+                self.assertEqual((self.terminal.keys, self.terminal.draft, delivery.pasted), (keys, end, False))
+
+
+@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
+class ShowCallTests(ClaudeGateFixture, unittest.TestCase):
+    """`parlor-room show` in the one tool call of the session, as the gate reads the end of the record."""
+
+    def open_call(self, number, after=0.0):
+        """One open call of the session in the record, written `after` seconds from now."""
+        time.sleep(after)
+        row = {"type": "assistant", "uuid": number, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": number, "name": "Bash", "input": {"command": "parlor-room show Kite.png"}}]}}
+        with self.transcript.open("a") as out:
+            out.write(json.dumps(row) + "\n")
+
+    def test_one_call_alone_is_shown_also_when_its_row_comes_late(self):
+        self.enterContext(patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.root / "pictures")}))
+
+        # One chunk of a picture, with no body for the `IEND`, which the format gives no bytes of its own.
+        def chunk(name, body=b""):
+            return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+        # A picture of 2 by 2 pixels in one gray: `show` keeps the clean bytes of what it was given.
+        data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes(6))) + chunk(b"IEND"))
+        for name, before, late, wanted in (
+                ("the row before the command", 1, False, True),
+                ("the row after the first read", 0, True, True),
+                ("a second call before it", 2, False, False),
+                ("no row at all", 0, False, False)):
+            with self.subTest(name), patch("parlor_room.claude_terminal.SHOW_WAIT", 2.0 if late else 0.2):
+                self.transcript.write_text("")
+                for number in range(before):
+                    self.open_call(f"Scout{number}")
+                if late:
+                    writer = threading.Thread(target=self.open_call, args=("Kite", 0.05), daemon=True)
+                    writer.start()
+                    self.addCleanup(writer.join, 5)
+                answer = self.gate.show({"type": "show", "size": len(data), "caption": "Moss"},
+                                        SimpleNamespace(read=lambda size: data), os.getpid(), os.geteuid())
+                self.assertEqual((answer.get("accepted"), answer.get("reason"), pictures.is_id(answer.get("picture"))),
+                                 (wanted, None if wanted else "Run it alone", wanted))
+
+    def test_the_end_of_a_record_begins_at_the_next_whole_one(self):
+        """The end of the record can begin inside a record. The first piece of that cut line is no whole line, so the
+        scan drops it and reads only the whole records after it. A read that begins at the start of the record, or at
+        the place the read before it ended, begins at a whole record and drops nothing."""
+        row = {"type": "assistant", "uuid": "Kite", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "Kite", "name": "Bash", "input": {"command": "parlor-room show Kite.png"}}]}}
+        # One record before the call, long enough that the end begins inside it and the sign of its own tool call
+        # stands after that beginning, so the piece is the tail of that block and no whole record.
+        first = json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "M" * 9000},
+            {"type": "tool_use", "id": "Moss", "name": "Bash", "input": {"command": "ls"}}]}}) + "\n"
+        last = json.dumps(row) + "\n"
+        with self.transcript.open("w", encoding="utf-8") as out:
+            out.write(first + last)
+        # The end of 6000 bytes begins inside the first record, before the sign of its tool call.
+        self.assertTrue(0 < len(first) + len(last) - 6000 < first.index('"tool_use"'))
+        for name, tail, place, wanted in (
+                ("the end cuts through a record", 6000, None, [last.encode()]),
+                ("the end reaches the start of the record", 10 ** 9, None, [first.encode(), last.encode()]),
+                ("the read after the first begins at its place", 6000, len(first), [last.encode()])):
+            with self.subTest(name), patch("parlor_room.claude_terminal.SHOW_TAIL", tail):
+                with self.gate.open_transcript(None) as source:
+                    self.assertEqual(list(self.gate.show_lines(source, os.fstat(source.fileno()), place)), wanted)
 
 
 if __name__ == "__main__":

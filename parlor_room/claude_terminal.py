@@ -61,6 +61,8 @@ PRESSED_TURNS = 64
 # How much of the end of the transcript `show` reads. The agent waits for this command, so its open call of the
 # command stands in the end; a history of gigabytes before it costs no read.
 SHOW_TAIL = 16 * 1024 * 1024
+# How long `show` waits for the row of a running call, which the program can write a moment after the command starts.
+SHOW_WAIT = 0.5
 
 
 def record_text(row):
@@ -137,13 +139,14 @@ class ShowGate(AgentBox, RegisteredGate):
                 folder.write(name, data)
 
     @staticmethod
-    def show_lines(source, info):
+    def show_lines(source, info, place=None):
         # The open call stands in the end of the transcript, because the agent waits for this command:
         # only the last SHOW_TAIL bytes are read, and an open call older than them does not count. They
-        # are read line by line, because a cut record must refuse here, not be skipped.
-        start = max(0, info.st_size - SHOW_TAIL)
+        # are read line by line, because a cut record must refuse here, not be skipped. `place` is the size that the
+        # record had at the read before, so a second read takes the bytes that were added.
+        start = max(0, info.st_size - SHOW_TAIL) if place is None else place
         source.seek(start)
-        if start > 0:
+        if place is None and start > 0:
             # The end can start inside a record; the first piece of a cut line is no whole line.
             source.readline()
         while line := source.readline(MAX_RECORD + 1):
@@ -152,6 +155,20 @@ class ShowGate(AgentBox, RegisteredGate):
             if len(line) > MAX_RECORD or not line.endswith(b"\n"):
                 raise ValueError("Incomplete or oversized transcript record")
             yield line
+
+    def show_open(self, source):
+        """The open calls of the end of the record, read again while it holds none: the row of a running call can
+        stand in it a moment after the command started. A second read takes only the bytes that were added."""
+        until, place = time.monotonic() + SHOW_WAIT, None
+        while True:
+            info = os.fstat(source.fileno())
+            if info.st_uid != self.uid:
+                raise ValueError
+            calls = self.show_calls(self.show_lines(source, info, place), info)
+            if calls or time.monotonic() >= until:
+                return calls
+            place = info.st_size
+            time.sleep(min(0.02, max(0.0, until - time.monotonic())))
 
     def show(self, request, stream, pid, uid):
         size = request.get("size")
@@ -167,11 +184,8 @@ class ShowGate(AgentBox, RegisteredGate):
             with getattr(self, "turnstile", contextlib.nullcontext()):
                 self.helper.keep_up()
         with self.open_transcript(None) as source:
-            info = os.fstat(source.fileno())
-            if info.st_uid != self.uid:
-                return {"accepted": False}
             try:
-                calls = self.show_calls(self.show_lines(source, info), info)
+                calls = self.show_open(source)
             except ValueError:
                 return {"accepted": False}
         if (len(calls) != 1 or (self.owner_pid, self.owner_ticks) != (process["pid"], process["start_ticks"])
