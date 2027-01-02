@@ -33,8 +33,8 @@ from parlor_room.local_socket import peer_uid
 from parlor_room.masking import mask_text
 from parlor_room.onboard.member_files import locked, make_once, put, read_private
 from parlor_room.onboard.person import NoPerson, need_person
-from parlor_room.permission_relay import MAX_ENTRY, MAX_FORM, MAX_LINE, MAX_NAME, read_content, separated
-from parlor_room.questions import PLAN_CHOICES, QUESTION_CHOICES
+from parlor_room.permission_relay import MAX_FORM, MAX_LINE, MAX_NAME, read_content, separated
+from parlor_room.questions import PLAN_CHOICES, QUESTION_CHOICES, _shows
 from parlor_room.transcript_file import open_transcript
 
 
@@ -250,8 +250,12 @@ def escaped(character):
 
 
 def visible(text):
-    """The text with tokens masked and nothing that a person cannot see."""
-    return "".join(map(escaped, mask_text(text)))
+    """The text with tokens masked and nothing left that a person cannot read: the characters that
+    `parlor_room.questions` allows stand as they came, and every other one that is not printable goes to `escaped`."""
+    masked = mask_text(text)
+    # A text that a person can see as it came stays as it came, joiner and no-break space beside the rest; else the card
+    # says that what it shows is not what will run.
+    return masked if _shows(masked, also="\n\t") else "".join(escaped(character) for character in masked)
 
 
 def questions_of(tool_input, word):
@@ -371,7 +375,8 @@ def opening(request, parts, cut, lifetime, fields=(), kind=None):
         return None  # A question is shown as it came, or not at all.
     cut = True
     full = dict(context)
-    limit = MAX_FORM if kind else MAX_ENTRY
+    # An approval keeps the limit of one line of a producer; the smaller bound is for questions and plans alone.
+    limit = MAX_FORM if kind else MAX_LINE
     keep = {label: min(len(value), limit) for label, value in full.items()}
     while read_content(message()) is None:
         label = max((label for label in keep if keep[label]), key=lambda label: len(json.dumps(context[label])),
