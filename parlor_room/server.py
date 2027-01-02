@@ -23,7 +23,7 @@ from .messages import MAX_JSON
 from .room.pipeline import Refusal
 from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
-from .server_parts import HistoryLimits, limits_of, stream_closed
+from .server_parts import HistoryLimits, StreamLimitResponse, limits_of, stream_closed
 from .server_more import ANONYMOUS, SignIn  # noqa: F401  (`server_more.py` reads `ANONYMOUS` from this module)
 from .sessions_api import named_session
 
@@ -305,7 +305,7 @@ class Server(ThreadingHTTPServer):
         print(f"Parlor Room connection failed ({reason})", file=sys.stderr)
 
 
-class Handler(SignIn, BaseHTTPRequestHandler):
+class Handler(SignIn, StreamLimitResponse, BaseHTTPRequestHandler):
     # The action word of the audit record that this request still owes, and who asked. A handler serves one request.
     post_audit = None
     actor = {}
@@ -503,24 +503,6 @@ class Handler(SignIn, BaseHTTPRequestHandler):
         if wait:
             self.json_response(429, {"error": "Too many history requests", "retry_after": wait}, retry_after=wait)
         return not wait
-
-    def wants_event_stream(self):
-        """Whether the request asked for an event stream, as browser EventSource does."""
-        accepted = ",".join(self.headers.get_all("Accept", [])).split(",")
-        return any(part.split(";", 1)[0].strip().lower() == "text/event-stream" for part in accepted)
-
-    def stream_limit(self):
-        """Tell a browser EventSource that no stream slot is free, without holding one; other clients keep 503."""
-        if not self.wants_event_stream():
-            self.json_response(503, {"error": "Too many streams"})
-            return
-        self.headers_for(200, "text/event-stream; charset=utf-8")
-        self.end_headers()
-        try:
-            self.wfile.write(b"retry: 2000\n\nevent: too_many_streams\ndata: {}\n\n")
-            self.wfile.flush()
-        except OSError:
-            pass
 
     def events(self, snapshots, principal):
         # The account first: a person at their own limit waits briefly for a stream that is closing, and takes no
