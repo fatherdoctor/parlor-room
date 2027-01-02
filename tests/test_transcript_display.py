@@ -2,10 +2,13 @@
 
 import json
 import os
+import socket
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.masking import MASKED
@@ -285,6 +288,70 @@ class TranscriptDisplayTests(unittest.TestCase):
                 moved = adapter.snapshot()
             self.assertEqual(moved["status"], "Session moved. Ask the administrator to reconnect it.")
             self.assertFalse(moved["send"])
+
+    def test_an_answer_of_the_gate_that_cannot_be_read_keeps_the_view_and_the_receipt(self):
+        def line(**fields):
+            return json.dumps(fields).encode() + b"\n"
+
+        def row(role, body):
+            return json.dumps({"type": role, "message": {"role": role, "content": body}}) + "\n"
+
+        def serve(listener, answers, asked):
+            """One connection for each answer: read the request, write the bytes, close."""
+            for answer in answers:
+                with listener.accept()[0] as client, client.makefile("rb") as stream:
+                    request = json.loads(stream.readline())
+                    asked.append(request["type"])
+                    client.sendall(answer(request["id"]))
+
+        uid = 1000
+        idle ={"ready": True, "phase": "idle", "generation": "owner"}
+        for name, unreadable in (
+                ("half a line", lambda ask: line(id=ask, **idle)[:-2]),
+                ("a whole answer with no line end", lambda ask: line(id=ask, **idle)[:-1]),
+                ("a line that is no JSON", lambda ask: b"not an answer\n"),
+                ("a line that is no object", lambda ask: line(id=ask, **idle).replace(b"{", b"[{").replace(b"}", b"}]")),
+                ("the ID of another request", lambda ask: line(id=ask + "0", **idle)),
+                ("no byte", lambda ask: b"")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, \
+                    patch("parlor_room.transcript.peer_uid", return_value=uid), \
+                    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                path, endpoint = Path(folder) / "conversation.jsonl", str(Path(folder) / "gate.sock")
+                path.write_text(row("assistant", "start"), encoding="utf-8")
+                listener.settimeout(5)
+                listener.bind(endpoint)
+                listener.listen()
+                answers = [lambda ask: line(id=ask, **idle),
+                           lambda ask: line(id=ask, accepted=False, reason="unconfirmed"),
+                           unreadable,
+                           lambda ask: line(id=ask, **idle),
+                           lambda ask: line(id=ask, accepted=True)]
+                asked = []
+                worker = threading.Thread(target=serve, args=(listener, answers, asked), daemon=True)
+                worker.start()
+                adapter = TranscriptAdapter(path, endpoint, input_uid=uid)
+                first = adapter.snapshot()
+                self.assertTrue(first["send"])
+                self.assertEqual(adapter.send("hello", first["generation"]), "pending")
+
+                unread = adapter.snapshot()
+                self.assertEqual(unread["generation"], first["generation"])
+                self.assertEqual(unread["delivery"], "pending")
+                self.assertFalse(unread["send"])
+                self.assertNotEqual(unread["status"], first["status"])
+
+                with path.open("a", encoding="utf-8") as target:
+                    target.write(row("user", "hello"))
+                healed = adapter.snapshot()
+                self.assertEqual(healed["generation"], first["generation"])
+                self.assertEqual(healed["delivery"], "confirmed")
+                self.assertEqual(healed["status"], first["status"])
+                self.assertTrue(healed["send"])
+                # The draft that the page holds for the first view still goes out.
+                self.assertEqual(adapter.send("draft", first["generation"]), "confirmed")
+                worker.join(6)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(asked, ["status", "send", "status", "status", "send"])
 
     def test_claude_tool_steps_and_shell_notices_mask_token_shapes_and_keep_messages(self):
         now = datetime.now(timezone.utc)

@@ -464,8 +464,12 @@ class TranscriptAdapter:
                 if isinstance(exc, GateUnreachable):
                     # Before update_owner, which would end the receipt without the late watch.
                     self.end_unreachable_receipt()
+                # A gate that is there and gave no answer to read (`gate` is still None: half a line, no JSON, the
+                # ID of another request) says nothing about the owner. The view, a draft and a receipt go on, as
+                # with a slow gate; the receipt still ends by the transcript or by its time limit at an idle gate.
+                if gate is not None or isinstance(exc, OSError):
+                    self.update_owner(None)
                 gate = None
-                self.update_owner(None)
                 status = "Terminal unavailable."
                 self.check_receipt_deadline(None)
         if not self.owner_current():
