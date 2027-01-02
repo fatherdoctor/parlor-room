@@ -32,7 +32,7 @@ def said_yes(record):
 def review(record, again=False):
     """Show the preview to the person at the terminal and do what they answer. The caller made sure that it is a person.
     An answer that is there is not asked for again, except with `again`."""
-    if record.read(ANSWER) and not again:
+    if record.read(ANSWER).get("answer") and not again:
         return
     try:
         found = agent_rules.preview(record.program, record.work)
@@ -53,8 +53,26 @@ def save(record, answer):
     if answer not in (YES, NO):
         raise ValueError("Unknown answer")
     results = add(record) if answer == YES else remove(record)
-    member_files.put(record.path(ANSWER), {"answer": answer})
+    state = {"answer": answer}
+    if answer == YES and results:
+        # Keep a partial yes so another agent leaving the folder cannot undo the files that worked.
+        if len(results) == len(destinations(record)):
+            state["answer"] = None
+        state["attention"] = dict(results)
+    member_files.put(record.path(ANSWER), state)
     return results
+
+
+def saved_attention(record, state):
+    # Only return current catalog paths and known refusal codes from the private file.
+    codes = state.get("attention")
+    if not isinstance(codes, dict):
+        return []
+    return attention((path, codes.get(path)) for path in destinations(record))
+
+
+def attention(results):
+    return [{"path": path, "code": word} for path, word in results if word in ATTENTION]
 
 
 def ask(question):
@@ -75,7 +93,8 @@ def add(record):
     results = rule_files.add(record.program, record.work, record.path(ADDED))
     absent = missing(record)
     # A file that already holds the lines needs no look, whatever kept it from a change.
-    return [(path, word) for path, word in zip(destinations(record), results) if path in absent]
+    return [(path, word if word in ATTENTION else permission_rule.FAILED)
+            for path, word in zip(destinations(record), results) if path in absent]
 
 
 def remove(record):

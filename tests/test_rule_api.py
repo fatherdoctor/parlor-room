@@ -109,6 +109,30 @@ class RuleApiTests(PasskeySite):
         self.assertEqual(self.call(PATH, self.body, cookie=cookie)[0], 200)
         self.assertFalse(any(path.exists() for path in added))
 
+    def test_refused_files_survive_a_fresh_preview_until_retry(self):
+        device, cookie = self.turn_on()
+        body = {**self.body, "answer": "yes"}
+        note, settings = [self.work / path for path, _, _ in agent_rules.CATALOG["claude"]]
+        note.parent.mkdir(parents=True)
+        for destination in (note, settings):
+            destination.write_text("Private project notes")
+        for answer, refused in [(None, [(note, "occupied"), (settings, "damaged")]),
+                                ("yes", [(settings, "damaged")]), ("yes", [])]:
+            with self.subTest(refused=refused):
+                _, proof = self.touch_for(PATH, body, cookie, device)
+                status, result, cookie, _ = self.call(PATH, body, cookie=cookie, touch=proof)
+                self.assertEqual(status, 200)
+                for data in (result, self.call(GET, method="GET", cookie=cookie)[1]):
+                    self.assertEqual(data["answer"], answer)
+                    self.assertEqual(data["attention"], [{"path": str(p), "code": c} for p, c in refused])
+                    self.assertNotIn("Private project notes", str(data))
+                for destination, _ in refused:
+                    self.assertEqual(destination.read_text(), "Private project notes")
+                if refused:
+                    refused[0][0].unlink()
+        self.assertEqual(note.read_text(), agent_rules.CATALOG["claude"][0][1])
+        self.assertTrue(agent_rules.rule_exists(str(self.work)))
+
     def test_preview_returns_the_catalog_and_choice_without_project_content(self):
         path = self.work / agent_rules.CATALOG["claude"][0][0]
         path.parent.mkdir(parents=True)
