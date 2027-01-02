@@ -197,7 +197,7 @@ class PictureSend:
         # A picture was pasted and no look saw its sign; its sign came after the wait for it; the number that the box
         # showed before it; and the function that knows the box with its sign.
         self.unseen_picture = self.late = False
-        self.picture_number = self.picture_sign = None
+        self.picture_number = self.picture_sign = self.picture_pasted_at = None
         self.wait_until = deadline
         self.pane = gate.pane
         self.placement = None
@@ -319,6 +319,7 @@ class PictureSend:
             condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
             flags = "-p -r" if "\n" in value else "-p"
             timeout = gate.remaining(self.deadline)
+            pasted_at = time.monotonic()
             self.paste_uncertain = True
             result = gate.call("if-shell", "-F", "-t", self.pane, condition,
                                f"paste-buffer {flags} -b {name} -t {self.pane} ; display-message -p pasted",
@@ -332,6 +333,7 @@ class PictureSend:
             self.pasted = True
             if picture_number is not None:
                 self.unseen_picture, self.picture_number, self.picture_sign = True, picture_number, wanted
+                self.picture_pasted_at = pasted_at
         finally:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
@@ -421,7 +423,14 @@ class PictureSend:
         if pending is not None:
             _, _, before, since, self.attempt.aside = pending
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
-        if pending is not None and time.monotonic() - since > LATE_SIGN_GRACE and not IMAGE_SIGN.search(box):
+        if pending is not None:
+            expires = since + LATE_SIGN_GRACE
+            # An empty box can still acquire the old sign. Give it time to appear before pasting anything new.
+            until = min(self.wait_until, expires)
+            while not box and (left := until - time.monotonic()) > 0:
+                time.sleep(min(0.025, left))
+                box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT), moving=True)
+        if pending is not None and time.monotonic() >= expires and not IMAGE_SIGN.search(box):
             # The picture did not come. With a draft aside, this send still refuses a box that holds another one.
             gate.late_picture = None
             pending = pending if self.attempt.aside else None
@@ -476,7 +485,7 @@ class PictureSend:
                 finally:
                     if self.pasted:
                         if self.unseen_picture or self.late:
-                            self.gate.late_picture = (self.pane, self.state, self.picture_number, time.monotonic(),
+                            self.gate.late_picture = (self.pane, self.state, self.picture_number, self.picture_pasted_at,
                                                       attempt.aside)
                         with contextlib.suppress(Exception):
                             if self.gate.program() == self.state[2]:

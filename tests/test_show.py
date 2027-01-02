@@ -269,6 +269,23 @@ class ShowEndTests(test_claude_terminal.ClaudeGateFixture, unittest.TestCase):
                     reply, _ = self.ask()
                 self.assertEqual(reply, {"accepted": False, "reason": reason})
 
+    def test_a_retry_that_finishes_after_the_wait_cannot_show_a_picture(self):
+        self.write()
+        clock = Mock()
+        clock.monotonic.return_value = 0
+        look = self.gate.show_look
+
+        def slow_retry():
+            clock.monotonic.return_value = 2.1
+            self.write(self.show_call())
+            return look()
+
+        scans = iter((look, slow_retry))
+        with patch("parlor_room.claude_terminal.time", clock), \
+                patch.object(self.gate, "show_look", side_effect=lambda: next(scans)()):
+            reply, _ = self.ask()
+        self.assertEqual(reply, {"accepted": False, "reason": NOT_YET})
+
     def test_the_gate_reads_only_the_end_of_a_long_transcript(self):
         """One table of like cases: `(name, records, accepted, reason)`. Every look reads no more than the end, and
         only a call that is not there yet gets a second look."""

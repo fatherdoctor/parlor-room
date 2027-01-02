@@ -96,6 +96,20 @@ class LatePictureTests(DeliveryRig):
                         self.assertEqual(box.keys, before)
                 self.assertEqual((box.entered, box.draft, box.off), (entered, end, False))
 
+    def test_the_next_send_starts_before_the_sign_appears(self):
+        for next_send in ("text", "picture"):
+            with self.subTest(next_send=next_send), self.late(9) as (gate, box, clock):
+                self.assertEqual(self.send(gate, batch(), "").get("reason"), "attached")
+                self.assertLess(clock.monotonic(), box.sign_at)
+                box.delay = 0
+                if next_send == "text":
+                    self.assertTrue(self.send_text(gate))
+                    self.assertEqual((box.keys, box.entered), (["path", "clear", "text", "enter"], ["Moss"]))
+                else:
+                    self.assertEqual(self.send(gate, batch(), "")["state"], "delivered")
+                    self.assertEqual((box.keys, box.entered), (["path", "clear", "path", "enter"], ["[Image #2]"]))
+                self.assertEqual(box.draft, "")
+
     def test_a_late_picture_after_another_one(self):
         for name, delay, keys, reason in (
                 ("between two looks of the clear", 1.55, "path path clear", ""),

@@ -188,7 +188,11 @@ class ShowGate(AgentBox, RegisteredGate):
         calls = self.show_look()
         while calls is not None and not calls and time.monotonic() + SHOW_PAUSE <= until:
             time.sleep(SHOW_PAUSE)
-            calls = self.show_look() if time.monotonic() <= until else []
+            if time.monotonic() > until:
+                break
+            calls = self.show_look()
+            if calls is not None and time.monotonic() > until:
+                calls = []
         if calls is None:
             return {"accepted": False}
         if (len(calls) > 1 or (self.owner_pid, self.owner_ticks) != (process["pid"], process["start_ticks"])
