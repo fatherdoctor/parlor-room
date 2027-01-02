@@ -330,37 +330,52 @@ test("a Not me that the server did not take brings the card back with a line", a
   }, { deny: refuse(500, "broken") });
 });
 
-test("a phone with a chat open shows that a device waits, and one press leads to its numbers", async () => {
+test("a phone with a chat open shows a waiting device and opens its numbers in one press", async () => {
   for (const [name, options] of [
     ["the only chat, a room", {}],
     ["the only chat, an agent", { sessions: [RIVET] }],
     ["a bookmark of one of two chats", { sessions: [QUARRY, RIVET], hash: "#s=rivet" }],
+    ["a request already waits when the bookmark opens", { sessions: [QUARRY, RIVET], hash: "#s=rivet", waiting: [PC] }],
     ["a search was left in the drawer", { searched: true }],
+    ["the request expires while the button has focus", { expires: true }],
   ]) {
-    const { searched, ...site } = options;
+    const { searched, expires, waiting = [], ...site } = options;
     await withPage(async ({ page, server, cardOf, refresh }) => {
       const button = page.getByRole("button", { name: /wants to connect/ });
-      const close = page.locator("#session-drawer").getByRole("button", { name: "Close", exact: true });
+      const drawer = page.getByRole("dialog", { name: "Chats" });
+      const chats = page.getByRole("button", { name: "Chats", exact: true });
+      const close = drawer.getByRole("button", { name: "Close", exact: true });
       if (searched) {
-        await page.locator("#open-sessions").click();
-        await page.locator("#session-drawer").getByRole("searchbox").fill("value");
+        await chats.click();
+        await drawer.getByRole("searchbox").fill("value");
         await close.click();
       }
-      await refresh();
-      assert.equal(await button.count(), 0, `${name}: nothing waits`);
-      server.waiting = [PC];
-      await refresh();
-      await button.waitFor();
+      if (!waiting.length) {
+        await refresh();
+        assert.equal(await button.count(), 0, `${name}: nothing waits`);
+        server.waiting = [PC];
+        await refresh();
+      }
+      await button.waitFor({ timeout: 5000 });
+      assert.equal(await drawer.isVisible(), false, name);
       const [top, chat] = [await button.boundingBox(), await page.locator(".conversation").boundingBox()];
       assert.ok(top.height >= 44 && top.x >= 0 && top.x + top.width <= 390, `${name}: room for a finger`);
       assert.ok(top.y >= 0 && top.y + top.height <= chat.y && chat.y + chat.height <= 740, `${name}: it covers nothing`);
+      if (expires) {
+        await button.focus();
+        server.waiting = [];
+        await refresh();
+        await button.waitFor({ state: "hidden" });
+        assert.equal(await chats.evaluate(node => node === document.activeElement), true, name);
+        return;
+      }
       await button.click();
       await number(cardOf(PC), "47").waitFor();
       await notMe(cardOf(PC)).click();
       await cardOf(PC).waitFor({ state: "detached" });
       await close.click();
       await until(async () => await button.count() === 0, `${name}: the button goes with the request`);
-    }, { width: 390, waiting: [], opens: false, ...site });
+    }, { width: 390, waiting, opens: false, ...site });
   }
 });
 

@@ -321,14 +321,19 @@ function showCards() {
 function WaitingButton() {
   const { waiting, acts } = useStore(connectState);
   const shown = useStore(isAsked) && waiting.some(({ id }) => !acts[id]?.gone);
+  const button = useRef(null);
+  const returnFocus = !shown && button.current === document.activeElement;
   // The button takes its room from the chat. Who reads the end stays there, so this is measured before the change.
   const { scrollHeight, scrollTop, clientHeight } = conversationHistory;
   const atEnd = scrollHeight - scrollTop - clientHeight < 4;
   useLayoutEffect(() => {
     if (atEnd) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+    // A request can expire while someone is on the button.
+    if (returnFocus) sessionsButton.focus({ preventScroll: true });
   }, [shown]);
   if (!shown) return null;
-  return html`<button type="button" aria-haspopup="dialog" aria-controls="session-drawer" onClick=${showCards}>${TITLE}</button>`;
+  return html`<button ref=${button} type="button" aria-haspopup="dialog" aria-controls="session-drawer"
+                     onClick=${showCards}>${TITLE}</button>`;
 }
 
 function startWaitingButton() {
