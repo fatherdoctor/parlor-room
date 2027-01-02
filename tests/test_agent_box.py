@@ -56,6 +56,16 @@ class BoxTerminal(FakeTerminal):
         self.aside = None
         self.before_swap = None  # runs between the look and Ctrl+S
         self.swaps = True        # False: the program takes the key and does nothing
+        self.talk = []           # the rows of the conversation over the box
+
+    def values(self):
+        found = super().values()
+        return found if self.cursor else dict(found, cursor_y=found["cursor_y"] + len(self.talk))
+
+    def screen(self):
+        rows = super().screen()
+        # With a conversation, the prompt is drawn as Claude Code draws it: with a no-break space.
+        return [*self.talk, *(re.sub("^> ", "❯\u00a0", row) for row in rows)] if self.talk else rows
 
     def call(self, command, *args, data=None, timeout=0.6):
         if command == "display-message" and args[-1] == SIZE_FORMAT:
@@ -109,6 +119,19 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
                 self.assertNotIn("submission", answer)
                 self.assertEqual((self.terminal.keys, self.terminal.pasted, self.terminal.entered), ([], [], []))
                 self.assertEqual(self.terminal.draft, draft)
+        # A sign that the end of a row broke is a picture, and no text.
+        self.assertEqual(self.gate.box_parts("a note\n[Image\n#1]"), ("a note\n", 1))
+
+    def test_a_clear_and_a_restore_under_a_conversation(self):
+        """Blank rows and a repeated row stand over the box, as in each real conversation."""
+        self.terminal.talk = ["● Ready", "", "● Ready", ""]
+        self.terminal.draft = DRAFT
+        seen = self.look()
+        self.assertEqual((seen["text"], seen["clear"]), (DRAFT, True))
+        cleared = self.ask("box_clear", seen["fingerprint"])
+        self.assertIs(cleared["accepted"], True, cleared)
+        self.assertIs(self.ask("box_restore", cleared["fingerprint"])["accepted"], True)
+        self.assertEqual((self.terminal.keys, self.terminal.draft), (["C-s", "C-s"], DRAFT))
 
     def test_a_clear_is_one_ctrl_s_and_the_same_key_brings_the_draft_back(self):
         self.terminal.draft = DRAFT
@@ -208,6 +231,9 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
 
 
 class MediaBoxTerminal(gemini_delivery.MediaBox):
+    def above(self):
+        return ["Kite ready", "", *super().above()]
+
     def call(self, command, *args, data=None, timeout=0.6):
         if command == "display-message" and args[-1] == SIZE_FORMAT:
             return b"120:40\n"
@@ -236,7 +262,7 @@ class ProviderBoxTests(DeliveryRig):
                          "owner_generation": gate.generation}, gate.caller_uid)
 
     def test_antigravity_clears_text_and_media(self):
-        for draft, count in (("Kite", 0), ("Kite\nMoss\nRivet", 0), ("", 2), ("Kite\nMoss", 2)):
+        for draft, count in (("Kite", 0), ("Kite\nMoss\nRivet", 0), ("Kite\n\nMoss", 0), ("", 2), ("Kite\nMoss", 2)):
             with self.subTest(draft=draft, count=count):
                 gate, _ = gemini_delivery.GeminiDelivery.gemini(self)
                 box = MediaBoxTerminal(gate, draft=draft, count=count)

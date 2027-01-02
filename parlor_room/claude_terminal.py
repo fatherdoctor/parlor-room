@@ -74,8 +74,9 @@ BOX_MARK = re.compile(r"[a-f0-9]{32}")
 # Claude Code 2.1.358 ends the line over its box with these words while a draft is put aside. The trial read them in
 # a pane of 100 columns. A narrower pane cuts the line, and nobody tried how: there the gate presses no key.
 STASH_COLUMNS = 100
-# The sign of a picture in the box of Claude Code. It holds no pixel, and its number names no picture.
-IMAGE_SIGN = re.compile(r"\[Image #[0-9]{1,6}\] ?")
+# The sign of a picture in the box of Claude Code. It holds no pixel, and its number names no picture. The end of a row
+# can break it at any place, and a broken sign is still a picture.
+IMAGE_SIGN = re.compile(r"\[\n?I\n?m\n?a\n?g\n?e[ \n]{0,2}#\n?[0-9](?:\n?[0-9]){0,5}\n?\] ?")
 
 
 def record_text(row):

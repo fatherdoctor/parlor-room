@@ -21,7 +21,7 @@ function page(scenario) {
     id, generation: "current", connection: "connected",
     status: scenario.pictures ? "A picture is still in the box of the terminal. Remove it there." : "The terminal has a draft.",
     draftPictures: scenario.full ? Array(4).fill(picture) : [],
-    outbox: [{ mark, pictures: [picture], before: [] }],
+    outbox: [{ mark, text: scenario.unplaced, pictures: [picture], before: [] }],
   };
   const composer = { value: "my own draft" };
   const look = { text: "terminal draft", pictures: scenario.pictures ?? 0, fingerprint: "seen", clear: true };
@@ -67,6 +67,7 @@ function page(scenario) {
   for (const scenario of [
     { name: "take text", take: true },
     { name: "take a local picture", pictures: 1, matched: true, take: true },
+    { name: "take the text that never reached the box", pictures: 1, matched: true, take: true, unplaced: "its text" },
     { name: "take an original from the upload", pictures: 1, matched: true, remote: true, take: true },
     { name: "keep the copy if the clear is unconfirmed", pictures: 1, matched: true, take: true, unconfirmed: true },
     { name: "preserve a picture without evidence", pictures: 1 },
@@ -88,7 +89,7 @@ function page(scenario) {
         [["box_clear", "seen"], ["box_restore", "saved"]], scenario.name);
     } else {
       await result.press(0);
-      const expected = scenario.take ? "my own draft\nterminal draft" : "my own draft";
+      const expected = ["my own draft", scenario.unplaced, scenario.take && "terminal draft"].filter(Boolean).join("\n");
       assert.equal(result.composer.value, expected, scenario.name);
       assert.equal(result.sent.length, scenario.take || scenario.confirm ? 2 : 1, scenario.name);
       if (result.sent.length === 2) {

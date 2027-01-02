@@ -120,9 +120,19 @@ def box_screen_condition(gate, reader, rows, top, bottom):
     end = len(literal)
     while end > bottom + 1 and not literal[end - 1]:
         end -= 1
-    places = [at for at in range(max(0, top - 3), end)
-              if top < at <= bottom or not is_rule_line(literal[at])]
-    return box_rows_condition(literal, places)
+
+    def named(at):
+        # tmux names only the first row that fits. A blank row that also stands higher cannot be named, and neither can
+        # a repeated row of the conversation over the box: the fingerprint alone holds those. A text in the box, a
+        # row under it and the sign of a saved draft or of pictures stay required, so a repeated one refuses the key.
+        row = literal[at]
+        inside = top < at <= bottom
+        if is_rule_line(row) and not inside:
+            return False
+        sign = row.endswith("draft stashed") or "media attached" in row
+        return literal.index(row) == at or bool(row.strip()) and (inside or at > bottom or sign)
+
+    return box_rows_condition(literal, [at for at in range(max(0, top - 3), end) if named(at)])
 
 
 class PictureSend:

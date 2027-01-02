@@ -68,7 +68,8 @@ def box_rows_condition(rows, places):
     parts = []
     for place in places:
         row = rows[place]
-        if (row and not row.isprintable()) or "\ufffd" in row or rows.index(row) != place:
+        # Claude Code draws a no-break space behind its prompt sign.
+        if (row and not row.replace("\u00a0", " ").isprintable()) or "\ufffd" in row or rows.index(row) != place:
             return None
         pattern = PATTERN_SIGNS.sub(r"\\\g<0>", row.replace("#", "##"))
         pattern = FORMAT_SIGNS.sub(r"#\g<0>", pattern)

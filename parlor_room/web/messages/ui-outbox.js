@@ -578,7 +578,11 @@ function agentBoxStage(state, look, copy) {
   if (copy) {
     state.draftPictures = [...(state.draftPictures ?? []), ...draftAttachments(copy).draftPictures];
   }
-  state.draft = [before, look.text ?? ""].filter(text => text.length).join("\n");
+  // A send can stop between its pictures and its text. Its row goes after the clear, so a text that is not in the box
+  // comes along.
+  const bare = text => (text ?? "").replace(/\s+/g, "");
+  const unplaced = copy && !bare(look.text).includes(bare(copy.text)) ? copy.text : "";
+  state.draft = [before, unplaced, look.text ?? ""].filter(text => text.length).join("\n");
   if (shown) message.value = state.draft;
 }
 
