@@ -22,6 +22,7 @@ Nothing here sends anything. `_check_answer` only says whether the values fit th
 
 import json
 import re
+from unicodedata import category
 from urllib.parse import urlsplit
 
 from .messages import MessageError
@@ -60,16 +61,21 @@ HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 # an entry (`entry_problem`) and the small checks that the copied functions call.
 
 
+def _has_control_characters(value):
+    return any(category(character) == "Cc" for character in value)
+
+
 def _is_text(value):
-    """True for a text of this shape: printable, not blank, and at most `MAX_TEXT` characters."""
-    return isinstance(value, str) and bool(value.strip()) and value.isprintable() and len(value) <= MAX_TEXT
+    """True for nonblank text of at most `MAX_TEXT` characters without control characters."""
+    return (isinstance(value, str) and len(value) <= MAX_TEXT
+            and bool(value.strip()) and not _has_control_characters(value))
 
 
 def _text_problem(field, value):
     """None when a typed text fits `field`, else a short reason. A blank text is no answer."""
     if not isinstance(value, str):
         return "takes text"
-    if not value.isprintable():
+    if _has_control_characters(value):
         return "takes text without control characters"
     if len(value) > MAX_TEXT:
         return f"takes at most {MAX_TEXT:,} characters"

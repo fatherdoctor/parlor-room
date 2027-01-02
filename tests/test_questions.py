@@ -101,6 +101,30 @@ class ShapeTests(unittest.TestCase):
 
 
 class ValueTests(unittest.TestCase):
+    def test_unicode_in_question_labels_options_and_answers(self):
+        table = (
+            ("joined emoji", "👩\u200d🔧", True),
+            ("no-break space", "Prêt\u00a0?", True),
+            ("narrow no-break space", "Prêt\u202f?", True),
+            ("ideographic space", "確認\u3000完了", True),
+            ("ASCII control", "a\nb", False),
+            ("C1 control", "a\u0085b", False),
+            ("blank", "\u00a0\u3000", False),
+        )
+        for name, value, fits in table:
+            with self.subTest(name, use="question"):
+                asked = form(
+                    words={**field("words"), "label": value},
+                    note={**field("note"), "options": [{"label": value, "value": value}]},
+                )
+                self.assertEqual(entry_problem(asked) is None, fits)
+            with self.subTest(name, use="answer"):
+                if fits:
+                    _check_answer(form(), {"words": value})
+                else:
+                    with self.assertRaises(MessageError):
+                        _check_answer(form(), {"words": value})
+
     def test_one_value_of_each_type_fits_and_another_does_not(self):
         # One row per type of the form: the field of that type, one value that fits and one that does not.
         table = (
