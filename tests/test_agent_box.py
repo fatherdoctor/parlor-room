@@ -335,6 +335,7 @@ class ProviderBoxTests(DeliveryRig):
             ("a wrapped line", "", "a" * 116 + "\n" + "a" * 20, 0, None, True),
             ("pictures alone", "", "", 2, None, True),
             ("a turn at work", "turn", "", 0, None, False),
+            ("a turn at work with pictures", "turn", "", 2, None, False),
             ("an open question", "", "", 0, question, False),
         ):
             with self.subTest(name):

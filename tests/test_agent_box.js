@@ -76,6 +76,14 @@ function page(scenario) {
   assert.equal(waiting.strip().hidden, true);
   assert.equal(waiting.strip().children.length, 0);
 
+  const opened = page({});
+  await opened.press(0);
+  opened.snapshot({});
+  assert.equal(opened.strip().hidden, false);
+  assert.ok(opened.strip().children.some(node => node.textContent === "terminal draft"));
+  await opened.press(2);
+  assert.equal(opened.strip().hidden, true);
+
   for (const scenario of [
     { name: "take text", take: true },
     { name: "take a local picture", pictures: 1, matched: true, take: true },

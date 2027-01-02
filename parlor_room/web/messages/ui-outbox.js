@@ -679,8 +679,6 @@ export function drawAgentBox(session, state, redraw) {
   if (session.send !== true || state.agentBox?.generation !== state.generation) state.agentBox = null;
   const view = state.agentBox;
   const waits = agentBoxWaits(session, state);
-  // A look shows the box as it stood. When the terminal has no draft any more, it shows nothing true.
-  if (view?.look && !waits && !view.busy && !view.look.restore) Object.assign(view, { look: null, originals: null });
   const look = view?.look;
   const shown = Boolean(waits || look || view?.busy || view?.note);
   const copy = look && view.originals;

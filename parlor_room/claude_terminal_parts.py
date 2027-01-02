@@ -498,7 +498,7 @@ class AgentBox:
         """The key that takes the next part out of a box that holds something."""
         return "C-s"
 
-    def has_attached(self):
+    def has_attached(self, look=None):
         """True when the last look shows pictures over the box. Claude Code puts their signs into the box itself."""
         return False
 
@@ -506,13 +506,19 @@ class AgentBox:
         """True when something stands in the box, by the look that `status` already made. It captures nothing and
         presses no key. The word of a look is `unknown` also for a draft of several rows, where the row of the cursor
         has no prompt sign: then the whole box is read with the hints of a look at the box."""
-        if self.look is None:
+        look = self.look
+        if look is None:
             return False
-        if self.has_attached():
+        reason, rows, x, y, _ = look
+        if reason not in ("draft", "unknown"):
+            return False
+        # A provider can classify a busy composer as a draft when it still holds text or pictures.
+        bottom = drawn_row(rows, y)
+        top = None if bottom is None else box_top(rows, bottom)
+        if top is not None and screen_busy([*rows[:top + 1], ">", *rows[bottom + 1:]], cursor_y=top + 1):
+            return False
+        if reason == "draft" or self.has_attached(look):
             return True
-        reason, rows, x, y, _ = self.look
-        if reason != "unknown":
-            return reason == "draft"
         _, empty, cursor = self.screen_hints()
         return bool(picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor))
 
