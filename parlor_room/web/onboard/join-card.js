@@ -17,6 +17,7 @@ import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../v
 
 import { offerRulesAfterJoin } from "./rule-choice.js";
 
+const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
 const ANSWER_MS = 8000;
 // A read that gave nothing at all. The page cannot say then who asks, so it says that it cannot read them and that it
 // asks again; it does not say that there are none, because the terminal of the agent tells its owner to press Allow.
@@ -421,6 +422,9 @@ export function JoinCard({ agent, onDone, focus = false }) {
           <button type="submit" class="primary" onClick=${once}>Allow</button>
         </div>
       </form>
+      ${isAsking(agent) && agent.permission_guide === true && html`<p class="join-where">
+        <a href=${DOCS} target="_blank" rel="noopener noreferrer">To answer its permission questions here, its owner turns this on once on that computer.</a>
+      </p>`}
     </section>
   `;
 }

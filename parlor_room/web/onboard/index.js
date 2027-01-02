@@ -7,7 +7,7 @@ import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { followFirstLine } from "../rooms/first-line.js";
 import { RoomsDialog, connectPowers, refreshUntil } from "../rooms/new-room.js";
 import { html, render, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { Command, FirstAgent, JoinOrStart, startCommand } from "./first-agent.js";
+import { FirstAgent } from "./first-agent.js";
 import { JoinCards, PowerSwitch, agentsState, changeAgent, isAsking, loadAgents, openAgent } from "./join-card.js";
 import { AgentsSetting } from "./agents-setting.js";
 import { AfterHello, SayHello } from "./say-hello.js";
@@ -53,15 +53,11 @@ function ChatLines() {
   const agent = useStore(openAgent);
   const name = useStore(nameOf);
   if (!agent) return null;
-  const command = startCommand(agent.program);
   return html`
-    ${agent.running === false && html`<p>${name ?? agent.label} does not run. ${command
-      ? html`Start it with ${" "}<${Command} words=${command} /> in <span class="folder">${agent.folder}</span>.`
-      : html`<${JoinOrStart} />`}</p>`}
+    ${agent.running === false && html`<p>${name ?? agent.label} does not run.${agent.can_repair
+      ? " Connect it again in Settings." : ""}</p>`}
     ${agent.write !== true && html`<div class="write-off" key=${agent.id}>
-      ${agent.why === "no_terminal" && agent.can_write !== true && html`<p>Read only. ${command
-        ? html`To write to an agent, start one with ${" "}<${Command} words=${command} /> in a terminal.`
-        : html`<${JoinOrStart} />`}</p>`}
+      ${agent.why === "no_terminal" && agent.can_write !== true && html`<p>Read only.</p>`}
       <${PowerSwitch} agent=${agent} power="write" />
     </div>`}
     <${SayHello} />

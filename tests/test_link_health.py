@@ -138,7 +138,13 @@ class LookTests(unittest.TestCase):
                 self.now += 1
                 lost = health.status("rivet", "Rivet")
                 self.assertTrue("Rivet" in lost and SENTENCES[word] in lost and lost != RECONNECTING, lost)
+                line = health.line("rivet")
+                self.assertIn(line, lost)
+                self.assertTrue(line.startswith(SENTENCES[word]))
+                self.assertEqual("Settings" in line, word != "old_server")
+                health.settings.registry.rows["rivet"]["owner_uid"] = UID + 1
                 self.assertEqual(health.line("rivet"), SENTENCES[word])
+                health.settings.registry.rows["rivet"]["owner_uid"] = UID
                 # The helper is well again: the row is as before.
                 if answer == ABSENT:
                     self.stand_in(kind, WELL[kind], path)
@@ -322,8 +328,10 @@ class LookTests(unittest.TestCase):
                               "linked": {"owner_uid": UID, "wake_socket": str(path)}})
         health.round()
         # The status of the row, and the line of the member in a room.
+        local = health.line("asks")
+        self.assertTrue(local.startswith(SENTENCES["no_helper"]) and "Settings" in local)
         self.assertEqual({name: (health.status(name, name), health.line(name)) for name in ("asks", "read", "linked")},
-                         {"asks": (RECONNECTING, SENTENCES["no_helper"]), "read": (None, None),
+                         {"asks": (RECONNECTING, local), "read": (None, None),
                           "linked": (None, SENTENCES["no_helper"])})
 
     def test_an_away_row_did_not_come_back_also_when_the_page_started_meanwhile(self):

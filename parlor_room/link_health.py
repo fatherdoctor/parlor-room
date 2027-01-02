@@ -14,6 +14,7 @@ account.
 """
 
 import json
+import os
 import secrets
 import socket
 import threading
@@ -39,13 +40,12 @@ BACK = "back"
 SENTENCES = {
     NONE: "Its session does not run.",
     "no_name": "Its session does not run.",
-    "two": "Two sessions have its name. Its owner ends one of them.",
-    "other_conversation": "Another conversation runs under its name. Its owner runs `parlor-room join`.",
-    "tmux_restarted": "tmux was started again. Its owner runs `parlor-room join`.",
-    "no_receipt": ("A message was typed, and its conversation did not show it. Its owner looks at the session and "
-                   "runs `parlor-room join`."),
-    NO_HELPER: "Its helper does not run. Its owner runs `parlor-room join`.",
-    "not_open": "Codex runs, and this conversation is not open in it. Open it in its terminal.",
+    "two": "Two sessions have its name.",
+    "other_conversation": "Another conversation runs under its name.",
+    "tmux_restarted": "tmux was started again.",
+    "no_receipt": "A message was typed, and its conversation did not show it.",
+    NO_HELPER: "Its helper does not run.",
+    "not_open": "Codex runs, and this conversation is not open in it.",
     "old_server": "Codex did not end. Its old app-server still runs.",
 }
 # The longest wait for one helper, the connection included.
@@ -191,6 +191,12 @@ class Health:
         self.guard = threading.Lock()
         self.ended = None  # the event that ends the thread of the looks
 
+    def sentence(self, session_id, word):
+        row = self.settings.registry.rows.get(session_id, {})
+        if word != "old_server" and row.get("asks") and row.get("owner_uid") == os.geteuid():
+            return SENTENCES[word] + " Connect it again in Settings."
+        return SENTENCES[word]
+
     def status(self, session_id, name, away=False):
         """The status of the row while a look failed, or None. An away row has a failed look from the start of the
         page on, also before the thread looked at it."""
@@ -202,12 +208,12 @@ class Health:
             return None
         if self.lost_seconds is None or self.clock() - since < self.lost_seconds:
             return RECONNECTING
-        return f"{name} did not come back. {SENTENCES[word]}"
+        return f"{name} did not come back. {self.sentence(session_id, word)}"
 
     def line(self, session_id):
         """The sentence for the line of the member in a room, or None when the look has none."""
         seen = self.seen.get(session_id)
-        return None if seen is None or seen.line is None else SENTENCES[seen.line]
+        return None if seen is None or seen.line is None else self.sentence(session_id, seen.line)
 
     def round(self):
         """Look at each linked session of the page whose time has come, one helper socket at a time. A row that was

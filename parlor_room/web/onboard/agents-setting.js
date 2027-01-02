@@ -9,11 +9,54 @@ import { adjacentMove, roomGroup } from "../sessions/arrange.js";
 import { openNames, useAgents } from "../sessions/names.js";
 import { openTrophies } from "../trophies/window.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { agentsState } from "./join-card.js";
+import { PowerSwitch, agentsState, changeAgent, loadAgents } from "./join-card.js";
 import { RuleChoice } from "./rule-choice.js";
 
-// The page of the guide that holds the commands of the host computer for one agent.
-const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
+function Connection({ agent }) {
+  const [pending, setPending] = useState(false);
+  const [note, setNote] = useState("");
+  const working = agent.repair_status === "running";
+  useEffect(() => {
+    if (!working) return;
+    const timer = setInterval(() => void loadAgents(), 1500);
+    return () => clearInterval(timer);
+  }, [working]);
+
+  async function press(event, pick) {
+    if (pending || working || event.detail > 1) return;
+    setPending(true);
+    setNote("");
+    const fields = { repair: agent.repair };
+    if (pick) fields.pick = pick;
+    const verb = agent.repair === "open" ? "open" : "connect";
+    const result = await changeAgent("powers", agent.id, fields, `${verb} ${agent.label} again`);
+    setNote(result?.words ?? "");
+    setPending(false);
+    if (!result?.done) void loadAgents({ again: true });
+  }
+
+  const refused = {
+    waiting: "The agent is waiting. It may have a question.",
+    open_failed: "The conversation could not be opened.",
+    expired: "That session is no longer available. Choose again.",
+    already_open: "The conversation may already be open.",
+  };
+  const fault = agent.repair_status === "refused"
+    ? refused[agent.repair_error] ?? "Could not connect. Try again." : "";
+  const pick = agent.repair === "pick";
+  const open = agent.repair === "open";
+  return html`<div style="grid-column:1/-1;min-width:0;overflow-wrap:anywhere">
+    ${pending || working ? html`<p role="status">Connecting…</p>` : agent.can_repair ? html`
+      <p>${pick ? "Two sessions have its name. Choose one." : open ? "It is not running." : "It runs, but it is not connected."}</p>
+      ${pick ? agent.choices.map(item => html`<button type="button" class="secondary" key=${item.pick}
+        onClick=${event => press(event, item.pick)}>${item.folder} · ${new Date(item.started * 1000).toLocaleString()}</button>`)
+        : html`<button type="button" class="secondary" onClick=${event => press(event)}>${open ? "Open again" : "Connect again"}</button>`}
+    ` : agent.fault ? html`<p>${agent.fault}</p>`
+      : agent.repair_status === "done" && html`<p role="status">Connected.</p>`}
+    ${!working && !pending && (note || fault) && html`<p class="join-refusal" role="alert">${note || fault}</p>`}
+    <${PowerSwitch} agent=${agent} power="wake" />
+  </div>`;
+}
 
 const { moveChat } = upcalls("moveChat");
 
@@ -139,7 +182,7 @@ export function AgentsSetting({ RemoveAccess }) {
       <p class="dialog-note agents-setting-order">The order here is the order in the side menu. A hidden agent keeps its chat.</p>
       ${rows.map(entry => {
         const person = byEntry.get(entry.id);
-        const agent = agents.find(item => item.id === person?.id && item.state === "allowed");
+        const agent = !entry.host && agents.find(item => item.id === person?.id && item.state === "allowed");
         // A chat of another computer stays as it is: the page has no way to rename it, hide it, move it or give it a
         // trophy, and every one of those asks the server for a chat that it does not hold.
         const local = !entry.host;
@@ -171,6 +214,7 @@ export function AgentsSetting({ RemoveAccess }) {
           <div class="agents-setting-moves">
             ${local && html`${move(entry, -1, "Move up")} ${move(entry, 1, "Move down")}`}
           </div>
+          ${agent && html`<${Connection} key=${agent.id} agent=${agent} />`}
           ${offer && html`<${RuleChoice} key=${offerId} id=${offerId}
             label=${entry.label} remote=${!local} restoreFocus=${() => targets.current.get(entry.id)?.row?.focus()} />`}
         </div>`;
@@ -184,7 +228,6 @@ export function AgentsSetting({ RemoveAccess }) {
       </div>`)}
       <p role="status">${message}</p>
       <p role="status" class=${notice.failed ? "order-note" : "visually-hidden"}>${notice.text}</p>
-      <p class="dialog-note">Hiding takes the agent off your list. Remove it on the host computer. <a href=${DOCS}
-        target="_blank" rel="noopener noreferrer">How to remove an agent</a></p>
+      <p class="dialog-note">Hiding takes the agent off your list. Remove access takes it off the page and out of its rooms.</p>
     </div>`;
 }

@@ -226,7 +226,9 @@ function laterTests() {
     await withPage(async ({ page, server, openChat }) => {
       await openChat("claude-kite");
       const lines = page.locator(".chat-lines");
-      for (const words of ["parlor-room start-agent codex", "~/work/kite"]) await lines.getByText(words).waitFor();
+      await lines.locator(":scope > p").waitFor();
+      assert.match(await lines.textContent(), /Kite.*does not run/i);
+      assert.equal(await lines.locator("code").count(), 0);
       await lines.getByRole("switch").click();
       await lines.getByRole("switch").waitFor({ state: "detached" });
       assert.deepEqual(server.posts, [["powers", { agent: "claude-kite", write: true }]]);
@@ -253,8 +255,10 @@ function laterTests() {
       await withPage(async ({ page, server, openChat }) => {
         await openChat("claude-kite");
         const lines = page.locator(".chat-lines");
-        await checkPrompt(lines.locator(":scope > p"), program, commands);
-        await checkPrompt(lines.locator(".write-off > p"), program, commands);
+        await lines.locator(".write-off > p").waitFor();
+        assert.match(await lines.locator(":scope > p").textContent(), /does not run/i);
+        assert.match(await lines.locator(".write-off > p").textContent(), /read only/i);
+        assert.equal(await lines.locator("code").count(), 0);
         assert.deepEqual(server.posts, []);
       }, { agents: [allowedOf("Kite", { program, running: false, write: false, ...PLAIN })] });
 
