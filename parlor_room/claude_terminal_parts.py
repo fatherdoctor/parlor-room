@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from . import pictures
 from .audit import audit
-from .terminal_gate import CURSOR_FORMAT, VIM_BADGES
+from .terminal_gate import CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
 from .terminal_gate_parts import BOX_VERBS, box_rows_condition, guarded_box_key
 from .terminal_owner import RegisteredGate
 from .terminal_readiness import PROMPT_PREFIXES, SEQUENCE, box_top, cells, is_rule_line, picture_box, plain_rows, screen_busy, shows
@@ -25,6 +25,10 @@ from .transcript_parts import claude_typed, line_feeds, same_text
 # Separate waits let a picture sign and pasted text be verified independently.
 TEXT_WAIT = 1.5
 SIGN_WAIT = TEXT_WAIT
+# How long a clear waits for a pane that still moves after a picture was pasted, and how long the gate expects the sign
+# of a picture that it did not see while the box stays empty. Both in seconds.
+STILL_WAIT = 0.25
+LATE_SIGN_GRACE = 10
 # The cells of a pane that no text of the box takes: two before a row, and two that Claude Code 2.1.358 leaves free at
 # its end (measured at 80, 120 and 200 columns).
 BOX_MARGIN = 4
@@ -66,12 +70,6 @@ def shown_number(box):
 def bare(text):
     """A text with no white space, to compare what a terminal wrapped or spaced."""
     return "".join(text.split())
-
-
-def signs_gone(text):
-    """A box with the signs of its pictures taken out and the white space with them. The terminal draws those signs,
-    and one of them can stand in the box after the last look that a paste took."""
-    return bare(IMAGE_SIGN.sub("", text))
 
 
 def join_box_rows(text, width):
@@ -187,12 +185,19 @@ def box_screen_condition(gate, reader, rows, top, bottom):
 
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box. A box that moves is waited
-    for only in `expect`, after our own paste or key, and every look before a paste or a key refuses it at once."""
+    for only in `expect`, after our own paste or key, and every look before a paste or a key refuses it at once.
+
+    The terminal can draw the sign of a pasted picture after the send gave up. The send looks for it until its time
+    limit and clears it. What it did not see or could not clear stays in `gate.late_picture` for the next send."""
 
     def __init__(self, gate, state, deadline, attempt):
         self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
         self.ours = ""
-        self.pasted = False
+        self.pasted = self.paste_uncertain = False
+        # A picture was pasted and no look saw its sign; its sign came after the wait for it; the number that the box
+        # showed before it; and the function that knows the box with its sign.
+        self.unseen_picture = self.late = False
+        self.picture_number = self.picture_sign = None
         self.wait_until = deadline
         self.pane = gate.pane
         self.placement = None
@@ -261,18 +266,16 @@ class PictureSend:
     def text_fits(self, box, before, message):
         """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
         one there. It folds a long text into a sign with the number of its line breaks."""
-        number = last_number(before)
-        if number is None:
-            return shows(box, before + message)
-        if any(shows(box, before + gap + message) for gap in ("", " ")):
+        gaps = ("", " ") if before else ("",)
+        if any(shows(box, before + gap + message) for gap in gaps):
             return True
         folded = PASTED_SIGN.search(bare(box))
-        if not folded or int(folded[1]) <= int(number):
+        if not folded or int(folded[1]) <= shown_number(before):
             return False
         breaks = message.count("\n")
         lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
         sign = f"[Pasted text #{folded[1]}{lines}]"
-        return any(shows(box, before + gap + sign) for gap in ("", " "))
+        return any(shows(box, before + gap + sign) for gap in gaps)
 
     def new_sign(self, number):
         """A box that holds what we typed, one space at most before it, and one picture sign whose number is larger
@@ -303,7 +306,9 @@ class PictureSend:
             time.sleep(min(0.025, max(0, until - time.monotonic())))
         raise PictureWaitExpired
 
-    def paste(self, value, wanted, wait=TEXT_WAIT, picture=False):
+    def paste(self, value, wanted, wait=TEXT_WAIT, picture_number=None):
+        """Paste `value` and wait for the box that `wanted` knows. `picture_number` is the number that the box showed
+        before a picture, and None for a text."""
         gate = self.gate
         name = "parlor-" + secrets.token_hex(8)
         gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
@@ -313,21 +318,27 @@ class PictureSend:
                 raise ValueError
             condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
             flags = "-p -r" if "\n" in value else "-p"
+            timeout = gate.remaining(self.deadline)
+            self.paste_uncertain = True
             result = gate.call("if-shell", "-F", "-t", self.pane, condition,
                                f"paste-buffer {flags} -b {name} -t {self.pane} ; display-message -p pasted",
-                               "display-message -p stale", timeout=gate.remaining(self.deadline))
+                               "display-message -p stale", timeout=timeout)
+            self.paste_uncertain = result.strip() not in (b"pasted", b"stale")
             if result.strip() != b"pasted":
                 if result.strip() == b"stale" and not self.pasted:
                     gate.inspect()
                     self.attempt.reason = gate.open_menu() or self.attempt.reason
                 raise ValueError
             self.pasted = True
+            if picture_number is not None:
+                self.unseen_picture, self.picture_number, self.picture_sign = True, picture_number, wanted
         finally:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 gate.call("delete-buffer", "-b", name, timeout=0.2)
         plain = self.ours + value
         try:
             self.expect(wanted, (self.ours, plain, f"{self.ours} {value}"), wait)
+            self.unseen_picture = False
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
             # can add white space, and a path can stay a path. The one sign of a pasted picture is ours with any number.
@@ -339,24 +350,27 @@ class PictureSend:
                 else:
                     box = self.look()[0]
                 fits = wanted(box) if callable(wanted) else any(shows(box, value) for value in wanted)
-                if fits or bare(box) in (bare(self.ours), bare(plain)) or (picture and self.new_sign(-1)(box)):
+                old_sign = picture_number is not None and self.new_sign(-1)(box)
+                if fits or bare(box) in (bare(self.ours), bare(plain)) or old_sign:
                     seen = box
+                if bare(box) != bare(self.ours):
+                    self.unseen_picture = False
+                    self.late = picture_number is not None and fits
             finally:
                 self.ours = seen
             raise
 
-    def takes_sign(self, box):
-        """True when `box` is the box of this send with the sign of one of its pictures drawn or taken away. The
-        terminal draws that sign after the look before, so the clear takes it with the rest of the box."""
-        return bool(box) and self.ours is not None and signs_gone(box) == signs_gone(self.ours)
+    def take_sign(self, box):
+        """The box is ours too when it is what we left there with the sign of the one picture that no look saw yet.
+        The terminal can draw that sign between two looks of a clear."""
+        if self.unseen_picture and self.ours is not None and self.new_sign(self.picture_number)(box):
+            self.ours, self.unseen_picture, self.late = box, False, True
 
-    def guarded(self, key, *, signs=False):
-        """One guarded key. `signs` lets the box differ from `self.ours` only by the sign of a picture, which the
-        terminal can draw between two looks of the clear."""
+    def guarded(self, key):
         gate = self.gate
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
-        if signs and self.takes_sign(box):
-            self.ours = box
+        if key == "C-u":
+            self.take_sign(box)
         if box != self.ours or not box:
             return False
         condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
@@ -372,8 +386,8 @@ class PictureSend:
             time.sleep(0.1)
             # Keep the retry well inside the independent input restore timer.
             box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + 0.5), off=True)
-            if signs and self.takes_sign(box):
-                self.ours = box
+            if key == "C-u":
+                self.take_sign(box)
             if box != self.ours:
                 return False
             gate.remaining(self.deadline)
@@ -396,16 +410,45 @@ class PictureSend:
             return submission, identity, self.ours
         return None
 
-    def type_message(self, message):
-        attempt = self.attempt
+    def starting_box(self):
+        """The first look of a send: `(box, state, x, y, number)`, with the number that the box shows. When the send
+        before left a picture that came late, and its one sign is all that stands in the box, it is cleared here.
+        Anything else in the box of such a send is not ours: nothing is typed."""
+        gate = self.gate
+        pending = gate.late_picture
+        if pending is not None and pending[:2] != (self.pane, self.state):
+            gate.late_picture = pending = None
+        if pending is not None:
+            _, _, before, since, self.attempt.aside = pending
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
+        if pending is not None and time.monotonic() - since > LATE_SIGN_GRACE and not IMAGE_SIGN.search(box):
+            # The picture did not come. With a draft aside, this send still refuses a box that holds another one.
+            gate.late_picture = None
+            pending = pending if self.attempt.aside else None
+        if pending is None or not box:
+            return box, state, x, y, shown_number(box)
+        sign = LAST_SIGN.fullmatch(box)
+        if not sign or int(sign[1]) <= before or box.endswith(" "):
+            self.attempt.reason = "draft"
+            raise ValueError
+        self.ours = box
+        if not self.guarded("C-u"):
+            raise ValueError
+        self.expect(("",), (box,))
+        gate.late_picture = None
+        # The next paste looks at the empty box again before it touches the pane.
+        return "", state, x, y, int(sign[1])
+
+    def type_message(self, message, *, text_only=False):
+        attempt = self.attempt
+        # Claude Code counts the pictures of its whole session, so the sign of this send takes the number that comes
+        # after the number that the box shows before it.
+        box, state, x, y, number = self.starting_box()
         try:
-            # Claude Code counts the pictures of its whole session, so the sign of this send takes the number that
-            # comes after the number that the box shows before it.
-            number = shown_number(box)
             if box:
                 attempt.reason = "draft"
-                if "[Image #" in box or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped":
+                if (text_only or "[Image #" in box
+                        or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped"):
                     return False
                 attempt.aside = True
                 self.expect(("",), (box,))
@@ -414,7 +457,7 @@ class PictureSend:
             for path in pictures.checked_paths(attempt):
                 if not path.isprintable():
                     return False
-                self.paste(path, self.new_sign(number), SIGN_WAIT, picture=True)
+                self.paste(path, self.new_sign(number), SIGN_WAIT, picture_number=number)
                 number = shown_number(self.ours)
                 signs.append(number)
             if signs and len(signs) == len(attempt.files):
@@ -432,36 +475,57 @@ class PictureSend:
                     self.cleanup()
                 finally:
                     if self.pasted:
+                        if self.unseen_picture or self.late:
+                            self.gate.late_picture = (self.pane, self.state, self.picture_number, time.monotonic(),
+                                                      attempt.aside)
                         with contextlib.suppress(Exception):
                             if self.gate.program() == self.state[2]:
                                 attempt.reason = "attached"
 
-    def cleanup(self):
-        self.wait_until = self.deadline
-        if not self.pasted and not self.attempt.aside:
-            return
-        if self.ours is None:
+    def emptied(self):
+        """Take out what is ours, and say whether the box is empty."""
+        if self.ours is not None:
+            box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
+            self.take_sign(box)
+        elif self.unseen_picture:
+            # No look could read the box after the paste. What it shows now is ours only with the sign of the picture.
+            box = self.whole_box(min(self.deadline, time.monotonic() + STILL_WAIT), moving=True)[0]
+            if self.picture_sign(box):
+                self.ours, self.unseen_picture, self.late = box, False, True
+        else:
             # Without an identified paste, only an already empty box permits restoring a draft.
             box = self.look()[0]
-        else:
-            box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
-            # The terminal can draw the sign of a picture after the last look that `paste` took, also between two looks
-            # of the clear. The text of the box is the text of this send, so the clear takes that sign with it and the
-            # next message starts in an empty box. A box that holds other text is not ours, and it stays.
-            if signs_gone(box) == signs_gone(self.ours):
-                self.ours = box
         while box and box == self.ours and time.monotonic() < self.deadline:
-            if not self.guarded("C-u", signs=True):
-                return
-            previous = box
+            if not self.guarded("C-u"):
+                return False
+            previous = self.ours
             self.expect(lambda seen: seen != previous, (previous,))
             box = self.ours
-            if not signs_gone(previous).startswith(signs_gone(box)):
-                self.ours = None
+            if not bare(previous).startswith(bare(box)):
+                # Only the sign that comes into the box right after the clear is still ours.
+                self.ours = ""
+                self.take_sign(box)
+                if self.ours != box:
+                    self.ours = None
+                    return False
+        return not box
+
+    def cleanup(self):
+        self.wait_until = self.deadline
+        if time.monotonic() >= self.deadline or (not self.pasted and not self.attempt.aside):
+            return
+        if not self.emptied():
+            return
+        if self.unseen_picture:
+            # The box is empty and the sign can still come. A draft that is aside stays there until then, or the sign
+            # would land in it. Without the sign this ends with an error, and the next send knows of the picture.
+            self.ours, self.late = "", True
+            self.expect(self.new_sign(self.picture_number), ("",), self.deadline - time.monotonic())
+            self.unseen_picture = False
+            if not self.emptied():
                 return
-        if not box:
-            self.pasted = False
-        if not box and self.attempt.aside:
+        self.pasted = False
+        if self.attempt.aside:
             box, state, x, y = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))
             if not box and self.gate.guarded_key(state, x, y, "C-s", self.deadline) == b"swapped":
                 self.attempt.aside = False
@@ -493,6 +557,7 @@ class PictureSend:
                         for value, proof in proofs(records[::-1]).items():
                             if (proof["names"] == expected and proof["hash"] in hashes
                                     and sent_at - 2 <= proof["time"] <= time.time() + 2):
+                                self.gate.late_picture = None
                                 self.attempt.state, self.attempt.message = "delivered", value
                                 return
             if not self.gate.owner_current() or not self.gate.enabled() or self.gate.agent_ended():
@@ -507,6 +572,31 @@ class AgentBox:
 
     # The value of the last look, and `(submission, box)` of a send of this gate whose pictures stayed in the box.
     box_salt = box_left = None
+    # `(pane, state, number, time, aside)` of a picture that a send of this gate pasted and did not take out of the box:
+    # its sign has a larger number than `number`, and `aside` says that a draft still waits for the empty box.
+    late_picture = None
+
+    def paste(self, message, state, deadline):
+        """A text after a picture that came late takes the guarded steps of a send with pictures: they clear its sign
+        first, and press Enter only on a box that holds just the text."""
+        if self.late_picture is None or self.trial.word is not None:
+            return super().paste(message, state, deadline)
+        attempt = pictures.Attempt([])
+        delivery = PictureSend(self, state, deadline, attempt)
+        sent, failure = False, None
+        try:
+            sent = delivery.type_message(message, text_only=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            failure = error
+        if not sent and (attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain):
+            raise DeliveryUnconfirmed from failure
+        return sent or self.refused()
+
+    def received(self, source, message, sent_at, deadline):
+        seen = super().received(source, message, sent_at, deadline)
+        if seen:
+            self.late_picture = None
+        return seen
 
     def box_reader(self, state, deadline, attempt, request):
         """The verified capture of the box: the one of a send with pictures."""
@@ -652,6 +742,8 @@ class AgentBox:
         if bool(box) != restore or (self.provider == "claude" and aside == restore):
             return "unconfirmed"
         self.box_left = None
+        if self.late_picture is not None:
+            self.late_picture = (*self.late_picture[:-1], aside)
         return {"fingerprint": fingerprint, "aside": aside}
 
 
