@@ -33,16 +33,40 @@ function When({ timestamp }) {
   return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${(today ? rowClock : rowDate).format(date)}</time>`;
 }
 
-// A preview without the marks of its text. Backticks go. Two pipes with only spaces between them are the end of one table
-// row and the start of the next: then pipes and divider dashes go too. Any other pipe stays, as in a command.
+// What shows a table for sure: the end of one row and the start of the next, two divider cells, or a row whose outer pipe
+// is the first or the last character of the message.
+const TABLE = [/\| +\|/, /(?:^|[\s|…]):?-{2,}:? ?\| ?:?-{2,}:?(?=[\s|…]|$)/, /^\|\s[^|]+\|/, /\|[^|]+\s\|$/, /^\|[^|]+\|[^|]+\|$/];
+// What shows that spaced pipes belong to code: its punctuation, an option, a variable, or a usual command after a pipe.
+const CODE = /[`{};=\\]|\s--?[A-Za-z]|\$[A-Za-z_(]|\|\s(?:awk|bash|cat|cut|grep|head|jq|less|perl|python3?|rg|sed|sh|sort|tail|tee|tr|uniq|wc|xargs)\b/;
+// The opening of a code block with its language. The server folds the line break after it into a space.
+const FENCE = /(^|[\s…])(`{3,})[A-Za-z][\w+#.-]*(?=\s)/g;
+
+function tabular(text) {
+  if (TABLE.some(sign => sign.test(text))) return true;
+  // A wide row can fill a preview that is cut at both ends. Backticks around one cell do not make the row code.
+  const pipes = text.match(/[\s…]\|(?=[\s…])/g) ?? [];
+  return text.startsWith("…") && text.endsWith("…") && pipes.length > 1 && !CODE.test(text.replace(/`[^`|]*`/g, ""));
+}
+
+// A part without the languages of its code blocks. `past` is the text in front of the part and `rest` the text behind it.
+function untagged(part, past, rest) {
+  return part.replace(FENCE, (all, gap, ticks, offset) => {
+    // Code inside a sentence has its closing backticks right after a word, and its first word is no language.
+    const close = /(\s?)`{3,}/.exec(part.slice(offset + all.length) + rest);
+    return (!gap && past) || (close && !close[1]) ? all : gap + ticks;
+  });
+}
+
+// A preview without the marks of its text. Backticks and the language of a code block go. In a table, pipes and divider
+// dashes go too. Any other pipe stays, as in a command.
 // The match is shown as it is, because it is what was searched.
 function plain({ before = "", match = "", after = "" }) {
-  const table = /\| +\|/.test(`${before}${match}${after}`);
+  const table = tabular(`${before}${match}${after}`);
   const clean = part => {
     const words = part.replace(/`+/g, "");
-    return (table ? words.replace(/\|/g, " ").replace(/(^|\s):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
+    return (table ? words.replace(/\|/g, " ").replace(/(^|[\s…]):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
   };
-  return { before: clean(before), after: clean(after) };
+  return { before: clean(untagged(before, "", match + after)), after: clean(untagged(after, before + match, "")) };
 }
 
 function Result({ result, entries, choose }) {
