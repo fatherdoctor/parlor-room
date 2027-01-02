@@ -463,7 +463,9 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   const { dialog, shown, edit, save, saving, note, setNote } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
   // The zone select: the browser's list when it has one, and a text field for another IANA name when it lists none.
   // The field holds the zone when it is none of the few standard choices — UTC, the device zone and the saved name —
-  // and stays empty otherwise, so the field and the select never disagree however the draft changes.
+  // and stays empty otherwise, so the field and the select never disagree however the draft changes. Clearing the
+  // field keeps the saved zone, or the device zone when the room has no window yet: an empty zone is none the server
+  // takes, and the select has no option for it.
   const standard = new Set(["UTC", browserZone(), current.window?.zone]);
   const typed = shown.window && !standard.has(shown.window.zone) ? shown.window.zone : "";
   const listed = zoneList();
@@ -535,7 +537,7 @@ function RoomLimits({ roomId, snapshot, onClose }) {
               <div class="room-limits-zone">
                 <label for="room-limits-zone-other">Another IANA name</label>
                 <input id="room-limits-zone-other" type="text" value=${typed} aria-disabled=${String(saving)}
-                  onInput=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value } })} />
+                  onInput=${event => edit({ window: { ...shown.window, zone: event.currentTarget.value || current.window?.zone || browserZone() } })} />
               </div>`}
             <p>${hoursLine}</p>
           `}
