@@ -45,7 +45,7 @@ function Connection({ agent }) {
     ? refused[agent.repair_error] ?? "Could not connect. Try again." : "";
   const pick = agent.repair === "pick";
   const open = agent.repair === "open";
-  return html`<div style="grid-column:1/-1;min-width:0;overflow-wrap:anywhere">
+  return html`<div class="agents-setting-connection" style="grid-column:1/-1;min-width:0;overflow-wrap:anywhere">
     ${pending || working ? html`<p role="status">Connecting…</p>` : agent.can_repair ? html`
       <p>${pick ? "Two sessions have its name. Choose one." : open ? "It is not running." : "It runs, but it is not connected."}</p>
       ${pick ? agent.choices.map(item => html`<button type="button" class="secondary" key=${item.pick}

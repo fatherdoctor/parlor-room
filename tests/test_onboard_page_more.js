@@ -187,8 +187,12 @@ function laterTests() {
             const actions = node.querySelector(".agents-setting-actions");
             const buttons = [...actions.querySelectorAll("button")];
             const title = node.parentNode.querySelector("h4");
+            // The connection and its switch stand below the line that is measured here.
+            const below = node.querySelector(".agents-setting-connection");
+            const row = box(node);
             return {
-              row: box(node), face: box(node.querySelector(".face")), name: box(node.querySelector(".agents-setting-name")),
+              row: { ...row, height: row.height - (below ? box(below).height : 0) },
+              below: below && box(below).top, face: box(node.querySelector(".face")), name: box(node.querySelector(".agents-setting-name")),
               arrows: [...node.querySelectorAll(".agent-move")].map(box),
               buttons: buttons.map(box), words: buttons.map(words), cut: actions.scrollWidth - actions.clientWidth,
               gap: box(title.nextElementSibling.querySelector("span")).top - box(title).bottom,
@@ -206,6 +210,7 @@ function laterTests() {
           if (!largeText && width > 360) assert.ok(row.cut <= 0, say);
           assert.ok(Math.abs(row.gap - 8) <= 1, say);
           assert.equal(arrows.length, 2, say);
+          if (buttons.length === 4) assert.ok(row.below >= buttons[0].bottom, say);
           assert.ok(arrows.every(({ left }, index) => Math.abs(left - seen[0].arrows[index].left) < 1), say);
           assert.ok(Math.abs(arrows[1].right - row.row.right) < 1, say);
           assert.ok(arrows.every(({ top, bottom }) => top < face.bottom && bottom > face.top), say);

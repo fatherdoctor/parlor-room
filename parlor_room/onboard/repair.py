@@ -161,6 +161,16 @@ class State:
     choices: dict | None = None
     until: float = 0
     canceled: bool = False
+    seen: object = None  # the health look from before the end of a repair that worked
+
+
+def same_owner(request):
+    """Under the access lock. Whether the session that began the repair is still one of the same owner. It is known by
+    its device: each later touch gives that session a new cookie, and ends nothing."""
+    device, now = request.device, request.settings.access.accounts()
+    person = (device.account_id, device.revision)
+    return (any(row["id"] == device.device_id and (row["account"], row["revision"]) == person for row in now["devices"])
+            and any((row["id"], row["revision"]) == person and row["role"] == "owner" for row in now["accounts"]))
 
 
 def states(held):
@@ -205,6 +215,11 @@ def describe(request, rows):
                     state = states(held)[name] = State(link)
                 if state.status:
                     row.update(repair_status=state.status, repair_error=state.reason)
+                if (state.status == "done" and seen is state.seen and row["running"]
+                        and not settings.registry.rows[name].get("away")):
+                    # Nobody looked since the repair, so the word is of the time before it.
+                    row.pop("fault", None)
+                    continue
             if not (word or not row["running"] or settings.registry.rows[name].get("away")):
                 continue
             if found is None:
@@ -276,7 +291,7 @@ def run(request, state, action, choice):
 
     def check(data=None):
         with settings.access.locked(), held.lock:
-            require(states(held).get(name) is state and not state.canceled and request.device.still_owner())
+            require(states(held).get(name) is state and not state.canceled and same_owner(request))
             held.checked = None
             require(verified(settings, name) == link)
             if data is not None:
@@ -303,6 +318,7 @@ def run(request, state, action, choice):
             require(usable(agent))
             check()
             reconnect(link, agent, check)
+        state.seen = settings.health.seen.get(name)
         reason = None
     except Refusal as error:
         reason = error.error

@@ -231,12 +231,53 @@ class RepairTests(PasskeySite):
             self.assertEqual(self.post("connect")[0], 200)
             self.assertTrue(waiting.wait(3))
             self.assertEqual(self.post("connect")[0], 409)
+            file = self.path.stat().st_ino
             self.assertEqual(self.send("/api/agents/take-back", {"agent": self.name}, self.who)[1], 200)
         finally:
             resume.set()
         with member_files.locked():
             self.assertEqual(self.path.read_bytes(), self.before)
+            self.assertEqual(self.path.stat().st_ino, file)  # A commit here would write the same bytes in a new file.
         self.assertEqual(self.row()["state"], "taken_back")
+
+    def test_another_touch_keeps_the_repair_and_its_end_is_shown(self):
+        self.register()
+        self.allow()
+        self.found = [self.agent]
+        waiting, resume = threading.Event(), threading.Event()
+        self.helper.side_effect = lambda: (waiting.set(), resume.wait(5))
+        try:
+            self.assertEqual(self.post("connect")[0], 200)
+            self.assertTrue(waiting.wait(3))
+            cookie = self.who[1]
+            self.assertEqual(self.post("connect")[0], 409)
+            self.assertNotEqual(self.who[1], cookie)  # The touch of the second act renewed the session.
+        finally:
+            resume.set()
+        self.finish("done")
+        # The last health look is from before the repair, so its word offers nothing.
+        row = self.row()
+        self.assertEqual((row["can_repair"], row.get("fault")), (False, None))
+        # A look after the repair counts again.
+        self.settings.health.seen[self.name] = Seen("no_helper", None, 0, 0)
+        self.assertEqual(self.row()["repair"], "connect")
+
+    def test_a_session_that_ended_stops_the_repair(self):
+        self.register()
+        self.allow()
+        self.found = [self.agent]
+        waiting, resume = threading.Event(), threading.Event()
+        self.helper.side_effect = lambda: (waiting.set(), resume.wait(5))
+        try:
+            self.assertEqual(self.post("connect")[0], 200)
+            self.assertTrue(waiting.wait(3))
+            file = self.path.stat().st_ino
+            self.access.change(lambda record: record["devices"].clear())
+        finally:
+            resume.set()
+        with member_files.locked():
+            # A commit puts a new file in the place of the link, also with the same bytes.
+            self.assertEqual(self.path.stat().st_ino, file)
 
 
 class ScopeTests(unittest.TestCase):
