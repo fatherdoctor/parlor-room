@@ -681,22 +681,9 @@ class GeminiGate(ShowGate):
     try_stop = ClaudeGate.try_stop
 
     def stop(self, request, uid):
-        """One stop request, with the answers and the one `gate_stop` record of `ClaudeGate.stop`. Only the form of the
-        turn's ID differs."""
-        turn = request.get("turn") if isinstance(request, dict) else None
-        formed = isinstance(turn, str) and TURN_ID.fullmatch(turn) is not None
-        attempt = {"armed": False}
-        word, text_left = "unknown", False
-        try:
-            if formed and uid == self.caller_uid and request.get("type") == "stop":
-                word, text_left = self.try_stop(request, turn, attempt)
-        except Exception:  # Whatever failed: a clean "no" only while no key can have left.
-            word = "unconfirmed" if attempt["armed"] else "unknown"
-        audit("gate_stop", word if word in ("pressed", "unconfirmed") else "refused", code=word,
-              **({"correlation_id": turn} if formed else {}))
-        if word == "pressed":
-            return {"accepted": True, "result": "pressed", "text_left": text_left}
-        return {"accepted": False, "reason": word}
+        from .gemini_terminal import stop_request
+
+        return stop_request(self, request, uid)
 
     def at_question(self):
         """The known questions are those of Claude Code. Every question of this provider refuses."""
@@ -730,6 +717,10 @@ class GeminiGate(ShowGate):
         return result
 
     def classify_screen(self, lines, cursor_x, cursor_y):
+        from .gemini_menu import waiting_menu
+
+        if waiting_menu(lines):
+            return "dialog"
         self.last_row = next((row for row in reversed(lines) if row.strip()), "")
         reason = super().classify_screen(lines, cursor_x, cursor_y)
         if in_box(reason, lines, cursor_y) and attached_pictures(lines, cursor_y) != 0:
@@ -759,8 +750,9 @@ class GeminiGate(ShowGate):
         turn = result["turn"]
         result["controls"]["stop"] = bool(self.stop_enabled and turn is not None and turn not in self.pressed_turns
                                           and self.trial.word is None and self.stop_word() is None)
-        if self.menu_answers is not None:
-            self.menu_answers.look()
+        from .gemini_terminal import menu_status
+
+        menu_status(self, result)
         if self.permissions is not None and self.permissions.offered(result["reason"]):
             result["permissions"] = True
         # The last row of a dialog or of a screen that nobody knows is not the footer.

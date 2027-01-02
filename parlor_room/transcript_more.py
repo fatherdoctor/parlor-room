@@ -11,9 +11,9 @@ from .masking import mask_text
 from .messages import MessageError
 from .permission_cards import (
     GEMINI_PERMISSION_CHOICES, MAX_SHORT, PERMISSION_CHOICES, PERMISSION_TOOLS, PERMISSION_WORDS, QUESTION_WORDS,
-    permission_card,
+    permission_card as tool_card,
 )
-from .questions import _check_answer
+from .questions import QUESTION_CHOICES, _check_answer, entry_problem
 from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
@@ -366,6 +366,39 @@ def followed_words(self):
     words = {"taken_back": [sent.message_id for sent in self.followed if sent.taken_back],
              "sent_as": {sent.entry: sent.message_id for sent in self.followed if sent.entry is not None}}
     return {key: value for key, value in words.items() if value}
+
+
+def menu_status(gate, pending, status, can_send, stop):
+    if gate and gate.get("menu") == "unknown":
+        # Session.read retains controls only for writable views. The gate refuses paste.
+        return "Gemini waits for an answer that Parlor does not know", bool(stop)
+    if pending and gate and gate.get("question"):
+        return "A question is open in the terminal.", can_send
+    return status, can_send
+
+
+def permission_card(entry, provider="claude"):
+    if provider != "gemini" or not isinstance(entry, dict) or entry.get("kind") != "question":
+        return tool_card(entry, provider)
+    context = entry.get("context")
+    if (set(entry) != {"id", "context", "kind", "fields", "choices"}
+            or not isinstance(entry["id"], str) or not re.fullmatch("[0-9a-f]{32}", entry["id"])
+            or not isinstance(context, dict) or set(context) != {"Tool", "Question"}
+            or context["Tool"] != "agy Question" or entry["choices"] != QUESTION_CHOICES):
+        return None
+    prompt = context["Question"]
+    card = {k: v for k, v in entry.items() if k != "context"}
+    card.update(summary="Gemini has a question.", parts=[{"name": "Question", "text": prompt}])
+    if (entry_problem(card) or len(card["fields"]) != 1 or not isinstance(prompt, str)
+            or not prompt.strip() or not prompt.isprintable() or mask_text(prompt) != prompt):
+        return None
+    field = card["fields"][0]
+    options = field.get("options", [])
+    if (field != {"name": "choice", "label": "Choice", "required": True, "type": "choice", "options": options}
+            or not 1 <= len(options) <= 8 or any(option != {"label": mask_text(option["label"]), "value": str(i)}
+                                                for i, option in enumerate(options, 1))):
+        return None
+    return card, prompt if len(prompt) <= MAX_SHORT else prompt[:MAX_SHORT - 1] + "…"
 
 
 def permission_requests(self, gate):

@@ -1,4 +1,4 @@
-"""Read a permission menu of Antigravity CLI from the rows of one look at its terminal.
+"""Read a menu of Antigravity CLI from the rows of one look at its terminal.
 
 It presses nothing. Each version of the CLI has its own list of menus, and a screen that does not fit that list row by
 row is no menu: the question then stays in the terminal. The rules are in docs/designs/gemini-permission-menu.md,
@@ -24,6 +24,8 @@ VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
 RULE = "─"
 MAX_MODEL_FOOTER_CELLS = 60
+# What the footer of every menu ends with while a background task runs.
+TASKS_PART = re.compile(r" · [1-9][0-9]* task\(s\) · /tasks\Z")
 NUMBERED_START = re.compile(r"(?:> )?\d+\. ")
 # The CLI breaks a long row at a blank, at least this many columns before the edge of the pane.
 WRAP_MARGIN = 4
@@ -131,10 +133,10 @@ def fingerprint(menu, *, pane, version, columns, height):
 
 
 def footer_fits(row, left, columns, listed):
-    """Check the cancel hint and the model and effort at the opposite edge."""
+    """Check the cancel hint and the model and effort at the opposite edge. The count of background tasks can follow."""
     if not row.startswith(left + "  ") or cells(row) != columns:
         return False
-    right = row[len(left):].lstrip(" ")
+    right = TASKS_PART.sub("", row[len(left):].lstrip(" "))
     name, separator, effort = right.partition(" · ")
     # Two blanks inside the name mean that another part stands between the hint and the model.
     return (bool(separator) and effort in EFFORTS and bool(name) and name == name.strip() and "  " not in name
@@ -229,3 +231,72 @@ def access_fits(thing, columns):
 
 
 THINGS = {"command": command_fits, "diff": diff_fits, "access": access_fits}
+
+
+# The trial found only an idle prompt for plans. The artifact overlay has no inline plan to approve.
+QUESTION_MENUS = {"1.5.30": "  ↑/↓ Navigate · enter Select · esc Skip"}
+PROCESS_STOP_RELEASES = {"1.5.30"}
+QUESTION_FOOTER = re.compile(
+    r"esc to cancel {2,}auto · Gemini Neon · (?:low|medium|high|xhigh)(?: · [1-9][0-9]* task\(s\) · /tasks)?")
+
+
+def waiting_menu(lines):
+    """Recognize the bottom panel independently of whether its contents are safe to answer."""
+    rows = [row for row in lines if row.strip()]
+    if len(rows) < 2 or rows[-1].startswith("? for shortcuts"):
+        return False
+    if any(row.startswith("Keyboard: ↑/↓ Navigate") for row in rows[-3:]):
+        return True
+    # A previous prompt in scrollback is no evidence when a normal input box follows it.
+    rule = next((i for i in range(len(rows) - 1, 0, -1) if not rows[i].strip(RULE)), None)
+    hint = rows[-2].startswith(("  ↑/↓ Navigate", "  enter Submit · esc Back"))
+    question = rule is not None and rows[rule - 1] == "Question"
+    if rows[-1].startswith("esc to cancel"):
+        start = rule + 1 if rule is not None else 0
+        body = rows[start:-1]
+        # A clipped panel can lose its header and key hint while leaving the prompt and write-in row.
+        clipped = (any(re.match(r"Question [1-9][0-9]*/[1-9][0-9]*: ", row) for row in body)
+                   and any(re.fullmatch(r"(?:> |  )[1-9][0-9]*\. Write-in\.\.\.", row) for row in body))
+        return question or hint or clipped
+    return hint and question
+
+
+def read_question(lines, columns, version):
+    """One complete screen suffix, including the repeated prompt and the nonselectable write-in row."""
+    rows = list(lines)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    if (columns < 80 or len(rows) < 8 or rows[-2] != QUESTION_MENUS.get(version)
+            or not QUESTION_FOOTER.fullmatch(rows[-1]) or cells(rows[-1]) != columns):
+        return None
+    rule = next((i for i in range(len(rows) - 1, 1, -1) if rows[i] == RULE * columns), None)
+    if rule is None or rows[rule - 1] != "Question" or rule + 5 >= len(rows):
+        return None
+    prompt = rows[rule - 2].removeprefix("? ")
+    if not prompt.strip() or rows[rule - 2] != "? " + prompt or rows[rule + 1] != "Question 1/1: " + prompt:
+        return None
+    choices = rows[rule + 2:-3]
+    if not choices or len(choices) > 8 or rows[-3] != f"  {len(choices) + 1}. Write-in...":
+        return None
+    labels, numbered = {}, {}
+    marks = 0
+    for index, row in enumerate(choices, 1):
+        found = NUMBERED_ROW.fullmatch(row)
+        if not found or found[2] != str(index) or found[3].startswith(("[", "Write-in")):
+            return None
+        marks += found[1] == ">"
+        labels[found[2]] = found[3]
+        numbered[found[2]] = rule + 1 + index
+    if (marks != 1 or len(set(labels.values())) != len(labels)
+            or any(word in label.casefold() for label in labels.values() for word in ("always", "persist"))):
+        return None
+    for text in (prompt, *labels.values()):
+        if (not text.isprintable() or visible(text) != text
+                or re.search(r"…|\.\.\.|\[token hidden\]|\d+ lines? hidden|�", text)):
+            return None
+    if any(cells(row) >= columns for row in rows[rule + 1:-3]):
+        return None
+    start = rule - 2
+    # Not the rule: one higher on the screen is equal to it, and tmux can name only the first of equal rows.
+    return Menu("question", "Question", prompt, "", "", labels, tuple(rows[start:]), tuple(rows[:start]),
+                (start, rule - 1, *range(rule + 1, len(rows))), numbered)
