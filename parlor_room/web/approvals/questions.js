@@ -108,16 +108,27 @@ export function questionContent(state, id, fields) {
   const box = textElement("div", "", "question-fields");
   const controls = fields.map(field => questionField(field, `question-option-${nextGroup += 1}`));
   box.append(...controls.map(({ group }) => group));
-  const content = { shape, box, values: () => Object.fromEntries(fields.map(({ name }, index) =>
+  const content = { shape, box, missedAt: 0, values: () => Object.fromEntries(fields.map(({ name }, index) =>
     [name, controls[index].read()])) };
   drafts.set(id, content);
   return content;
 }
 
+// One look at the helper can be slow: the snapshot of that look reports `pending: []` while the question is still
+// open. A draft then stays for a short grace, so the card comes back with the answer the person typed. The draft
+// goes only when a later look still finds the question gone after the grace. `missedAt` on a draft is the time of
+// the first look that found the question gone, or 0 when the last look showed it.
+const DRAFT_GRACE_MS = 5000;
+
 export function forgetClosedQuestions(state, ids) {
   const drafts = questionFields.get(state);
   if (!drafts) return;
-  for (const id of drafts.keys()) if (!ids.has(id)) drafts.delete(id);
+  const now = Date.now();
+  for (const [id, content] of drafts) {
+    if (ids.has(id)) content.missedAt = 0;
+    else if (content.missedAt === 0) content.missedAt = now;
+    else if (now - content.missedAt >= DRAFT_GRACE_MS) drafts.delete(id);
+  }
 }
 
 export function forgetQuestion(state, id) {

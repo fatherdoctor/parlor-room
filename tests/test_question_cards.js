@@ -1,8 +1,9 @@
 // Run with Playwright and Chromium. SHOTS optionally saves the review views.
 const assert = require("node:assert/strict");
+const vm = require("node:vm");
 const { before, after, test } = require("node:test");
 const { chromium } = require("playwright");
-const { serveApp } = require("./web_source.js");
+const { serveApp, moduleScript } = require("./web_source.js");
 const fixtures = require("./fixtures/questions.json");
 
 const origin = "http://localhost";
@@ -194,6 +195,98 @@ test("a draft survives redraw, switching chats, a lost connection and a rejectio
   await emit(null);
   await emit(entry);
   assert.equal(await input.inputValue(), "");
+});
+
+// What each control shows once the card is drawn again, by field name. For a field that holds a value this is the
+// shape `read` in approvals/questions.js sends; an empty control reads back empty, where `read` would send nothing.
+async function readValues(card, entry) {
+  const groups = card.locator("fieldset");
+  const values = {};
+  for (const [index, field] of entry.fields.entries()) {
+    const group = groups.nth(index);
+    if (field.type === "choice" || field.type === "choices") {
+      const many = field.type === "choices";
+      const inputs = group.locator(many ? '[type="checkbox"]' : '[type="radio"]');
+      const picked = [];
+      for (const [position, option] of field.options.entries()) {
+        if (await inputs.nth(position).isChecked()) picked.push(option.value);
+      }
+      values[field.name] = many ? picked : picked.at(0);
+    } else if (field.type === "boolean") {
+      values[field.name] = await group.getByRole("checkbox").isChecked();
+    } else {
+      const text = await group.locator("input").inputValue();
+      values[field.name] = field.type === "text" ? text : Number(text);
+    }
+  }
+  return values;
+}
+
+// One look at the helper can be slow: the snapshot of that look reports `pending: []` while the stream stays
+// connected and the question is still open. The card goes for that look and comes back with the answer the
+// person typed. A question that stays gone past the grace of five seconds is forgotten, as it was.
+test("a typed answer stays when one look of the snapshot reports no question", async t => {
+  const { page, emit, card, pick, sent, reply } = await open(t);
+  const rows = [
+    ["a radio answer", fixtures["question-two-choice"], true],
+    ["several ticks", fixtures["question-several-ticks"], true],
+    ["every field kind", fixtures["form-each-type"], true],
+    ["gone past the grace", fixtures["question-two-choice"], false],
+  ];
+  for (const [index, [name, { entry, values }, stays]] of rows.entries()) {
+    await emit(entry);
+    await fill(card, entry, values);
+    await emit(null); // The slow look: connected, and the snapshot says no question.
+    await card.waitFor({ state: "detached" });
+    if (!stays) {
+      await page.waitForTimeout(5400); // Past the five-second grace of the draft.
+      await emit(null); // A later look that still finds no question lets the draft go.
+    }
+    await emit(entry);
+    await card.waitFor();
+    await settled(page);
+    assert.deepEqual(await readValues(card, entry), stays ? values : { folder: undefined }, name);
+    if (!stays) continue;
+    await pick("answer").click();
+    assert.deepEqual(await sent(index + 1), { session: "demo", id: entry.id, decision: "answer", values }, name);
+    await reply(index, 200, { ok: true });
+    await card.waitFor({ state: "detached" });
+  }
+});
+
+// The grace of a draft on the clock of the test: the real functions of approvals/questions.js over stub nodes.
+// `questionContent` gives back the draft it holds, so the identity of what it returns says whether the draft stayed.
+// The first look that finds a draft gone marks it; a look that shows it again lets the marking start anew; and the
+// draft goes only when a look past the grace still finds it gone.
+test("the grace of a draft runs from the first look that finds it gone", t => {
+  let now = 0;
+  const node = () => ({ append() {}, setAttribute() {}, addEventListener() {} });
+  const env = { Date: { now: () => now }, document: { createElement: node }, textElement: node };
+  vm.runInNewContext(moduleScript("approvals/questions.js"), env);
+  const fields = [{ name: "n", label: "N", type: "text", required: false }];
+  const state = {};
+  const shown = () => env.questionContent(state, "q", fields);
+  const gone = () => env.forgetClosedQuestions(state, new Set());
+  const back = () => env.forgetClosedQuestions(state, new Set(["q"]));
+  const first = shown();
+
+  now = 10000; gone(); // The first look without the draft marks it.
+  now = 13000; gone(); // Three seconds of the five-second grace: the draft stays.
+  assert.equal(shown(), first);
+  now = 16500; gone(); // Past the grace: the draft goes, and a new one takes its place.
+  const second = shown();
+  assert.notEqual(second, first);
+  env.forgetQuestion(state, "q"); // A confirmed decision forgets the draft at once.
+  const third = shown();
+  assert.notEqual(third, second);
+
+  now = 40000; gone(); // The next draft is marked the same way…
+  now = 44000; back(); // …and its return inside the grace lets the marking start again from here.
+  now = 45000; gone(); // Gone again: five seconds after the first mark would end the grace at once.
+  now = 49999; gone(); // One millisecond short of the grace: the draft stays.
+  assert.equal(shown(), third);
+  now = 50000; gone(); // At the grace mark: the draft goes.
+  assert.notEqual(shown(), third);
 });
 
 for (const [status, disappears] of [[409, true], [503, false]]) {
