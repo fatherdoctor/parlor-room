@@ -68,21 +68,11 @@ def arguments():
     return args
 
 
-# The VM fixture extracts composer declarations without their ES imports.
-# Supply the page's status functions in that same VM before the fixture runs.
-COMPOSER = """
-const source = require("./tests/web_source.js");
-const read = source.moduleScript;
-source.moduleScript = name => read("core/status-words.js") + "\\n" + read(name);
-require("./tests/version_composer.js");
-"""
-
-
 def composer(actions, program):
     node = shutil.which("node")
     if not node:
         raise FileNotFoundError
-    result = subprocess.run([node, "-e", COMPOSER, "composer", program], cwd=ROOT,
+    result = subprocess.run([node, actions.COMPOSER, program], cwd=ROOT,
                             env={"PATH": os.environ.get("PATH", "")}, stdin=subprocess.DEVNULL,
                             capture_output=True, check=True, timeout=actions.COMPOSER_SECONDS)
     rows = actions.terminals.Rows(program, "composer")
