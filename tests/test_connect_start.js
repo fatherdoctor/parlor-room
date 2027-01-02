@@ -85,6 +85,8 @@ async function withPage(run, given = {}) {
       const body = req.method() === "POST" ? req.postDataJSON() : null;
       if (body) posts.push({ path: pathname, body, at: Date.now() });
       const result = await answer(pathname, body, origin);
+      // "drop" is a request that never reaches the server, as a dropped connection does.
+      if (result === "drop") return route.abort().catch(() => {});
       return (result ? route.fulfill(result) : serveApp(route, pathname)).catch(() => {});
     });
     await page.goto(given.home ?? HOME, { waitUntil: "commit" });
@@ -193,6 +195,80 @@ test("a limited poll waits the named seconds before asking again", async () => {
     assert.equal(count, 2);
     assert.ok(second.at - first.at >= 2900);
   }, { poll: approval => ++count === 1 ? refused(429, "rate_limited", { retry_after: 3 }) : approval });
+});
+
+test("a lost poll is asked again, and only a run of them ends the screen with a cancellation", async t => {
+  const cases = [
+    { name: "one lost poll keeps the screen and the approval", script: ["drop", approval => approval], polls: 2 },
+    { name: "two lost polls keep the screen and the approval", script: ["drop", "drop", approval => approval], polls: 3 },
+    { name: "a run of lost polls ends the screen and cancels the request",
+      script: ["drop", "drop", "drop"], words: [/could not connect/i, again], polls: 3, cancels: 1 },
+    { name: "a refusal that is not a drop is not asked again",
+      script: [refused(401, "unauthorized")], words: [noLonger, again], polls: 1, cancels: 0 },
+    { name: "a server fault is a drop too and keeps the screen",
+      script: [refused(503, "unavailable"), approval => approval], polls: 2 },
+    { name: "a good answer starts the count of drops anew",
+      script: ["drop", waiting, "drop", "drop", "drop"], words: [/could not connect/i, again], polls: 5, cancels: 1 },
+    { name: "a limited poll starts the count of drops anew too",
+      script: ["drop", refused(429, "rate_limited", { retry_after: 1 }), "drop", "drop", "drop"],
+      words: [/could not connect/i, again], polls: 5, cancels: 1 },
+  ];
+  for (const item of cases) {
+    let calls = 0;
+    const poll = approval => {
+      const step = item.script[Math.min(calls, item.script.length - 1)];
+      calls += 1;
+      return typeof step === "function" ? step(approval) : step;
+    };
+    await t.test(item.name, () => withPage(async ({ button, words, posts, claim }) => {
+      await button(CONNECT).click();
+      for (const phrase of item.words ?? []) await words(phrase);
+      if (!item.words) await button(MAKE).waitFor();
+      const done = posts.filter(row => row.path === POLL);
+      assert.equal(done.length, item.polls);
+      for (const row of done) assert.deepEqual(row.body, claim);
+      const ended = posts.filter(row => row.path === CANCEL);
+      assert.equal(ended.length, item.cancels ?? 0);
+      for (const row of ended) assert.deepEqual(row.body, claim);
+      if (item.cancels) {
+        // One whole poll interval after the words: no further poll, and no second cancel.
+        await pause(2500);
+        assert.equal(posts.filter(row => row.path === POLL).length, item.polls);
+        assert.equal(posts.filter(row => row.path === CANCEL).length, item.cancels);
+      }
+    }, { poll }));
+  }
+});
+
+test("the words of a give-up come without waiting for the cancel", async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  await withPage(async ({ button, words }) => {
+    await button(CONNECT).click();
+    // The cancel below is still held: the words and the sign-in page come without it.
+    await words(/could not connect/i);
+    await button(SIGN).waitFor();
+    release({ json: { ok: true } });
+  }, {
+    poll: approval => (++calls <= 3 ? "drop" : approval),
+    cancel: () => held,
+  });
+});
+
+test("a poll that is lost after Cancel sends no second poll and no second cancel", async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await withPage(async ({ button, posts }) => {
+    await button(CONNECT).click();
+    await until(() => posts.some(row => row.path === POLL));
+    await button(/cancel/i).click();
+    await button(CONNECT).waitFor();
+    release("drop");
+    await pause(2500);
+    assert.equal(posts.filter(row => row.path === POLL).length, 1);
+    assert.equal(posts.filter(row => row.path === CANCEL).length, 1);
+  }, { poll: () => held });
 });
 
 test("one press after approval makes and proves a passkey with the same value", async () => {

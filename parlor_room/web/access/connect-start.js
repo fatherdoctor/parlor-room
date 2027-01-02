@@ -6,6 +6,8 @@ import { ANSWER_MS } from "./link-once.js";
 const POLL_FIELD = "secret";
 const LINK_FIELD = "key";
 const POLL_MS = 2000;
+// A poll that lost its way says nothing, so a couple of them are tried again before the screen ends.
+const LOST_POLLS = 2;
 const AGAIN = "Press Connect again.";
 const EXPIRED = `This request expired or is no longer available. ${AGAIN}`;
 const DENIED = `The request was not approved on the other device. ${AGAIN}`;
@@ -38,6 +40,7 @@ function showNumber(parent, number, seconds, body, signal) {
     let pollTimer;
     let clock;
     let shown;
+    let missed = 0; // Consecutive polls that brought no answer.
     const finish = result => {
       clearTimeout(pollTimer);
       clearInterval(clock);
@@ -74,18 +77,37 @@ function showNumber(parent, number, seconds, body, signal) {
         <button class="secondary" type="button" onClick=${stop}>Cancel</button>
       `, box);
     };
+    // The request is over on the server only when it says so, so a run of lost polls cancels it before the words.
+    // The cancel is not awaited: a hanging one must not keep the frozen number on the screen.
+    const giveUp = error => {
+      cancel({ ...body }).catch(() => {});
+      return finish({ words: failure(error) });
+    };
     const poll = async () => {
       let delay = POLL_MS;
       try {
         const answer = await request("/api/connect/poll", body, undefined, cut.signal);
         if (!body) return;
+        missed = 0;
         if (answer?.status === "approved") return finish({ [LINK_FIELD]: answer[LINK_FIELD] });
         if (answer?.status === "denied") return finish({ words: DENIED });
         if (answer?.status !== "waiting") return finish({ words: FAILED });
       } catch (error) {
         if (!body) return;
-        if (error.status !== 429) return finish({ words: failure(error) });
-        if (Number.isFinite(error.retry_after) && error.retry_after > 0) delay = error.retry_after * 1000;
+        if (error.status === 429) {
+          // The server answered, so the connection is good and the count of lost polls starts anew.
+          missed = 0;
+          if (Number.isFinite(error.retry_after) && error.retry_after > 0) delay = error.retry_after * 1000;
+        } else if (error.status === undefined || error.status >= 500) {
+          // A drop carries no status, and a server fault is often only for a moment: ask again a couple of times.
+          if (++missed <= LOST_POLLS) {
+            pollTimer = setTimeout(poll, delay);
+            return;
+          }
+          return giveUp(error);
+        } else {
+          return finish({ words: failure(error) });
+        }
       }
       pollTimer = setTimeout(poll, delay);
     };
