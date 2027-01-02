@@ -164,6 +164,19 @@ async function main() {
     }
     assert.ok(add(root));
   }
+  click(add(rows()[5]));
+  await settle();
+  kept.set("moss", "yes");
+  attention = [];
+  click(add(modal()));
+  await settle();
+  assert.equal(modal(), undefined);
+  assert.equal(add(rows()[5]), undefined);
+  assert.doesNotMatch(rows()[5].textContent, /not added/i);
+  kept.delete("moss");
+  render(null, host);
+  render(html`<${AgentsSetting} />`, host);
+  await settle();
   refused = [];
   click(add(rows()[5]));
   await settle();

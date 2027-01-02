@@ -40,7 +40,7 @@ async function save(id, label, preview, answer) {
   try {
     const current = await readPreview(id);
     if (complete(current)) {
-      setChange(id, { answer: current.answer });
+      setChange(id, { answer: current.answer, attention: current.attention });
       return;
     }
     if (!samePreview(current, preview)) {
