@@ -24,7 +24,7 @@ from typing import NamedTuple
 from .. import link_health, passkeys_command, registry, sessions
 from ..config_store import ConfigError, last_good_path, read_served_config, validated
 from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
-from . import find, member_files, permission_rule, rule_prompt, units
+from . import claude_permissions, find, member_files, permission_rule, rule_prompt, units
 from .paths import own_folder, site_file
 from .words import say, short
 
@@ -50,6 +50,14 @@ PYTHON_GONE = "The unit {path} runs with {python}, which is no longer there. " +
 # `join` leaves a helper that answers as it is, so one that began before its unit was made anew goes on as it began.
 HELPER_OLD = ("The helper {unit} still runs from {folder} with {python}, and its unit names this folder already. "
               "To start it again from this folder, run: systemctl --user restart {unit}")
+# A Claude Code session that was switched on for page answers before an update keeps the settings file that it was given
+# then, and that file holds the tools of that day: a question and a plan have no entry in it, so they stay in the
+# terminal. The check is the one that `claude_permissions.status_of` makes: the mark is on, and the file names another
+# list than the tools of this version. The cure is the two commands that `permissions on` itself prints: it writes the
+# file anew, and then that one session must be started again with it.
+PERMISSIONS_OLD = ("{name} was switched on for page answers, but its settings file holds no entry for a question or a "
+                   "plan, so they stay in the terminal. Run parlor-room permissions on {short} once more, then start "
+                   "that one session again in the same pane with: claude --continue --settings {path}")
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -132,6 +140,17 @@ class Links:
         record = self.records.get(agent.pid)
         # The folder of the record: there the helper adds it.
         return None if record is None or record.program != "claude" else permission_rule.fault(record.work)
+
+    def answers_old(self, agent):
+        """The sentence when a Claude Code agent was switched on for page answers while its settings file held another
+        list of tools than this version, so that a question and a plan stay in the terminal, else None."""
+        record = self.records.get(agent.pid)
+        if (record is None or record.program != "claude"
+                or not os.path.lexists(record.path(claude_permissions.MARK))
+                or claude_permissions.named_tools(record) == set(claude_permissions.TOOLS)):
+            return None
+        return PERMISSIONS_OLD.format(name=agent.name, short=short(agent.name),
+                                      path=shlex.quote(str(record.path(claude_permissions.SETTINGS))))
 
     def answer(self, record):
         """The answer of the page, asked once: a second question could get another one."""
@@ -581,6 +600,10 @@ def agent_lines(agent, links):
         rule = links.rule(agent) if "wake" in powers and not waits else None
         if rule is not None:
             lines.append(Line(f"{name}, rule", rule, fault=False))
+    # Its own settings file, whether or not the page answers us now.
+    answers = links.answers_old(agent)
+    if answers is not None:
+        lines.append(Line(f"{name}, page answers", answers))
     reason = links.member(agent)
     if reason is not None:
         sentence = say("no_member", name=name, reason=" ".join(reason.split()).rstrip(".")) if reason else None

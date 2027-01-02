@@ -25,7 +25,7 @@ from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.config_store import last_good_path, restore_last_good
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import doctor, member_files, permission_rule, units
+from parlor_room.onboard import claude_permissions, doctor, member_files, permission_rule, units
 from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
@@ -66,26 +66,29 @@ def faults(lines):
 
 
 class FakeLinks:
-    def __init__(self, helper=doctor.RUNS, powers=("write",), member="", wake="", bridge=None, kept=()):
-        self.answers = helper, powers, member, wake, bridge, kept
+    def __init__(self, helper=doctor.RUNS, powers=("write",), member="", wake="", bridge=None, kept=(), answers=None):
+        self.told = helper, powers, member, wake, bridge, kept, answers
 
     def helper(self, _agent):
-        return self.answers[0]
+        return self.told[0]
 
     def powers(self, _agent):
-        return self.answers[1]
+        return self.told[1]
 
     def member(self, _agent):
-        return self.answers[2]
+        return self.told[2]
 
     def wake(self, _agent):
-        return self.answers[3]
+        return self.told[3]
 
     def bridge(self, _agent):
-        return self.answers[4]
+        return self.told[4]
 
     def kept(self, _agent):
-        return self.answers[5]
+        return self.told[5]
+
+    def answers_old(self, _agent):
+        return self.told[6]
 
 
 def away(word, name="Rivet"):
@@ -507,8 +510,10 @@ class DoctorTests(unittest.TestCase):
             self.addCleanup(looks.StandIn(path, kind, answer, []).end)
         return str(path)
 
-    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, work="/work/rivet", **answers):
-        """The files of `join` for the agent Rivet, with stand-ins for the sockets of its helper."""
+    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, work="/work/rivet",
+               permissions=None, **answers):
+        """The files of `join` for the agent Rivet, with stand-ins for the sockets of its helper. `permissions` says what
+        the files of the page answers hold: the mark `on`, and the tools that the settings file names."""
         folder = member_files.agents_folder() / f"{program}-rivet"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         link = self.root / f"{folder.name}.json"
@@ -527,6 +532,12 @@ class DoctorTests(unittest.TestCase):
                             **({"kept_by": kept_by} if kept_by else {})}}
         for name, value in files.items():
             member_files.put(folder / name, value)
+        if permissions is not None:
+            if permissions.get("on", True):
+                member_files.make_once(folder / claude_permissions.MARK, "on\n")
+            if "tools" in permissions:
+                member_files.put(folder / claude_permissions.SETTINGS,
+                                 {"hooks": {"PermissionRequest": [{"matcher": "|".join(permissions["tools"])}]}})
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
                          "requires /proc and SO_PEERCRED")
@@ -598,12 +609,36 @@ class DoctorTests(unittest.TestCase):
                                  [True] if noted else [])
                 self.assertEqual(status, int(answer["answer"] == "asks"))  # The note is no fault.
 
-    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes", answer=None):
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
+                         "requires /proc and SO_PEERCRED")
+    def test_a_session_that_keeps_the_tools_of_an_older_version(self):
+        """A Claude Code agent that was switched on for page answers before an update keeps the settings file of that
+        day, and that file has no entry for a question and none for a plan, so both stay in the terminal. `doctor` names
+        it and gives the two commands that repair it. The switch off, another program, or the whole list of this version
+        say nothing."""
+        self.site()
+        today = tuple(claude_permissions.TOOLS)
+        before = tuple(set(today) - {"AskUserQuestion", "ExitPlanMode"})  # The list that an older version wrote.
+        settings = str(member_files.agents_folder() / "claude-rivet" / claude_permissions.SETTINGS)
+        cure = doctor.PERMISSIONS_OLD.format(name="Rivet", short="rivet", path=shlex.quote(settings))
+        cases = (  # the name, what the files of the page answers hold (the mark is on unless it says no), the sentence
+            ("the list of this version", {"tools": today}, None, 0),
+            ("the list of an older version", {"tools": before}, cure, 1),
+            ("no settings file at all", {}, cure, 1),
+            ("the switch is off", {"on": False, "tools": before}, None, 0),
+            ("another program", {"tools": before, "program": "codex"}, None, 0),
+        )
+        for name, held, told, code in cases:
+            with self.subTest(name):
+                status, lines = self.look_at({"program": held.get("program", "claude")}, permissions=held)
+                self.assertEqual((status, faults(lines)), (code, told.splitlines() if told else []))
+
+    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes", answer=None, permissions=None):
         """`doctor` over the files of `linked`, on a computer that says this of the helper and what keeps it."""
         def call(program, *_):
             return SimpleNamespace(returncode=0 if program == "loginctl" or failed else 1, stdout=f"Linger={linger}\n")
 
-        self.linked(**files)
+        self.linked(permissions=permissions, **files)
         with (patch.object(join, "helpers", return_value=[1] if runs else []), patch.object(units, "call", call),
               patch.object(units, "is_enabled", return_value=unit),
               patch.object(join, "ask", return_value=answer or {"answer": "allowed", "write": True, "wake": True})):
