@@ -1,10 +1,13 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// Run with Playwright and Chromium, except the last test, which reads the preview of the page with no browser at all.
+// Set CHROMIUM_PATH to use a system browser.
 // The search line of the side menu and of the drawer. All names and words are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const vm = require("node:vm");
 // The harness starts the browser. Required here too: CI tells the browser tests by this word (checks.yml).
 require("playwright");
 const { CHATS, fixture, found, hit, withPage } = require("./search_harness.js");
+const { declarations, moduleScript } = require("./web_source.js");
 
 const rail = page => page.locator("#rail-search");
 const drawer = page => page.locator("#drawer-search");
@@ -358,22 +361,38 @@ test("the keyboard reaches each result in order, and long words wrap on a narrow
   }
 });
 
+// The name of the case, the three parts as the server clips and folds them, and the words the line shows. The last
+// test of this file reads the same table from the page itself, with no browser.
+const PREVIEWS = [
+  ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it"],
+  ["a table", "| name | size | | --- | :---: | | ", "tide", " | 12 |", " name size tide 12 "],
+  ["a table without its divider", "… | one | two | | ", "tide", " | four |", "… one two tide four "],
+  ["a fenced command", "try ``` ls | ", "grep", " tide ``` now", "try ls | grep tide now"],
+  ["a searched mark", "try `", "``", "sh echo tide", "try ``sh echo tide"],
+  ["ordinary punctuation", "…well, 5 | 3 - and it is ", "tide", " fine --- really?…", "…well, 5 | 3 - and it is tide fine --- really?…"],
+  ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second"],
+  ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon"],
+  // One row of a table, cut so that two rows never meet, a pipe table with no pipes of its own outside, a row cut
+  // between its pipes, so that one pipe stands before the match and one after it, and a command that pipes one run
+  // into another: several pipes in one window are the cells of a table row, so its pipes go and its words stay.
+  ["one row of a table", "| color | count | ", "tide", " | 3 | ", " color count tide 3 "],
+  ["a table without its outer pipes", "Name | Value --- | --- ", "tide", " | 12", "Name Value tide 12"],
+  ["a row cut between its pipes", "… | ", "tide", " | the end", "… tide the end"],
+  ["a command with several pipes", "ps aux | grep ", "tide", " | wc -l", "ps aux grep tide wc -l"],
+  // The name that a fence gives to its block is no word of the message; the fence of "a fenced command" keeps its
+  // word, and two backticks are a code span and not a fence, so its word stays too.
+  ["a fenced snippet", "the fix ```python ", "print", "(1) ``` done", "the fix print(1) done"],
+  ["a code span of two backticks", "see ``print ", "tide", "(1) `` done", "see print tide(1) done"],
+  // The name of a fence goes whole, also when it holds a sign or a digit that is no letter, or begins with one.
+  ["a fence with a plus in its name", "run ```c++ ", "tide", " done ``` yes", "run tide done yes"],
+  ["a fence whose name begins with a digit", "try ```2pass ", "tide", " now ``` end", "try tide now end"],
+];
+
 test("the preview drops the marks of the text and keeps the words, the hit and the punctuation", async () => {
   const at = 1797724800;
-  // The name of the case, the three parts as the server clips and folds them, and the words the line shows.
-  const CASES = [
-    ["a command", "the run `ls | grep ", "tide", "` finds it", "the run ls | grep tide finds it"],
-    ["a table", "| name | size | | --- | :---: | | ", "tide", " | 12 |", " name size tide 12 "],
-    ["a table without its divider", "… | one | two | | ", "tide", " | four |", "… one two tide four "],
-    ["a fenced command", "try ``` ls | ", "grep", " tide ``` now", "try ls | grep tide now"],
-    ["a searched mark", "try `", "``", "sh echo tide", "try ``sh echo tide"],
-    ["ordinary punctuation", "…well, 5 | 3 - and it is ", "tide", " fine --- really?…", "…well, 5 | 3 - and it is tide fine --- really?…"],
-    ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second"],
-    ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon"],
-  ];
-  const answer = () => found(CASES.map(([name, before, match, after], index) =>
+  const answer = () => found(PREVIEWS.map(([name, before, match, after], index) =>
     hit("demo", `case-${index}`, { before, match, after, timestamp: at })));
-  const events = CASES.map(([name, before, match, after], index) =>
+  const events = PREVIEWS.map(([name, before, match, after], index) =>
     ({ id: `case-${index}`, kind: "message", role: "assistant", text: `${before}${match}${after}`, timestamp: at }));
   for (const width of [1280, 390]) {
     await withPage(async page => {
@@ -381,7 +400,7 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
       await page.waitForFunction(() => window.testStream);
       await page.evaluate(data => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data })),
         JSON.stringify({ status: "Connected", send: true, generation: "demo", pending: [], events, earlier: null }));
-      await page.locator(".message").nth(CASES.length - 1).waitFor();
+      await page.locator(".message").nth(PREVIEWS.length - 1).waitFor();
       if (width === 390) await openDrawer(page);
       const place = width === 390 ? drawer(page) : rail(page);
       const field = place.locator("input");
@@ -390,11 +409,11 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
       await adds.waitFor();
       assert.equal(await adds.isVisible(), true, `${width}: the button that adds an agent stands before a search`);
       await field.fill("tide");
-      await says(place, `${CASES.length} messages found`);
+      await says(place, `${PREVIEWS.length} messages found`);
       assert.equal(await adds.isVisible(), false, `${width}: a search hides the button`);
       assert.equal(await list.isVisible(), false, `${width}: a search hides the list`);
       const rows = results(place);
-      for (const [index, [name, , match, , shown]] of CASES.entries()) {
+      for (const [index, [name, , match, , shown]] of PREVIEWS.entries()) {
         const preview = rows.nth(index).locator(".search-preview");
         assert.equal(await preview.textContent(), shown, name);
         // Only the mark is an element: the words of the message are text, never a node the page builds from them.
@@ -411,12 +430,31 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
       assert.equal(await results(place).count(), 0);
       // Opening a hit reaches its message and its chat, and the text of the field stays.
       await field.fill("tide");
-      await says(place, `${CASES.length} messages found`);
+      await says(place, `${PREVIEWS.length} messages found`);
       await rows.nth(0).click();
       if (width === 390) await page.locator("#session-drawer[open]").waitFor({ state: "detached" });
       await page.waitForFunction(() => document.getElementById("session-title").textContent === "Demo chat");
       await page.waitForFunction(() => document.querySelector("[data-found]")?.dataset.messageId === "case-0");
       assert.equal(await field.inputValue(), "tide");
     }, { width, answer, serve: async pathname => (pathname === "/api/agents" ? { agents: [] } : null) });
+  }
+});
+
+// The same table read from the page itself, with no browser: `plain` of search/line.js is the whole of a preview, and
+// the page only puts its three parts in order around the mark. So the words of each case are the two parts it answers
+// with the match between them, and one change of the marks changes one row of this table.
+test("the words of a preview come from the page, with no browser and no window", () => {
+  const env = {};
+  vm.createContext(env);
+  vm.runInContext(declarations(["plain"], moduleScript("search/line.js")), env);
+  for (const [name, before, match, after, shown] of PREVIEWS) {
+    const { before: head, after: tail } = env.plain({ before, match, after });
+    assert.equal(head + match + tail, shown, name);
+  }
+  // A hit with no parts at all, and one with only the match: neither holds a mark to drop. The parts come from the
+  // realm of the page, so the two words are read one by one and not as one object.
+  for (const given of [{}, { match: "tide" }]) {
+    const { before: head, after: tail } = env.plain(given);
+    assert.deepEqual([head, tail], ["", ""], JSON.stringify(given));
   }
 });

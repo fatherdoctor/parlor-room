@@ -33,13 +33,17 @@ function When({ timestamp }) {
   return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${(today ? rowClock : rowDate).format(date)}</time>`;
 }
 
-// A preview without the marks of its text. Backticks go. Two pipes with only spaces between them are the end of one table
-// row and the start of the next: then pipes and divider dashes go too. Any other pipe stays, as in a command.
+// A preview without the marks of its text. Backticks go, and so does the name that a fence gives to its block when the
+// name stands against them, as in ```python: that name says what the code is, and is no word of the message, so it
+// goes whole, also when it begins with a digit or a sign. Two pipes are the edge of two cells of one row of a table,
+// whether the row wears its outer pipes or not, so the pipes go and so do the dashes of a divider row. A window with a
+// single pipe keeps it, as a command has; a window of several pipes is read as a table row, so a command that pipes
+// one run into another keeps its words there and loses its pipes.
 // The match is shown as it is, because it is what was searched.
 function plain({ before = "", match = "", after = "" }) {
-  const table = /\| +\|/.test(`${before}${match}${after}`);
+  const table = /\|[^|]*\|/.test(`${before}${match}${after}`);
   const clean = part => {
-    const words = part.replace(/`+/g, "");
+    const words = part.replace(/(`{3,})[\w+#.-]+/g, "$1").replace(/`+/g, "");
     return (table ? words.replace(/\|/g, " ").replace(/(^|\s):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
   };
   return { before: clean(before), after: clean(after) };
