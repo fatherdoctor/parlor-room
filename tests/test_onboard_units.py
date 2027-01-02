@@ -24,7 +24,8 @@ from unittest.mock import patch
 import test_onboard_join as join_tests
 
 from parlor_room.main import main
-from parlor_room.onboard import attend, find, join, member_files, units
+from parlor_room.onboard import attend, doctor, find, join, member_files, units, wizard
+from parlor_room.onboard.paths import config_folder
 from parlor_room.onboard.words import say
 
 
@@ -101,6 +102,7 @@ class UnitTests(unittest.TestCase):
         self.enterContext(commands())
         self.enterContext(patch.object(join, "under_agent", return_value=False))
         self.enterContext(patch.object(units, "BOOTED", self.home if booted else self.home / "missing"))
+        self.enterContext(patch.object(units, "on_wsl", return_value=False))  # Also when the tests run there.
         self.computer = Computer(**computer)
         self.enterContext(patch.object(units, "call", self.computer))
         self.addCleanup(lambda: [join.end_running(record.id) for record in member_files.records()])
@@ -204,6 +206,52 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual((record.path("helper.json").exists(), units.is_enabled(identifier)), (False, False))
                 self.assertEqual("disable" in self.computer.verbs(), user)
 
+    def test_what_must_run_after_a_restart(self):
+        """A line for cron needs cron, and on WSL nothing of it starts the distribution from Windows."""
+        record = SimpleNamespace(id="claude-rivet", name="Rivet")
+        for name, kind, lingers, asks_linger, names_cron in (
+                ("a service with linger", units.USER, True, False, False),
+                ("a service without linger", units.USER, False, True, False),
+                ("an administrator is needed", units.ADMINISTRATOR, False, True, True),
+                ("in the background", units.NO_MANAGER, False, False, True)):
+            for wsl in (False, True):
+                with self.subTest(name, wsl=wsl):
+                    self.account(user=kind == units.USER, lingers=lingers)
+                    with patch.object(units, "on_wsl", return_value=wsl):
+                        lines = units.advice(kind, record)
+                    text = "\n".join(lines)
+                    self.assertEqual(
+                        ("loginctl enable-linger" in text, "@reboot " in text, units.CRON_NOTE in lines,
+                         units.WSL_NOTE in lines), (asks_linger, names_cron, names_cron, wsl), text)
+                    # Linger starts nothing from Windows, so there this promise would be wrong.
+                    self.assertEqual(say("no_linger", name="Rivet") in lines,
+                                     kind == units.USER and asks_linger and not wsl)
+
+    def test_what_setup_says_of_a_restart(self):
+        """Each time that setup starts the server it says what must run after a restart, and on WSL the distribution."""
+        for name, serves, old, service, lingers in (
+                ("a service", False, False, True, False), ("a service with linger", False, False, True, True),
+                ("in the background", False, False, False, False), ("a service made anew", True, True, True, False),
+                ("a server that runs already", True, False, True, False)):
+            for wsl in (False, True):
+                with self.subTest(name, wsl=wsl):
+                    self.account()
+                    config_folder().mkdir(parents=True)
+                    setup = wizard.Setup(SimpleNamespace(yes=True))
+                    setup.settings = SimpleNamespace(port=8080)
+                    linger = answer(out=f"Linger={'yes' if lingers else 'no'}\n")
+                    out = io.StringIO()
+                    with (patch.multiple(setup, serves=lambda: serves, holders=lambda: {doctor.FREE}, address=lambda: "x",
+                                         service_is_old=lambda: old, start_service=lambda *_: service,
+                                         wait_for_server=lambda _: None),
+                          patch.object(units, "call", return_value=linger), patch.object(units, "on_wsl", return_value=wsl),
+                          patch.object(wizard.subprocess, "Popen"), contextlib.redirect_stdout(out)):
+                        self.assertTrue(setup.start())
+                    text, started = out.getvalue(), old or not serves
+                    self.assertEqual(
+                        ("loginctl enable-linger" in text, "parlor-room serve" in text, units.WSL_NOTE in text),
+                        (started and service and not lingers, not service, started and wsl), text)
+
     def test_a_helper_that_no_unit_keeps_goes_to_the_unit(self):
         self.account(booted=True)
         agent = self.agent()
@@ -273,6 +321,25 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual(self.command("unit", record.id, *words, stderr=err), (2, ""))
                 self.assertIn(f"unrecognized arguments: {words[-1]}", err.getvalue())
                 self.assertEqual((self.files(record), self.running(record.id)), before)
+
+
+class WslTests(unittest.TestCase):
+    def test_wsl_is_known_by_its_variable_or_its_kernel(self):
+        kernel = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="units-"))) / "osrelease"
+        for name, variable, release, expected in (
+                ("both", "Juniper", "6.6.1-microsoft-standard-WSL2\n", True),
+                ("a shell without the variable", None, "4.4.0-19041-Microsoft\n", True),
+                ("a kernel of the person", "Juniper", "6.6.1-own\n", True),
+                ("another Linux", None, "6.6.1-generic\n", False),
+                ("no answer of the kernel", None, None, False)):
+            with self.subTest(name), patch.object(units, "KERNEL", kernel), patch.dict(os.environ):
+                os.environ.pop("WSL_DISTRO_NAME", None)
+                if variable:
+                    os.environ["WSL_DISTRO_NAME"] = variable
+                kernel.unlink(missing_ok=True)
+                if release:
+                    kernel.write_text(release)
+                self.assertIs(units.on_wsl(), expected)
 
 
 def serve(identifier):
