@@ -55,6 +55,7 @@ OPTION_KEYS = frozenset(("value", "label", "description"))
 LINK_KEYS = frozenset(("address", "host"))
 # A host as an entry names it: lower case, no scheme, no port and no user part.
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+SUBDIVISION_FLAG = re.compile(r"(\U0001f3f4)[\U000e0061-\U000e007a]+\U000e007f")
 
 
 # Every function above `_is_number` is written for this repository: the limits, the buttons of each kind, the shape of
@@ -66,8 +67,9 @@ def _joinable(character):
 
 
 def question_text_clean(value, *, multiline=False):
-    """True when `value` holds only printable text, Unicode spaces, joiners inside words or emoji, and optional
-    line breaks."""
+    """True for printable text, Unicode spaces, joined emoji, subdivision flags, and optional line breaks."""
+    # Check a complete subdivision flag as one character. The original text still goes to the page or agent.
+    value = SUBDIVISION_FLAG.sub(r"\1", value)
     for index, character in enumerate(value):
         if character.isprintable() or category(character) == "Zs" or (multiline and character in "\n\t"):
             continue

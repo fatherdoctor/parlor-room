@@ -109,6 +109,9 @@ class ValueTests(unittest.TestCase):
     def test_unicode_in_question_labels_options_and_answers(self):
         table = (
             ("joined emoji", "👩\u200d🔧", True),
+            ("subdivision flag emoji", "🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f", True),
+            ("unterminated emoji tags", "🏴\U000e0067", False),
+            ("tags outside an emoji", "a\U000e0067\U000e007fb", False),
             ("no-break space", "Prêt\u00a0?", True),
             ("narrow no-break space", "Prêt\u202f?", True),
             ("ideographic space", "確認\u3000完了", True),
