@@ -30,6 +30,10 @@ From then on, also when no member is confirmed at its newest statement, such a l
 reason `not_confirmed`, and the lines of the others go on. The roster keeps that moment. A member of this site that
 is not on the stated list, for example because the list was refused, is such a writer too.
 
+While the site of the room cannot read its access record, it says nothing of the accounts that may write here, and
+an account of this site would look like a line of nobody. `export` then raises `CheckRefusal` before it numbers or
+settles anything, as it does while the check cannot run, and the lines wait for the next pass.
+
 The text of a `hello` and of a `roster` gets the same check as a message (`held`) before the line gets a number.
 
 The bytes of an envelope and its check value are made once and stored. The number, the row and the moved cursor are
@@ -57,7 +61,8 @@ _AGENT, _OPERATOR = records.MEMBER_ROLES
 account_crossing_id = roster.account_crossing_id
 
 # Room ID -> the running exchange of the room (`running.registered`), from before its start to its end. It gives the
-# access values for the check (`secret_check`) and the accounts that may write (`people`).
+# access values for the check (`secret_check`) and the accounts that may write (`people`, or None while it cannot
+# read the access record).
 SITES = {}
 # The control types with text that a person or a configuration wrote.
 STAYS = records.UNSENT_REASONS[0]       # the `why` of a line that the check keeps here
@@ -408,7 +413,8 @@ def export(tx, pairing, check):
     """Number the local messages above `exported_through`, in the order of `seq`; return their positions. `check` is
     a `SecretCheck`. A message that stays here gets a row of `exchange_unsent` and no number. While nothing may be
     sent, the messages wait, and so they do from the first line of a waiting writer on before the first member of
-    this site is confirmed. A check that cannot run raises `CheckRefusal` before anything is numbered or settled."""
+    this site is confirmed. A check that cannot run raises `CheckRefusal` before anything is numbered or settled, and
+    so does a site that cannot say which accounts may write here."""
     if not _may_send(tx, pairing, "message"):
         return []
     pair = pairing["pair"]
@@ -421,7 +427,11 @@ def export(tx, pairing, check):
         return []
     holds_secret, partner = check.load(tx, pairing), _partner(tx, pair)
     formats, features = json.loads(partner["formats"]), json.loads(partner["features"])
-    stated, waiting = _stated(tx, pairing)
+    stated, waiting, accounts = _stated(tx, pairing)
+    if accounts is None:
+        # The site cannot read its access record, so an account of this site is on no list and in no waiting entry:
+        # its line would pass over for good, with the mark past it. Nothing is settled here; the lines wait.
+        raise CheckRefusal()
     ever_confirmed= roster.Roster(tx, pair).ever_confirmed()
     places = []
     for row in rows:
@@ -452,8 +462,9 @@ def export(tx, pairing, check):
 
 
 def _stated(tx, pairing):
-    """The confirmed crossing IDs, and the members of this site still awaiting confirmation: those with a statement,
-    and those that are not on the stated list."""
+    """The confirmed crossing IDs, the members of this site still awaiting confirmation, and the accounts that this
+    site says may write: those with a statement, and those that are not on the stated list. The last is None while
+    the site cannot read its access record: then no account of this site is known at all."""
     agents, operators, waiting = {}, {}, {}
     for member in roster.Roster(tx, pairing["pair"]).members():
         if member["site"] != roster.LOCAL:
@@ -470,11 +481,13 @@ def _stated(tx, pairing):
         name = room_roster.Profiles.shown(member, profiles)["name"] or member.handle
         waiting[_AGENT, member.member_id] = {"name": name}
     site = SITES.get(tx.room.id)
-    for account in site.people() if site is not None else ():
+    # `people` gives None while the site cannot read its access record: then no account of this site is known.
+    accounts = site.people() if site is not None else ()
+    for account in accounts or ():
         if account not in operators and (_OPERATOR, account) not in waiting:
             waiting[_OPERATOR, account] = {"name": tx.room.exchange.operator_name,
                                            "crossing_id": account_crossing_id(pairing, account)}
-    return (agents, operators), waiting
+    return (agents, operators), waiting, accounts
 
 
 def _local_chat(tx, row):
@@ -677,7 +690,7 @@ def local_outbound(tx, pair, pairing=None, unchecked=None):
     through = _cursor(tx, pair).get("exported_through")
     if through is None:
         return
-    stated, waiting = _stated(tx, pairing)
+    stated, waiting, _accounts = _stated(tx, pairing)
     if unchecked or waiting and not roster.Roster(tx, pair).ever_confirmed():
         for row in tx.execute("SELECT * FROM messages WHERE seq > ? AND seq NOT IN"
                               " (SELECT seq FROM exchange_local_removals WHERE why IS NOT NULL) ORDER BY seq", (through,)):
