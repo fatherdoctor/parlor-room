@@ -48,6 +48,7 @@ function suspendConnection() {
   source = null;
   const state = states.get(active.id);
   state.connection = "disconnected";
+  state.permissionSnapshot = null;
   if (active.kind === "room") writeRoom(active.id, current => ({ ...current, connection: "disconnected" }));
   state.pending = [];
   renderSessions();
@@ -79,6 +80,7 @@ export function connectSession() {
   const state = states.get(id);
   function setConnection(connection) {
     state.connection = connection;
+    if (connection !== "connected") state.permissionSnapshot = null;
     if (room) writeRoom(id, current => ({ ...current, connection }));
   }
   setConnection("connecting");
@@ -177,6 +179,7 @@ export function connectSession() {
     state.status = typeof snapshot.status === "string" ? snapshot.status : "";
     const previousGeneration = state.generation;
     state.generation = typeof snapshot.generation === "string" ? snapshot.generation : null;
+    state.phase = snapshot.phase;
     state.canSend = snapshot.send === true && state.generation !== null;
     if (state.canSend) state.lastGeneration = state.generation;
     state.delivery = snapshot.delivery;
@@ -250,6 +253,10 @@ export function connectSession() {
     }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];
+    // Keep the last live prompt's identity independently of local decisions that hide its card.
+    state.previousPermission = state.permissionSnapshot;
+    state.permissionSnapshot = pending.length === 1
+      ? { id: pending[0].id, turn: state.controls?.stop, generation: state.generation } : null;
     const pendingIds = new Set(pending.map(item => String(item.id)));
     for (const id of state.resolved) {
       if (!pendingIds.has(id)) state.resolved.delete(id);

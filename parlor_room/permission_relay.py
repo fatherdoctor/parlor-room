@@ -60,11 +60,11 @@ from .transcript import MAX_PERMISSION_LIST
 VERBS = ("permission_list", "permission_answer")
 
 MAX_ENTRIES = 4
-# One public entry as JSON. Four of them, `closed`, `closed_at` and the frame of the reply fit in `MAX_PERMISSION_LIST`.
-MAX_ENTRY = 16 * 1024
+MAX_ENTRY = 48 * 1024
+MAX_FORM = 16 * 1024  # Questions and plans keep their original bound.
 MAX_CHOICES = 16
 MAX_NAME = 128  # the ID of a request or a choice, and the name of a part of the context
-MAX_LINE = 20 * 1024  # one line of a producer
+MAX_LINE = 52 * 1024  # one line of a producer
 MAX_LIFETIME = 600
 MAX_ANSWERED = 4096  # the answered requests that one connection remembers
 MAX_CLOSED = 64  # the retired IDs whose word is remembered
@@ -143,7 +143,8 @@ def read_content(message):
                           **({"cut": True} if "cut" in content else {}), **form}) is not None:
             return None
         content.update(form)
-    return content if len(json.dumps({"id": "0" * 32, **content})) <= MAX_ENTRY else None
+    limit = MAX_FORM if "kind" in content else MAX_ENTRY
+    return content if len(json.dumps({"id": "0" * 32, **content})) <= limit else None
 
 
 class Attempt:
@@ -466,7 +467,7 @@ class PermissionRelay:
                     self.retire(held, "changed", GONE)
                 if content is None:
                     reason = "incomplete"
-                elif len(self.entries) >= MAX_ENTRIES:
+                elif len(self.entries) >= MAX_ENTRIES or not self.fits(self.list_reply(content), reserve=True):
                     reason = "full"
                 else:
                     self.entries[request] = Entry(request, content, time.monotonic() + message["lifetime"],
@@ -488,6 +489,26 @@ class PermissionRelay:
     def server_peer(self, uid):
         return uid == self.gate.caller_uid and separated(uid, self.gate.uid)
 
+    def list_reply(self, addition=None):
+        """Under the lock, count even answers in flight when admitting a new request."""
+        entries = [{"id": entry.id, **entry.content} for entry in self.entries.values()
+                   if addition is not None or entry.attempt is None]
+        if addition is not None:
+            entries.append({"id": "0" * 32, **addition})
+        ends = list(self.closed.items())[-MAX_LISTED_CLOSED:]
+        return {"accepted": True, "owner_generation": self.gate.generation, "permissions": entries,
+                "closed": {identifier: shown for identifier, (_, shown, _) in ends},
+                "closed_at": {identifier: second for identifier, (_, _, second) in ends}}
+
+    @staticmethod
+    def fits(reply, reserve=False):
+        # The handler adds the ID of the request and the line end.
+        if reserve:
+            # Closed records can grow after admission while other entries remain open.
+            reply = {**reply, "closed": {f"{n:032x}": UNCERTAIN for n in range(MAX_LISTED_CLOSED)},
+                     "closed_at": {f"{n:032x}": 99999999999999999999 for n in range(MAX_LISTED_CLOSED)}}
+        return len(json.dumps({"id": "0" * 32, **reply})) + 1 <= MAX_PERMISSION_LIST
+
     def list(self, uid):
         if not self.server_peer(uid):
             return {"accepted": False, "reason": REFUSED}
@@ -501,14 +522,8 @@ class PermissionRelay:
             generation = self.gate.generation
             if self.producer is not None and self.producer.generation != generation:
                 return {"accepted": False, "reason": UNAVAILABLE}
-            ends = list(self.closed.items())[-MAX_LISTED_CLOSED:]
-            reply = {"accepted": True, "owner_generation": generation,
-                     "permissions": [{"id": entry.id, **entry.content} for entry in self.entries.values()
-                                     if entry.attempt is None],
-                     "closed": {identifier: shown for identifier, (_, shown, _) in ends},
-                     "closed_at": {identifier: second for identifier, (_, _, second) in ends}}
-        # The handler adds the ID of the request, 32 characters, and the line end.
-        if len(json.dumps({"id": "0" * 32, **reply})) + 1 > MAX_PERMISSION_LIST:
+            reply = self.list_reply()
+        if not self.fits(reply):
             audit("permission_list", "too_large")
             return {"accepted": False, "reason": "too_large"}
         return reply
