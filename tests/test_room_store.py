@@ -269,6 +269,48 @@ class SchemaTests(StoreCase):
         self.assertIn("rate", expected)
 
 
+class OlderFileTests(StoreCase):
+    """A room file that an older release wrote keeps its own `messages` table, and `CREATE TABLE IF NOT EXISTS` does
+    not change it. The store gives it the columns that this release reads, so the room runs on that file; a file that
+    has lost a column that every row must hold cannot be changed in place, and the room refuses, with the name of that
+    column in the cause."""
+
+    # The columns of `messages` that an older file may not hold, and the ones that every row must hold.
+    ADDED = ("trigger_id", "standing", "outcome", "outcome_key", "for_seq", "ref_kind", "ref_id")
+    REQUIRED = ("seq", "msg_id", "sender_id", "sender_role", "client_msg_id", "kind", "body", "mentions", "created_at")
+    # What a message written after the upgrade holds in each of the columns that can arrive.
+    FILLED = {"trigger_id": "d" * 32, "standing": "local", "outcome": "uncertain",
+              "outcome_key": "k-" + "ca" * 16, "for_seq": 1, "ref_kind": "mail", "ref_id": "t-1"}
+
+    def older(self, *lacking):
+        """The file of an older release: one row that it wrote, then the columns of its `messages` table that it does
+        not hold, and a second server on the same file, which checks the tables again."""
+        self.path.unlink(missing_ok=True)
+        with store.transaction("desk") as tx:
+            stored = store.append(tx, operator(body="From the older release."))
+            for name in self.REQUIRED + self.ADDED:
+                if name in lacking:
+                    tx.execute(f"ALTER TABLE messages DROP COLUMN {name}")
+        self.start()
+        return stored
+
+    def test_an_older_room_file_gets_the_columns_this_release_reads(self):
+        for lacking in (("outcome",), ("outcome_key",), ("outcome", "outcome_key", "for_seq"), self.ADDED):
+            with self.subTest(lacking=lacking):
+                stored = self.older(*lacking)
+                # The row of the older release is still there, and the columns that arrived hold nothing in it.
+                row = self.get(stored.seq)
+                self.assertEqual((row["body"], {name: row[name] for name in lacking}),
+                                 ("From the older release.", dict.fromkeys(lacking)))
+                # A message written now fills the columns that arrived, and reads back as it was written.
+                filled = {name: self.FILLED[name] for name in lacking}
+                written = self.append(agent(2, **filled))
+                self.assertEqual({name: self.get(written.seq)[name] for name in lacking}, filled)
+        # A file that has lost a column that every row must hold cannot be changed in place.
+        self.older("mentions")
+        self.assert_refused(503, "policy_unavailable", cause="mentions")
+
+
 class MessageTests(StoreCase):
     def refused(self, message):
         with self.assertRaises(Refusal) as caught:

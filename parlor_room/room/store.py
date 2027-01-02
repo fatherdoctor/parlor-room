@@ -78,6 +78,25 @@ SCHEMA = (
         UNIQUE (sender_id, client_msg_id))""",
 )
 
+# The columns of `messages` that need no value in the rows already stored, each with the declaration that gives one to
+# an older table. A room file of an older release keeps its own `messages` table, and `CREATE TABLE IF NOT EXISTS`
+# does not change it, so `ensure_schema` gives it what it does not hold, as each module does for its own table.
+MESSAGES_ADDED = (
+    ("trigger_id", "TEXT"),
+    ("standing", "TEXT"),
+    ("outcome", "TEXT"),
+    ("outcome_key", "TEXT"),
+    ("for_seq", "INTEGER"),
+    ("ref_kind", "TEXT"),
+    ("ref_id", "TEXT"),
+)
+
+# The columns of `messages` that every row must hold. A file without one cannot be changed in place: the room refuses
+# with `503 policy_unavailable`, and the cause of that refusal names the column, as the top of this file says, instead
+# of a query that fails.
+MESSAGES_REQUIRED = ("seq", "msg_id", "sender_id", "sender_role", "client_msg_id", "kind", "body", "mentions",
+                     "created_at")
+
 
 class Transaction:
     """The open transaction of one room, which every room call takes as `tx`."""
@@ -516,11 +535,19 @@ def configure(rooms):
 
 
 def ensure_schema(tx):
-    """Create this module's tables and name the room in a new file, then run the `ensure_schema` of every other
-    module in the order of `room.MODULES`. For a room with an `exchange` block, and for no other, the modules of
-    the exchange family follow."""
+    """Create this module's tables, give the `messages` table of an older file the columns that it does not hold yet,
+    and name the room in a new file; then run the `ensure_schema` of every other module in the order of
+    `room.MODULES`. For a room with an `exchange` block, and for no other, the modules of the exchange family follow."""
     for statement in SCHEMA:
         tx.execute(statement)
+    columns = {row["name"] for row in tx.execute("PRAGMA table_info(messages)")}
+    for name in MESSAGES_REQUIRED:
+        if name not in columns:
+            raise Refusal(503, "policy_unavailable") from ValueError(
+                f"The messages table of this room has no {name}, which every row must hold")
+    for name, declaration in MESSAGES_ADDED:
+        if name not in columns:
+            tx.execute(f"ALTER TABLE messages ADD COLUMN {name} {declaration}")
     tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('store', 1)")
     for key, value in (("room_id", tx.room.id), ("room_generation", secrets.token_hex(16))):
         tx.execute("INSERT OR IGNORE INTO room_meta (key, value) VALUES (?, ?)", (key, value))
