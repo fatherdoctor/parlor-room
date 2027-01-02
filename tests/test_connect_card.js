@@ -23,6 +23,8 @@ const TABLET = { id: "0000000000000002", kind: "tablet", name: null, age_seconds
 const agentOf = label => ({ id: `claude-${label.toLowerCase()}`, label, program: "claude", folder: "~/work", handle: label.toLowerCase(),
   state: "asks", running: true, can_write: true, can_wake: true, why: null, write: false, wake: false, since: 1766412000 });
 const refuse = (status, error) => ({ status, json: { error } });
+const QUARRY = { id: "quarry", label: "Quarry", kind: "room", form: "group", room_kind: "local" };
+const RIVET = { id: "rivet", label: "Rivet", provider: "claude", send: true };
 
 async function until(check, words) {
   for (const end = Date.now() + 5000; !await check(); await new Promise(resolve => setTimeout(resolve, 30))) {
@@ -31,9 +33,10 @@ async function until(check, words) {
 }
 
 // `approve` and `deny` are the answers of the two routes; an approval first asks for the touch. `server.hold` is a promise
-// that the next lists wait for: what they say is of the moment when the page asked.
+// that the next lists wait for: what they say is of the moment when the page asked. With `opens` false the drawer of a phone
+// stays closed, as a person finds it.
 async function withPage(run, { me = person(), waiting = [PC], accounts = [KITE], agents = [], width = 1280,
-  approve = { json: { ok: true } }, deny = { json: { ok: true } } } = {}) {
+  sessions = [QUARRY], hash = "", opens = true, approve = { json: { ok: true } }, deny = { json: { ok: true } } } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const page = await browser.newPage({ viewport: { width, height: 740 } });
@@ -58,7 +61,7 @@ async function withPage(run, { me = person(), waiting = [PC], accounts = [KITE],
       const { pathname } = new URL(route.request().url());
       if (pathname === "/api/me") return route.fulfill({ json: me });
       if (pathname === "/api/sessions") {
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [{ id: "quarry", label: "Quarry", kind: "room", form: "group", room_kind: "local" }] } });
+        return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
       }
       if (pathname === "/api/agents") {
         server.agentsAsked += 1;
@@ -84,10 +87,10 @@ async function withPage(run, { me = person(), waiting = [PC], accounts = [KITE],
       if (pathname.startsWith("/api/")) return route.fulfill(refuse(404, "none"));
       return serveApp(route, pathname);
     });
-    await page.goto(`${origin}/`);
-    await page.locator('#session-list [data-session="quarry"]').waitFor({ state: "attached" });
+    await page.goto(`${origin}/${hash}`);
+    await page.locator(`#session-list [data-session="${sessions[0].id}"]`).waitFor({ state: "attached" });
     const place = page.locator(width < 705 ? "#session-drawer" : "#session-rail");
-    if (width < 705) await page.locator("#open-sessions").click();
+    if (width < 705 && opens) await page.locator("#open-sessions").click();
     const readList = () => page.evaluate(async () => (await import("/sessions/ui-sessions.js")).refreshSessionSummaries());
     await run({
       page, server, place, readList,
@@ -325,6 +328,57 @@ test("a Not me that the server did not take brings the card back with a line", a
     await said.waitFor();
     await cardOf(PC).waitFor();
   }, { deny: refuse(500, "broken") });
+});
+
+test("a phone with a chat open shows that a device waits, and one press leads to its numbers", async () => {
+  for (const [name, options] of [
+    ["the only chat, a room", {}],
+    ["the only chat, an agent", { sessions: [RIVET] }],
+    ["a bookmark of one of two chats", { sessions: [QUARRY, RIVET], hash: "#s=rivet" }],
+    ["a search was left in the drawer", { searched: true }],
+  ]) {
+    const { searched, ...site } = options;
+    await withPage(async ({ page, server, cardOf, refresh }) => {
+      const button = page.getByRole("button", { name: /wants to connect/ });
+      const close = page.locator("#session-drawer").getByRole("button", { name: "Close", exact: true });
+      if (searched) {
+        await page.locator("#open-sessions").click();
+        await page.locator("#session-drawer").getByRole("searchbox").fill("value");
+        await close.click();
+      }
+      await refresh();
+      assert.equal(await button.count(), 0, `${name}: nothing waits`);
+      server.waiting = [PC];
+      await refresh();
+      await button.waitFor();
+      const [top, chat] = [await button.boundingBox(), await page.locator(".conversation").boundingBox()];
+      assert.ok(top.height >= 44 && top.x >= 0 && top.x + top.width <= 390, `${name}: room for a finger`);
+      assert.ok(top.y >= 0 && top.y + top.height <= chat.y && chat.y + chat.height <= 740, `${name}: it covers nothing`);
+      await button.click();
+      await number(cardOf(PC), "47").waitFor();
+      await notMe(cardOf(PC)).click();
+      await cardOf(PC).waitFor({ state: "detached" });
+      await close.click();
+      await until(async () => await button.count() === 0, `${name}: the button goes with the request`);
+    }, { width: 390, waiting: [], opens: false, ...site });
+  }
+});
+
+test("the button above the chat is not there when the card is in sight or the person may not approve", async () => {
+  for (const [name, options, card] of [
+    ["a phone on its list", { width: 390, sessions: [QUARRY, RIVET] }, true],
+    ["a wide page", { width: 1280 }, true],
+    ["an operator", { width: 390, me: person("operator") }, false],
+  ]) {
+    await withPage(async ({ page, readList }) => {
+      const inRail = page.locator("#session-rail .connect-card");
+      if (card) await inRail.waitFor();
+      await readList();
+      await page.waitForTimeout(200);
+      assert.equal(await inRail.count(), card ? 1 : 0, name);
+      assert.equal(await page.getByRole("button", { name: /wants to connect/ }).count(), 0, name);
+    }, { opens: false, ...options });
+  }
 });
 
 test("at 390 px the four numbers stand in one line, and each button has room for a finger", async () => {
