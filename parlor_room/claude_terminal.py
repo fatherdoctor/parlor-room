@@ -18,7 +18,6 @@ and the key is not seen (docs/security-model.md, "Input gates").
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -35,7 +34,7 @@ from . import files, pictures
 from .audit import audit
 from .claude_terminal_parts import (
     LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
-    bare, claude_screen_for_send, drawn_row, last_number, read_agent_box, shown_number,
+    bare, claude_screen_for_send, drawn_row, join_box_rows, last_number, read_agent_box, shown_number,
 )
 from .latest_turn import NO_TURN, LatestTurn
 from .local_socket import clear_socket, peer_identity, unix_server
@@ -291,7 +290,8 @@ class ShowGate(RegisteredGate):
             if left and left[1:] != (self.box_identity(), box):
                 self.box_left = left = None
             unavailable = "narrow" if not wide else "unreadable" if place[4] is None else None
-            return {"text": text, "pictures": pictures, "fingerprint": fingerprint, "aside": aside,
+            return {"text": join_box_rows(text, place[3][0] - 2) if place[3] else text, "pictures": pictures,
+                    "fingerprint": fingerprint, "aside": aside,
                     "clear": bool(box) and not aside and wide and place[4] is not None,
                     "restore": not box and aside and wide and place[4] is not None,
                     **({"reason": unavailable} if unavailable else {}),

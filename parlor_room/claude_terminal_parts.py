@@ -48,6 +48,20 @@ def bare(text):
     return "".join(text.split())
 
 
+def join_box_rows(text, width):
+    """Recover draft lines from the displayed text rows, after removing the two prompt cells."""
+    rows = text.split("\n")
+    draft = [rows[0]]
+    for previous, current in zip(rows, rows[1:]):
+        free = width - cells(previous)
+        words = current.split()
+        gap = "\n"
+        if previous.strip() and words and cells(words[0]) > free:
+            gap = " " if free > 0 else ""
+        draft.extend((gap, current))
+    return "".join(draft)
+
+
 class PictureBoxRedrawing(ValueError):
     """The composer is visible but its cursor does not agree with its text."""
 
@@ -125,6 +139,7 @@ def box_screen_condition(gate, reader, rows, top, bottom):
         # tmux names only the first row that fits. A blank row that also stands higher cannot be named, and neither can
         # a repeated row of the conversation over the box: the fingerprint alone holds those. A text in the box, a
         # row under it and the sign of a saved draft or of pictures stay required, so a repeated one refuses the key.
+        # Typing in an unnamed blank draft row and returning the cursor between the fingerprint check and key can escape detection.
         row = literal[at]
         inside = top < at <= bottom
         if is_rule_line(row) and not inside:

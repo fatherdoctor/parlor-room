@@ -25,6 +25,7 @@ from parlor_room.access import COOKIE
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.terminal_gate import SIZE_FORMAT
+from parlor_room.terminal_readiness import cells
 from picture_delivery_rig import DeliveryRig, batch
 from test_claude_terminal import QUESTIONS, ClaudeGateFixture, FakeTerminal
 
@@ -121,6 +122,25 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
                 self.assertEqual(self.terminal.draft, draft)
         # A sign that the end of a row broke is a picture, and no text.
         self.assertEqual(self.gate.box_parts("a note\n[Image\n#1]"), ("a note\n", 1))
+
+    def test_look_recovers_lines_from_display_rows(self):
+        address = "https://example.test/" + "a" * 97 + "b" * 118
+        sentence = "Moss " * 23 + "is"
+        wide = "界" * 58 + "a"
+        rule = "─" * self.terminal.columns
+        for name, rows, expected in (
+            ("address", [address[:118], address[118:], "end"], address + "end"),
+            ("word wrap", [sentence, "ready."], sentence + " ready."),
+            ("line end", ["Kite", "Moss"], "Kite\nMoss"),
+            ("blank row", [address[:118], "", "Moss"], address[:118] + "\n\nMoss"),
+            ("wide cells", [wide, "界"], wide + " 界"),
+        ):
+            with self.subTest(name):
+                self.terminal.rows = [rule, "> " + rows[0],
+                                      *("  " + row if row else "" for row in rows[1:]), rule, "Ready"]
+                self.terminal.cursor = (2 + cells(rows[-1]), len(rows))
+                self.assertEqual(self.look()["text"], expected)
+                self.assertEqual(self.terminal.keys, [])
 
     def test_a_clear_and_a_restore_under_a_conversation(self):
         """Blank rows and a repeated row stand over the box, as in each real conversation."""
