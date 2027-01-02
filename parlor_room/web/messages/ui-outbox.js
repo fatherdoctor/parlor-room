@@ -671,6 +671,7 @@ export function drawAgentBox(session, state, redraw) {
   if (!strip) {
     strip = agentBoxNode("section", "", { id: "agent-box", className: "draft-recovery", hidden: true });
     strip.setAttribute("aria-label", "The agent's box");
+    strip.style.maxHeight = "42vh";
     form.before(strip);
   }
   if (session.send !== true || state.agentBox?.generation !== state.generation) state.agentBox = null;
@@ -698,7 +699,9 @@ export function drawAgentBox(session, state, redraw) {
   if (look?.masked) parts.push(agentBoxNode("p", AGENT_BOX_MASKED));
   if (look?.text) {
     const text = agentBoxNode("p", look.text);
-    Object.assign(text.style, { whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
+    // A long draft scrolls by itself, so the buttons below it stay in view.
+    Object.assign(text.style, { whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "14vh", overflowY: "auto" });
+    text.tabIndex = 0;
     parts.push(text);
   }
   if (copy) {

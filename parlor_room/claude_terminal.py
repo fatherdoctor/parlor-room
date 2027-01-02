@@ -33,7 +33,7 @@ from types import SimpleNamespace
 from . import files, pictures
 from .audit import audit
 from .claude_terminal_parts import (
-    LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
+    BOX_MARGIN, LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
     bare, claude_screen_for_send, drawn_row, join_box_rows, last_number, read_agent_box, shown_number,
 )
 from .latest_turn import NO_TURN, LatestTurn
@@ -285,7 +285,7 @@ class ShowGate(RegisteredGate):
         restore = verb == "box_restore"
         if verb == "box_look":
             self.box_salt = mark
-            text, pictures = self.box_parts(box, place[3][0] - 2 if place[3] else None)
+            text, pictures = self.box_parts(box, place[3][0] - BOX_MARGIN if place[3] else None)
             left = self.box_left
             if left and left[1:] != (self.box_identity(), box):
                 self.box_left = left = None

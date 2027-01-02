@@ -58,7 +58,7 @@ function page(scenario) {
       const button = this.buttons()[index];
       assert.ok(button);
       if (!button.disabled) button.onclick();
-      await new Promise(resolve => setImmediate(resolve));
+      do await new Promise(resolve => setImmediate(resolve)); while (state.agentBox?.busy);
     },
   };
 }

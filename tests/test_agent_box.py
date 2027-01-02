@@ -124,20 +124,22 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
         self.assertEqual(self.gate.box_parts("a note\n[Image\n#1]", 118), ("a note\n", 1))
 
     def test_look_recovers_lines_from_display_rows(self):
-        address = "https://example.test/" + "a" * 97 + "b" * 118
+        address = "https://example.test/" + "a" * 95 + "b" * 116
         sentence = "Moss " * 23 + "is"
-        wide = "界" * 58 + "a"
-        accented = "a" * 116 + "e\u0301"
+        wide = "界" * 57 + "a"
+        accented = "a" * 114 + "e\u0301"
         rule = "─" * self.terminal.columns
         for name, rows, expected in (
-            ("address", [address[:118], address[118:], "end"], address + "end"),
+            ("address", [address[:116], address[116:], "end"], address + "end"),
             ("word wrap", [sentence, "ready."], sentence + " ready."),
             ("line end", ["Kite", "Moss"], "Kite\nMoss"),
-            ("blank row", [address[:118], "", "Moss"], address[:118] + "\n\nMoss"),
-            ("wide cells", [wide, "界"], wide + " 界"),
+            ("blank row", [address[:116], "", "Moss"], address[:116] + "\n\nMoss"),
+            ("wide cells", [wide, "界"], wide + "界"),
             ("combining accent in a wrapped row", [accented, "is"], accented + " is"),
             ("a word that fits only without its space", ["Moss " * 22 + "Kite i", "is"], "Moss " * 22 + "Kite i is"),
-            ("address behind a picture", ["[Image #1] " + address[:107], address[107:225], address[225:]], address),
+            ("a word that would just fill the row", ["Moss " * 21 + "Kite", "Juniper"], "Moss " * 21 + "Kite Juniper"),
+            ("a line that ends a little earlier", ["Moss " * 21 + "Kite", "Rivet"], "Moss " * 21 + "Kite\nRivet"),
+            ("address behind a picture", ["[Image #1] " + address[:105], address[105:221], address[221:]], address),
             ("sentence behind a picture", ["[Image #1]" + " Moss" * 21, "ready."], "Moss " * 21 + "ready."),
         ):
             with self.subTest(name):

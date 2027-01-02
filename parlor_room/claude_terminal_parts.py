@@ -22,6 +22,9 @@ from .transcript_parts import claude_typed, line_feeds, same_text
 # Separate waits let a picture sign and pasted text be verified independently.
 TEXT_WAIT = 1.5
 SIGN_WAIT = TEXT_WAIT
+# The cells of a pane that no text of the box takes: two before a row, and two that Claude Code 2.1.358 leaves free at
+# its end (measured at 80, 120 and 200 columns).
+BOX_MARGIN = 4
 # The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
 # life, also those that were never sent, so the number says nothing about this message.
 IMAGE_NUMBER = re.compile(r"\[Image #(\d+)\]")
@@ -50,8 +53,9 @@ def bare(text):
 
 
 def join_box_rows(text, width):
-    """Recover draft lines from the displayed rows, after removing the two prompt cells. A word behind a text needs one
-    more cell for its space. Without a width the rows stay as they are."""
+    """Recover draft lines from the displayed rows, after removing the two prompt cells. `width` is what a row can hold.
+    Claude Code 2.1.358 moves a word and its space down also when both would just fill the row, and it cuts only a word
+    that is longer than a row. Without a width the rows stay as they are."""
     if width is None:
         return text
 
@@ -61,11 +65,12 @@ def join_box_rows(text, width):
     rows = text.split("\n")
     draft = [rows[0]]
     for previous, current in zip(rows, rows[1:]):
-        free = width - display_cells(previous)
-        words = current.split()
+        used, words = display_cells(previous), current.split()
         gap = "\n"
-        if previous.strip() and words and display_cells(words[0]) >= free:
-            gap = " " if free > 0 else ""
+        if previous.strip() and words and used + 1 + display_cells(words[0]) >= width:
+            full = used + display_cells(words[0][0]) > width
+            long = display_cells(previous.split()[-1]) + display_cells(words[0]) > width
+            gap = "" if full and long else " "
         draft.extend((gap, current))
     return "".join(draft)
 
