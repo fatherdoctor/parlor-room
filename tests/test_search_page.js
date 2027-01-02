@@ -374,6 +374,7 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
     ["one table row with code in its cells", "…`ebb` | ", "tide", " | `slack` | north…", "…ebb tide slack north…"],
     ["a first table row cut at its end", "| name | ", "tide", " | twelve and mo…", " name tide twelve and mo…"],
     ["a last table row cut at its start", "…ebb | ", "tide", " | 12 |", "…ebb tide 12 "],
+    ["a compact table row", "|ebb|", "tide", "|", " ebb tide "],
     ["a table without outer pipes", "Name | Value --- | --- ", "tide", " | 12", "Name Value tide 12"],
     ["a table cut at its divider", "…--- | :---: | ", "tide", " | 12", "… tide 12"],
     ["a command cut at both ends", "…cat notes | grep ", "tide", " | sort | uniq…", "…cat notes | grep tide | sort | uniq…"],

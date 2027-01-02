@@ -35,7 +35,7 @@ function When({ timestamp }) {
 
 // What shows a table for sure: the end of one row and the start of the next, two divider cells, or a row whose outer pipe
 // is the first or the last character of the message.
-const TABLE = [/\| +\|/, /(?:^|[\s|…]):?-{2,}:? ?\| ?:?-{2,}:?(?=[\s|…]|$)/, /^\|\s[^|]+\|/, /\|[^|]+\s\|$/];
+const TABLE = [/\| +\|/, /(?:^|[\s|…]):?-{2,}:? ?\| ?:?-{2,}:?(?=[\s|…]|$)/, /^\|\s[^|]+\|/, /\|[^|]+\s\|$/, /^\|[^|]+\|[^|]+\|$/];
 // What shows that spaced pipes belong to code: its punctuation, an option, a variable, or a usual command after a pipe.
 const CODE = /[`{};=\\]|\s--?[A-Za-z]|\$[A-Za-z_(]|\|\s(?:awk|bash|cat|cut|grep|head|jq|less|perl|python3?|rg|sed|sh|sort|tail|tee|tr|uniq|wc|xargs)\b/;
 // The opening of a code block with its language. The server folds the line break after it into a space.
