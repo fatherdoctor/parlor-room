@@ -98,6 +98,7 @@ class LookTests(unittest.TestCase):
         self.got = []
         self.now = 5000.0
         self.count = 0
+        self.mode = "passkey"
 
     def stand_in(self, kind, answer, path=None):
         self.count += 1
@@ -109,7 +110,8 @@ class LookTests(unittest.TestCase):
 
     def health(self, rows):
         """The looks of a page that starts now, with these checked rows of its linked sessions."""
-        settings = SimpleNamespace(sessions=dict.fromkeys(rows), registry=SimpleNamespace(rows=rows))
+        settings = SimpleNamespace(sessions=dict.fromkeys(rows), registry=SimpleNamespace(rows=rows),
+                                   access=SimpleNamespace(mode=lambda: self.mode))
         health = Health(settings, clock=lambda: self.now)
         health.look_seconds, health.lost_seconds = LOOK_SECONDS, LOST_SECONDS
         return health
@@ -333,6 +335,19 @@ class LookTests(unittest.TestCase):
         self.assertEqual({name: (health.status(name, name), health.line(name)) for name in ("asks", "read", "linked")},
                          {"asks": (RECONNECTING, local), "read": (None, None),
                           "linked": (None, SENTENCES["no_helper"])})
+
+    def test_the_sentence_names_settings_only_where_settings_can_repair(self):
+        path = self.stand_in("wake", ABSENT)
+        row = self.row("wake", path)
+        for program, uid, mode, offered in (("claude", UID, "passkey", True), ("agy", UID, "passkey", True),
+                                            ("codex", UID, "passkey", False), ("claude", UID, "link", False),
+                                            ("claude", UID, None, False), ("claude", UID + 1, "passkey", False)):
+            with self.subTest(program=program, mode=mode, own=uid == UID):
+                self.mode = mode
+                health = self.health({"rivet": {**row, "owner_uid": uid, "asks": {**row["asks"], "program": program}}})
+                self.assertEqual(health.repairs("rivet"), offered)
+                expected = SENTENCES["no_helper"] + (" Connect it again in Settings." if offered else "")
+                self.assertEqual(health.sentence("rivet", "no_helper"), expected)
 
     def test_an_away_row_did_not_come_back_also_when_the_page_started_meanwhile(self):
         health = self.health({"rivet": {"owner_uid": UID, "away": True}})

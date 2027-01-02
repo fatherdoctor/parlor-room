@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import registry
 from ..config_store import write_atomic
-from ..link_health import SENTENCES
+from ..link_health import REPAIRED, SENTENCES
 from ..room.pipeline import Refusal
 from ..routes import Response
 from . import find, join, member_files, powers, start_agent, units
@@ -78,8 +78,7 @@ def verified(settings, name):
     require(not held.line() and answer and answer.state == "allowed" and answer.owner_uid == uid
             and answer.token_sha256 == row.get("token_sha256") and name in table.links)
     program = row["asks"]["program"]
-    # A Codex registration authenticates a read socket only. Its health reply has no thread ID.
-    require(program in ("claude", "agy") and row["provider"] == join.PROVIDERS[program]
+    require(program in REPAIRED and row["provider"] == join.PROVIDERS[program]
             and row.get("owner_process") and row.get("wake_socket") and row["asks"]["wake"], "not_here")
     # Resolve the registration through the registry. No member file chooses a file for the server to replace.
     source = next((key for key, (_, identifier, _) in table.fingerprints.items() if identifier == name), None)
@@ -123,6 +122,13 @@ def verified(settings, name):
     return link
 
 
+def names_conversation(argv, options):
+    """Whether these arguments of a program open exactly the conversation of `options`, an option and its ID. Other
+    options can stand before and behind them. The option twice proves nothing."""
+    at = [place for place, word in enumerate(argv) if word == options[0]]
+    return len(at) == 1 and list(argv[at[0]:at[0] + 2]) == options
+
+
 def matches(link, found):
     """An unknown conversation cannot prove that opening another copy is safe."""
     fits, uncertain = [], False
@@ -135,7 +141,7 @@ def matches(link, found):
             process = find.read_process(Path("/proc") / str(agent.pid), agent.pid)
             if process and process.start_ticks == agent.start_ticks and process.uid == link.answer.owner_uid:
                 if (member_files.process_of(agent) == link.data["owner_process"]
-                        or link.options() and list(process.argv[-2:]) == link.options()):
+                        or link.options() and names_conversation(process.argv, link.options())):
                     path = link.transcript
         if not path:
             uncertain = True
@@ -199,7 +205,7 @@ def describe(request, rows):
             row["fault"] = SENTENCES[word]
         elif not row["running"]:
             row["fault"] = SENTENCES["none"]
-        if request.device.mode != "passkey":
+        if request.device.mode != "passkey" or not settings.health.repairs(name):
             continue
         try:
             with held.lock:

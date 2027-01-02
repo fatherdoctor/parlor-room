@@ -37,6 +37,8 @@ UNKNOWN = "unknown"
 BACK = "back"
 # Each word of a failed look and the one sentence of the row for it. The words of a gate and a wake endpoint are those
 # of `terminal_owner.SEARCH_WORDS`, written again here because that file needs Linux.
+# The programs whose link Settings can repair. A Codex registration names no thread, so nothing proves its conversation.
+REPAIRED = ("claude", "agy")
 SENTENCES = {
     NONE: "Its session does not run.",
     "no_name": "Its session does not run.",
@@ -191,9 +193,15 @@ class Health:
         self.guard = threading.Lock()
         self.ended = None  # the event that ends the thread of the looks
 
-    def sentence(self, session_id, word):
+    def repairs(self, session_id):
+        """Whether Settings can offer a repair for this session at all: it is a link of the account of the page, of a
+        program that `onboard/repair.py` repairs, on a site that signs in with passkeys."""
         row = self.settings.registry.rows.get(session_id, {})
-        if word != "old_server" and row.get("asks") and row.get("owner_uid") == os.geteuid():
+        return (row.get("owner_uid") == os.geteuid() and (row.get("asks") or {}).get("program") in REPAIRED
+                and self.settings.access.mode() == "passkey")
+
+    def sentence(self, session_id, word):
+        if word != "old_server" and self.repairs(session_id):
             return SENTENCES[word] + " Connect it again in Settings."
         return SENTENCES[word]
 

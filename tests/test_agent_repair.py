@@ -180,6 +180,26 @@ class RepairTests(PasskeySite):
         self.finish("done")
         self.start.assert_called_once_with("agy", self.agent.folder, ["--conversation", self.identifier], ())
 
+    def test_agy_is_known_by_the_conversation_in_its_arguments(self):
+        self.register("agy")
+        self.allow()
+        option, other = "--conversation", str(uuid.uuid4())
+        again = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(again.wait)
+        self.addCleanup(again.kill)
+        ticks = process_start(again.pid)
+        # Another process than the one of the link, and no record of its conversation.
+        self.found = [replace(self.agent, pid=again.pid, start_ticks=ticks, conversation=None)]
+        for argv, known in (((option, self.identifier), True), ((option, self.identifier, "--model", "high"), True),
+                            (("--model", "high", option, self.identifier, "--sandbox"), True),
+                            ((option, other, "--model", "high"), False), (("--model", "high"), False),
+                            ((option, other, option, self.identifier), False), ((self.identifier, option), False)):
+            with self.subTest(argv=argv):
+                process = replace(find.read_process(Path("/proc") / str(again.pid), again.pid), argv=("agy", *argv))
+                with patch.object(find, "read_process", return_value=process):
+                    row = self.row()
+                self.assertEqual((row.get("can_repair"), row.get("repair")), (True, "connect") if known else (None, None))
+
     def test_choice_is_bound_to_live_process(self):
         self.register()
         self.allow()
