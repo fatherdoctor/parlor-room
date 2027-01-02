@@ -4,7 +4,7 @@ const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
 
-const code = moduleScript("core/status-words.js") + declarations(["STALE_DRAFT", "WRITE_OFF", "setNotice", "textElement",
+const code = moduleScript("core/status-words.js") + declarations(["STALE_DRAFT", "PICTURE_ASIDE", "WRITE_OFF", "setNotice", "textElement",
   "sendBlockReason", "hasPermissionPrompt", "visibleBlockReason", "renderActivity", "renderTurnControls", "STOP_WAIT_MS",
   "turnIsOver", "judgeStop", "stopTurn", "renderFooter"]);
 
