@@ -12,7 +12,7 @@ import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import pictures
+from . import files, pictures
 from .audit import audit
 from .terminal_gate import CURSOR_FORMAT, VIM_BADGES
 from .terminal_gate_parts import BOX_VERBS, box_rows_condition, guarded_box_key
@@ -252,21 +252,27 @@ class PictureSend:
             raise ValueError
         return seen
 
-    def text_fits(self, box, before, message):
-        """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
-        one there. It folds a long text into a sign with the number of its line breaks."""
-        number = last_number(before)
-        if number is None:
-            return shows(box, before + message)
-        if any(shows(box, before + gap + message) for gap in ("", " ")):
+    def text_fits(self, box, before, message, number=None):
+        """True when the box holds `before` and the text, or its folded paste sign.
+
+        Claude Code shows one picture reference as it is, and folds a longer paste (such as two references) into
+        `[Pasted text #N +K lines]`. A check of the box accepts both. tmux drops trailing spaces at the end of
+        captured rows, so non-final lines compare without them."""
+        gaps = ("", " ") if before else ("",)
+        rows = message.split("\n")
+        captured = "\n".join((*((row.rstrip(" ")) for row in rows[:-1]), rows[-1]))
+        if any(shows(box, before + gap + captured) for gap in gaps):
             return True
+        if number is None:
+            found = last_number(before)
+            number = 0 if found is None else int(found)
         folded = PASTED_SIGN.search(bare(box))
-        if not folded or int(folded[1]) <= int(number):
+        if not folded or int(folded[1]) <= number:
             return False
         breaks = message.count("\n")
         lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
         sign = f"[Pasted text #{folded[1]}{lines}]"
-        return any(shows(box, before + gap + sign) for gap in ("", " "))
+        return any(shows(box, before + gap + sign) for gap in gaps)
 
     def new_sign(self, number):
         """A box that holds what we typed, one space at most before it, and one picture sign whose number is larger
@@ -374,8 +380,9 @@ class PictureSend:
     def leftover(self, submission):
         if self.placement is None or self.ours is None:
             return None
-        identity, signs = self.placement
-        if tuple(map(int, IMAGE_NUMBER.findall(self.ours))) == signs:
+        identity, names, body = self.placement
+        found = files.attached(self.ours, picture=True)
+        if (found and tuple(found[1]) == names) or (self.ours and bare(self.ours) == bare(body)):
             return submission, identity, self.ours
         return None
 
@@ -383,8 +390,17 @@ class PictureSend:
         attempt = self.attempt
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
         try:
-            # Claude Code counts the pictures of its whole session, so the sign of this send takes the number that
-            # comes after the number that the box shows before it.
+            # Verify every picture is on disk with its digest before touching the box, then send the words and the
+            # references as one ordinary text paste with no image swap.
+            paths = pictures.checked_paths(attempt)
+            if any(not path.isprintable() or '"' in path for path in paths):
+                return False
+            body = files.references(message, paths, "claude")
+            expected = [Path(path).name for path in paths]
+            if files.attached(body, picture=True) != (message, expected):
+                return False
+            # Claude Code counts pasted texts and pictures together across the session, so a folded paste takes a
+            # number larger than any sign already shown in the box.
             number = shown_number(box)
             if box:
                 attempt.reason = "draft"
@@ -393,18 +409,8 @@ class PictureSend:
                 attempt.aside = True
                 self.expect(("",), (box,))
                 attempt.reason = ""
-            signs = []
-            for path in pictures.checked_paths(attempt):
-                if not path.isprintable():
-                    return False
-                self.paste(path, self.new_sign(number), SIGN_WAIT, picture=True)
-                number = shown_number(self.ours)
-                signs.append(number)
-            if signs and len(signs) == len(attempt.files):
-                self.placement = self.gate.box_identity(), tuple(signs)
-            if message:
-                before = self.ours
-                self.paste(message, lambda box: self.text_fits(box, before, message))
+            self.placement = self.gate.box_identity(), tuple(expected), body
+            self.paste(body, lambda seen: self.text_fits(seen, "", body, number), SIGN_WAIT)
             sent = self.guarded("Enter")
             if sent:
                 attempt.aside = False
@@ -492,7 +498,12 @@ class AgentBox:
 
     def box_parts(self, box, width):
         """`(text, pictures)` of a box as its reader gives it. The rows are joined while the signs still fill them."""
-        return IMAGE_SIGN.sub("", join_box_rows(box, width)), len(IMAGE_SIGN.findall(box))
+        joined = join_box_rows(box, width)
+        if signs := IMAGE_SIGN.findall(box):
+            return IMAGE_SIGN.sub("", joined), len(signs)
+        if found := files.attached(joined, picture=True):
+            return found[0], len(found[1])
+        return joined, 0
 
     def box_key(self, box):
         """The key that takes the next part out of a box that holds something."""

@@ -417,9 +417,8 @@ def reference(path, provider):
 def references(text, paths, provider):
     """The message with the references of its attachments: one line after a blank line for each path, in the order in
     which they were attached. The form of one file and of many pictures is this one form."""
-    for path in paths:
-        text = f"{text}\n\n{reference(path, provider)}"
-    return text
+    lines = [reference(path, provider) for path in paths]
+    return "\n\n".join((text, *lines) if text else lines)
 
 
 def shown(text):
@@ -465,6 +464,6 @@ def hide_references(event, names):
     """Take the lines that name the pictures of a message of the person out of its text, when they name exactly
     `names`, in their order. Any other text stays as it is: what it names is not the picture of this message."""
     if event.get("role") == "user" and isinstance(event.get("text"), str):
-        found = attached(event["text"].strip())
+        found = attached(event["text"].strip("\n"))
         if found and found[1] == names:
             event["text"] = found[0]

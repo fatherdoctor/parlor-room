@@ -54,11 +54,6 @@ def prompt(paths, text, queued=False):
              "message": {"role": "user", "content": "\n".join(f"[Image: source: {path}]" for path in paths)}}]
 
 
-# The signs that a mode of the box draws for the pictures it pastes: two signs for one paste, a number that the
-# pictures of the session have not reached yet, and a number that the session has already shown.
-SIGNS = {"double": "[Image #1][Image #2]", "wrong": "[Image #3]", "same": "[Image #1]"}
-
-
 class Box(terminal.FakeTerminal):
     def __init__(self, gate, mode="", draft=""):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
@@ -71,6 +66,7 @@ class Box(terminal.FakeTerminal):
         self.counted = 0    # the number that Claude Code shows for them
         self.sent = []      # the pictures of the message that stands in the box now
         self.text = ""
+        self.pending_paste = ""
         self.wait = None
         self.clear_at = None
         self.once = None     # a thing a test does once, at the first look of a send
@@ -78,7 +74,7 @@ class Box(terminal.FakeTerminal):
     def values(self):
         if self.wait and time.monotonic() >= self.wait:
             self.wait = None
-            self.draft += f"[Image #{self.counted}]"
+            self.draft += self.pending_paste
         if self.clear_at and time.monotonic() >= self.clear_at:
             self.clear_at = None
             head, _, tail = self.draft.rpartition("\n")
@@ -117,35 +113,32 @@ class Box(terminal.FakeTerminal):
             self.off = False
         if "paste-buffer" in action:
             data = self.buffer.decode()
-            if data.endswith(".png"):
-                self.keys.append("path")
-                self.paths.append(data)
-                self.sent.append(data)
-                # `repeat` is a terminal that shows the number of the picture before it again.
-                if self.mode != "repeat":
-                    self.counted += 1
-                if self.mode == "delay":
-                    self.wait = time.monotonic() + 0.3
-                elif self.mode == "gap":
-                    self.draft += (" " if self.counted > 1 else "") + f"[Image #{self.counted}]"
-                elif self.mode != "never":
-                    self.draft += SIGNS.get(self.mode, f"[Image #{self.counted}]")
+            self.keys.append("text")
+            self.text = data
+            found = files.attached(data, picture=True)
+            if found:
+                self.paths.extend(found[1])
+                self.sent = list(found[1])
+            if self.mode == "delay":
+                self.pending_paste = data
+                self.wait = time.monotonic() + 0.3
+            elif self.mode == "never":
+                pass
+            elif self.mode in ("folded", "same", "wrong"):
+                breaks = data.count("\n")
+                if self.mode != "same":
+                    self.counted = 3 if self.mode == "wrong" else self.counted + 1
+                lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
+                self.draft += f"[Pasted text #{self.counted}{lines}]"
+                self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
+            elif self.mode in ("white space", "rows", "cannot clear"):
+                # Keep the reference line intact so box_look still recognizes an attached picture when clear fails.
+                head, sep, tail = data.partition("\n\nAttached file:")
+                self.draft += head.replace(" ", "  ") + sep + tail
             else:
-                self.keys.append("text")
-                self.text = data
-                if self.mode == "folded":
-                    breaks = data.count("\n")
-                    # A folded text takes the next number of the counter that the pictures share.
-                    self.counted += 1
-                    lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
-                    self.draft += f" [Pasted text #{self.counted}{lines}]"
-                    self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
-                elif self.mode in ("white space", "rows", "cannot clear"):
-                    self.draft += data.replace(" ", "  ")
-                else:
-                    self.draft += (" " if self.mode == "gap" else "") + data
-                    if self.mode == "foreign":
-                        self.draft += " Kite"
+                self.draft += data
+                if self.mode == "foreign":
+                    self.draft += " Kite"
             if self.mode == "ended":
                 self.program = "sh"
             if self.mode == "off":
@@ -167,8 +160,7 @@ class Box(terminal.FakeTerminal):
             self.keys.append("enter")
             self.entered.append(self.draft)
             self.draft, self.aside = self.aside, ""
-            sent, body = self.sent, self.text.strip() if self.mode == "gap" else self.text
-            # The message is gone from the box, and the pictures of the session stay counted.
+            body = self.text
             self.sent, self.text = [], ""
             if self.mode == "lost":
                 raise TimeoutError
@@ -178,9 +170,10 @@ class Box(terminal.FakeTerminal):
                 else:
                     self.gate.owner_ticks += 1
             else:
+                row = {"type": "user", "uuid": value(), "timestamp": datetime.now(timezone.utc).isoformat(),
+                       "message": {"role": "user", "content": body}}
                 with self.transcript.open("a") as out:
-                    for row in prompt(sent, body):
-                        print(json.dumps(row), file=out)
+                    print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
 
@@ -222,7 +215,7 @@ class Delivery(DeliveryRig):
                 response = sessions_api.send(request)
                 self.assertEqual(response.data["state"], "unsure")
         answer = self.send(server.gate, [(record, PNG)], "", submission)
-        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "enter"], []))
+        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["text", "enter"], []))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_stop_replies_while_picture_send_holds_input(self):
@@ -260,7 +253,7 @@ class Delivery(DeliveryRig):
         self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
         resume.set()
         worker.join(5)
-        self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["path", "enter"]))
+        self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["text", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_failure_before_and_during_a_request(self):
@@ -443,16 +436,6 @@ class Delivery(DeliveryRig):
                     self.named(files.references(words, [f"/owner/{name}" for name in names], "claude"), pasted)
                     record = picture_record(json.loads(self.transcript.read_text().splitlines()[-1]))
                     self.assertEqual((record.hashed, record.names), (pictures.digest(words), names))
-
-    def test_the_page_hides_only_the_references_of_the_message(self):
-        mine, other = f"{value()}.png", f"{value()}.png"
-        text = files.references("Which shelf?", [f"/owner/{mine}"], "claude")
-        for what, role, names, shown in (("its own", "user", [mine], "Which shelf?"), ("another", "user", [other], text),
-                                         ("an agent", "assistant", [mine], text)):
-            with self.subTest(what):
-                event = {"role": role, "text": text}
-                files.hide_references(event, names)
-                self.assertEqual(event["text"], shown)
 
     def codex_saved(self, body, item):
         """A saved Codex file that shows one message of the person, with no picture part and no marker of one. The

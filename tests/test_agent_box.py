@@ -370,15 +370,17 @@ class ProviderBoxTests(DeliveryRig):
                 gate.call = lambda command, *args, **kw: (
                     b"120:40\n" if command == "display-message" and args[-1] == SIZE_FORMAT
                     else original_call(command, *args, **kw))
+                records = batch()
                 submission = value()
-                result = self.send(gate, batch(), "One two", submission)
+                result = self.send(gate, records, "One two", submission)
                 self.assertEqual(result.get("reason"), "attached")
                 if change == "picture":
-                    box.draft = box.draft.replace("#1", "#2")
+                    box.draft = box.draft.replace(records[0][0]["id"], value())
                 if change == "generation":
                     gate.generation = value()
                 seen = self.ask(gate, "box_look", value())
                 self.assertEqual(seen.get("pictures"), 1, seen)
+                self.assertEqual(seen.get("text"), "One  two", seen)
                 self.assertEqual(seen.get("submission"), None if change else submission)
 
 

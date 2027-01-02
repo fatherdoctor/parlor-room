@@ -378,7 +378,7 @@ def _remember(self, raw, events, turn_id=None, notice=None):
             if names:
                 self._remember_pictures(raw, notice or {}, turn_id, text, names)
             text = (text + "\n" if text else "") + "Image not shown"
-        elif (found := files.attached(text)):
+        elif (found := files.attached(text)) and len(found[1]) <= pictures.MAX_PICTURES:
             # No picture marker here: the message names the pictures of the helper in its own text, and the words
             # before the first of those lines are the message that the send hashed.
             self._remember_pictures(raw, notice or {}, turn_id, found[0], found[1])

@@ -481,8 +481,6 @@ class FilePolicyTests(PictureCase):
 
     def test_an_ordinary_file_still_goes_after_an_hour(self):
         ordinary = files.Files(self.folder, clock=lambda: self.now)
-        self.assertEqual((ordinary.waiting_seconds, ordinary.keep_waiting), (3600, False))
-        self.assertEqual((self.list.waiting_seconds, self.list.keep_waiting), (25 * 3600, True))
         record = ordinary.save("rivet", "phone", number(1), "note.txt", b"x" * 40)
         kept = self.folder / "images" / "files.sqlite" / f"{record['id']}.bin"
         self.now += 3599

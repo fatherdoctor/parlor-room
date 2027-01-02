@@ -199,10 +199,11 @@ def named_prompt(row):
     space around the words is a part of the text that the send hashed."""
     body, _ = prompt_content(row)
     if isinstance(body, list):
-        body = "\n".join(block["text"] for block in body
-                         if isinstance(block, dict) and block.get("type") == "text"
-                         and isinstance(block.get("text"), str))
-    found = files.attached(claude_typed(body.strip("\n"))) if isinstance(body, str) else None
+        ok = all(isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+                 and not b.get("thought") for b in body)
+        body = "\n".join(b["text"] for b in body) if ok else None
+    decoded = claude_typed(body.strip("\n")).rstrip("\n") if isinstance(body, str) else None
+    found = files.attached(decoded) if claude_operator_text(decoded) else None
     return (found[0], len(found[1]), found[1]) if found else None
 
 
