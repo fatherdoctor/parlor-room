@@ -19,7 +19,6 @@ function page(scenario) {
   const picture = { file: scenario.remote ? null : original, id: upload };
   const state = {
     id, generation: "current", connection: "connected",
-    status: scenario.pictures ? "A picture is still in the box of the terminal. Remove it there." : "The terminal has a draft.",
     draftPictures: scenario.full ? Array(4).fill(picture) : [],
     outbox: [{ mark, text: scenario.unplaced, pictures: [picture], before: [] }],
   };
@@ -50,9 +49,15 @@ function page(scenario) {
   };
   vm.runInNewContext(moduleScript("messages/ui-outbox.js"), env);
   const redraw = () => env.drawAgentBox(session, state, redraw);
-  redraw();
+  // What the stream does with a snapshot of a gate that takes a message.
+  const snapshot = fields => {
+    state.status = "Connected";
+    env.restoreOutbox(state, { status: "Connected", send: true, ...fields });
+    redraw();
+  };
+  snapshot({ box: true });
   return {
-    sent, state, composer, previews: () => previews,
+    sent, state, composer, snapshot, strip: () => strip, previews: () => previews,
     buttons: () => strip.children.at(-1).children.filter(node => typeof node === "object"),
     async press(index) {
       const button = this.buttons()[index];
@@ -64,6 +69,13 @@ function page(scenario) {
 }
 
 (async () => {
+  const waiting = page({});
+  assert.equal(waiting.strip().hidden, false);
+  assert.deepEqual(waiting.buttons().map(button => button.textContent), ["Look", "Take", "Clear"]);
+  waiting.snapshot({});
+  assert.equal(waiting.strip().hidden, true);
+  assert.equal(waiting.strip().children.length, 0);
+
   for (const scenario of [
     { name: "take text", take: true },
     { name: "take a local picture", pictures: 1, matched: true, take: true },

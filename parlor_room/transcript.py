@@ -475,7 +475,9 @@ class TranscriptAdapter:
             status, can_send = menu_status(gate, pending, status, can_send, stop)
         result = {"events": events, "pending": pending, "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                  "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+                  "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words(),
+                  # Something stands in the box of the agent (`AgentBox.box_waits`). What it is comes only with a look.
+                  **({"box": True} if gate and gate.get("box") is True else {})}
         if self.answered:
             result["answered"] = [dict(line) for line, _ in self.answered.values()]
         if self.pictures:

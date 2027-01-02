@@ -99,6 +99,8 @@ export function restoreOutbox(state, snapshot) {
     // It can send now and takes nothing beside text. While it cannot send, nobody knows what it takes.
     state.textOnly = snapshot.send === true && !state.pictures && !state.files;
     state.submissions = Array.isArray(snapshot.submissions) ? snapshot.submissions : [];
+    // Something stands in the box of the agent (agentBoxWaits).
+    state.box = snapshot.box === true;
   }
   if (!state?.id || state.restored) return;
   state.restored = true;
@@ -500,8 +502,6 @@ export function rowsInOrder(transcript, state, again, change) {
 // `state.agentBox` while the strip shows it, and in no storage: { look, busy, note, error, undo }. `look` is that answer,
 // `undo` the fingerprint with which the draft that Claude Code saved can be put back. Take never sends anything.
 
-// The two statuses of a terminal with something in its box (parlor_room/terminal_gate_more.py).
-const AGENT_BOX_STATUS = ["The terminal has a draft.", PICTURE_LEFT];
 const AGENT_BOX_WAITS = "Something is waiting in the agent's box";
 const AGENT_BOX_SHOWN = "In the agent's box";
 const AGENT_BOX_PICTURE = "A picture is in the agent's box";
@@ -530,8 +530,9 @@ const AGENT_BOX_ANSWER_MS = 8000;
 const AGENT_BOX_PICTURES = 4;
 const AGENT_BOX_SIDE = 96;
 
-const agentBoxWaits = (session, state) => session?.send === true && state?.connection === "connected"
-  && AGENT_BOX_STATUS.includes(state.status);
+// The gate says it with the field `box` of the snapshot. The status does not: a gate with a draft in the box still takes a
+// message, so its status is "Connected".
+const agentBoxWaits = (session, state) => session?.send === true && state?.connection === "connected" && state.box === true;
 
 // The message of this tab whose pictures stand in the box, when the gate named its submission and the tab still has the
 // file of each one. Without it a picture in the box is only a sign, which holds no pixel.

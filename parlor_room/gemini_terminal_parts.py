@@ -754,6 +754,8 @@ class GeminiGate(ShowGate):
         result["files"] = self.files_tried
         if self.has_attached():
             result["attached"] = True
+        if self.box_waits():
+            result["box"] = True
         result["turn"] = None
         if result["phase"] == "busy":
             try:

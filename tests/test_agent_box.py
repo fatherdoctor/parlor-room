@@ -26,6 +26,7 @@ from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.terminal_gate import SIZE_FORMAT
 from parlor_room.terminal_readiness import cells
+from parlor_room.transcript import TranscriptAdapter
 from picture_delivery_rig import DeliveryRig, batch
 from test_claude_terminal import QUESTIONS, ClaudeGateFixture, FakeTerminal
 
@@ -38,6 +39,13 @@ GENERATION = "a" * 32
 
 def value():
     return secrets.token_hex(16)
+
+
+def page_snapshot(gate):
+    """The snapshot that the page gets of this gate, by the real adapter."""
+    adapter = TranscriptAdapter(gate.transcript, "synthetic", provider=gate.provider, input_uid=os.geteuid())
+    adapter.exchange = lambda request, **options: gate.status()
+    return adapter.snapshot()
 
 
 def box_rows_stand(data, screen):
@@ -104,6 +112,36 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
         answer = self.ask("box_look", value())
         self.assertIs(answer["accepted"], True, answer)
         return answer
+
+    def test_the_snapshot_says_that_something_stands_in_the_box(self):
+        terminal = self.terminal
+        rule = "─" * terminal.columns
+        address = "https://example.test/" + "a" * 120
+
+        def drawn(*rows):
+            return [rule, "> " + rows[0], *("  " + row for row in rows[1:]), rule, "Ready"], (2 + len(rows[-1]), len(rows))
+
+        for name, draft, screen, status_line, waits in (
+            ("an empty box", "", None, "Ready", False),
+            ("one row", DRAFT, None, "Ready", True),
+            ("a picture", "[Image #1]", None, "Ready", True),
+            ("two rows", "", drawn("Kite", "Moss"), "Ready", True),
+            ("a wrapped line", "", drawn(address[:116], address[116:]), "Ready", True),
+            ("a turn at work", "", None, "Working", False),
+            ("an open question", "", QUESTIONS["a command"][1], "Ready", False),
+        ):
+            with self.subTest(name):
+                terminal.draft, terminal.status_line = draft, status_line
+                terminal.rows, terminal.cursor = screen or (None, None)
+                snapshot = page_snapshot(self.gate)
+                self.assertEqual((snapshot.get("box"), snapshot["send"]), (True if waits else None, True))
+                # The field is a sign alone: nothing of the box goes with it.
+                self.assertNotIn("Moss", json.dumps(snapshot))
+                self.assertEqual(terminal.keys, [])
+        # While a send with pictures of this gate hides the screen, the gate says nothing of the box.
+        terminal.draft, terminal.rows, terminal.cursor = DRAFT, None, None
+        self.gate.picturing = True
+        self.assertNotIn("box", self.gate.status())
 
     def test_a_look_gives_the_whole_draft_and_presses_nothing(self):
         for name, draft, text, pictures in (
@@ -288,6 +326,28 @@ class ProviderBoxTests(DeliveryRig):
         return gate.box({"type": verb, "mark": mark, "transcript": f"{info.st_dev}:{info.st_ino}",
                          "owner_generation": gate.generation}, gate.caller_uid)
 
+    def test_the_snapshot_of_antigravity_says_that_something_stands_in_the_box(self):
+        question = ["Do you want to proceed?", "> 1. Yes", "  2. No"]
+        for name, mode, draft, count, screen, waits in (
+            ("an empty box", "", "", 0, None, False),
+            ("one row", "", "Kite", 0, None, True),
+            ("two rows", "", "Kite\nMoss", 0, None, True),
+            ("a wrapped line", "", "a" * 116 + "\n" + "a" * 20, 0, None, True),
+            ("pictures alone", "", "", 2, None, True),
+            ("a turn at work", "turn", "", 0, None, False),
+            ("an open question", "", "", 0, question, False),
+        ):
+            with self.subTest(name):
+                gate, _ = gemini_delivery.GeminiDelivery.gemini(self)
+                box = MediaBoxTerminal(gate, mode, draft, count)
+                if screen is not None:
+                    box.screen = lambda rows=screen: rows
+                gate.call = box.call
+                snapshot = page_snapshot(gate)
+                self.assertEqual((snapshot.get("box"), snapshot["send"]), (True if waits else None, True))
+                self.assertNotIn("Moss", json.dumps(snapshot))
+                self.assertEqual(box.keys, [])
+
     def test_antigravity_clears_text_and_media(self):
         for draft, count in (("Kite", 0), ("Kite\nMoss\nRivet", 0), ("Kite\n\nMoss", 0), ("", 2), ("Kite\nMoss", 2)):
             with self.subTest(draft=draft, count=count):
@@ -332,7 +392,7 @@ class BoxAdapter:
         self.answer = None
 
     def snapshot(self):
-        return {"events": [], "pending": [], "status": "The terminal has a draft.", "send": True,
+        return {"events": [], "pending": [], "status": "Connected", "send": True, "box": True,
                 "generation": GENERATION, "delivery": None, "phase": "idle"}
 
     def control(self, *args):
@@ -423,6 +483,12 @@ class ServerBoxTests(unittest.TestCase):
         for text in (DRAFT, hidden):
             self.assertNotIn(text, self.log.getvalue())
         self.assertNotIn(DRAFT.encode(), self.settings.sessions["demo"].snapshot())
+
+    def test_only_a_fresh_read_says_that_something_stands_in_the_box(self):
+        session = self.settings.sessions["demo"]
+        self.assertIs(json.loads(session.snapshot())["box"], True)
+        self.assertNotIn("box", json.loads(session.slow_snapshot()))
+        self.assertNotIn("box", session.stay({}, "Away"))
 
     def test_who_may_not_ask_the_gate(self):
         mark = value()

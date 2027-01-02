@@ -498,6 +498,24 @@ class AgentBox:
         """The key that takes the next part out of a box that holds something."""
         return "C-s"
 
+    def has_attached(self):
+        """True when the last look shows pictures over the box. Claude Code puts their signs into the box itself."""
+        return False
+
+    def box_waits(self):
+        """True when something stands in the box, by the look that `status` already made. It captures nothing and
+        presses no key. The word of a look is `unknown` also for a draft of several rows, where the row of the cursor
+        has no prompt sign: then the whole box is read with the hints of a look at the box."""
+        if self.look is None:
+            return False
+        if self.has_attached():
+            return True
+        reason, rows, x, y, _ = self.look
+        if reason != "unknown":
+            return reason == "draft"
+        _, empty, cursor = self.screen_hints()
+        return bool(picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor))
+
     def keep_left(self, submission, attempt, delivery):
         self.box_left = delivery.leftover(submission) if attempt.state == "unsent" and attempt.reason == "attached" else None
 

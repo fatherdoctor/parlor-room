@@ -413,6 +413,8 @@ class ClaudeGate(ShowGate):
         result = super().status()
         result["pictures"] = result["files"] = True
         result["controls"] = self.controls()
+        if self.box_waits():
+            result["box"] = True
         result["turn"] = None
         menu = self.open_menu()
         if menu is not None:
