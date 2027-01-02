@@ -1,4 +1,5 @@
-"""Patches applied to `parlor_room.transcript` take effect across its split modules."""
+"""Patches applied to `parlor_room.transcript` take effect across its split modules; a receipt survives a wall
+clock that steps back a little."""
 
 import json
 import tempfile
@@ -78,6 +79,32 @@ class TranscriptPatchTests(unittest.TestCase):
         for name, value, run, expected in cases:
             with self.subTest(name=name), patch.object(transcript, name, value):
                 self.assertEqual(run(), expected)
+
+
+class ClockStepBackReceiptTests(unittest.TestCase):
+    def test_a_clock_that_steps_back_still_proves_the_send(self):
+        base = time.time()
+
+        def row_at(seconds):
+            """A Claude user row for "Kite" with its timestamp `seconds` from the clock now."""
+            stamp = datetime.fromtimestamp(base + seconds, timezone.utc).isoformat()
+            return {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": "Kite"}}
+
+        # (sent_at from the clock now, recorded from the clock now, proves the send)
+        cases = (
+            (0.0, 0.0, True),      # no jump: the record of the send proves it
+            (10.0, 0.0, True),     # the clock stepped back 10 s between the send and the record
+            (4.0, 4.0, True),      # the clock stepped back 4 s between the record and the match
+            (10.0, -5.0, True),    # the record lands 5 s before this look, 15 s below the send: the look comes more
+            #                     # than the margin after the record, and the jump the record shows opens the floor
+            (100.0, -50.0, False),  # a record more than RECEIPT_CLOCK_STEP below the send proves nothing, even so
+        )
+        for sent, recorded, proves in cases:
+            with self.subTest(sent=sent, recorded=recorded):
+                self.assertIs(transcript.matches_receipt(row_at(recorded), "claude", "Kite", base + sent), proves)
+        # A row with no readable timestamp proves the send by its text alone, as the old reading did.
+        plain = {"type": "user", "message": {"role": "user", "content": "Kite"}}
+        self.assertIs(transcript.matches_receipt(plain, "claude", "Kite", base), True)
 
 
 if __name__ == "__main__":

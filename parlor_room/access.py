@@ -27,6 +27,9 @@ from .challenges import CHALLENGE_SECONDS, TERMINAL, link_ended, new_link, pendi
 
 COOKIE = "parlor_room_operator"
 MAX_MADE = 64  # The browser words that wait for the proof of a new passkey, at most.
+# A wall clock that steps back by at most this does not end a device signed in after it (an NTP correction at boot,
+# the drift of a VM). Expiry stays strict: only the start of the session bends.
+STEP_BACK_SECONDS = 120
 PRIVATE_ERROR = "The access folder must belong to this account and not be writable by others"
 RECOVERY = "Run parlor-room key to replace the old or damaged access file"
 
@@ -51,14 +54,15 @@ def _named(row):
 
 def _active(record, kind, now):
     """The rows that still count. A link lives by the rules of `challenges.link_ended`; a device also ends with the
-    passkey that made it."""
+    passkey that made it. A device counts while its `issued` is at most `STEP_BACK_SECONDS` ahead of the clock: a
+    small step back of the clock does not sign the device out. Its expiry stays strict."""
     if kind == "invitations":
         return [row for row in record[kind] if link_ended(row, record, now) is None]
     accounts = {row["id"]: row for row in record["accounts"] if row["enabled"]}
     passkeys = {row["id"]: row["account"] for row in record["passkeys"]}
     return [row for row in record[kind]
             if row["account"] in accounts and row["revision"] == accounts[row["account"]]["revision"]
-            and row["issued"] <= now < row["expires"]
+            and row["issued"] <= now + STEP_BACK_SECONDS and now < row["expires"]
             and (row["passkey"] is None or passkeys.get(row["passkey"]) == row["account"])]
 
 
