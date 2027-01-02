@@ -10,12 +10,24 @@ const setChange = (id, value) => changes.update(current => ({ ...current, [id]: 
 
 const known = answer => answer === "yes" || answer === "no";
 const guidance = "Ask the agent’s owner to review project instructions in a terminal on its host computer.";
+const reasons = {
+  occupied: "A file already exists here.",
+  changed: "The original Parlor text has changed.",
+  link: "The file or a folder is a symbolic link.",
+  damaged: "Check the file’s size, encoding and format.",
+  failed: "Parlor could not read or write the file. Check the file and the agent’s private folder.",
+  missing: "The file does not contain the expected Parlor instructions.",
+};
+const validAttention = items => Array.isArray(items) && items.every(item =>
+  typeof item?.path === "string" && typeof item.code === "string");
+const complete = preview => preview?.answer === "yes" && !preview.attention?.length;
 let nextTitle = 0;
 
 async function readPreview(id) {
   const found = await readWithin(`${PATH}?agent=${encodeURIComponent(id)}`, WAIT_MS);
   if (found?.agent !== id || !Number.isInteger(found.version) ||
       typeof found.program !== "string" || typeof found.text !== "string" ||
+      (found.attention !== undefined && !validAttention(found.attention)) ||
       (found.answer !== null && !known(found.answer))) throw new Error("Invalid preview");
   return found;
 }
@@ -23,25 +35,26 @@ async function readPreview(id) {
 const samePreview = (left, right) => left.version === right.version && left.program === right.program &&
   left.text === right.text && left.answer === right.answer;
 
-async function save(id, label, preview) {
+async function save(id, label, preview, answer) {
   if (changeFor(id)?.busy) return;
-  setChange(id, { busy: true });
+  setChange(id, { busy: true, answer: preview.answer, attention: preview.attention });
   try {
     const current = await readPreview(id);
-    if (current.answer === "yes") {
-      setChange(id, { answer: current.answer });
+    if (complete(current)) {
+      setChange(id, { answer: current.answer, attention: current.attention });
       return;
     }
     if (!samePreview(current, preview)) {
       setChange(id, { review: true, note: "The preview changed. Review it again before choosing." });
       return;
     }
-    const written = await answered(request(PATH, { agent: id, version: preview.version, answer: "yes" },
-      `add project instructions for ${label}`), WAIT_MS);
-    if (written?.agent !== id || written.answer !== "yes" || !Array.isArray(written.attention)) {
+    const written = await answered(request(PATH, { agent: id, version: preview.version, answer },
+      answer === "yes" ? `add project instructions for ${label}` : undefined), WAIT_MS);
+    if (written?.agent !== id || !validAttention(written.attention) ||
+        (written.answer !== answer && !(answer === "yes" && written.answer === null && written.attention.length))) {
       throw new Error("Invalid answer");
     }
-    setChange(id, { answer: "yes", attention: written.attention.filter(item => typeof item?.path === "string") });
+    setChange(id, { answer: written.answer, attention: written.attention, saved: true });
   } catch (error) {
     const messages = {
       agent_changed: "The link changed. Review the current agent before choosing.",
@@ -67,7 +80,7 @@ const rowLine = { display: "flex", flexWrap: "wrap", alignItems: "center", justi
 const lineStyle = { marginBlock: ".75rem" };
 const summaryStyle = { paddingBlock: ".75rem", color: "var(--accent)", fontWeight: 600, cursor: "pointer" };
 
-function NoteDialog({ title, label, found, unavailable, busy, reading, problem, attention, onReview, onAdd, onClose }) {
+function NoteDialog({ title, label, found, unavailable, busy, reading, problem, attention, saved, onReview, onChoose, onClose }) {
   const dialog = useRef(null);
   const heading = useRef(null);
   useLayoutEffect(() => {
@@ -75,20 +88,24 @@ function NoteDialog({ title, label, found, unavailable, busy, reading, problem, 
     heading.current.focus();
   }, []);
   const close = () => dialog.current.close();
+  const added = saved && complete(found);
+  const canDecline = found?.answer === null && !problem && !attention?.length && !unavailable;
   useLayoutEffect(() => {
-    if (found?.answer === "yes" && !attention?.length && !busy) close();
+    if (!busy && ((complete(found) && !added) || (saved && found?.answer === "no"))) close();
     else if (!dialog.current.contains(document.activeElement)) heading.current.focus({ preventScroll: true });
-  }, [found, attention, busy, problem]);
+  }, [found, attention, busy, problem, saved]);
 
   const program = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Gemini" }[found?.program];
   const description = `This adds a short note to ${label}’s project folder` + (found?.program === "claude" ?
     `. ${label} then sends its pictures here too, without asking you each time.` :
     ", so it knows that you read this chat in Parlor.");
   return html`
-    <dialog ref=${dialog} class="text-size-dialog" aria-labelledby=${title} onClose=${onClose} style=${dialogStyle}>
-      <h2 id=${title} tabindex="-1" ref=${heading}>Tell ${label} about Parlor?</h2>
+    <dialog ref=${dialog} class="text-size-dialog" aria-labelledby=${title} onClose=${onClose}
+      onCancel=${event => { if (busy) event.preventDefault(); }} style=${dialogStyle}>
+      <h2 id=${title} tabindex="-1" ref=${heading}>${added ? "Note added" : `Tell ${label} about Parlor?`}</h2>
+      ${added && html`<p role="status">Start a new session to pick up the change.</p>`}
       ${unavailable && html`<p class="join-where">${guidance}</p>`}
-      ${found && html`
+      ${found && !added && html`
         <p style=${lineStyle}>${description}</p>
         <p style=${lineStyle}>All ${program} sessions in this folder get the note.</p>
         <details style=${{ marginBlockEnd: ".75rem" }}>
@@ -96,11 +113,16 @@ function NoteDialog({ title, label, found, unavailable, busy, reading, problem, 
           <pre style=${previewStyle}>${found.text}</pre>
         </details>`}
       <div class="join-actions">
-        <button type="button" class="secondary" onClick=${close}>Not now</button>
+        <button type="button" class="secondary" disabled=${busy || reading}
+          onClick=${event => {
+            if (busy || reading) return;
+            if (canDecline) onChoose(event, "no");
+            else close();
+          }}>${canDecline ? "Not now" : "Close"}</button>
         ${problem && !unavailable ? html`<button type="button" class="secondary"
           aria-disabled=${String(reading || busy)} onClick=${onReview}>Review instructions</button>`
-          : found && found.answer !== "yes" && html`<button type="button" class="primary"
-            aria-disabled=${String(reading || busy)} onClick=${onAdd}>Add note</button>`}
+          : found && !complete(found) && html`<button type="button" class="primary"
+            aria-disabled=${String(reading || busy)} onClick=${event => onChoose(event, "yes")}>Add note</button>`}
       </div>
       <${NoteStatus} busy=${busy} reading=${reading} problem=${problem} attention=${attention} />
     </dialog>
@@ -111,8 +133,9 @@ function NoteStatus({ busy, reading, problem, attention }) {
   return html`
     ${(busy || reading) && html`<p class="join-where" role="status">${busy ? "Saving your answer…" : "Reading project instructions…"}</p>`}
     ${problem && html`<p class="join-refusal" role="alert">${problem}</p>`}
-    ${attention?.length > 0 && html`<div role="status"><p>Answer saved. Review these files on the host computer.</p>
-      <ul>${attention.map(({ path }) => html`<li key=${path}>${path}</li>`)}</ul></div>`}
+    ${attention?.length > 0 && html`<div role="status"><p>The note was not added to these files. Check them on the host computer and try again.</p>
+      <ul>${attention.map(({ path, code }) => html`<li key=${path}>${path} — ${Object.hasOwn(reasons, code)
+        ? reasons[code] : reasons.failed}</li>`)}</ul></div>`}
   `;
 }
 
@@ -129,8 +152,8 @@ export function RuleChoice({ id, label, remote = false, initial, initialNote = "
   const operation = useStore(state => changeFor(id, state));
   const busy = operation?.busy === true;
   const problem = note || operation?.note;
-  const attention = operation?.attention;
-  const preview = operation?.answer && found ? { ...found, answer: operation.answer } : found;
+  const preview = found && operation && "answer" in operation ? { ...found, ...operation } : found;
+  const attention = preview?.attention;
 
   async function review(explicit = false) {
     const readingTurn = ++turn.current;
@@ -139,8 +162,8 @@ export function RuleChoice({ id, label, remote = false, initial, initialNote = "
     try {
       const current = await readPreview(id);
       if (readingTurn !== turn.current) return;
-      if (changeFor(id) === before && ((explicit && before?.review) ||
-          (before?.answer && current.answer !== before.answer))) setChange(id, undefined);
+      if (before && !before.busy && changeFor(id) === before &&
+          ((explicit && before.review) || "answer" in before)) setChange(id, undefined);
       setFound(current);
       setNote("");
     } catch (error) {
@@ -167,6 +190,7 @@ export function RuleChoice({ id, label, remote = false, initial, initialNote = "
   }, [open]);
 
   function close() {
+    if (operation?.saved) setChange(id, { ...operation, saved: false });
     if (onDone) return onDone();
     returning.current = true;
     setOpen(false);
@@ -174,29 +198,30 @@ export function RuleChoice({ id, label, remote = false, initial, initialNote = "
 
   const status = { busy, reading, problem, attention };
   const dialog = open && html`<${NoteDialog} title=${title} label=${label} found=${preview} unavailable=${unavailable}
-    ...${status} onClose=${close}
+    ...${status} saved=${operation?.saved} onClose=${close}
     onReview=${event => { if (!reading && !busy && event.detail <= 1) void review(true); }}
-    onAdd=${event => {
-      if (event.detail <= 1 && !reading && !busy && !problem && found && preview.answer !== "yes") {
-        void save(id, label, found);
+    onChoose=${(event, answer) => {
+      if (event.detail <= 1 && !reading && !busy && !problem && preview && !complete(preview)) {
+        void save(id, label, preview, answer);
       }
     }} />`;
 
   if (onDone) return dialog;
   if (unavailable && !open) return html`<p style=${rowStyle} class="join-where">${guidance}</p>`;
-  const offered = preview && preview.answer !== "yes";
+  const offered = preview && !complete(preview);
+  const declined = preview?.answer === "no";
   if (!open && !offered && !problem && !reading && !busy && !attention?.length) return null;
   return html`
     <div style=${rowStyle}>
       <div style=${rowLine}>
-        ${offered && html`<span>Has no note about Parlor</span>`}
+        ${offered && !declined && !attention?.length && html`<span>Has no note about Parlor</span>`}
         ${(problem || offered) && html`<button type="button" class="secondary" aria-haspopup="dialog"
           aria-disabled=${String(busy || reading)} onClick=${event => {
             if (busy || reading || event.detail > 1) return;
             opener.current = event.currentTarget;
             setOpen(true);
             if (problem) void review(true);
-          }}>${problem ? "Review instructions" : "Add note"}</button>`}
+          }}>${problem || declined ? "Review instructions" : "Add note"}</button>`}
       </div>
       ${open ? dialog : html`<${NoteStatus} ...${status} />`}
     </div>
@@ -214,7 +239,7 @@ async function showOffer(agent) {
     if (!remote) note = "Could not read the project instructions.";
   }
   if (known(preview?.answer)) return;
-  if (preview && before?.answer && changeFor(agent.id) === before) setChange(agent.id, undefined);
+  if (preview && before && !before.busy && "answer" in before && changeFor(agent.id) === before) setChange(agent.id, undefined);
   const host = document.createElement("div");
   document.body.append(host);
   try {

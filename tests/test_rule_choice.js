@@ -22,6 +22,8 @@ async function main() {
   const kept = new Map([["kite", "yes"], ["scout", "no"]]);
   const posts = [];
   let fail = false;
+  let refused = [];
+  let attention = [];
   const changedText = preview.text + "Changed on the host.\n";
   let changed = false;
   const reply = (data, status = 200) => ({ ok: status === 200, status, json: async () => data });
@@ -43,13 +45,17 @@ async function main() {
       if (url.startsWith("/api/agents/rules?")) {
         const agent = new URLSearchParams(url.split("?")[1]).get("agent");
         if (agent === "juniper") return reply({ error: "owner_says_no" }, 403);
-        return reply({ ...preview, agent, answer: kept.get(agent) ?? null,
+        return reply({ ...preview, agent, attention: agent === "moss" ? attention : [], answer: kept.get(agent) ?? null,
           text: changed && agent === "scout" ? changedText : preview.text });
       }
       if (url === "/api/agents/rules") {
         const body = JSON.parse(options.body);
         posts.push(body);
         if (fail) return reply({ error: "rules_unavailable" }, 503);
+        if (body.agent === "moss") {
+          attention = refused;
+          if (attention.length) return reply({ agent: body.agent, answer: null, attention });
+        }
         kept.set(body.agent, body.answer);
         return reply({ agent: body.agent, answer: body.answer, attention: [] });
       }
@@ -87,7 +93,7 @@ async function main() {
   const select = (root, name) => root.all(node => node.localName === "button" && node.textContent === name)[0];
   const add = root => select(root, "Add note");
   for (const [index, offered, remote] of [
-    [0, true, false], [1, false, false], [2, true, false],
+    [0, true, false], [1, false, false], [2, false, false],
     [3, false, true], [4, false, true], [5, true, false],
   ]) {
     const row = rows()[index];
@@ -100,7 +106,7 @@ async function main() {
     [0, () => kept.set("rivet", "yes"), false],
     [2, () => { changed = true; }, true],
   ]) {
-    click(add(rows()[index]));
+    click(add(rows()[index]) ?? select(rows()[index], "Review instructions"));
     await settle();
     change();
     click(add(modal()));
@@ -110,7 +116,7 @@ async function main() {
       click(select(modal(), "Review instructions"));
       await settle();
       assert.equal(modal().all(node => node.localName === "pre")[0].textContent, changedText);
-      click(select(modal(), "Not now"));
+      click(select(modal(), "Close"));
       await settle();
     } else {
       assert.equal(modal(), undefined);
@@ -128,21 +134,63 @@ async function main() {
   await settle();
   assert.equal(posts.length, 1);
   assert.ok(modal().all(node => node.getAttribute("role") === "alert").some(node => node.textContent));
-  click(select(modal(), "Not now"));
+  click(select(modal(), "Close"));
   await settle();
   assert.ok(rows()[5].all(node => node.getAttribute("role") === "alert").some(node => node.textContent));
   fail = false;
   click(select(rows()[5], "Review instructions"));
   await settle();
   assert.equal(posts.length, 1);
+  const cases = [
+    ["/project/notes", "occupied", /exist/i],
+    ["/project/settings", "link", /link/i],
+  ];
+  refused = cases.map(([path, code]) => ({ path, code }));
+  click(add(modal()));
+  await settle();
+  for (const place of ["dialog", "settings"]) {
+    if (place === "settings") {
+      click(select(modal(), "Close"));
+      await settle();
+      render(null, host);
+      render(html`<${AgentsSetting} />`, host);
+      await settle();
+    }
+    const root = place === "dialog" ? modal() : rows()[5];
+    assert.match(root.textContent, /not added/i);
+    for (const [path, , reason] of cases) {
+      const item = root.all(node => node.localName === "li" && node.textContent.includes(path))[0];
+      assert.match(item.textContent, reason);
+    }
+    assert.ok(add(root));
+  }
+  click(add(rows()[5]));
+  await settle();
+  kept.set("moss", "yes");
+  attention = [];
+  click(add(modal()));
+  await settle();
+  assert.equal(modal(), undefined);
+  assert.equal(add(rows()[5]), undefined);
+  assert.doesNotMatch(rows()[5].textContent, /not added/i);
+  kept.delete("moss");
+  render(null, host);
+  render(html`<${AgentsSetting} />`, host);
+  await settle();
+  refused = [];
+  click(add(rows()[5]));
+  await settle();
   click(add(modal()));
   await settle();
   assert.equal(kept.get("moss"), "yes");
+  assert.match(modal().all(node => node.getAttribute("role") === "status")[0].textContent, /new session/i);
+  click(select(modal(), "Close"));
+  await settle();
   render(null, host);
   render(html`<${AgentsSetting} />`, host);
   await settle();
   assert.equal(add(rows()[5]), undefined);
-  assert.ok(add(rows()[2]));
+  assert.ok(select(rows()[2], "Review instructions"));
 
   setMe({ ...me(getState()), mode: "passkey" });
   const join = new FakeNode("div");
@@ -179,12 +227,16 @@ async function main() {
     await settle();
     assert.equal(modal(), undefined);
     assert.equal(location.hash, opens ? `s=${id}` : "");
-    assert.equal(posts.length, count);
-    assert.equal(kept.get(id), undefined);
+    const declined = choice === "Not now";
+    assert.equal(posts.length, count + Number(declined));
+    assert.equal(kept.get(id), declined ? "no" : undefined);
     assert.equal(agents.find(agent => agent.id === id).state, action === "not-now" ? "not_now" : "allowed");
     if (opens || action === "bulk") {
       const labels = action === "bulk" ? ["Scout", "Pebble"] : [agents.find(agent => agent.id === id).label];
-      for (const label of labels) assert.ok(add(rows().find(row => row.textContent.startsWith(label))));
+      for (const label of labels) {
+        const row = rows().find(row => row.textContent.startsWith(label));
+        assert.equal(Boolean(add(row)), !declined);
+      }
     }
   }
 }
@@ -264,7 +316,7 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
       await page.keyboard.press("Enter");
       await dialog.waitFor({ state: "hidden" });
       await streamOf("claude-rivet");
-      assert.equal(answers.size, 0);
+      assert.deepEqual([...answers.values()], ["no"]);
 
       const openSettings = async () => {
         if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
@@ -277,7 +329,8 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
       await page.waitForFunction(() => document.documentElement.dataset.look);
       await list.getByText("Kite").first().waitFor({ state: "attached" });
       const row = await openSettings();
-      await addNote(row("Rivet")).waitFor();
+      await row("Rivet").getByRole("button", { name: "Review instructions" }).waitFor();
+      assert.equal(await addNote(row("Rivet")).count(), 0);
       assert.equal(await row("Rivet").locator("pre").count(), 0);
       await addNote(row("Moss")).scrollIntoViewIfNeeded();
       await shot("settings");
@@ -288,16 +341,19 @@ for (const [view, width] of [["phone", 360], ["desktop", 1280]]) {
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "hidden" });
       assert.equal(await hasFocus(addNote(row("Moss"))), true);
-      assert.equal(answers.size, 0);
+      assert.deepEqual([...answers.values()], ["no"]);
       await addNote(row("Moss")).click();
       await addNote(dialog).click();
+      const result = page.getByRole("dialog").filter({ has: page.getByRole("status").filter({ hasText: /new session/i }) });
+      await result.last().getByRole("button", { name: "Close", exact: true }).click();
       await dialog.waitFor({ state: "hidden" });
-      assert.deepEqual([...answers.values()], ["yes"]);
+      assert.deepEqual([...answers.values()], ["no", "yes"]);
       await page.reload();
       await page.waitForFunction(() => document.documentElement.dataset.look);
       await list.getByText("Kite").first().waitFor({ state: "attached" });
       const reloaded = await openSettings();
-      await addNote(reloaded("Rivet")).waitFor();
+      await reloaded("Rivet").getByRole("button", { name: "Review instructions" }).waitFor();
+      assert.equal(await addNote(reloaded("Rivet")).count(), 0);
       assert.equal(await addNote(reloaded("Moss")).count(), 0);
     // With a chat open, as a phone with more than one chat otherwise starts on its list.
     }, { width, agents, start: "#s=demo" });

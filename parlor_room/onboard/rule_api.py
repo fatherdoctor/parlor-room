@@ -53,19 +53,21 @@ def review(request, agent, choice=None):
                 record = local_agent(request.settings, agent)
                 found = agent_rules.preview(record.program, record.work)
                 if choice is None:
-                    kept = record.read(rule_prompt.ANSWER).get("answer")
+                    state = record.read(rule_prompt.ANSWER)
+                    kept = state.get("answer")
                     if kept not in (rule_prompt.YES, rule_prompt.NO):
                         kept = None
-                    return Response(200, {"agent": agent, **asdict(found), "answer": kept})
+                    return Response(200, {"agent": agent, **asdict(found), "answer": kept,
+                                          "attention": rule_prompt.preview_attention(record, state)})
                 if request.body["version"] != found.version:
                     raise Refusal(409, "preview_changed")
                 results = rule_prompt.save(record, choice)
+                kept = record.read(rule_prompt.ANSWER).get("answer")
         except (ValueError, RecursionError):
             raise Refusal(409, "agent_changed") from None
         except OSError:
             raise Refusal(503, "rules_unavailable") from None
-    attention = [{"path": path, "code": word} for path, word in results if word in rule_prompt.ATTENTION]
-    return Response(200, {"agent": agent, "answer": choice, "attention": attention},
+    return Response(200, {"agent": agent, "answer": kept, "attention": rule_prompt.attention(results)},
                     audit={"member_id": agent, "code": choice})
 
 
