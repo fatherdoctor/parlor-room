@@ -133,6 +133,26 @@ class FillTests(unittest.TestCase):
                     self.assertEqual(self.look(adapter)[0][-1], "message 900")
                     self.assertEqual(self.whole(adapter), [*every, "message 900"])
 
+    def test_one_very_long_last_entry_does_not_empty_the_first_view(self):
+        old, long = names(0, 20), 13 * KIB * KIB
+        for provider in PROVIDERS:
+            entry = self.record(provider, "message", "x" * long)
+            # (name, what stands after the messages, what comes before the next message)
+            cases = (("over the limit of one record", entry, b""),
+                     ("under that limit and over one pass", self.record(provider, "message", "x" * NOISE), b""),
+                     ("with a record that is no message after it", entry + self.record(provider, "none", "x"), b""),
+                     ("with no line end yet", entry[:-1], b"\n"))
+            for name, last, ending in cases:
+                with self.subTest(provider=provider, case=name):
+                    adapter = self.adapter(provider, self.messages(provider, old) + last)
+                    view = adapter.snapshot()
+                    self.assertEqual([row["text"] for row in view["events"]], old)
+                    # `look` holds the next looks to the bytes of one pass: they do not read the long entry again.
+                    self.assertEqual(self.look(adapter)[0], old)
+                    self.append(adapter, ending + self.messages(provider, ["message 900"]))
+                    self.assertEqual(self.look(adapter)[0][-1], "message 900")
+                    self.assertEqual(self.whole(adapter), [*old, "message 900"])
+
     def test_load_earlier_skips_nothing_after_a_view_with_no_row(self):
         # (name, messages before the first look, its other records, messages added at the end, all messages)
         cases = (("messages far above", names(0, 20), 2 * NOISE, names(23, 24), names(0, 24)),

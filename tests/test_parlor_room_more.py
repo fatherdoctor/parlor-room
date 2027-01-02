@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room.transcript import MAX_HISTORY_SCAN, Receipt, TranscriptAdapter, matches_receipt
+from parlor_room.transcript import MAX_HISTORY_SCAN, MAX_PICTURE_SCAN, Receipt, TranscriptAdapter, matches_receipt
 from test_parlor_room import event
 
 
@@ -112,7 +112,8 @@ class TranscriptTests(unittest.TestCase):
 
     def test_budget_cursor_progresses_through_oversized_and_unfinished_records(self):
         self.check_budget_cursor(b"x" * (MAX_HISTORY_SCAN * 3) + b"\n")
-        self.check_budget_cursor(b"x" * (MAX_HISTORY_SCAN * 3))
+        # With no message after it, one look passes a record of up to MAX_PICTURE_SCAN. This one needs a cursor.
+        self.check_budget_cursor(b"x" * (MAX_PICTURE_SCAN + MAX_HISTORY_SCAN))
 
     def check_budget_cursor(self, skipped):
         now = datetime.now(timezone.utc).isoformat()

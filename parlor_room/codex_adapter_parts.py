@@ -12,6 +12,10 @@ from .codex_adapter_more import short_line
 from .masking import mask_text
 from .messages import MAX_TEXT, display_text
 from .snapshot import diff_counts, file_changes, line_count, session_context, shown_answer, transcript_detail
+from .transcript_parts import (
+    COMPACTED, DisplayRow, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
+    recorded_time,
+)
 
 
 MAX_FRAME = 4 * 1024 * 1024
@@ -34,6 +38,42 @@ ELICITATION = "mcpServer/elicitation/request"
 REQUESTS = APPROVALS | {USER_INPUT, ELICITATION, "item/permissions/requestApproval"}
 TOOLS = {"commandExecution": "Command", "fileChange": "File change", "mcpToolCall": "Tool call",
          "dynamicToolCall": "Tool call", "webSearch": "Web search"}
+# In the place of a parsed record: it has not the form of a Codex rollout that the transcript reader knows.
+UNSUPPORTED = object()
+
+
+def codex_record(row, thread):
+    """`(time, rows, session fields)` of one record of a Codex rollout. A turn mark stands in the place of the rows
+    for the start or the end of a turn: `(start, when, seconds)`. UNSUPPORTED for a record without the time, the
+    kind and the payload of a rollout. A kind that this reader does not know has no rows; reasoning, the context of
+    the model, what a tool printed and the items of another thread are among them."""
+    recorded, kind, payload = recorded_time(row.get("timestamp")), row.get("type"), row.get("payload")
+    if recorded is None or not isinstance(kind, str) or not isinstance(payload, dict):
+        return UNSUPPORTED
+    word, rows, context = payload.get("type"), [], {}
+    if kind == "turn_context":
+        context = codex_context(payload)
+    elif kind == "compacted":
+        # Its `replacement_history` is context of the model and is not read.
+        rows = [DisplayRow("notice", "system", COMPACTED, copy=(False, None, None, None, None))]
+    elif kind == "event_msg" and word in ("task_started", "task_complete", "turn_aborted"):
+        started, ended = codex_seconds(payload.get("started_at")), codex_seconds(payload.get("completed_at"))
+        seconds = codex_seconds(payload.get("duration_ms"), 1000)
+        if seconds is None and started and ended and ended >= started:
+            seconds = ended - started
+        start = word == "task_started"
+        return recorded, (start, (started if start else ended) or recorded, seconds), {}
+    elif kind == "event_msg" and word == "item_completed" and payload.get("thread_id") in (None, thread):
+        rows = codex_item(payload)
+        # The time of the item itself, where the event has one.
+        recorded = (codex_seconds(payload.get("completed_at_ms"), 1000)
+                    or codex_seconds(payload.get("started_at_ms"), 1000) or recorded)
+    elif kind == "response_item" and word == "message" and payload.get("role") in ("user", "assistant"):
+        rows = codex_message(payload["role"], payload.get("content"), (False, *codex_ids(payload, {})),
+                             payload.get("phase"))
+    elif kind == "response_item" and word in ("function_call", "custom_tool_call"):
+        rows = codex_call(payload)
+    return recorded, rows, context
 
 
 @dataclass(frozen=True)
