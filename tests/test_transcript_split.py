@@ -97,6 +97,7 @@ class ClockStepBackReceiptTests(unittest.TestCase):
             (4.0, 4.0, True),      # the clock stepped back 4 s between the record and the match
             (10.0, -5.0, True),    # the record lands 5 s before this look, 15 s below the send: the look comes more
             #                     # than the margin after the record, and the jump the record shows opens the floor
+            (0.0, -10.0, False),   # no jump to see: a record from well before the send stays refused
             (100.0, -50.0, False),  # a record more than RECEIPT_CLOCK_STEP below the send proves nothing, even so
         )
         for sent, recorded, proves in cases:

@@ -642,11 +642,9 @@ def matches_receipt(row, provider, message, sent_at):
     now = time.time()
     # A wall clock that steps back between the send and the record makes `recorded` read as before `sent_at`. While
     # the clock at the look is behind the send, the jump is observable: the record may then read behind the send by
-    # the jump it shows itself, at most `RECEIPT_CLOCK_STEP`. Once the stepped clock catches up with the send, the
-    # jump is no longer observable and the old strict floor resumes. Without a step back, `step` is 0 and both bounds
-    # stay what they were.
-    back = max(0.0, sent_at - now)
-    step = min(max(0.0, sent_at - recorded), _at("RECEIPT_CLOCK_STEP", RECEIPT_CLOCK_STEP)) if back else 0.0
+    # at most `RECEIPT_CLOCK_STEP`. Once the stepped clock catches up with the send, the jump is no longer observable
+    # and the strict floor resumes. Without a step back, `step` is 0 and both bounds stay strict.
+    step = RECEIPT_CLOCK_STEP if now < sent_at else 0
     return sent_at - margin - step <= recorded <= max(now, sent_at) + margin
 
 
