@@ -354,6 +354,53 @@ test("the bar reads the revision again for a new pairing", async () => {
   await page.end();
 });
 
+test("a failed first read is offered again, and the repair works once the revision came", async () => {
+  const stopped = { ...fixture.snapshot, link: "stopped", link_reason: "habit_broken" };
+  const held = { ...fixture.snapshot, link: "held",
+    held: { origin: fixture.snapshot.partner.site, epoch: 1, n: 98, why: "bad_mac" } };
+  const refused = async () => response(503, { error: "exchange_unavailable" });
+  const offline = async () => { throw new TypeError("The connection was lost"); };
+  const again = page => press(page.host, "Try again");
+  const pairAgain = page => page.draw({ ...stopped, pair: "1111222233334444" });
+  // One table: the fault, its repair button, how the first reads fail, and what brings the next read.
+  const cases = [
+    ["a refused read of a stop", stopped, "Clear the stop", refused, again],
+    ["a lost connection under a held message", held, "Fetch again", offline, again],
+    ["a new pairing after a refused read", stopped, "Clear the stop", refused, pairAgain],
+  ];
+  for (const [step, snapshot, repair, fail, recover] of cases) {
+    const answer = answers({ snapshot });
+    let readStatus = fail;
+    const page = await start(owner, (url, options) =>
+      (url.startsWith("/api/exchange/status") ? readStatus : answer)(url, options), snapshot);
+    const reads = () => page.asked.filter(([url]) => url.startsWith("/api/exchange/status")).length;
+    // A further snapshot of the same fault reads nothing, so the offer must stand there; it stays after a second failure.
+    page.draw({ ...snapshot });
+    await settle();
+    assert.equal(reads(), 1, step);
+    await again(page);
+    assert.equal(reads(), 2, step);
+    assert.ok(button(page.host, "Try again"), step);
+    assert.ok(shut(button(page.host, repair)), step);
+    // The next read succeeds late: until then no write goes out.
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    readStatus = async (url, options) => { await gate; return answer(url, options); };
+    await recover(page);
+    await settle();
+    assert.equal(reads(), 3, step);
+    await press(page.host, repair);
+    assert.deepEqual(posts(page.asked, "/api/exchange/hold"), [], step);
+    release();
+    await settle();
+    assert.equal(button(page.host, "Try again"), undefined, step);
+    assert.ok(!shut(button(page.host, repair)), step);
+    await press(page.host, repair);
+    assert.deepEqual(bodies(page.asked, "/api/exchange/hold").map(({ revision }) => revision), [3], step);
+    await page.end();
+  }
+});
+
 test("the cut and the removal stay within reach when the new state cannot be read after a write", async () => {
   let lost = false;
   const answer = answers();
@@ -424,6 +471,7 @@ test("a write stays shut until the revision arrives, and goes once it has", asyn
   };
   const page = await start(owner, late, stopped);   // the status request is still out: the revision is still missing
   assert.ok(shut(button(page.host, "Clear the stop")), "the button is shut while the revision is missing");
+  assert.equal(button(page.host, "Try again"), undefined, "a read that is still out has not failed");
   await press(page.host, "Clear the stop");
   assert.deepEqual(posts(page.asked, "/api/exchange/hold"), [], "the press of a shut button sends nothing");
   release();
