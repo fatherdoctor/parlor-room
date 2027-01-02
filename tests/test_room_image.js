@@ -100,6 +100,7 @@ async function withRoom(run, { upload = accept, serve = picture, send = stored, 
 const field = page => page.locator(".room .composer textarea");
 const draft = page => page.locator(".draft-image");
 const note = (page, hasText) => page.locator(".draft-image [role=alert]", { hasText });
+const again = page => page.locator(".receipt .again");
 
 async function addImage(page, file) {
   const opened = page.waitForEvent("filechooser");
@@ -120,6 +121,11 @@ const hand = (page, kind, files, text = "") => field(page).evaluate((node, { kin
   return !node.dispatchEvent(event);
 }, { kind, files, text });
 
+// Shared with tests/test_room_image_more.js, which takes these helpers from here.
+// The checks below run only when this file is started itself, so that file starts no test of this one.
+module.exports = { addImage, again, draft, field, fixture, large, own, record, small, until, withRoom };
+
+if (require.main === module) {
 // --- The image of a message ---
 
 test("an image has its words and its place before it loads, and the feed does not jump", async () => {
@@ -408,8 +414,6 @@ test("a refused upload puts the text and the image back into the box, and shows 
   }, { upload: (route, count) => route.fulfill({ status: refusals[count - 1][0], json: refusals[count - 1][1] }) });
 });
 
-const again = page => page.locator(".receipt .again");
-
 test("a second try keeps the client_msg_id and the upload; the next message has its own", async () => {
   await withRoom(async ({ page, emit, calls, count }) => {
     await emit(fixture);
@@ -436,26 +440,6 @@ test("a second try keeps the client_msg_id and the upload; the next message has 
     assert.equal(next.image, hexId("5f", 2));
     assert.equal(calls.at(-2)[1].client_msg_id, next.client_msg_id);
   }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
-});
-
-test("a reload during a send keeps the text and says that the picture is lost", async () => {
-  await withRoom(async ({ page, emit, count }) => {
-    await emit(fixture);
-    await addImage(page, small);
-    await field(page).fill("Look at this");
-    await field(page).press("Enter");
-    await until(() => count("send") === 1, "the send");
-    await page.reload();
-    await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
-    await emit(fixture);
-    await again(page).waitFor();
-    await again(page).click();
-    const menu = page.getByRole("dialog", { name: "Not sent" });
-    await menu.getByText("The picture is lost.").waitFor();
-    assert.equal(await menu.getByRole("menuitem", { name: "Send again" }).count(), 0);
-    assert.equal(await page.locator('.message[data-role="operator"]').last().locator(".copy").textContent(), "Look at this");
-    assert.equal(await field(page).inputValue(), "");
-  }, { send: () => new Promise(() => {}) });
 });
 
 test("a picture can be pasted or dropped, and a file that the room refuses is named at once", async () => {
@@ -565,3 +549,4 @@ test("a room image keeps its width and caps its height at phone and desktop widt
     }, { viewport: { width, height }, serve: route => route.fulfill({ contentType: "image/png", body: tall }) });
   }
 });
+}

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import client_version, files, pictures
 from .local_socket import peer_uid
-from .codex_adapter_third import WriteDenied, check_write
+from .codex_adapter_third import Rollout, WriteDenied, check_write
 from .snapshot import Snapshot
 from .messages import validate_message
 # Other files import `is_wider`, `TOO_LARGE_ID` and `TOO_LARGE_TEXT` from this module.
@@ -194,6 +194,8 @@ class CodexAdapter:
         # not join the thread to get it, so it is None wherever the owner's endpoint does not forward the reports.
         self._permissions = None
         self._lock = threading.Lock()
+        # Receipt checks share a short deadline under this lock; a timeout there keeps the thread.
+        self._picture_deadline = None
         self._ws = None
         self._next_request = 0
         self._generation = None
@@ -322,9 +324,10 @@ class CodexAdapter:
         except WriteDenied:
             raise
         except (OSError, ValueError, RecursionError) as exc:
-            if isinstance(exc, FrameTooLarge):
-                # One frame over the limit poisons the connection alone: the thread stays loaded, so the next
-                # ask connects again with the same generation and the live events.
+            if isinstance(exc, FrameTooLarge) or (self._picture_deadline is not None and isinstance(exc, TimeoutError)):
+                # One frame over the limit, or a look for a receipt that its short limit cut off, poisons the
+                # connection alone: the thread stays loaded, so the next ask connects again with the same
+                # generation and the live events.
                 self._drop()
             else:
                 self._disconnect()
@@ -511,14 +514,59 @@ class CodexAdapter:
                     self._remember_turn_time(started, pending=True)
                     for item in started.get("items") or []:
                         self._remember(item, self._live, turn)
-                # An acknowledgement alone proves no attachment. The notification can precede it; otherwise a
-                # later snapshot matches the item, from a notification or from the saved file.
-                for item, proof in self.picture_evidence.items():
-                    if (proof["turn"] == turn and proof["names"] == pictures.names(paths)
-                            and proof["hash"] == pictures.digest(text)
-                            and sent_at - 2 <= proof["time"] <= time.time() + 2):
+                names, digest = pictures.names(paths), pictures.digest(text)
+
+                def receipt():
+                    for item, proof in self.picture_evidence.items():
+                        if (pictures.is_name(item) and proof["turn"] == turn and proof["names"] == names
+                                and proof["hash"] == digest and sent_at - 2 <= proof["time"] <= time.time() + 2):
+                            return item
+
+                def look():
+                    item = receipt()
+                    if not item and not self._thread_path:
+                        self._picture_deadline = deadline
+                        try:
+                            self._status(deadline=deadline)
+                        finally:
+                            self._picture_deadline = None
+                        item = receipt()
+                    if not item and self._thread_path:
+                        reader = Rollout(self._thread_path, self.thread_id)
+                        try:
+                            found = reader.read(self._root, self._file_owner, self._rollout, None,
+                                                set(self.generated), self._made_places.copy())
+                        except (OSError, ValueError, RecursionError, TypeError, KeyError):
+                            found = False
+                        if found is False:
+                            raise RuntimeError("Codex history unavailable")
+                        if found is not None:
+                            self.picture_evidence.update(reader.evidence)
+                        item = receipt()
+                    if item and (self.thread_id, self._generation) == (thread, generation):
                         attempt.state, attempt.message = "delivered", item
-                        break
+
+                thread = params["threadId"]
+                if (self.thread_id, self._generation) != (thread, generation):
+                    return
+                deadline = time.monotonic() + 3
+                look()
+
+            # Snapshots can read the conversation and collect receipts while this send waits.
+            while attempt.state == "unsure":
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                time.sleep(min(0.2, remaining))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._lock.acquire(timeout=remaining):
+                    return
+                try:
+                    if (self.thread_id, self._generation) != (thread, generation) or time.monotonic() >= deadline:
+                        return
+                    look()
+                finally:
+                    self._lock.release()
 
         return pictures.attempt(submission, records, submit)
 
