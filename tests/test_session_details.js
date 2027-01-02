@@ -610,8 +610,8 @@ test("the details dialog lists the same provider details as the chips", async ()
   assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");
 });
 
-// The note that stands at a large file lives in composer/box.js. Its browser checks stand in tests/test_chat_files.js,
-// which this card may not change, so the sentence is read here in a vm, with no browser.
+// The note that stands at a large file lives in composer/box.js. Its browser checks stand in tests/test_chat_files.js
+// and need Chromium, so the sentence is also read here in a vm, with no browser.
 test("the note at a large file says the agent may ask, in the page's own words", () => {
   const vm = require("node:vm");
   const { moduleScript, declarations } = require("./web_source.js");

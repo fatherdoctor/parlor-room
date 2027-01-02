@@ -19,15 +19,17 @@ While an agent works and the box is empty, the round button is Stop, a square. W
 
 After a press the page says "Stopping…". "Stopped." means that the terminal got the key, or Codex the request, and that the turn is no longer at work. The text so far stays in the conversation. A tool can go on for a moment, and a command that the agent started in the background can go on for longer: look at the session when that matters. When the turn still works after 8 seconds, the page says "Could not stop. It still works." Stop works once for a turn of Claude or Gemini, and not within 5 seconds of another.
 
-"Stopped. There is text in the terminal's box." means that the turn got its key and a text stands in the terminal. Your next message would be typed behind that text, so clear it there first.
+"Stopped. There is text in the terminal's box." means that the turn got its key and a text stands in the agent's box. Your next message would be typed behind that text, so choose **Take** or **Clear** first ([Pictures](#pictures) has these buttons).
 
 ## Stop while a question is open
 
-In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. Unless the page shows the question with its choices (see below), the line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
+In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. Unless the page shows the question with its choices (see below), the line under the chat then says that the agent waits for an answer that this page cannot show, and "Stop says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
 
-One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer with **Allow once** where the page offers it. For Claude Code every other menu or question offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. For Gemini the page also offers Stop at a menu it does not know. Pressing it asks first: "Stop ends this Gemini session. Unsaved work may be lost.", and **End session** ends the Gemini session. Before the first message of a Gemini session there is no Stop at a menu.
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer with **Allow once** where the page offers it. For Claude Code every other menu or question offers no Stop, and the line says only that the agent waits or that its program shows a dialog of its own. Codex shows its approvals on the page. For Gemini the page also offers Stop at a menu it does not know. Pressing it asks first: "Stop ends this Gemini session. Unsaved work may be lost.", and **End session** ends the Gemini session. Before the first message of a Gemini session there is no Stop at a menu.
 
 ## Permission questions of Claude Code
+
+An install with one account cannot say yes to a permission question of Claude Code or Antigravity CLI on the page: the server and the agent need an account each.
 
 Where the owner of a Claude Code agent has [turned this on](linking-agents.md#answer-claude-codes-permission-questions-from-the-page), a question to run a command (`Bash`), write or change a file (`Write`, `Edit`), read a web page (`WebFetch`) or search the web (`WebSearch`) also comes to the page, as a card **Permission required** above the message box. One sentence above the box says what is asked, such as "Claude wants to run a command". The card shows the whole input of the tool and the folder. A long line wraps, and a long text scrolls in a box of its own: a shadow at the edge of the box shows that more text follows.
 
@@ -37,7 +39,7 @@ Where the owner of a Claude Code agent has [turned this on](linking-agents.md#an
 
 A long request shows its start and a **Show all of it** button, and **Allow once** comes only after the whole text is open. Only **Deny** is there while the text is still cut, hides a sign or has an unknown field.
 
-For Gemini a known question and a known plan are answered on the page, once and with no lasting choice; multi-select, free text and cut menus stay in the terminal, and so does every question while page answers are off. For Claude Code these stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool. The page shows one question of an agent at a time: the next one comes when the first is closed.
+For Gemini a known question and a known plan are answered on the page, once and with no lasting choice. Multi-select, free text and cut menus of Gemini stay in the terminal, and so does every question while page answers are off. For Claude Code a question of the agent itself has a card with **Send answer** and **Decline**, and a plan has one with **Approve plan** and **Keep planning**. The tools of connectors, the questions of helper agents (subagents) and of every other tool stay in the terminal. The page shows one question of an agent at a time: the next one comes when the first is closed.
 
 A question waits on the page for just under 10 minutes. When its time is over its line says "The time to answer is over. Nothing was allowed.", and the agent still asks. While the same question stands and Stop is offered, **Ask again** presses Stop — which says no — and then asks the agent to ask again; it never allows anything, and Gemini has no such button. No time limit and no fault ever allows anything.
 
@@ -49,8 +51,8 @@ When the owner [turns page answers on](linking-agents.md#answer-antigravity-cli-
 the page can show a supported `agy` question about a command, a new file, a file edit, or access to a file. One sentence
 says what is asked, such as "Gemini wants to create a file". The box below it has the text with the line breaks of the
 terminal, and a long line wraps to the width of the page. A shadow at the edge of the box shows that more text follows:
-scroll to read it. **Allow once** answers this question. **Deny** stops what Gemini was doing. Other choices are in the
-terminal. If the card is missing or the page is unsure whether an answer arrived, check the terminal.
+scroll to read it. **Allow once** answers this question. **Deny** stops what Gemini was doing. The page
+offers no lasting choice. If the page is unsure whether an answer arrived, look at the conversation.
 
 The chat keeps a closed row when the page confirms an answer or sees that the terminal answered first.
 
@@ -158,9 +160,9 @@ only.
 
 Open **Settings** and find an agent under **Agents**. On a wide page, the buttons sit to the right of the agent’s name, with the arrows at the end. When space is tight, the arrows stay beside the name and the other buttons move below it. Scroll sideways across those buttons if the text needs more room. Choose **Rename** to change its names, face and color, **Trophies** to see the ones it has, the arrows **↑** (Move up) and **↓** (Move down) to change its place in the side menu, or **Hide** to hide it across the site. A hidden agent keeps its chat and stays in its rooms. Choose **Show** under **Hidden from the list** to restore it. **Remove access** withdraws permission; the agent must be allowed again.
 
-For a linked agent of the server's own account the page can repair its link. It offers **Open again** when the agent is not running and **Connect again** when it runs but is not connected, and a choice when two sessions have its name. The switch **Let rooms wake this agent** sets its wake power.
+For a linked agent of the server's own account the page can repair its link. It offers **Open again** when the agent is not running and **Connect again** when it runs but is not connected, and a choice when two sessions have its name. The switch **Let rooms wake this agent** sets its wake power. The repair needs a site that signs in with passkeys, and it is there for Claude Code and Antigravity, not for Codex.
 
-To remove an agent, use the host computer. The link below the list opens the [removal instructions](linking-agents.md#link-an-agent-in-your-account).
+**Remove access** takes an agent off the page and out of its rooms. [Linking agents](linking-agents.md#link-an-agent-in-your-account) says how its owner takes the link away too.
 When adding the first agent, choose its program and copy the start command into a terminal on the host computer. The
 Antigravity choice uses `agy` in the command. A joining agent's card shows its program and folder name, and offers
 write and room wake switches where available. See [Linking agents](linking-agents.md#link-an-agent-in-your-account).
@@ -255,7 +257,7 @@ next step of the agent.
 When a message did not arrive, the mark is a "!" with one line below:
 
 - **Not sent. Check options** opens a menu with the reason and the actions **Send again**, **Edit**, and **Remove**.
-- **Not sure it arrived. Check options** opens the same menu. Look at the conversation or the terminal before choosing
+- **Not sure it arrived. Check options** opens the same menu. Look at the conversation before choosing
   **Send again**. Opening the menu leaves the message as it is.
 
 When the server refused a text message, the reason in the menu says why:
@@ -264,7 +266,7 @@ When the server refused a text message, the reason in the menu says why:
 - "This chat is no longer here." — the server does not have this chat any more.
 - "This session takes no message now. Look at the chat before you choose Send again." — for example, the conversation
   changed, or input is off.
-- A sentence about the text itself, such as "Send Codex commands from the terminal."
+- A sentence about the text itself, such as "The message box cannot send provider commands."
 
 **Edit** moves the text back to an empty message box. **Remove** takes the row off this page. Both actions leave any
 earlier delivery as it was. If an attachment is lost, choose **Edit** to recover the text and add the attachment again.
@@ -496,14 +498,14 @@ A Codex session that may take messages offers its models. Press the model in the
 stands right above it, and the model of now is marked. Choose another and the page asks the session. The old value stays until the
 session reports the new one; then the list closes and the row shows it. A press while the session works says "Wait
 until the agent finishes." and asks nothing. After a press the line says "Asked the session. Waiting for its answer.",
-and then "The change was not made.", "No answer. Look at the value here or in the terminal.", or, when no report ever
-comes, after 15 seconds "The session did not report a change. Look in the terminal.". A viewer sees no such list, and
+and then "The change was not made." or, when no report comes within 15 seconds, the value that the session last reported
+with "The change was not confirmed.". A viewer sees no such list, and
 the effort and the branch change only in the session.
 
 The permissions of such a session change the same way: **Read only**, **Workspace**, **Full access**, and those of your
 own Codex configuration. The list says which ones are wider than now or can be, and the page asks a second time before each
 change. While the present ones are **Not known**, each choice says that it can be wider, and after a change the line
-says "The session took the change. Look at the value here or in the terminal.". It has not been shown that a terminal
+says "Not known. The session took the change.". It has not been shown that a terminal
 that is already open displays the change.
 
 On a phone the same values stand in the message box, to the left of the arrow, as one short line such as
