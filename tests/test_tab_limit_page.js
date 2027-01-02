@@ -132,47 +132,92 @@ test("a fourth window explains the window limit and reconnects on its own when a
   }
 });
 
-// The same limit with a room open. The room is the one of tests/test_room_whole.py, which holds 60 messages at the start.
-test("a fourth window of a room explains the window limit and reconnects on its own", { timeout: 60000 }, async () => {
+const ROOM_SERVER = `
+import json, sys, tempfile, time
+from pathlib import Path
+from parlor_room.access import COOKIE
+from parlor_room.room import pipeline
+from parlor_room.room.pipeline import PostContext, Principal
+from test_room_whole import WholeRoom
+
+with (
+    tempfile.TemporaryDirectory(prefix="room-tab-limit-") as folder,
+    WholeRoom(Path(folder), time.time, call_seconds=4) as room,
+):
+    pipeline.operator_post(pipeline.real_gates(), PostContext(
+        "desk", Principal("operator", "operator"), f"{1:032x}", "Note 1 of the day.",
+        device_owner="device-1"))
+    access = room.settings.access
+    access.change(lambda record: record["accounts"].append({"id": "viewer", "label": "Kite", "role": "viewer"}))
+    viewer = access.redeem(access.issue(account="viewer"))
+    print(json.dumps({
+        "origin": room.origin,
+        "cookie": COOKIE,
+        "owner": room.cookie,
+        "viewer": viewer,
+    }), flush=True)
+    sys.stdin.read()
+`;
+
+// The same limit with a room open, for both a writable account and a view-only account.
+test("a fourth window of a room explains the window limit and reconnects on its own", { timeout: 90000 }, async () => {
   const root = path.dirname(__dirname);
-  const server = spawn("python3", ["-B", "tests/test_room_whole.py", "--serve"], {
-    cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ["pipe", "pipe", "inherit"],
+  const server = spawn("python3", ["-B", "-c", ROOM_SERVER], {
+    cwd: root,
+    env: { ...process.env, PYTHONPATH: `${root}${path.delimiter}${__dirname}` },
+    stdio: ["pipe", "pipe", "inherit"],
   });
   const exited = new Promise(resolve => server.once("exit", resolve));
   let browser;
   try {
     const { value: line } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next();
     assert.ok(line, "the room did not start");
-    const { origin, cookie, tokens: [value] } = JSON.parse(line);
+    const { origin, cookie, owner, viewer } = JSON.parse(line);
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
     const errors = [];
-    const openRoom = async () => {
-      const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-      await context.addCookies([{ name: cookie, value, domain: "127.0.0.1", path: "/api", httpOnly: true, sameSite: "Strict" }]);
-      const page = await context.newPage();
-      page.on("pageerror", error => errors.push(error.message));
-      await page.goto(`${origin}/#s=desk`);
-      return page;
-    };
-    const newest = page => page.locator('.feed [data-seq="60"]');
-    const notice = page => page.locator(".room .send-line", { hasText: /too many windows.*close/i });
+    const newest = page => page.locator('.feed [data-seq="1"]');
     const row = page => page.locator("#session-list button.session-button[data-session=desk]", { hasText: /too many windows/i });
 
-    const open = [];
-    for (let count = 0; count < 3; count += 1) {
-      const page = await openRoom();
-      await newest(page).waitFor();
-      open.push(page);
-    }
-    const fourth = await openRoom();
-    await notice(fourth).waitFor();
-    await row(fourth).waitFor();
-    assert.equal(await newest(fourth).count(), 0);
+    for (const [role, value, footerSelector, connectedFooter] of [
+      ["owner", owner, ".room .send-line", null],
+      ["viewer", viewer, ".room .view-only", /view only/i],
+    ]) {
+      const contexts = [];
+      const openRoom = async () => {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+        contexts.push(context);
+        await context.addCookies([{ name: cookie, value, domain: "127.0.0.1", path: "/api", httpOnly: true, sameSite: "Strict" }]);
+        const page = await context.newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        await page.goto(`${origin}/#s=desk`);
+        return page;
+      };
+      const footer = page => page.locator(footerSelector);
+      const notice = page => footer(page).filter({ hasText: /too many windows.*close/i });
+      try {
+        for (let count = 0; count < 3; count += 1) {
+          const page = await openRoom();
+          await newest(page).waitFor();
+        }
+        const fourth = await openRoom();
+        await notice(fourth).waitFor();
+        await row(fourth).waitFor();
+        assert.equal(await newest(fourth).count(), 0, `${role}: fourth window waits for a free slot`);
+        if (connectedFooter) {
+          assert.doesNotMatch(await footer(fourth).textContent(), connectedFooter, `${role}: limit replaces view-only text`);
+        }
 
-    await open[0].context().close();
-    await newest(fourth).waitFor();
-    await notice(fourth).waitFor({ state: "detached" });
-    await row(fourth).waitFor({ state: "detached" });
+        await contexts.shift().close();
+        await newest(fourth).waitFor();
+        await notice(fourth).waitFor({ state: "detached" });
+        await row(fourth).waitFor({ state: "detached" });
+        if (connectedFooter) {
+          await footer(fourth).filter({ hasText: connectedFooter }).waitFor();
+        }
+      } finally {
+        for (const context of contexts) await context.close();
+      }
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
