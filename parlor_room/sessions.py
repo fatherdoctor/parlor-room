@@ -30,7 +30,7 @@ from .sessions_parts import (ADAPTERS, PRIVATE_NETS, SNAPSHOT_WAIT_SECONDS, WORK
 from .site_config import load_site_config, parse_rooms, parse_wake_ledger
 from .snapshot import Adapter, Snapshot
 from .terminal_gate_more import CLAUDE_MENU_STATUS
-from .transcript import MAX_ASKED, TRANSCRIPT_FORMATS, TranscriptAdapter
+from .transcript import BOX_VERBS, MAX_ASKED, TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
 
 
@@ -650,11 +650,14 @@ class Session:
             return word
 
     def control(self, action, token, generation, message=None):
-        if not self.send_enabled or action != "stop" or message is not None:
+        # A stop, or one of the three verbs about the box of the agent, whose answer is the one of the gate. The token
+        # and the generation go on as they came, and every other action is refused here.
+        if not self.send_enabled or action not in ("stop", *BOX_VERBS) or message is not None:
             raise ValueError("Use the terminal controls")
         with self.lock:
-            self.adapter.control(action, token, generation)
+            answer = self.adapter.control(action, token, generation)
             self.refreshed = 0
+        return answer
 
     def decide(self, request_id, decision, values=None, by=None):
         """One decision for one request that the last snapshot offered.

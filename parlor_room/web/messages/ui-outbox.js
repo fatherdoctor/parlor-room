@@ -11,9 +11,12 @@
 // Such a message has its attachments (`attached`): each goes to the server first, and the message then names it.
 // `at` is the send time in seconds. `after` is the ID of the last entry that the page showed then, and it moves forward when a
 // message that was sent earlier arrives. A message that did not arrive stands behind that entry (rowsInOrder).
+import { answered, request } from "../core/api.js";
+import { message, upcalls } from "../core/legacy-dom.js";
 import { getState } from "../core/store.js";
 import { browserSession } from "../lib/device-prefs.js";
-import { newPictureId } from "../lib/pictures.js";
+import { PictureCanvas, newPictureId } from "../lib/pictures.js";
+import { html, render } from "../vendor/preact-htm.js";
 
 // The agent has the message, and its row says so until the transcript shows it.
 export const QUEUED = "Queued: Codex reads it after this step";
@@ -187,6 +190,11 @@ export function refusedSend({ status, error }) {
   if (status === 404) return CHAT_GONE;
   if (status !== 409) return "";
   return error === "write_off" ? WRITE_OFF : TAKES_NONE;
+}
+
+// The sentence of a refusal with the name of the chat in it. The server (parlor_room/messages.py) does not know that name.
+export function namedRefusal(sentence, label) {
+  return sentence === "Send provider commands from the terminal." ? `Send ${label} commands from the terminal.` : sentence;
 }
 
 // --- The change of a message that waits in the queue of Codex ---
@@ -483,4 +491,199 @@ export function rowsInOrder(transcript, state, again, change) {
     from = to;
   }
   return [...ordered, ...transcript.slice(from), ...rows.filter(row => !didNotArrive(row))];
+}
+
+// --- What stands in the box of the agent ---
+// The terminal of an agent can hold a draft that nobody sent: a text that a person typed there, or the pictures of a send
+// that stopped half way. A strip over the message box offers to look at it, to take it over into the message box, or to clear
+// it. The server gives the draft only in the answer to a look (parlor_room/sessions_api.py). The page keeps it in
+// `state.agentBox` while the strip shows it, and in no storage: { look, busy, note, error, undo }. `look` is that answer,
+// `undo` the fingerprint with which the draft that Claude Code saved can be put back. Take never sends anything.
+
+// The two statuses of a terminal with something in its box (parlor_room/terminal_gate_more.py).
+const AGENT_BOX_STATUS = ["The terminal has a draft.", PICTURE_LEFT];
+const AGENT_BOX_WAITS = "Something is waiting in the agent's box";
+const AGENT_BOX_SHOWN = "In the agent's box";
+const AGENT_BOX_PICTURE = "A picture is in the agent's box";
+const AGENT_BOX_ONLY_CLEAR = "It cannot be taken over, only cleared.";
+const AGENT_BOX_MASKED = "The text is not shown: a part of it looks like an access code. It can only be cleared.";
+const AGENT_BOX_FULL = "Your message box has no room for these pictures. Send or clear your draft first.";
+// Claude Code keeps a cleared draft and puts it back by itself after the next message, of anybody.
+const AGENT_BOX_ASIDE = "Claude keeps it aside and puts it back into its box after the next message.";
+const AGENT_BOX_NOT_SURE = "The clear was not confirmed. The agent's box may still hold it: look at the terminal.";
+const AGENT_BOX_UNKNOWN = "The agent's box could not be checked. Nothing was changed there.";
+// Why the gate pressed no key, by its word (`ShowGate.box` in parlor_room/claude_terminal.py).
+const AGENT_BOX_REFUSED = {
+  busy: "The agent is at work. Try again when it waits.",
+  menu: "A question or a menu is open in the terminal. Answer it there first.",
+  unreadable: "The agent's box cannot be read whole now. Look at the terminal.",
+  stale: "The agent's box changed. Look again.",
+  empty: "Nothing stands in the agent's box.",
+  draft: "There is text in the agent's box, so the saved draft was not put back.",
+  aside: "Another draft is put aside in the terminal already. Restore it there first.",
+  narrow: "The terminal is too narrow to check this. Do it in the terminal.",
+  off: "Browser input is off.",
+  write_off: WRITE_OFF,
+};
+const AGENT_BOX_ANSWER_MS = 8000;
+// The limits of a draft of the page (composer/ui-composer-parts.js): four pictures, and pictures or one file.
+const AGENT_BOX_PICTURES = 4;
+const AGENT_BOX_SIDE = 96;
+
+const agentBoxWaits = (session, state) => session?.send === true && state?.connection === "connected"
+  && AGENT_BOX_STATUS.includes(state.status);
+
+// The message of this tab whose pictures stand in the box, when the gate named its submission and the tab still has the
+// file of each one. Without it a picture in the box is only a sign, which holds no pixel.
+function agentBoxOriginals(state, look) {
+  const copy = look.submission && [...(state.outbox ?? []), ...(state.heldMessages?.copies ?? [])]
+    .find(item => item.mark === look.submission);
+  return copy && !copy.file && copy.pictures.length === look.pictures && copy.pictures.every(picture => picture.file)
+    ? copy : null;
+}
+
+// Why the draft cannot be taken over, or "". The box stays as it is then.
+function agentBoxNoTake(state, look, copy) {
+  if (look.masked) return AGENT_BOX_MASKED;
+  if (look.aside) return AGENT_BOX_REFUSED.aside;
+  if (!look.clear) return look.text || look.pictures ? AGENT_BOX_REFUSED.narrow : AGENT_BOX_REFUSED.empty;
+  if (look.pictures && !copy) return AGENT_BOX_ONLY_CLEAR;
+  const waiting = state.draftPictures?.length ?? 0;
+  return copy && (state.draftFile || waiting + copy.pictures.length > AGENT_BOX_PICTURES) ? AGENT_BOX_FULL : "";
+}
+
+// Puts the text behind the draft of the page, and the pictures behind its pictures, as an edited message gets its
+// attachments back (draftAttachments). The row of that message goes: the draft is the one copy now.
+function agentBoxStage(state, look, copy) {
+  const shown = getState().activeId === state.id;
+  const before = shown ? message.value : state.draft ?? "";
+  if (!before.trim() && !state.draftPictures?.length && !state.draftFile) {
+    state.draftGeneration = state.generation ?? state.lastGeneration;
+  }
+  if (copy) {
+    state.draftPictures = [...(state.draftPictures ?? []), ...draftAttachments(copy).draftPictures];
+    state.outbox = (state.outbox ?? []).filter(item => item !== copy);
+    if (state.heldMessages) state.heldMessages.copies = state.heldMessages.copies.filter(item => item !== copy);
+    saveOutbox(state);
+  }
+  state.draft = [before, look.text ?? ""].filter(text => text.trim()).join("\n");
+  if (shown) message.value = state.draft;
+}
+
+function agentBoxAsk(session, state, action, mark) {
+  // The name of the field is bound apart, as in stopTurn (composer/ui-composer.js).
+  const field = "token";
+  return answered(request("/api/control", { session: session.id, action, generation: state.generation, [field]: mark }),
+    AGENT_BOX_ANSWER_MS);
+}
+
+// One press on the strip: "look", "take", "clear", "discard" (the press that names a picture without its original),
+// "restore" or "close". A take and a clear first look, unless the strip shows a look already: the fingerprint of that
+// look lets the gate refuse when the box is another one by then. The copy of a take stands in the message box before the
+// gate is asked to clear, so a clear that fails loses nothing.
+async function agentBoxPress(session, state, press, redraw) {
+  const view = state.agentBox ??= {};
+  if (view.busy) return;
+  if (press === "close") {
+    state.agentBox = null;
+    return redraw();
+  }
+  Object.assign(view, { busy: true, note: "", error: false });
+  redraw();
+  let staged = false;
+  let pressing = false;
+  try {
+    if (press === "restore") {
+      pressing = true;
+      await agentBoxAsk(session, state, "box_restore", view.undo);
+      return Object.assign(view, { undo: null, note: "The draft is back in the agent's box." });
+    }
+    const look = view.look ??= (await agentBoxAsk(session, state, "box_look", newPictureId())).box;
+    const copy = agentBoxOriginals(state, look);
+    const why = press === "take" ? agentBoxNoTake(state, look, copy) : "";
+    if (press === "look" || why || (press === "clear" && look.pictures && !copy)) return Object.assign(view, { note: why });
+    if (press === "take") {
+      agentBoxStage(state, look, copy);
+      staged = true;
+    }
+    Object.assign(view, { look: null, undo: null });
+    pressing = true;
+    const cleared = (await agentBoxAsk(session, state, "box_clear", look.fingerprint)).box;
+    if (cleared.aside && !staged) view.undo = cleared.fingerprint;
+    view.note = [staged ? "Taken over into your message box. Nothing was sent." : "Cleared.",
+      cleared.aside && AGENT_BOX_ASIDE].filter(Boolean).join(" ");
+  } catch (error) {
+    if (error.status === 401) return upcalls("accessRequired").accessRequired();
+    // The server refuses before a key is pressed. After every other failure of a clear nobody knows.
+    const refused = error.status >= 400 && error.status < 500;
+    const why = refused ? AGENT_BOX_REFUSED[error.error] ?? AGENT_BOX_UNKNOWN
+      : !pressing ? AGENT_BOX_UNKNOWN : press === "restore" ? "Not confirmed. Look at the terminal." : AGENT_BOX_NOT_SURE;
+    view.look = null;
+    view.error = true;
+    view.note = staged ? `The copy is in your message box. ${refused ? `${why} The agent's box still holds it too.` : why}` : why;
+  } finally {
+    view.busy = false;
+    redraw();
+  }
+}
+
+const agentBoxNode = (tag, text, fields) => Object.assign(document.createElement(tag), { textContent: text }, fields);
+
+// Draws the strip for the chat that is open. It is drawn again only when what it shows changed, so a button keeps the
+// focus while the snapshots come. A page without the message box, as in a test of another part, has no strip.
+export function drawAgentBox(session, state, redraw) {
+  const form = globalThis.document?.getElementById?.("composer");
+  if (!form?.before || !state) return;
+  let strip = document.getElementById("agent-box");
+  if (!strip) {
+    strip = agentBoxNode("section", "", { id: "agent-box", className: "draft-recovery", hidden: true });
+    strip.setAttribute("aria-label", "The agent's box");
+    form.before(strip);
+  }
+  const view = state.agentBox;
+  const waits = agentBoxWaits(session, state);
+  // A look shows the box as it stood. When the terminal has no draft any more, it shows nothing true.
+  if (view?.look && !waits && !view.busy) view.look = null;
+  const look = view?.look;
+  const shown = Boolean(waits || look || view?.busy || view?.note);
+  const drawn = JSON.stringify([session.id, shown, waits, view?.busy, view?.note, view?.error, look?.fingerprint, view?.undo]);
+  if (strip.dataset.drawn === drawn) return;
+  strip.dataset.drawn = drawn;
+  strip.hidden = !shown;
+  if (!shown) return strip.replaceChildren();
+  const button = (label, press, off = false) => agentBoxNode("button", label, { type: "button", className: "secondary",
+    disabled: off || Boolean(view?.busy), onclick: () => void agentBoxPress(session, state, press, redraw) });
+  const copy = look && agentBoxOriginals(state, look);
+  const lone = Boolean(look?.pictures && !copy);
+  const parts = [];
+  if (look || waits) parts.push(agentBoxNode("p", lone ? AGENT_BOX_PICTURE : look ? AGENT_BOX_SHOWN : AGENT_BOX_WAITS));
+  if (look?.masked) parts.push(agentBoxNode("p", AGENT_BOX_MASKED));
+  if (look?.text) {
+    const text = agentBoxNode("p", look.text);
+    Object.assign(text.style, { whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
+    parts.push(text);
+  }
+  if (copy) {
+    const pictures = agentBoxNode("p", "");
+    render(copy.pictures.map((picture, index) => html`<${PictureCanvas} file=${picture.file} side=${AGENT_BOX_SIDE}
+      label=${`Picture ${index + 1}`} place />`), pictures);
+    parts.push(pictures);
+  }
+  if (lone) parts.push(agentBoxNode("p", AGENT_BOX_ONLY_CLEAR));
+  if (look && !look.masked && !look.text && !look.pictures) parts.push(agentBoxNode("p", AGENT_BOX_REFUSED.empty));
+  if (look?.aside) parts.push(agentBoxNode("p", AGENT_BOX_REFUSED.aside));
+  const note = view?.busy ? "Checking the terminal…" : view?.note;
+  if (note) {
+    const line = agentBoxNode("p", note, { className: view.error && !view.busy ? "notice error" : "notice" });
+    line.setAttribute("role", "status");
+    parts.push(line);
+  }
+  const buttons = lone ? [button("Clear picture", "discard", !look.clear), button("Close", "close")]
+    : look ? [button("Take", "take", Boolean(agentBoxNoTake(state, look, copy))), button("Clear", "clear", !look.clear),
+      button("Close", "close")]
+    : waits ? [button("Look", "look"), button("Take", "take"), button("Clear", "clear")]
+    : [...(view?.undo ? [button("Put it back", "restore")] : []), button("Close", "close")];
+  const row = agentBoxNode("p", "");
+  row.append(...buttons.flatMap(item => [item, " "]));
+  strip.replaceChildren(...parts, row);
 }

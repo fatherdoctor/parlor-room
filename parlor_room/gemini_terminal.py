@@ -40,7 +40,7 @@ from pathlib import Path
 
 from . import files, pictures, terminal_owner
 from .audit import audit
-from .claude_terminal import STOP_PAUSE, ClaudeGate, PictureSend
+from .claude_terminal import BOX_VERBS, STOP_PAUSE, ClaudeGate, PictureSend
 from .gemini_menu import (
     PROCESS_STOP_RELEASES, SCREENS, Menu, fingerprint, load_menus, read_menu, read_question, waiting_menu,
 )
@@ -668,6 +668,10 @@ class GeminiHandler(socketserver.BaseRequestHandler):
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
                     action = None
                     reply = gate.stop(request, uid)
+                elif kind in BOX_VERBS:
+                    # The gate writes its own record, with no word of the box.
+                    action = None
+                    reply = gate.box(request, uid)
                 elif kind in PERMISSION_VERBS:
                     # The relay writes its own records.
                     action = None

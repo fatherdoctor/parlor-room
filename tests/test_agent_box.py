@@ -1,0 +1,342 @@
+"""What stands in the box of an agent: a person looks at it, clears it, and gets a saved draft back.
+
+The gate of Claude Code runs over the synthetic pane of tests/test_claude_terminal.py, which here knows Ctrl+S as the
+hand trial showed it. The server runs its real route with an invented gate answer behind the session. Every text
+is invented.
+"""
+
+import contextlib
+import http.client
+import io
+import json
+import os
+import secrets
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from parlor_room import audit, sessions
+from parlor_room.access import COOKIE
+from parlor_room.gemini_terminal_parts import SIGN, GeminiGate
+from parlor_room.server import Server
+from parlor_room.sessions import Settings
+from parlor_room.terminal_gate import SIZE_FORMAT
+from test_claude_terminal import QUESTIONS, ClaudeGateFixture, FakeTerminal
+
+DRAFT = "a note for Moss"
+ASIDE_ROW = "  draft stashed"
+# The name of the field of `/api/control` that holds the page's value of a look, or the fingerprint of that look.
+FIELD = "token"
+GENERATION = "a" * 32
+
+
+def value():
+    return secrets.token_hex(16)
+
+
+class BoxTerminal(FakeTerminal):
+    """The synthetic pane with the Ctrl+S of Claude Code 2.1.358: the draft goes aside and the row over the box
+    says so; from the empty box the same key brings it back."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.columns = 120
+        self.aside = None
+        self.before_swap = None  # runs between the look and Ctrl+S
+        self.swaps = True        # False: the program takes the key and does nothing
+
+    def call(self, command, *args, data=None, timeout=0.6):
+        if command == "display-message" and args[-1] == SIZE_FORMAT:
+            return f"{self.columns}:40\n".encode()
+        if command == "if-shell" and " C-s ; " in args[4]:
+            if self.before_swap is not None:
+                self.before_swap()
+            if not self.condition_holds(args[3]):
+                return b"stale\n"
+            self.keys.append("C-s")
+            if self.swaps:
+                self.draft, self.aside = self.aside or "", self.draft or None
+                self.above_line = ASIDE_ROW if self.aside else None
+            return b"pressed\n"
+        return super().call(command, *args, data=data, timeout=timeout)
+
+
+@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
+class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.terminal = BoxTerminal(os.getpid(), self.tag, self.transcript)
+        self.gate.call = self.terminal.call
+        self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(audit, "_STRICT_FIELDS", True))
+        # A box that cannot be read is waited for this long.
+        self.enterContext(patch("parlor_room.claude_terminal.TEXT_WAIT", 0.1))
+
+    def ask(self, verb, mark, uid=None):
+        request = {"type": verb, "mark": mark, "transcript": self.identity(),
+                   "owner_generation": self.gate.generation}
+        return self.gate.box(request, os.geteuid() if uid is None else uid)
+
+    def look(self):
+        answer = self.ask("box_look", value())
+        self.assertIs(answer["accepted"], True, answer)
+        return answer
+
+    def test_a_look_gives_the_whole_draft_and_presses_nothing(self):
+        for name, draft, text, pictures in (
+            ("a text", DRAFT, DRAFT, 0),
+            ("a picture alone", "[Image #1]", "", 1),
+            ("an empty box", "", "", 0),
+        ):
+            with self.subTest(name):
+                self.terminal.draft = draft
+                answer = self.look()
+                self.assertEqual((answer["text"], answer["pictures"], answer["aside"]), (text, pictures, False))
+                self.assertIs(answer["clear"], bool(draft))
+                # No send of this gate left the picture, so it names no submission.
+                self.assertNotIn("submission", answer)
+                self.assertEqual((self.terminal.keys, self.terminal.pasted, self.terminal.entered), ([], [], []))
+                self.assertEqual(self.terminal.draft, draft)
+
+    def test_a_clear_is_one_ctrl_s_and_the_same_key_brings_the_draft_back(self):
+        self.terminal.draft = DRAFT
+        seen = self.look()
+        cleared = self.ask("box_clear", seen["fingerprint"])
+        self.assertEqual((cleared["accepted"], cleared["aside"]), (True, True), cleared)
+        self.assertEqual((self.terminal.keys, self.terminal.draft, self.terminal.aside), (["C-s"], "", DRAFT))
+        # The page puts it back with the fingerprint that the clear answered.
+        restored = self.ask("box_restore", cleared["fingerprint"])
+        self.assertEqual((restored["accepted"], restored["aside"]), (True, False), restored)
+        self.assertEqual((self.terminal.keys, self.terminal.draft), (["C-s", "C-s"], DRAFT))
+        # A later look at the empty box offers the same, with its own fingerprint.
+        self.assertIs(self.ask("box_clear", self.look()["fingerprint"])["accepted"], True)
+        after = self.look()
+        self.assertEqual((after["text"], after["aside"], after["clear"], after["restore"]), ("", True, False, True))
+        self.assertIs(self.ask("box_restore", after["fingerprint"])["accepted"], True)
+        self.assertEqual((self.terminal.keys, self.terminal.draft), (["C-s"] * 4, DRAFT))
+        self.assertEqual((self.terminal.pasted, self.terminal.entered), ([], []))
+        # One record for each key, and nothing of the draft.
+        records = [json.loads(line) for line in self.log.getvalue().splitlines()]
+        self.assertEqual([(row["action"], row["result"], row["code"]) for row in records],
+                         [("gate_box", "pressed", "cleared"), ("gate_box", "pressed", "restored")] * 2)
+        self.assertNotIn("Moss", self.log.getvalue())
+
+    def test_what_the_gate_refuses(self):
+        """The name, what is true of the pane at the look, what changes after the look, the verb and the word. No
+        key leaves in any of them."""
+        terminal = self.terminal
+
+        def other_text():
+            terminal.draft = "another note"
+
+        def menu():
+            terminal.rows, terminal.cursor = QUESTIONS["a command"][1]
+
+        def working():
+            terminal.status_line = "Working"
+
+        def middle():
+            terminal.cursor = (4, 1)
+
+        def stashed():
+            terminal.above_line = ASIDE_ROW
+
+        def narrow():
+            terminal.columns = 80
+
+        for name, at_look, later, verb, word in (
+            ("a box that changed after the look", None, other_text, "box_clear", "stale"),
+            ("a fingerprint of no look", None, None, "box_clear", "stale"),
+            ("a turn at work", None, working, "box_clear", "busy"),
+            ("a menu", None, menu, "box_clear", "menu"),
+            ("the cursor inside the text", None, middle, "box_clear", "unreadable"),
+            ("another draft is put aside already", stashed, None, "box_clear", "aside"),
+            ("a pane that is narrower than the trial", narrow, None, "box_clear", "narrow"),
+            ("a restore over a draft", None, None, "box_restore", "draft"),
+        ):
+            with self.subTest(name):
+                terminal.draft, terminal.above_line, terminal.columns = DRAFT, None, 120
+                terminal.rows = terminal.cursor = None
+                terminal.status_line = "Ready"
+                if at_look is not None:
+                    at_look()
+                seen = self.look()
+                if at_look is not None:
+                    self.assertIs(seen["clear"], False)
+                if later is not None:
+                    later()
+                mark = value() if name == "a fingerprint of no look" else seen["fingerprint"]
+                self.assertEqual(self.ask(verb, mark), {"accepted": False, "reason": word})
+                self.assertEqual((terminal.keys, terminal.draft), ([], DRAFT))
+        # A look refuses the same screens, and another account gets nothing.
+        terminal.rows = terminal.cursor = None
+        working()
+        self.assertEqual(self.ask("box_look", value()), {"accepted": False, "reason": "busy"})
+        terminal.status_line = "Ready"
+        self.assertEqual(self.ask("box_look", value(), uid=os.geteuid() + 1), {"accepted": False, "reason": "unknown"})
+        self.assertNotIn("Moss", self.log.getvalue())
+
+    def test_a_key_that_proves_nothing_is_not_confirmed(self):
+        for name, swaps, before, word, keys in (
+            ("the box changes between the look and the key", True, "change", "stale", []),
+            ("the program takes the key and the box stays", False, None, "unconfirmed", ["C-s"]),
+        ):
+            with self.subTest(name):
+                terminal = self.terminal
+                terminal.draft, terminal.above_line, terminal.aside, terminal.swaps = DRAFT, None, None, swaps
+                terminal.keys.clear()
+                seen = self.look()
+                if before:
+                    terminal.before_swap = lambda: setattr(terminal, "draft", DRAFT + " and Kite")
+                self.assertEqual(self.ask("box_clear", seen["fingerprint"]), {"accepted": False, "reason": word})
+                self.assertEqual(terminal.keys, keys)
+                terminal.before_swap = None
+
+
+class AntigravityKeyTests(unittest.TestCase):
+    def test_the_key_for_each_part_of_the_box(self):
+        """Escape takes the attached media, and the text goes line by line. Ctrl+C is never the key."""
+        for name, box, key in (
+            ("a picture before a text", SIGN + "a note", "Escape"),
+            ("two pictures alone", SIGN * 2, "Escape"),
+            ("one line", "a note", "C-u"),
+            ("the last of two lines", "one\ntwo", "C-u"),
+            ("an empty last line", "one\n", "BSpace"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(GeminiGate.box_key(None, box), key)
+        self.assertEqual(GeminiGate.box_parts(None, SIGN * 2 + "a note"), ("a note", 2))
+
+
+class BoxAdapter:
+    """A session whose gate answers what the test gives it."""
+
+    multiline = True
+    supports_approvals = True
+
+    def __init__(self):
+        self.calls = []
+        self.answer = None
+
+    def snapshot(self):
+        return {"events": [], "pending": [], "status": "The terminal has a draft.", "send": True,
+                "generation": GENERATION, "delivery": None, "phase": "idle"}
+
+    def control(self, *args):
+        self.calls.append(args)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+class ServerBoxTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.adapter = BoxAdapter()
+        with patch.dict(sessions.ADAPTERS, {"fake": lambda config: self.adapter}):
+            self.settings = Settings({"bind": "127.0.0.1", "port": 0, "hosts": ["parlor-room.test"],
+                                      "clients": ["127.0.0.1/32"],
+                                      "access_file": str(Path(self.temp.name) / "access.json"),
+                                      "sessions": [{"id": "demo", "provider": "fake", "label": "Demo",
+                                                    "send": True, "approvals": True}]})
+        access = self.settings.access
+        self.operator = access.redeem(access.issue())
+        access.change(lambda data: data["accounts"].append({"id": "moss", "label": "Moss", "role": "viewer"}))
+        self.viewer = access.redeem(access.issue(account="moss"))
+        self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(audit, "_STRICT_FIELDS", True))
+        self.server = Server(self.settings)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def post(self, body, device=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            connection.request("POST", "/api/control", json.dumps(body), {
+                "Host": "parlor-room.test", "Origin": "http://parlor-room.test", "Content-Type": "application/json",
+                "Cookie": f"{COOKIE}={device or self.operator}"})
+            answer = connection.getresponse()
+            return answer.status, json.loads(answer.read())
+        finally:
+            connection.close()
+
+    def body(self, action, mark):
+        return {"session": "demo", "action": action, FIELD: mark, "generation": GENERATION}
+
+    def test_what_the_page_gets_of_the_gate(self):
+        """The name, the verb, the answer of the gate, the status and the answer of the server."""
+        mark, print_ = value(), value()
+        hidden = "a note with " + ("gh" + "p_") + "x1" * 18
+        seen = {"accepted": True, "text": DRAFT, "pictures": 0, "fingerprint": print_, "aside": False,
+                "clear": True, "restore": False}
+        shown = {name: seen[name] for name in ("fingerprint", "pictures", "aside", "clear", "restore")}
+
+        def refusal(word):
+            return {"accepted": False, "reason": word}
+
+        for name, verb, gate, status, answer in (
+            ("a look at a text", "box_look", seen, 200, {"ok": True, "box": {**shown, "text": DRAFT}}),
+            ("a text that the masking would change", "box_look", {**seen, "text": hidden}, 200,
+             {"ok": True, "box": {**shown, "masked": True}}),
+            ("a picture that no submission of this session left", "box_look",
+             {**seen, "text": "", "pictures": 1, "submission": value()}, 200,
+             {"ok": True, "box": {**shown, "pictures": 1, "text": ""}}),
+            ("a look with a form that nobody knows", "box_look", {"accepted": True, "text": DRAFT}, 409,
+             {"error": "unknown"}),
+            ("a clear", "box_clear", {"accepted": True, "fingerprint": print_, "aside": True}, 200,
+             {"ok": True, "box": {"fingerprint": print_, "aside": True}}),
+            ("a restore", "box_restore", {"accepted": True, "fingerprint": print_, "aside": False}, 200,
+             {"ok": True, "box": {"fingerprint": print_, "aside": False}}),
+            *((f"the gate says {word}", "box_clear", refusal(word), 409, {"error": word})
+              for word in ("busy", "menu", "unreadable", "stale", "aside", "narrow", "off")),
+            ("a word that the server does not know", "box_clear", refusal(DRAFT), 409, {"error": "unknown"}),
+            ("a key that may have left", "box_clear", refusal("unconfirmed"), 503, {"error": "unconfirmed"}),
+            ("a clear whose answer proves nothing", "box_clear", {"accepted": True}, 503, {"error": "unconfirmed"}),
+            ("no answer of the gate", "box_clear", RuntimeError("invented"), 503, None),
+        ):
+            with self.subTest(name):
+                self.adapter.calls.clear()
+                self.adapter.answer = gate
+                got = self.post(self.body(verb, mark))
+                self.assertEqual(got[0], status, got)
+                if answer is not None:
+                    self.assertEqual(got[1], answer)
+                self.assertEqual(self.adapter.calls, [(verb, mark, GENERATION)])
+        # The draft is in the answer of the look alone.
+        for text in (DRAFT, hidden):
+            self.assertNotIn(text, self.log.getvalue())
+        self.assertNotIn(DRAFT, self.settings.sessions["demo"].snapshot())
+
+    def test_who_may_not_ask_the_gate(self):
+        mark = value()
+        session = self.settings.sessions["demo"]
+        self.adapter.answer = {"accepted": True, "text": DRAFT, "pictures": 0, "fingerprint": value(),
+                               "aside": False, "clear": True, "restore": False}
+
+        def off():
+            session.send_enabled = False
+
+        for name, body, device, before, status in (
+            ("a viewer looks", self.body("box_look", mark), self.viewer, None, 403),
+            ("a viewer clears", self.body("box_clear", mark), self.viewer, None, 403),
+            ("a verb that is not one of the three", self.body("box_take", mark), None, None, 409),
+            ("a value of another form", self.body("box_clear", "short"), None, None, 409),
+            ("a text beside the verb", {**self.body("box_clear", mark), "text": DRAFT}, None, None, 409),
+            ("another session", {**self.body("box_look", mark), "session": "none"}, None, None, 404),
+            ("a session that takes no writing", self.body("box_look", mark), None, off, 409),
+        ):
+            with self.subTest(name):
+                if before is not None:
+                    before()
+                got = self.post(body, device)
+                self.assertEqual(got[0], status, got)
+                self.assertNotIn(DRAFT, json.dumps(got[1]))
+                self.assertEqual(self.adapter.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

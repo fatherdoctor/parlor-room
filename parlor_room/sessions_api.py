@@ -4,10 +4,13 @@ message that waits."""
 import json
 import re
 import time
+from contextlib import suppress
 from dataclasses import replace
 
 from . import files, pictures
+from .masking import mask_text
 from .sessions import listed_remote
+from .transcript import BOX_VERBS
 from .room.api import refusing
 from .room.pipeline import Refusal
 from .onboard.powers import under_tap
@@ -316,9 +319,81 @@ def change_queued(request):
     return Response(503 if word == "uncertain" else 409, {"error": word}, audit={"code": word})
 
 
+# What stands in the box of the agent (`ShowGate.box` in claude_terminal.py). The words of a refusal of the gate that
+# the page gets as they are; every other word is `unknown`. `unconfirmed` is not among them: a key may have left then.
+BOX_REFUSALS = ("busy", "menu", "unreadable", "stale", "empty", "draft", "aside", "narrow", "off")
+BOX_ID = re.compile(r"[a-f0-9]{32}")
+
+
+def box_shown(session, answer):
+    """What the page gets of a look, from the answer of the gate, which another account wrote: only the keys and the
+    forms that are known. None for an answer that has another form.
+
+    The text goes out only when the masking of tokens would leave it as it is. A text that it would change is not
+    shown, also not in part, and the page hears `masked`: the person can still clear the box, and cannot take it over.
+    The submission is named only when the list of this session has it. The page then asks its own outbox for the
+    pictures: only the tab that sent them has them."""
+    text, count, mark = (answer.get(key) for key in ("text", "pictures", "fingerprint"))
+    flags = [answer.get(key) for key in ("aside", "clear", "restore")]
+    if (not isinstance(text, str) or type(count) is not int or not 0 <= count <= 999 or not isinstance(mark, str)
+            or not BOX_ID.fullmatch(mark) or any(type(flag) is not bool for flag in flags)):
+        return None
+    shown = {"fingerprint": mark, "pictures": count, "aside": flags[0], "clear": flags[1], "restore": flags[2]}
+    if mask_text(text) != text:
+        shown["masked"] = True
+    else:
+        shown["text"] = text
+    submission = answer.get("submission")
+    store = getattr(session, "picture_store", None)
+    if count and store is not None and pictures.is_id(submission):
+        with suppress(pictures.Refusal):
+            if any(row["id"] == submission for row in store.visible(session.id, ())[0]):
+                shown["submission"] = submission
+    return shown
+
+
+def box(request):
+    """Look at what stands in the box of the agent, clear it, or put back the draft that Claude Code saved: the three
+    fixed verbs of `/api/control`, for an operator and a session that takes writing, as a stop.
+
+    `token` is a value of the page for a look, and the fingerprint of that look for a clear or a restore. A look
+    answers `{"ok": True, "box": {...}}` (`box_shown`); a clear and a restore answer the new fingerprint. A refusal of
+    the gate is `409` with its word, and nothing was pressed. `503 unconfirmed`: a key may have left, and the box may
+    hold all or a part of what it held. The draft is in this answer alone: the audit record has the verb or the word."""
+    body = request.body
+    action, token, generation = (body.get(key) for key in ("action", "token", "generation"))
+    if set(body) != {"session", "action", "token", "generation"} or any(
+            not isinstance(field, str) or not BOX_ID.fullmatch(field) for field in (token, generation)):
+        raise ValueError("Invalid box request")
+
+    def act(session):
+        answer = session.control(action, token, generation)
+        if not isinstance(answer, dict) or answer.get("accepted") is not True:
+            reason = answer.get("reason") if isinstance(answer, dict) else None
+            return {"refused": reason if reason in BOX_REFUSALS or reason == "unconfirmed" else "unknown"}
+        if action == "box_look":
+            return {"box": box_shown(session, answer)}
+        mark = answer.get("fingerprint")
+        return {"box": {"fingerprint": mark, "aside": answer.get("aside") is True}
+                if isinstance(mark, str) and BOX_ID.fullmatch(mark) else None}
+
+    response = writing(request, act)
+    if response.code != 200:
+        return response
+    word = response.data.get("refused")
+    if word is None and response.data["box"] is None:
+        # The answer has a form that nobody knows. After a key it proves nothing.
+        word = "unknown" if action == "box_look" else "unconfirmed"
+    if word is not None:
+        return Response(503 if word == "unconfirmed" else 409, {"error": word}, audit={"code": word})
+    return replace(response, audit={"code": action})
+
+
 def control(request):
     if request.body.get("action") in ("edit", "remove"):
         return change_queued(request)
+    if request.body.get("action") in BOX_VERBS:
+        return box(request)
 
     def act(session):
         action, token, generation = (request.body.get(key) for key in ("action", "token", "generation"))

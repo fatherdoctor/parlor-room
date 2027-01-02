@@ -649,9 +649,12 @@ class GeminiGate(ShowGate):
                 delivery = GeminiPictureSend(self, state, deadline, attempt, request)
                 if delivery.size() is None and request.get("transcript") != NEW:
                     return
-                with contextlib.suppress(subprocess.SubprocessError):
-                    if delivery.type_message(message):
-                        delivery.receipt()
+                try:
+                    with contextlib.suppress(subprocess.SubprocessError):
+                        if delivery.type_message(message):
+                            delivery.receipt()
+                finally:
+                    self.keep_left(request.get("submission"), attempt, delivery.ours)
 
         return pictures.attempt(request.get("submission"), records, submit)
 
@@ -659,6 +662,21 @@ class GeminiGate(ShowGate):
         if not self.files_tried:
             return {"accepted": False}
         return ClaudeGate.put_file(self, request, uid, data)
+
+    # What stands in the box: the steps of `ShowGate.box`, with the facts of the trial with `agy` 1.5.30. It puts no
+    # draft aside, so there is nothing to restore.
+
+    def box_reader(self, state, deadline, attempt, request):
+        return GeminiPictureSend(self, state, deadline, attempt, request)
+
+    def box_parts(self, box):
+        return box.lstrip(SIGN), box.count(SIGN)
+
+    def box_key(self, box):
+        """One Escape takes all attached pictures away and leaves the text, and it goes out only while the look shows
+        their row: on an empty box it would offer a rewind. Ctrl+U then clears the last line, from the cursor at its
+        end, and Backspace joins the empty line to the one before it. Ctrl+C would end `agy`, and never goes out."""
+        return "Escape" if SIGN in box else "BSpace" if box.endswith("\n") else "C-u"
 
     def picture_receipts(self, request):
         """The message ID of each asked submission that is proven by now: a record can come long after the time limit of its
