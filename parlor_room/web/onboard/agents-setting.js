@@ -48,7 +48,7 @@ function Connection({ agent }) {
   return html`<div class="agents-setting-connection" style="grid-column:1/-1;min-width:0;overflow-wrap:anywhere">
     ${pending || working ? html`<p role="status">Connecting…</p>` : agent.can_repair ? html`
       <p>${pick ? "Two sessions have its name. Choose one." : open ? "It is not running." : "It runs, but it is not connected."}</p>
-      ${pick ? agent.choices.map(item => html`<button type="button" class="secondary" key=${item.pick}
+      ${pick ? agent.choices.map(item => html`<button type="button" class="secondary" style="text-align:start" key=${item.pick}
         onClick=${event => press(event, item.pick)}>${item.folder} · ${new Date(item.started * 1000).toLocaleString()}</button>`)
         : html`<button type="button" class="secondary" onClick=${event => press(event)}>${open ? "Open again" : "Connect again"}</button>`}
     ` : agent.fault ? html`<p>${agent.fault}</p>`

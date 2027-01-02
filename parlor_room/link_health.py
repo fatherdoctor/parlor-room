@@ -35,10 +35,10 @@ NONE = "none"  # no session fits, or Codex itself is gone
 UNKNOWN = "unknown"
 # The result of the audit record when a session came back.
 BACK = "back"
-# Each word of a failed look and the one sentence of the row for it. The words of a gate and a wake endpoint are those
-# of `terminal_owner.SEARCH_WORDS`, written again here because that file needs Linux.
 # The programs whose link Settings can repair. A Codex registration names no thread, so nothing proves its conversation.
 REPAIRED = ("claude", "agy")
+# Each word of a failed look and the one sentence of the row for it. The words of a gate and a wake endpoint are those
+# of `terminal_owner.SEARCH_WORDS`, written again here because that file needs Linux.
 SENTENCES = {
     NONE: "Its session does not run.",
     "no_name": "Its session does not run.",
