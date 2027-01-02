@@ -227,7 +227,7 @@ function People({ room }) {
   }
 
   const link = status?.exchange;
-  const partner = link?.partner.label || PARTNER;
+  const partner = link?.partner?.label || PARTNER;
   // A new pairing after a cut has another pair, so the word of this page ends with the old one.
   const isCut = Boolean(link) && (link.state === "cut" || link.link === "cut" || (cut !== null && link.pair === cut));
   const linkText = link ? linkLine(isCut ? "cut" : link.link, partner) : null;
