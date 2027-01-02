@@ -243,6 +243,7 @@ async function test() {
       "Terminal state is unknown. Send from the terminal."],
     [{ connection: "stalled" }, "No recent updates. Waiting for connection…"],
     [{ connection: "connecting" }, "Connecting…"],
+    [{ connection: "limited" }, "Too many windows are open. Close one to reconnect."],
   ];
   for (const [overrides, expected] of visibleCases) {
     const h = makeHarness({}, overrides, "Typed text");

@@ -131,3 +131,52 @@ test("a fourth window explains the window limit and reconnects on its own when a
     });
   }
 });
+
+// The same limit with a room open. The room is the one of tests/test_room_whole.py, which holds 60 messages at the start.
+test("a fourth window of a room explains the window limit and reconnects on its own", { timeout: 60000 }, async () => {
+  const root = path.dirname(__dirname);
+  const server = spawn("python3", ["-B", "tests/test_room_whole.py", "--serve"], {
+    cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const exited = new Promise(resolve => server.once("exit", resolve));
+  let browser;
+  try {
+    const { value: line } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next();
+    assert.ok(line, "the room did not start");
+    const { origin, cookie, tokens: [value] } = JSON.parse(line);
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    const errors = [];
+    const openRoom = async () => {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+      await context.addCookies([{ name: cookie, value, domain: "127.0.0.1", path: "/api", httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${origin}/#s=desk`);
+      return page;
+    };
+    const newest = page => page.locator('.feed [data-seq="60"]');
+    const notice = page => page.locator(".room .send-line", { hasText: /too many windows.*close/i });
+    const row = page => page.locator("#session-list button.session-button[data-session=desk]", { hasText: /too many windows/i });
+
+    const open = [];
+    for (let count = 0; count < 3; count += 1) {
+      const page = await openRoom();
+      await newest(page).waitFor();
+      open.push(page);
+    }
+    const fourth = await openRoom();
+    await notice(fourth).waitFor();
+    await row(fourth).waitFor();
+    assert.equal(await newest(fourth).count(), 0);
+
+    await open[0].context().close();
+    await newest(fourth).waitFor();
+    await notice(fourth).waitFor({ state: "detached" });
+    await row(fourth).waitFor({ state: "detached" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close();
+    server.stdin.end();
+    await exited;
+  }
+});

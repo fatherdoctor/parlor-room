@@ -29,6 +29,7 @@ const MAX_MESSAGE = 8000;
 const CONNECTIONS = {
   connecting: "Connecting…", disconnected: "Connection lost. Reconnecting…",
   stalled: "No recent updates. Waiting for connection…",
+  limited: "Too many windows are open. Close one to reconnect.",
 };
 
 // The words of a reason the room gives for taking no messages now. Only a reason the page knows gets words of its own;
