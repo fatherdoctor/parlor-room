@@ -1,4 +1,4 @@
-// A change of a setting that no report confirmed in time: the page shows the value of the last snapshot and offers
+// A change of a setting that no report confirmed in time, or whose request got no answer: the page shows the value of the last snapshot and offers
 // "Try again", which takes the choices of now. Made-up offers and no browser. The other answers to a change are in
 // tests/test_live_settings.js.
 const assert = require("node:assert/strict");
@@ -41,7 +41,8 @@ test("a change that nobody confirmed shows what is known, and only a press tries
   const { getState } = await load("core/store.js");
   const host = doc.getElementById("host");
   const calls = [];
-  live.connectSettings(async call => { calls.push(call); return "sent"; });
+  let respond = async () => "sent";
+  live.connectSettings(call => { calls.push(call); return respond(); });
 
   const ui = () => live.settingsState(getState());
   const line = () => host.all(node => node.getAttribute?.("role") === "status")[0]?.textContent;
@@ -139,6 +140,42 @@ test("a change that nobody confirmed shows what is known, and only a press tries
     await settle();
     assert.deepEqual(calls.map(call => [call.offer, call.choice, call.confirmed]), [["fresh", question, true]], name);
   }
+
+  // A request that failed or got an unknown answer. Each row: the answer, the field, its value, the offers, a later
+  // snapshot, the line before and after it, whether the page still offers to try again then, and what a press sends.
+  const lost = async () => { throw new Error("offline"); };
+  const strange = async () => "unknown";
+  for (const [name, answer, field, value, offers, later, words, after, offersAgain, sent] of [
+    ["a lost model change", lost, "model", "old", MODEL, {}, /^Still old\./, /^Still old\./, true, ["new"]],
+    ["a strange answer", strange, "model", "old", MODEL, {}, /^Still old\./, /^Still old\./, true, ["new"]],
+    ["a model that arrived after all", lost, "model", "old", MODEL, { context: { model: "new" } },
+      /^Still old\./, /^Now: new$/, false],
+    ["lost permissions ask their question again", lost, "permission_mode", "plan", MODES, {},
+      /^Still Plan\./, /^Still Plan\./, true, []],
+    ["permissions that were never known", lost, "permission_mode", undefined, MODES, {},
+      /^Not known\..*not confirmed/, /^Not known\..*not confirmed/, true, []],
+    ["permissions no longer reported", lost, "permission_mode", "plan", MODES, { context: {} },
+      /^Still Plan\./, /^Not known\..*not confirmed/, true, []],
+  ]) {
+    calls.length = 0;
+    respond = answer;
+    const see = await asked(field, value, offers);
+    assert.match(line(), words, name);
+    assert.doesNotMatch(host.textContent, /terminal/i, name);
+    assert.ok(again(), name);
+    await see(later);
+    assert.match(line(), after, name);
+    assert.equal(Boolean(again()), offersAgain, name);
+    assert.equal(calls.length, 1, `${name}: nothing is tried again by itself`);
+    if (!offersAgain) continue;
+    calls.length = 0;
+    respond = async () => "sent";
+    again().fire("click");
+    await settle();
+    assert.deepEqual(calls.map(call => call.choice), sent, name);
+    assert.equal(Boolean(ui().question), field === "permission_mode", name);
+  }
+  respond = async () => "sent";
 
   // The small list of a wide page draws the note of `settingNote`, so the button is in it.
   calls.length = 0;

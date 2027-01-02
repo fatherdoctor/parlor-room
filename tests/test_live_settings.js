@@ -237,7 +237,7 @@ test("live settings from snapshots", async t => {
     assert.equal(at().open, "model", "the list waits for the answer, also without choices");
     answer("other");
     await settle();
-    assert.equal(note(), "No answer. Look at the value here or in the terminal.");
+    assert.equal(note(), "Still Old. The change was not confirmed.");
     live.closeSettingList("model");
     live.openSettingList("model");
     assert.equal(at().open, null, "nothing to offer");
@@ -408,8 +408,8 @@ test("live settings from snapshots", async t => {
     for (const [answer, expected] of [
       ["busy", "Wait until the agent finishes."],
       ["refused", "The change was not made."],
-      ["other", "No answer. Look at the value here or in the terminal."],
-      [new Error("offline"), "No answer. Look at the value here or in the terminal."],
+      ["other", "Still Old. The change was not confirmed."],
+      [new Error("offline"), "Still Old. The change was not confirmed."],
       ["sent", "Still Old. The change was not confirmed."],
     ]) {
       respond = async () => {
