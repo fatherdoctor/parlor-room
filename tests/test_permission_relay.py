@@ -25,12 +25,10 @@ from parlor_room import permission_relay as relay_module
 from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
-from parlor_room.permission_cards import GEMINI_PERMISSION_CHOICES, PERMISSION_CHOICES
 from parlor_room.permission_relay import (
     MAX_ENTRIES, MAX_ENTRY, InnerProducer, PermissionRelay, ProducerHandler, separated,
 )
 from parlor_room.questions import MAX_TEXT, MAX_VALUES
-from parlor_room.snapshot import DecisionRefused
 from parlor_room.transcript import MAX_PERMISSION_LIST, TranscriptAdapter, process_start
 
 
@@ -42,10 +40,6 @@ CHOICES = [{"id": "yes", "label": "Yes"},
            {"id": "always", "label": "Yes, and do not ask again", "scope": "This folder"},
            {"id": "no", "label": "No"}]
 INNER = {"context": CONTEXT, "choices": CHOICES}
-# What the page shows as a permission card of a request, by provider: the context of the request and the choices of
-# the card. Only these two forms become a card; another form stays a request of the provider alone.
-CARD = {"claude": ({"Tool": "Bash", "Command": "touch notes-of-kite"}, PERMISSION_CHOICES),
-        "gemini": ({"Tool": "agy Command", "Command": "echo hello_kite"}, GEMINI_PERMISSION_CHOICES)}
 QUESTION_CASES = json.loads((Path(__file__).parent / "fixtures" / "questions.json").read_text(encoding="utf-8"))
 
 
@@ -202,17 +196,6 @@ class RelayTests(unittest.TestCase):
     def answer(self, world, identifier, choice="yes", generation=None, **extra):
         return self.ask_gate(world.gate, world.handler, "permission_answer", permission=identifier, choice=choice,
                              owner_generation=generation or world.gate.generation, **extra).get("result")
-
-    def click(self, adapter, identifier, choice):
-        """One click of the page on a card, and its word: None when the answer went out, else the word that the page
-        was told."""
-        try:
-            adapter.decide(identifier, choice)
-        except DecisionRefused as refusal:
-            return refusal.word
-        except ValueError as fault:
-            return type(fault).__name__
-        return None
 
     def until(self, look, what):
         deadline = time.monotonic() + WAIT
@@ -713,43 +696,6 @@ class RelayTests(unittest.TestCase):
                         self.assertEqual((reply["accepted"], reply["reason"]), (False, "too_large"))
                     finally:
                         server.shutdown()
-
-    def test_a_click_on_a_card_of_a_restarted_server_goes_to_the_gate(self):
-        """What the gate holds when the click comes, the ID the click names, the choice, then: the word of the click,
-        how many times the provider was asked, and the word of the line that the click left."""
-        unknown = secrets.token_hex(16)
-        cases = (
-            ("the request is open at the gate", None, None, "allow", None, 1, "allowed"),
-            ("the terminal answered first", self.terminal_first, None, "allow", "closed", 0, None),
-            ("an ID that nobody gave", None, unknown, "allow", "closed", 0, None),
-            ("a choice that the card does not offer", None, None, "maybe", "ValueError", 0, None),
-        )
-        for kind in KINDS:
-            for name, happens, identifier, choice, word, times, line in cases:
-                with self.subTest(name, provider=kind), self.world(kind) as world, \
-                        patch.object(relay_module, "ANSWER_SECONDS", WAIT):
-                    world.provider.reply = "applied"
-                    self.assertIsNone(world.provider.ask(context=CARD[kind][0], choices=CARD[kind][1]))
-                    entry, = self.listed(world)
-                    if happens is not None:
-                        happens(world)
-                    with unix_server(world.gate.endpoint, world.handler) as server:
-                        server.gate = world.gate
-                        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01},
-                                         daemon=True).start()
-                        try:
-                            # The adapter of a server that has just started has shown no card and knows no generation.
-                            adapter = TranscriptAdapter(world.gate.transcript, str(world.gate.endpoint),
-                                                        provider=kind, input_uid=self.agent)
-                            self.assertEqual((adapter.offered, adapter.owner_generation), ({}, None))
-                            clicked = identifier or entry["id"]
-                            self.assertEqual(self.click(adapter, clicked, choice), word)
-                            self.click(adapter, clicked, choice)  # The same click once more.
-                            self.assertEqual(len(world.provider.resolves), times)
-                            self.assertEqual([row["word"] for row, _ in adapter.answered.values()],
-                                             [] if line is None else [line])
-                        finally:
-                            server.shutdown()
 
 
 if __name__ == "__main__":

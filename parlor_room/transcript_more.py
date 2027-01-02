@@ -685,11 +685,12 @@ def earlier_page(self, generation, end):
 def reopened(self, approval_id):
     """The pair of one request that this adapter holds no memory of, taken from the gate itself and put back into
     `offered` and `asked`: after a restart of the server both are empty while the page still holds its card. None when
-    the gate holds no such request."""
+    the gate holds no such request. A gate that gives no list says nothing about the request, so that is a
+    RuntimeError and never the word that it closed."""
     try:
         reply = self.exchange({"type": "permission_list"}, timeout=2)
-    except (OSError, RuntimeError, ValueError, RecursionError):
-        return None
+    except (OSError, RuntimeError, ValueError, RecursionError) as exc:
+        raise RuntimeError("Terminal unavailable") from exc  # No answer left.
     if isinstance(entries := reply.get("permissions"), list) and (given := reply.get("owner_generation")):
         # The gate names the generation of its owner; a server that has just started has no status of its own yet.
         self.owner_generation = self.owner_generation or given
