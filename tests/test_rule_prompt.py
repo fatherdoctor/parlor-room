@@ -123,9 +123,11 @@ class RulePromptTests(unittest.TestCase):
         path.symlink_to(self.root / "missing")
         self.assertEqual(self.command("join Rivet", ["yes"]), (0, 1))
         self.assertTrue(path.is_symlink())
+        self.assertIn(str(path), self.doctor()[1])
         path.unlink()
         self.assertEqual(self.command("join Rivet", ["yes"]), (0, 1))
         self.assertIn(agent_rules.CATALOG["codex"][0][1], path.read_text())
+        self.assertNotIn(str(path), self.doctor()[1])
         self.assertEqual(self.command("join Rivet"), (0, 0))
 
     def test_without_a_person_or_a_link_nothing_changes(self):

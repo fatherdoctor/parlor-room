@@ -149,7 +149,8 @@ def holds(folder, path, text):
 
 
 def faults(record):
-    """For `doctor`: one sentence for each destination that lost its lines after a yes. It changes nothing."""
-    if record.link is None or not said_yes(record):
+    """For `doctor`: one sentence for each destination without its lines after a yes, also when every file was refused.
+    It changes nothing."""
+    if record.link is None or not (said_yes(record) or saved_attention(record, record.read(ANSWER))):
         return []
     return [say("rules_lost", name=record.name, path=path, short=short(record.name)) for path in missing(record)]
