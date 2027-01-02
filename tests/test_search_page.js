@@ -386,6 +386,9 @@ const PREVIEWS = [
   // The name of a fence goes whole, also when it holds a sign or a digit that is no letter, or begins with one.
   ["a fence with a plus in its name", "run ```c++ ", "tide", " done ``` yes", "run tide done yes"],
   ["a fence whose name begins with a digit", "try ```2pass ", "tide", " now ``` end", "try tide now end"],
+  // Neither of these is a mark of a table or the name of a fence.
+  ["a logical or", "run a || ", "tide", " || b", "run a || tide || b"],
+  ["a word between three backticks", "say ```moss``` and ", "tide", " now", "say moss and tide now"],
 ];
 
 test("the preview drops the marks of the text and keeps the words, the hit and the punctuation", async () => {

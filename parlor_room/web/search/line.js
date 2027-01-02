@@ -38,13 +38,14 @@ function When({ timestamp }) {
 // goes whole, also when it begins with a digit or a sign. Two pipes are the edge of two cells of one row of a table,
 // whether the row wears its outer pipes or not, so the pipes go and so do the dashes of a divider row. A window with a
 // single pipe keeps it, as a command has; a window of several pipes is read as a table row, so a command that pipes
-// one run into another keeps its words there and loses its pipes.
+// one run into another keeps its words there and loses its pipes. Two pipes with nothing between them are an operator
+// and stay. A word that backticks close at once is code between its marks and no name of a fence, so it stays too.
 // The match is shown as it is, because it is what was searched.
 function plain({ before = "", match = "", after = "" }) {
-  const table = /\|[^|]*\|/.test(`${before}${match}${after}`);
+  const table = /\|[^|]*\|/.test(`${before}${match}${after}`.replace(/\|\|/g, ""));
   const clean = part => {
-    const words = part.replace(/(`{3,})[\w+#.-]+/g, "$1").replace(/`+/g, "");
-    return (table ? words.replace(/\|/g, " ").replace(/(^|\s):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
+    const words = part.replace(/(`{3,})[\w+#.-]+(?![\w+#.`-])/g, "$1").replace(/`+/g, "");
+    return (table ? words.replace(/\|\||\|/g, pipes => pipes === "||" ? pipes : " ").replace(/(^|\s):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
   };
   return { before: clean(before), after: clean(after) };
 }
