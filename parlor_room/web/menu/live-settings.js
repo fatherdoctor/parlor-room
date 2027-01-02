@@ -27,7 +27,6 @@ const ANSWERS = new Map([
   ["refused", "The change was not made."],
 ]);
 const TAKEN = `${NOT_KNOWN}. The session took the change.`;
-const UNKNOWN = "No answer. Look at the value here or in the terminal.";
 
 const NOW = "Now: ";
 
@@ -128,7 +127,8 @@ function withNotice(ui, field, text, late = text === ui.notices[field] ? ui.late
 
 const isKnown = ({ raw, value }) => Boolean(value) && raw !== NOT_KNOWN;
 
-// The line after a change to `choice` that no report confirmed in time: what the last snapshot says of the field.
+// The line after a change to `choice` that no report confirmed in time, or whose request got no answer: what the last
+// snapshot says of the field. Without an answer (`unanswered`) the page does not say that the session took the change.
 function withLate(ui, field, choice) {
   const reported = ui.fields[field];
   if (isKnown(reported)) {
@@ -136,7 +136,7 @@ function withLate(ui, field, choice) {
     return now?.id === choice.id ? withNotice(ui, field, `${NOW}${reported.value}`)
       : withNotice(ui, field, `Still ${reported.value}. ${NOT_CONFIRMED}`, choice);
   }
-  return field === "permission_mode" ? withNotice(ui, field, TAKEN)
+  return field === "permission_mode" && !choice.unanswered ? withNotice(ui, field, TAKEN)
     : withNotice(ui, field, `${NOT_KNOWN}. ${NOT_CONFIRMED}`, choice);
 }
 
@@ -322,12 +322,13 @@ async function ask(session, field, offer, choice, confirmed, reported) {
   }
   if (answer === "sent" && request.raw === NOT_KNOWN) finish(request, TAKEN); // No report may ever come.
   else if (answer === "sent") setTimeout(() => finishLate(request), REPORT_MS);
-  else finish(request, ANSWERS.get(answer) ?? UNKNOWN);
+  else if (ANSWERS.has(answer)) finish(request, ANSWERS.get(answer));
+  else finishLate(request, { ...choice, unanswered: true }); // The change may have arrived: a later report still counts.
 }
 
 // Each snapshot of the wait was a new read of the value, so the last one is what is known now.
-function finishLate(request) {
-  slice.update(ui => ui.waiting === request ? withLate({ ...ui, waiting: null }, request.field, request.choice) : ui);
+function finishLate(request, choice = request.choice) {
+  slice.update(ui => ui.waiting === request ? withLate({ ...ui, waiting: null }, request.field, choice) : ui);
 }
 
 // Each change of the permissions, also to narrower ones, and full access. The server refuses these without the answer.
