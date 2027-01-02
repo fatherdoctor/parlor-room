@@ -31,7 +31,7 @@ import test_gemini_menu_answer as menu_tests
 from test_codex_adapter import THREAD, ScriptedWebSocket, completed
 from parlor_room.gemini_menu import load_menus, read_menu
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler, MenuAnswers
-from parlor_room.permission_relay import PermissionRelay
+from parlor_room.permission_relay import MAX_ENTRY, PermissionRelay
 from parlor_room.snapshot import DecisionRefused
 from parlor_room.transcript import process_start
 
@@ -128,7 +128,7 @@ def claude_rows(rows, version):
     def truncated(case):
         # A request that is too long for a card is cut, and a cut card keeps its refusal alone.
         with case.world() as world:
-            case.start(world, case.data(world, "Bash", {"command": "touch " + "shelf " * 5000}))
+            case.start(world, case.data(world, "Bash", {"command": "touch " + "x" * MAX_ENTRY}))
             card = case.entry(world)
             return offers([card]), case.answer(world, card["id"], "allow")
 
