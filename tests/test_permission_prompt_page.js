@@ -156,9 +156,10 @@ for (const provider of ["claude", "gemini"]) {
         await allDisabled(buttons, true);
         await page.evaluate(() => window.testEmit("heartbeat", {}));
         await allDisabled(buttons, true);
-        // Fresh state says that the question is still open, so the person may choose again.
+        // A fresh snapshot cannot make an ambiguous decision safe to repeat.
         await emit([question]);
-        await allDisabled(buttons, false);
+        await allDisabled(buttons, kind === "unsure");
+        if (kind === "unsure") await pressTwice(buttons.first());
       }
       assert.equal(decisions.length, 1, `${name}: one request`);
       if (name === "410") {
@@ -184,25 +185,46 @@ test("the warning about an unconfirmed decision goes when the chat shows what be
   // The answered lines of each snapshot after the answer of the server, and whether the notice still stands at the end.
   for (const [name, status, snapshots, stays] of [
     ["unsure", 503, [[line("unsure")], [line("unsure")]], true],
-    ["allowed", 503, [[line("allowed")]], false],
     ["denied", 503, [[line("denied")]], false],
     ["unsure, then allowed", 503, [[line("unsure")], [line("allowed")]], false],
-    ["the line is gone", 503, [[line("unsure")], undefined], false],
+    ["receipt first", 503, [[line("allowed")]], false],
+    ["the line is gone", 503, [[line("unsure")], undefined], true],
     ["the line never came", 503, [undefined], true],
     ["another question", 503, [[line("unsure", "other")], [line("allowed", "other")], undefined], true],
+    ["another card", 503, [undefined], true],
     ["too late", 409, [[line("unsure")], [line("allowed")], undefined], true],
   ]) {
     const { page, decisions, emit, buttons, notice } = await open("claude");
+    if (name === "unsure") await page.clock.install();
     await emit([question]);
     await settled(page);
     await buttons.first().click();
     await arrived(decisions, 1);
+    if (name === "receipt first") await emit([], { answered: snapshots[0] });
+    const response = page.waitForResponse("**/api/decision");
     await decisions[0].route.fulfill({ status, json: {} });
-    await notice.waitFor();
+    await response;
+    if (name === "receipt first") {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    } else {
+      await notice.waitFor();
+    }
     const before = await notice.textContent();
-    for (const answered of snapshots) await emit([], { answered });
+    if (name !== "receipt first") for (const answered of snapshots) {
+      await emit(name === "another card" ? [{ ...question, id: "next" }] : [], { answered });
+    }
     assert.equal(await notice.isVisible(), stays, name);
     if (stays) assert.equal(await notice.textContent(), before, name);
+    if (name === "unsure") {
+      assert.equal(before, "Checking whether it arrived…");
+      for (let second = 0; second < 60; second += 5) {
+        await page.clock.fastForward(5000);
+        await page.evaluate(() => window.testEmit("heartbeat", {}));
+      }
+      assert.match(await notice.innerText(), /not known/i);
+      assert.equal(await notice.locator("button").count(), 0);
+      assert.equal(decisions.length, 1);
+    }
     await page.close();
   }
 });
@@ -467,6 +489,8 @@ for (const [view, viewport] of [["phone", { width: 390, height: 844 }], ["deskto
     const { page, emit, buttons } = await open("gemini", viewport);
     const text = [`   ${longLine}`, `   ${"unbroken".repeat(40)}`, "     indented", "   the end"].join("\n");
     await emit([{ ...questions.gemini, parts: [command(text)] }]);
+    await settled(page);
+    await buttons.filter({ hasText: "Show all of it" }).click();
     await scrolling(page).waitFor();
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gemini-${view}.png` });
     assert.equal(await box(page).textContent(), text);
@@ -539,8 +563,7 @@ test("a request that is not all there can only be denied", async () => {
   const { page, emit, cards, buttons, notice } = await open("claude", { width: 390, height: 844 });
   await emit([request([command(script)], { cut: true, choices: [deny] })]);
   assert.deepEqual(await buttons.allTextContents(), ["Deny"]);
-  assert.equal(await cards.locator(".approval-cut").textContent(),
-    "Not all of it can be shown here, so it cannot be allowed here. Read it in the terminal.");
+  assert.match(await cards.locator(".approval-cut").innerText(), /only.*denied/i);
   assert.equal(await notice.isVisible(), false);
   // The last line of the text says how much there was, and the sentence at the top takes its room from the box.
   const shortened = `${script}\n[shortened: 420 lines, 21000 characters in all]`;
@@ -577,3 +600,33 @@ test("an unchanged card keeps its scroll places, and a changed part builds new b
   await page.close();
 });
 
+
+test("the full tool input must be opened for this request before it can be allowed", async () => {
+  for (const [name, viewport, index] of [["phone", { width: 390, height: 844 }, 0],
+    ["wide", { width: 1600, height: 960 }, 1]]) {
+    const { page, emit, buttons, cards, decisions } = await open("claude", viewport);
+    const text = "echo <b>text</b>\n".repeat(2000) + "the end";
+    const parts = index ? [{ name: "File", text: "note" }, { name: "Content", text }] : [command(text)];
+    const question = request(parts);
+    await emit([question]);
+    const copy = cards.locator(".approval-text").nth(index);
+    const preview = await copy.innerText();
+    assert.ok(preview.startsWith("echo") && preview.length < text.length, name);
+    assert.equal(await buttons.count(), 2);
+    assert.match(await buttons.last().innerText(), /deny/i);
+    assert.doesNotMatch(await buttons.first().innerText(), /allow/i);
+    await settled(page);
+    await pressTwice(buttons.first());
+    await emit([question]);
+    assert.equal(await copy.innerText(), text);
+    assert.match(await buttons.first().innerText(), /allow/i);
+    assert.equal(decisions.length, 0);
+    await emit([request([...parts.slice(0, index), command(text + "!")])]);
+    assert.doesNotMatch(await buttons.first().innerText(), /allow/i);
+    await settled(page);
+    await buttons.last().click();
+    await arrived(decisions, 1);
+    assert.equal(decisions[0].body.decision, "deny");
+    await page.close();
+  }
+});
