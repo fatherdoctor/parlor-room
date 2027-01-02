@@ -9,12 +9,12 @@ import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
 import { Bubble } from "../messages/bubble.js";
-import { openNotSentMenu } from "../messages/not-sent.js";
+import { NotSentMenu } from "../messages/not-sent.js";
 import { Receipt } from "../messages/receipt.js";
 import { addCodeBar } from "../messages/row.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { usePerson } from "../settings/person.js";
-import { html, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { External, externalOrigin } from "./external.js";
 import { MessageImage, Preview } from "./image.js";
 import { markOf, sendPostAgain } from "./outbox.js";
@@ -284,6 +284,21 @@ export function Message(props) {
   return html`<${LocalMessage} ...${props} />`;
 }
 
+// A dialog that leaves the document for a moment is not modal any more, and a refresh of the feed can move a row. So the
+// menu is drawn outside of the feed, and drawn again with each draw of its row, which keeps its reason and entries current.
+function OutsideMenu(props) {
+  const host = useRef(null);
+  useLayoutEffect(() => {
+    const node = document.createElement("div");
+    node.style.display = "contents";
+    (props.opener.closest(".room") ?? document.body).append(node);
+    host.current = node;
+    return () => { render(null, node); node.remove(); };
+  }, []);
+  useLayoutEffect(() => { render(html`<${NotSentMenu} ...${props} />`, host.current); });
+  return null;
+}
+
 // `opens(member)` says whether the menu of a member has anything to offer. `onPerson` is null for a person who changes
 // nothing. A name that opens nothing is no button.
 function LocalMessage({ item, post, feed, follows, continuation, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
@@ -324,6 +339,9 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
   const unsent = crossing?.reason && administers ? crossing : null;
   const hereOnly = outbound[item.seq]?.state === "removed" && outbound[item.seq].why === "here_only";
   const mark = shared ? sharedMark() : markOf(item, post);
+  const [options, setOptions] = useState(null);
+  // The message can go out by itself while its menu is open. The menu then does not come back.
+  useLayoutEffect(() => { if (!unsent) setOptions(null); }, [!unsent]);
 
   function sharedMark() {
     if (post) {
@@ -343,18 +361,17 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     return (snapshot.messages?.findLast(taken) ?? feed.messages?.findLast(taken))?.seq === item.seq;
   }
 
-  // The menu stands outside the row (messages/not-sent.js), so a refresh that moves the row leaves it modal with its
-  // focus, and it re-anchors to the row's new place. When the message goes out by itself, its "Not sent" button is gone
-  // and the menu closes itself; it does not come back.
   function openOptions(button) {
-    const room = button.closest(".room");
-    openNotSentMenu(button, unsent.reason, [
-      unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
-        then: () => room?.querySelector(".composer textarea")?.focus() },
-      administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },
-    ].filter(Boolean));
+    // The browser gives the focus back to what had it when the menu opened.
+    button.focus();
+    setOptions(button);
   }
 
+  const optionsMenu = () => html`<${OutsideMenu} reason=${unsent.reason} opener=${options} onClose=${() => setOptions(null)} entries=${[
+    unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
+      then: () => options.closest(".room")?.querySelector(".composer textarea")?.focus() },
+    administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },
+  ].filter(Boolean)} />`;
   const memberOpens = Boolean(sender.member) && opens(sender.member);
   const personOpens = Boolean(sender.person && onPerson);
   const face = kind !== "notice" && !continuation && html`<${Face} member=${sender.person ?? sender.face}
@@ -375,7 +392,8 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     </div>`;
   return html`
     <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
-      after=${mark && html`<${Receipt} ...${mark} again=${unsent ? openOptions : () => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
+      after=${mark && html`<${Receipt} ...${mark} again=${unsent ? openOptions : () => sendPostAgain(roomId, item.id)} />
+        ${unsent && options && optionsMenu()}`} data-color=${(sender.member ?? sender.person)?.color}
       data-marked=${shared && mark?.sign ? "" : undefined}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
       data-follows=${follows ? "" : undefined}

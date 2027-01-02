@@ -162,6 +162,17 @@ test("a menu closes for good when its message goes out by itself", async () => {
   }, { snapshot: waits });
 });
 
+test("an open menu follows the state of its message", async () => {
+  const at = entry => snapshotOf([own(1, TEXT)], { 1: entry });
+  await withRoom(async ({ emit, menu, button }) => {
+    await button.click();
+    await menu.waitFor();
+    await emit(at({ state: "not_sent", why: "secret" }));
+    await menu.getByText("It looks like a password or key.").waitFor();
+    assert.deepEqual(await menu.locator("[role=menuitem]").allTextContents(), ["Edit and send again", "Remove"]);
+  }, { snapshot: at({ state: "waiting", why: "access" }) });
+});
+
 test("a refresh that moves the row leaves the open menu modal and keeps its focus", async () => {
   const first = own(1, "First line");
   const unsent = own(2, TEXT);
