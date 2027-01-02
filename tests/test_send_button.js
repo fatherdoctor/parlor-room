@@ -1,6 +1,8 @@
 // Disabled send button carries its exact reason on the button, a click never does nothing,
 // the line of an open question without a card shows only when such a question is open, and a refused text goes back
-// into an empty box only, keeping the generation it was sent with.
+// into an empty box only, keeping the generation it was sent with. At the end, the fourth window: the words of the
+// window limit in every place the page says them, the conduct of a limited session, and the server's answer to a
+// stream that finds no slot. Each of those is one table of like cases and runs without a browser.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -250,6 +252,7 @@ async function test() {
       UNREAD],
     [{ connection: "stalled" }, "No recent updates. Waiting for connection…"],
     [{ connection: "connecting" }, "Connecting…"],
+    [{ connection: "limited" }, "Too many windows are open. Close one to reconnect."],
   ];
   for (const [overrides, expected] of visibleCases) {
     const h = makeHarness({}, overrides, "Typed text");
@@ -623,3 +626,71 @@ function testEdits() {
   assert.equal(requests.length, 0);
 }
 testEdits();
+
+// The fourth window (tests/test_tab_limit_page.js checks it in a browser): the words of the window limit in every
+// place the page says them, the conduct of a limited session, and the server's answer to a stream that finds no
+// slot. Each part is one table of like cases and runs without a browser.
+const LIMITED = "Too many windows are open. Close one to reconnect.";
+
+// The words: the status row under the conversation, and the foot of a room under a person who only reads.
+const page = { html: (strings, ...values) => ({ values }), RoomFacts() {} };
+vm.createContext(page);
+vm.runInContext(declarations(["sessionStatus"]), page);
+for (const [connection, kind, words] of [["connecting", "connecting", "Connecting…"], ["limited", "offline", LIMITED]])
+  assert.deepEqual([...page.sessionStatus({ connection }, "Rivet")], [kind, words], connection);
+vm.runInContext(declarations(["CONNECTIONS", "VIEW_ONLY", "ViewOnly", "roomUnder"], fs.readFileSync(path.join(__dirname, "../parlor_room/web/room-feed/index.js"), "utf8")), page);
+const [line, snapshot] = page.roomUnder({ writes: false, roomId: "desk", snapshot: { connection: "limited" } })[0].values;
+assert.equal(line({ snapshot }).values.at(-1), LIMITED, "the room says how to reconnect");
+
+// The conduct of a limited session: the watchdog after the stall opens a new stream, and a heartbeat or a snapshot
+// ends the limit, so that a later error is the ordinary lost stream and not another limit.
+function limitedRun(bring) {
+  const state = { draft: "", events: [], pending: [], resolved: new Set() };
+  const opened = [], timers = [];
+  const env = { source: null, active: { id: "rivet", label: "Rivet" }, states: new Map([["rivet", state]]),
+    document: { hidden: false }, message: { value: "" }, console, renderFooter() {}, renderSessions() {},
+    renderEvents() {}, request: async () => ({}), setTimeout(fn, ms) { timers.push([fn, ms]); return timers.length; }, clearTimeout() {},
+    EventSource: class { static CLOSED = 2; constructor() { this.readyState = 1; this.listeners = {}; opened.push(this); }
+      close() {} addEventListener(name, fn) { this.listeners[name] = fn; } } };
+  vm.createContext(env);
+  vm.runInContext(declarations(["STALL_MS", "STALE_DRAFT", "connectSession"]), env);
+  env.connectSession();
+  opened[0].listeners.too_many_streams();
+  if (bring === "watchdog") timers.at(-1)[0]();
+  else {
+    opened[0].listeners[bring](bring === "snapshot" ? { data: JSON.stringify({ status: "Connected", send: true, generation: "g1", events: [] }) } : undefined);
+    opened[0].readyState = 2;
+    opened[0].listeners.error();
+  }
+  return state;
+}
+for (const [bring, expected] of [["watchdog", "connecting"], ["heartbeat", "disconnected"], ["snapshot", "disconnected"]])
+  assert.equal(limitedRun(bring).connection, expected, `the ${bring} of a limited session`);
+
+// The server's side: the real Handler methods over a stub of the socket, run in python. A browser EventSource asks
+// with Accept and is told the limit inside a stream; every other client keeps the 503.
+const PY = `
+import email.message, io, sys; from types import SimpleNamespace as N
+sys.path.insert(0, sys.argv[1])
+from parlor_room.server import Handler
+LIMIT = b"retry: 2000\\n\\nevent: too_many_streams\\ndata: {}\\n\\n"
+class Stub:
+    wants_event_stream = Handler.wants_event_stream; stream_limit = Handler.stream_limit
+    def __init__(self, accept=None, account=True, site=True):
+        self.headers = email.message.Message(); self.answered, self.wfile, self.streamed = [], io.BytesIO(), False
+        if accept: self.headers["Accept"] = accept
+        self.server = N(account_streams=N(acquire=lambda _: account, release=lambda _: 0),
+                        streams=N(acquire=lambda blocking: site, release=lambda: 0))
+    def json_response(self, code, data, **rest): self.answered.append((code, data))
+    def headers_for(self, code, kind, **rest): self.answered.append((code, kind))
+    def end_headers(self): pass
+    def stream(self, snapshots, same): self.streamed = True
+for accept, answer, written in [("text/event-stream", (200, "text/event-stream; charset=utf-8"), LIMIT), ("*/*", (503, {"error": "Too many streams"}), b"")]:
+    told = Stub(accept); told.stream_limit()
+    assert told.answered == [answer] and told.wfile.getvalue() == written, accept
+for account, site in [(False, True), (True, False)]:
+    told = Stub("text/event-stream", account=account, site=site)
+    Handler.events(told, iter([]), N(account_id="kite"))
+    assert told.wfile.getvalue() == LIMIT and not told.streamed, (account, site)
+`;
+require("node:child_process").execFileSync("python3", ["-I", "-c", PY, path.join(__dirname, "..")], { stdio: "inherit" });
