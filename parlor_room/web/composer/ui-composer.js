@@ -444,8 +444,8 @@ function backToBox(session, state, copy, sentence) {
   if ((shown ? message.value : state.draft ?? "").trim()) return false;
   if (state.draftFile || state.draftPictures?.length) return false;
   state.outbox = state.outbox.filter(item => item !== copy);
-  state.draft = copy.text;
   state.draftGeneration = copy.generation ?? state.generation ?? state.lastGeneration;
+  state.draft = copy.text;
   if (shown) message.value = copy.text;
   state.feedback = sentence ? { text: sentence, error: true } : null;
   return true;

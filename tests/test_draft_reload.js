@@ -3,8 +3,8 @@
 // leaves the test. Every name and every text is invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
-const { serveApp } = require("./web_source.js");
+const vm = require("node:vm");
+const { declarations, moduleScript, serveApp } = require("./web_source.js");
 
 const origin = "http://localhost";
 const POST = "parlor-room:room-post:desk";
@@ -20,6 +20,7 @@ const roomSnapshot = (extra = {}) => ({
 
 // `server.signedIn` false refuses every request. Until then a message to a chat or to a room is not taken unless `acceptSend` is set.
 async function withPage(run) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 740 } });
@@ -88,6 +89,65 @@ async function withPage(run) {
   }
 }
 
+// Each opening gets its own session map and stream. Only browser storage survives.
+function openChat(localStorage, generation) {
+  const sent = [];
+  const listeners = {};
+  const env = {
+    localStorage, crypto, active: rivet, states: new Map(), message: { focus() {} },
+    document: {}, source: null, setTimeout() {}, clearTimeout() {},
+    renderFooter() {}, renderSessions() {}, renderEvents() {}, showOwnMessage() {}, emptyOutbox() {},
+    addToOutbox: (_, text) => sent.push(text),
+    EventSource: class { addEventListener(name, fn) { listeners[name] = fn; } },
+  };
+  vm.runInNewContext(moduleScript("lib/device-prefs.js") + "\n" + declarations([
+    "newSessionState", "connectSession", "STALL_MS", "editDraft", "sendMessage", "sendBlockReason",
+    "keepStaleDraft", "STALE_DRAFT", "STALE_DRAFT_KEPT",
+  ]), env);
+  const state = env.newSessionState(rivet.id);
+  env.states.set(rivet.id, state);
+  env.message.value = state.draft;
+  env.connectSession();
+  if (generation) listeners.snapshot({ data: JSON.stringify(snapshot({ generation, events: [{ ...first, id: generation }] })) });
+  return {
+    type(text) { env.message.value = text; env.editDraft(); },
+    send: env.sendMessage, field: env.message, sent,
+  };
+}
+
+for (const [name, generation, newer, original = "first"] of [
+  ["same conversation", "first"],
+  ["changed conversation", "second"],
+  ["no original snapshot", "first", undefined, null],
+  ["another tab edits", "first", "New question"],
+  ["another tab rewrites the same text", "first", "Question"],
+  ["another tab edits before confirmation", "second", "New question"],
+]) {
+  test(`saved chat draft after reload with ${name}`, () => {
+    const data = new Map();
+    const storage = {
+      getItem: name => data.get(name) ?? null,
+      setItem: (name, value) => data.set(name, value),
+      removeItem: name => data.delete(name),
+    };
+    openChat(storage, original).type("Question");
+    const tab = openChat(storage, generation);
+    if (newer) {
+      const other = openChat(storage, generation);
+      other.type("Editing");
+      other.type(newer);
+    }
+    if (generation !== original) {
+      tab.send();
+      assert.deepEqual(tab.sent, []);
+      assert.equal(tab.field.value, "Question");
+    }
+    tab.send();
+    assert.deepEqual(tab.sent, ["Question"]);
+    assert.equal(openChat(storage, generation).field.value, newer ?? "");
+  });
+}
+
 const upgrades = [
   { name: "matching tab", expected: "First" },
   { name: "newer browser edit", edit: "Second", expected: "Second" },
@@ -131,6 +191,11 @@ for (const { name, owner = "kite", edit, fail, expected } of upgrades) {
       assert.equal(await field.inputValue(), expected);
       assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:draft:rivet")), null);
       if (expected) {
+        if (!edit) {
+          // The old tab stored only text, so the first press must keep it for review.
+          await field.press("Enter");
+          assert.equal(await field.inputValue(), expected);
+        }
         server.acceptSend = true;
         const sent = page.waitForResponse(response => response.url() === `${origin}/api/send` && response.ok());
         await field.press("Enter");

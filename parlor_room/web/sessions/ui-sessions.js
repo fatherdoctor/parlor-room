@@ -13,7 +13,7 @@ import {
 import { createSlice, getState } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { closeView } from "../core/view.js";
-import { clearDrafts, readDraft, saveDraft, savedRoomDrafts } from "../lib/device-prefs.js";
+import { clearDrafts, readChatDraft, saveChatDraft, savedRoomDrafts } from "../lib/device-prefs.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, setSessionStatus } from "../messages/ui-messages.js";
 import { restoreOutbox } from "../messages/ui-outbox.js";
@@ -286,29 +286,31 @@ function startSessionId() {
 // This browser's storage follows each write of `draft`, whichever module makes it, so the typed text outlives
 // closing the app.
 function newSessionState(id) {
-  let draft = "";
-  try {
-    draft = readDraft(id);
-  } catch {
-    // Storage can be turned off or full. The text then lives as long as the page.
-  }
+  const restored = typeof readChatDraft === "function" && readChatDraft(id);
+  let draft = restored?.text ?? "";
+  let saved = restored?.saved ?? null;
+  // Only a fresh draft may adopt the first snapshot. An unknown saved generation
+  // stays undefined so the normal Send check asks for confirmation.
+  let generation = draft ? restored.generation : null;
   return {
     id,
     events: [], pending: [], serialized: "[]", connection: "connecting",
     status: "", deciding: new Set(), resolved: new Set(), canSend: false, feedback: null,
-    generation: null, lastGeneration: null, draftGeneration: null, recoveredDrafts: [],
+    generation: null, lastGeneration: null, recoveredDrafts: [],
     outbox: [], matchedEventIds: new Set(),
+    get draftGeneration() { return generation; },
+    set draftGeneration(value) {
+      if (value === generation) return;
+      generation = value;
+      if (draft && saved && states.get(id) === this) saved = saveChatDraft(id, draft, generation, saved);
+    },
     get draft() { return draft; },
     set draft(text) {
       if (text === draft) return;
       draft = text;
-      // A late answer can still write to a state that a sign-out dropped. That text must not come back into the storage.
-      if (states.get(id) !== this) return;
-      try {
-        saveDraft(id, text);
-      } catch {
-        // As above.
-      }
+      // A late answer can still write to a state that a sign-out dropped.
+      if (states.get(id) !== this || typeof saveChatDraft !== "function") return;
+      saved = saveChatDraft(id, text, generation, text ? undefined : saved);
     },
   };
 }
@@ -452,7 +454,7 @@ function mergeSessionList(rows) {
       continue;
     }
     const { draft, draftGeneration, recoveredDrafts } = state;
-    leftDrafts.set(id, { id, draft, draftGeneration, recoveredDrafts });
+    leftDrafts.set(id, { id, draftGeneration, draft, recoveredDrafts });
     state.draft = ""; // This browser holds no text of a chat that left; the page keeps it until the chat is back.
     states.delete(id);
   }
