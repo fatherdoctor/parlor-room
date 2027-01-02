@@ -197,7 +197,8 @@ test("a limited poll waits the named seconds before asking again", async () => {
   }, { poll: approval => ++count === 1 ? refused(429, "rate_limited", { retry_after: 3 }) : approval });
 });
 
-test("a lost poll is asked again, and only a run of them ends the screen with a cancellation", async t => {
+test("a lost poll is asked again, and only a run of them or the last one ends the screen with a cancellation", async t => {
+  const stalled = () => new Promise(() => {});
   const cases = [
     { name: "one lost poll keeps the screen and the approval", script: ["drop", approval => approval], polls: 2 },
     { name: "an unreadable approval response keeps the screen",
@@ -214,6 +215,18 @@ test("a lost poll is asked again, and only a run of them ends the screen with a 
     { name: "a limited poll starts the count of drops anew too",
       script: ["drop", refused(429, "rate_limited", { retry_after: 1 }), "drop", "drop", "drop"],
       words: [/could not connect/i, again], polls: 5, cancels: 1 },
+    { name: "a poll that never returns is asked again", script: [stalled, approval => approval], polls: 2 },
+    // With three seconds the first poll is sent at two, and the countdown ends before the next one is due.
+    { name: "an approval after the last waiting answer is found when the countdown ends",
+      seconds: 3, script: [waiting, approval => approval], polls: 2 },
+    { name: "a waiting answer that comes after the countdown is followed by one more poll",
+      seconds: 3, script: [() => pause(1500).then(() => waiting), approval => approval], polls: 2 },
+    { name: "a poll that stalls over the end of the countdown is followed by one more poll",
+      seconds: 3, script: [stalled, approval => approval], polls: 2 },
+    { name: "no approval at the last poll ends the screen",
+      seconds: 3, script: [waiting], words: [noLonger, again], polls: 2, cancels: 1 },
+    { name: "a lost last poll ends the screen",
+      seconds: 3, script: [waiting, "drop"], words: [noLonger, again], polls: 2, cancels: 1 },
   ];
   for (const item of cases) {
     let calls = 0;
@@ -225,7 +238,10 @@ test("a lost poll is asked again, and only a run of them ends the screen with a 
     await t.test(item.name, () => withPage(async ({ button, words, posts, claim }) => {
       await button(CONNECT).click();
       for (const phrase of item.words ?? []) await words(phrase);
-      if (!item.words) await button(MAKE).waitFor();
+      // A stalled poll has to run into its own limit first.
+      if (!item.words) await button(MAKE).waitFor({ timeout: 30000 });
+      // The cancel is not awaited by the page, so the words can come before it.
+      if (item.cancels) await until(() => posts.some(row => row.path === CANCEL));
       const done = posts.filter(row => row.path === POLL);
       assert.equal(done.length, item.polls);
       for (const row of done) assert.deepEqual(row.body, claim);
@@ -238,7 +254,7 @@ test("a lost poll is asked again, and only a run of them ends the screen with a 
         assert.equal(posts.filter(row => row.path === POLL).length, item.polls);
         assert.equal(posts.filter(row => row.path === CANCEL).length, item.cancels);
       }
-    }, { poll }));
+    }, { poll, seconds: item.seconds }));
   }
 });
 
