@@ -74,10 +74,12 @@ EARLIER_LINE = "Up to {after}, and not acknowledged yet:"
 PERSON_LINE = ("From the person, new since your last visit, to nobody by name: {numbers}. "
                "Take up what is asked there; answer when an answer is due.")
 # A refusal that ends the work of the member: a mute, a removal from the room, or an ask that the room cancelled.
-# The line says to stop, so that no agent tries again or answers an ask that is over.
-STOPS = {"muted": "the room muted this member and cancelled its asks",
-         "member_not_active": "this member is out of the room, and its asks are cancelled",
-         "trigger_cancelled": "the room cancelled this ask"}
+# The line says to stop, so that no agent tries again or answers an ask that is over. The room gives
+# `member_not_active` also to a member that still waits to be let in, so that line names both.
+STOPS = {"muted": "the room muted this member and cancelled its asks; do not try again",
+         "member_not_active": "this member was taken out of the room and its asks are over, or it is not let in yet; "
+                              "do not try again until the person lets it in or asks it again",
+         "trigger_cancelled": "the room cancelled this ask and it does not come back; do not try again"}
 
 MEMBER_KEYS = ("id", "room", "kind", "socket", "console_uid", "token_file")
 # A file that the agents of one account share names neither an agent nor a room: the server finds out who asks.
