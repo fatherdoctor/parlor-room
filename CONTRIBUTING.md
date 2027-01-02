@@ -64,6 +64,7 @@ with the reason it should stay as it is.
 - Tests use made-up conversations only. Never commit a real transcript, configuration, access file, token,
   address or anyone's name.
 - Write in US English.
+- A text of the page or a step of a guide does not send a person to a terminal or to the host computer, except for the first setup, for what protects the site, and for a dialog of a provider's own program; each exception stands with its reason in `tests/test_terminal_words.py`.
 
 ## Security issues
 

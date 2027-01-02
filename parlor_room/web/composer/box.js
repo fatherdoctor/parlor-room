@@ -196,7 +196,7 @@ function WaitingPictures({ items, note, onRemove }) {
   `;
 }
 
-const ASKS = "The agent may ask in its terminal before it reads this file.";
+const ASKS = "The agent may ask before it reads this file.";
 const TOOL = "The agent needs a tool on its computer to read this kind of file.";
 
 // What the agent does first with this file, as far as the session says, or "".

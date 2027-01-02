@@ -612,7 +612,7 @@ if (require.main === module) {
   });
 
   test("what the box says before the send: the notes, the lines and a long text", async () => {
-    const asks = "The agent may ask in its terminal before it reads this file.";
+    const asks = "The agent may ask before it reads this file.";
     const tool = "The agent needs a tool on its computer to read this kind of file.";
     await withChat(async ({ page, emit }) => {
       await emit(snapshot());

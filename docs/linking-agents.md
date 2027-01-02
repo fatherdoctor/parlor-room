@@ -4,7 +4,7 @@
 
 Run `parlor-room join` to link a running agent. For a new writable session, open a terminal in the work folder
 and run `parlor-room start-agent claude`. Review the request on the page, choose its write and wake powers, and
-press **Allow**. An agent in a plain terminal is read-only. Run `parlor-room leave` to unlink a session.
+press **Allow**. An agent in a plain terminal is read-only.
 
 On Windows, run the room, the agent and these commands in the same WSL distribution, under the same Linux account.
 
@@ -22,14 +22,17 @@ hand without `asks` keep their existing behavior.
 | `not_now` | A row under **Add another agent** where you can choose **Allow**. |
 | `allowed` | The chat appears in the list. Its details have power switches and **Remove access**. |
 | `taken_back` | The agent is no longer allowed. Its row is under **Add another agent**, where you can allow it again. |
-| Gone | The link is absent. Run `parlor-room join` to link it again. |
+| Gone | The link is absent. Link the agent as at the first setup above. |
 
-In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
+In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. That is enough to keep an agent out. [Link an agent live](#link-an-agent-live) says how its owner ends a registration made there, and the links of a whole site go when you [remove Parlor Room](setup-and-recovery.md#remove-parlor-room).
 
-The page links to these host instructions for removal; hiding alone does not remove the agent.
+Hiding alone does not remove the agent.
 
 An agent whose process ended can keep its row. For a Claude Code or Antigravity agent that you allowed, the page gives
-the command and folder for starting it again.
+the command and folder for starting it again. In **Settings**, an agent of the server's own account also offers
+**Open again** when it is not running and **Connect again** when it runs but is not connected, with a choice when two
+sessions have its name, and the switch **Let rooms wake this agent**. The repair needs a site that signs in with
+passkeys, and it is there for Claude Code and Antigravity, not for Codex.
 
 ### What keeps the helper
 
@@ -44,7 +47,8 @@ ends depends on the computer:
 | No systemd | A small program in the background. Nothing keeps that program itself. |
 
 Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
-`parlor-room join` then starts the helper again.
+**Connect again** in **Settings** then starts the helper of an agent that the page can repair. For every other agent,
+`parlor-room join` does.
 
 **A service of your account** starts when you sign in to Linux and ends when you sign out, unless your account lingers. To
 keep the helper then, and to start it with the Linux system, run this once. `join` prints the line when it is needed:
@@ -63,16 +67,17 @@ in the background and sets up the service of your account. Without an administra
 
 **No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
 it with `crontab -e`, and cron starts the helper when cron itself starts. So cron must be installed and must start with the
-Linux system; without systemd that is not always so. If it does not, run `parlor-room join` after each restart.
+Linux system; without systemd that is not always so. If it does not, use **Open again** or **Connect again** in **Settings** after a
+restart. For an agent that the page cannot repair, run `parlor-room join` after each restart.
 
 **On Windows,** each of these works inside the WSL distribution only. Signing in to Windows does not start the
 distribution, and neither a service, nor linger, nor cron can do that. After a restart of Windows, open a terminal of the
 same distribution, leave it open, and run `parlor-room doctor`. It names the command for what does not run.
 
-After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
-that ended. If you ended a helper with `parlor-room leave`, check `parlor-room permissions status NAME` after rejoining
-and turn page answers back on yourself with `parlor-room permissions on NAME` if you use them. Run `parlor-room doctor`
-(or `parlor-room doctor CONFIG` for an explicit configuration file) to see whether the page and the helpers run.
+After an update of Parlor Room, choose **Connect again** in **Settings** when the helper of an agent ended. For an agent
+that the page cannot repair, `parlor-room join` brings the helper back. If you ended a helper with `parlor-room leave`,
+check `parlor-room permissions status NAME` after rejoining and turn page answers back on yourself with `parlor-room permissions on NAME` if you use them.
+[Get a newer version](setup-and-recovery.md#get-a-newer-version) has the check of the whole site after an update.
 
 ## Answer Claude Code's permission questions from the page
 
@@ -82,7 +87,7 @@ one linked Claude Code agent at a time.
 
 **It needs two accounts:** the server runs under another account than the agent, and neither of them is root. With one
 account, a command of the agent could give the answer itself, so a site that `parlor-room setup` made for your own agents
-refuses it. It also needs:
+refuses it. An install with one account cannot say yes to a permission on the page. It also needs:
 
 - an agent that was linked with `parlor-room join --site FOLDER --write`, so that the page of the other account may send to it;
 - an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
@@ -92,8 +97,9 @@ In a terminal of your own, as the account of the agent, run:
 
     parlor-room permissions on NAME
 
-The shell of an agent is refused: an agent cannot turn this on for itself. `NAME` can be left out; the command then asks
-which agent when more than one is linked. It prints the line with which you start that one session again:
+This step stays a command, and the page has no button for it: an agent under the same account could otherwise give
+itself the power to approve. The shell of an agent is refused: an agent cannot turn this on for itself. `NAME` can be
+left out; the command then asks which agent when more than one is linked. It prints the line with which you start that one session again:
 
     claude --continue --settings PATH
 
@@ -119,11 +125,13 @@ names holds one hook, and only the session that you start with it has it.
 ## Answer Antigravity CLI permission questions from the page
 
 For a writable `agy` link, run `parlor-room permissions on NAME` in your own terminal as the agent's account.
-The server and agent need two separate non-root accounts. This enables page answers without restarting the agent.
+This step stays a command: an agent under the same account could otherwise give itself the power to approve.
+The server and agent need two separate non-root accounts, so an install with one account cannot say yes to a
+permission on the page. This enables page answers without restarting the agent.
 Update both the server and the helper so they understand the link's approvals field.
 
-The page offers **Allow once** and **Deny** for supported `agy` versions and menus. Answer any question that has no
-card in the terminal. See [Using the page](using-the-page.md#permission-questions-of-antigravity-cli).
+The page offers **Allow once** and **Deny** for supported `agy` versions and menus. A question without a card
+cannot be answered on the page. See [Using the page](using-the-page.md#permission-questions-of-antigravity-cli).
 Use `parlor-room permissions status NAME` to check the setting and `parlor-room permissions off NAME` to turn it off.
 `parlor-room leave` turns it off too, while stopping a helper's user service alone keeps it on. Rejoining with
 `parlor-room join` and pressing **Allow** on the page leave it off, so check `parlor-room permissions status NAME`
@@ -530,8 +538,9 @@ A send can include one to four uploaded pictures, each at most 1 MiB, with or wi
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
 a draft aside with Ctrl+S. The Claude helper hides Stop while a picture send holds its input lock and reports busy
 if a Stop request is already on its way.
-If the prompt changes during the send, check the terminal before typing more. When the page says "Your terminal
-draft was saved. Restore it in the terminal.", press Ctrl+S in that terminal to bring the draft back. Codex takes pictures directly in a new or running turn. If it
+If the prompt changes during the send, choose **Look** above the message box before you send more, when the page
+offers it. When the page says that your draft was saved, Claude Code keeps it aside and puts it back into its box after
+the next message. Codex takes pictures directly in a new or running turn. If it
 refuses them during a step, wait for the step to finish before sending again.
 
 Each press has a submission ID. Asking with the same ID returns its state. An `unsent` message did not go out.
@@ -551,8 +560,7 @@ send. Files stay off for Gemini, see "Send files to an agent" below.
 The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
 picture. It cannot put a draft aside, so a box with a draft refuses the send. The gate never presses Escape; a stop
 presses one guarded Ctrl+U, and when a picture stays, it presses nothing more. When a picture stays in the box, the
-page says "A picture is still in the box of the terminal. Remove it there.", and the next send with pictures is
-refused. A send of text alone does not look at the box, so it takes along what stands there, as it does with a draft.
+next send with pictures is refused until you choose **Clear** above the message box and confirm. A send of text alone does not look at the box, so it takes along what stands there, as it does with a draft.
 
 The gate checks the pasted pictures in the box before pressing Enter. For `delivered`, Gemini must record the
 matching text and picture count after that Enter, and every name must refer to an image owned by the account in
@@ -691,6 +699,9 @@ refused if it still does not fit.
 [Security model](security-model.md#pictures-of-a-one-to-one-chat) says who can read it.
 
 ## When a provider restarts
+
+For a Claude Code or Antigravity agent of the server's own account that the page can repair, choose **Open again** or
+**Connect again** in **Settings**. The rest of this part is for a session that its owner registered by hand.
 
 When the provider restarts, the owner restores the registered conversation and starts a fresh gate with the new pane PID. The page marks the old gate unavailable, reads the replacement registration on its next refresh, and discards the previous connection generation. It never resends a pending message.
 For a bound transcript, set `owner_process` to the registered provider PID and its Linux start ticks. The room withholds the old transcript if that process exits or the bound file disappears. Register the replacement process and transcript before the room reconnects.

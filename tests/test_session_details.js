@@ -17,8 +17,9 @@ const full = {
 const providers = ["claude", "codex", "gemini"];
 const chipKeys = chips => chips.map(chip => chip.key);
 
-// `load` and `full` are shared with tests/test_session_details_more.js, which takes them from here. The checks below
-// run only when this file is started itself, so that file starts no test of this one.
+// `load` and `full` are shared with tests/test_session_details_more.js, which takes them from here. The checks inside
+// the gate run only when this file is started itself, so that file starts none of them; the two top-level guards at the
+// end of the file are the exception, and run under whatever runner loads this file (their own comment says why).
 module.exports = { full, load };
 
 if (require.main === module) {
@@ -587,16 +588,38 @@ test("the list stays at its label when the keyboard closes or the page changes i
       await browser.close();
     }
   });
+}
 
+// The two guards of this card stand at the top level, after the gate: tests/test_session_details_more.js requires this
+// file for `load` and `full`, and a top-level test registers with it, so these two checks run under every runner and
+// not only when this file is the main module. Neither needs a browser.
 test("the details dialog lists the same provider details as the chips", async () => {
   const { detailRows } = await load();
-  const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },
+  const rows = (send, approvals) => detailRows({ id: "s", label: "Chat A", provider: "codex", send, approvals },
     { connection: "connected", context: { branch: "main", model: "m1" } }, "Connected");
-  assert.deepEqual(rows, [
-    ["Chat", "Chat A"], ["Agent", "codex"], ["Status", "Connected"], ["Messages", "From the terminal only"],
-    ["Approvals", "In the terminal"], ["Branch", "main"], ["Model", "m1"],
-  ]);
+  // One table of the control state: each word of Messages and Approvals on either side.
+  for (const [send, approvals, messages, approvalsWord] of [
+    [false, false, "View only", "Not on this page"], [true, true, "From this page", "On this page"],
+    [true, false, "From this page", "Not on this page"], [false, true, "View only", "On this page"],
+  ]) {
+    assert.deepEqual(rows(send, approvals), [
+      ["Chat", "Chat A"], ["Agent", "codex"], ["Status", "Connected"], ["Messages", messages],
+      ["Approvals", approvalsWord], ["Branch", "main"], ["Model", "m1"],
+    ], `send: ${send}, approvals: ${approvals}`);
+  }
   assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");
 });
-}
+
+// The note that stands at a large file lives in composer/box.js. Its browser checks stand in tests/test_chat_files.js
+// and need Chromium, so the sentence is also read here in a vm, with no browser.
+test("the note at a large file says the agent may ask, in the page's own words", () => {
+  const vm = require("node:vm");
+  const { moduleScript, declarations } = require("./web_source.js");
+  const env = {};
+  vm.runInNewContext([declarations(["isTextKind"], moduleScript("lib/pictures.js")),
+    declarations(["ASKS", "TOOL", "fileNote"], moduleScript("composer/box.js"))].join("\n"), env);
+  const says = "The agent may ask before it reads this file.";
+  assert.equal(env.fileNote({ kind: "pdf", size: 10 }, { notes: { pdf: "asks" } }), says);
+  assert.equal(env.fileNote({ kind: "txt", size: 300000 }, { asks_over: 200000 }), says);
+});
 
