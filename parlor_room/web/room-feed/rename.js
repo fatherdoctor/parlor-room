@@ -56,7 +56,8 @@ function offerFor(name, present, taken) {
 
 const failed = error => error.status === 404 ? "Not available yet." : "This did not work. Try again.";
 
-// `others` are the members that can hold the handle. One that was taken out is not among them, and neither is its day.
+// `others` are the members that can hold the handle. One that was taken out is not among them; the server then names
+// the holder and the day in the answer of the refusal, also for a member who left the room.
 function refusal(error, handle, others) {
   if (error.error === "handle_reserved") {
     for (const other of others) {
@@ -64,6 +65,15 @@ function refusal(error, handle, others) {
       if (!kept) continue;
       const name = memberName(other);
       return { field: "handle", note: `@${handle} is kept for ${name} until ${day(kept.until)}. You can free it in ${name}'s dialog.` };
+    }
+    // A member who left keeps an old handle for its day. The answer names it (`agent`, `name`, `until`, roster.py); its
+    // dialog is out of the room, so the line says only who holds the name and until when. The page may not know which
+    // handle it asked for: an empty @ field sends none, and the server then takes the default back (roster.py). Then the
+    // line names the holder and the day, and not a handle that nobody asked for.
+    const { name, until } = error.answer ?? {};
+    if (text(name) && Number.isSafeInteger(until)) {
+      const asked = text(handle) ? `@${handle}` : "That @ name";
+      return { field: "handle", note: `${asked} is kept for ${name} until ${day(until)}.` };
     }
     return { field: "handle", note: "This @ name is kept for another agent. Choose another one." };
   }

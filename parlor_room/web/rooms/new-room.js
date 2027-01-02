@@ -29,8 +29,9 @@ const offered = ({ state, takes }) => state === "off" || (state === "ready" && t
 export const canMakeRooms = (state = getState()) => can("administer", state) && offered(roomsState(state));
 export const change = part => slice.update(rooms => ({ ...rooms, ...part }));
 
-// A refusal of these routes names more than `request` of core/api.js keeps: the line, the limit, the agent. So this one has
-// its own error, with `status` and the whole `answer`. `words` name an act that can need a touch, as for `request`.
+// A refusal of these routes names more than its word: the line, the limit, the agent. So this one has its own error, with
+// `status` and the whole `answer`, which `request` of core/api.js keeps on `error.answer` too. `words` name an act that can
+// need a touch, as for `request`.
 export function ask(path, body, words) {
   return exchange(path, body, words, ({ response, answer, line }) => {
     if (response.ok) return answer;
@@ -43,7 +44,15 @@ export function refusal(error, nameOf) {
   const { status, answer = {} } = error;
   const word = text(answer.error) ?? "";
   if (text(answer.line)) return answer.line;
-  if (word === "limit") return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+  // The server names the limit it hit (`limit` and `most`, catalog.py); an older one says only the word, and then all
+  // three stand, as before.
+  if (word === "limit") {
+    const most = Number.isSafeInteger(answer.most) ? answer.most : MAX_AGENTS;
+    if (answer.limit === "rooms") return `This is over a limit: ${most} rooms on a site.`;
+    if (answer.limit === "agents") return `This is over a limit: ${most} agents in a room.`;
+    if (answer.limit === "rooms_of_agent") return `This is over a limit: ${most} rooms for one agent.`;
+    return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+  }
   if (status === 410 || word === "unknown_room") return "This room was deleted.";
   if (word === "not_linked") return `${nameOf?.(answer.agent) ?? "An agent"} is not linked now.`;
   if (word === "handle_taken") return `${nameOf?.(answer.agent) ?? "An agent"} has the same @ name as another agent here.`;
@@ -72,7 +81,9 @@ export async function loadRooms() {
       const line = refusal(error);
       change({ state: "off", line: line === FAILED ? "Rooms cannot be made now." : line, read: false, sessions: [] });
     }
-    // Without an answer the page says nothing about rooms. index.js asks again at the start, and each dialog does too.
+    // A read that failed for any other reason: the page keeps what it has, and the dialogs say that the list is not
+    // there. Each of them asks again when it opens, so "Close this and try again" is a way, not a dead end.
+    else change({ state: "ready", line: "", read: false });
     return null;
   }
 }
@@ -141,10 +152,14 @@ export function RoomsHeading() {
 // --- The parts that both dialogs use ---
 
 // `dialog` is a ref of the caller, who closes it. The browser gives the focus back to the button that opened it.
-export function RoomsDialog({ dialog, title, onClose, onCancel, children, compact = false, question = false }) {
+// `named` is the name of the room that the window is about. It stands in the `title` of the window, which a mouse reads as
+// a hint and a screen reader does not, because `aria-labelledby` gives the window the name of its heading. The name stays
+// out of the words of the window because a row of its list can hold the same name, and then a person looking for it would
+// find it twice in one window. Only the window of the agents passes it; the heading is the word of the entry that opened.
+export function RoomsDialog({ dialog, title, named, onClose, onCancel, children, compact = false, question = false }) {
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   return html`
-    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose} onCancel=${onCancel}>
+    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} title=${named} aria-labelledby="rooms-dialog-title" onClose=${onClose} onCancel=${onCancel}>
       <h2 id="rooms-dialog-title">${title}</h2>
       ${children}
     </dialog>

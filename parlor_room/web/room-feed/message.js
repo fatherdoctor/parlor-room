@@ -9,7 +9,7 @@ import { useStore } from "../core/store.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { currentLook } from "../looks.js";
 import { Bubble } from "../messages/bubble.js";
-import { NotSentMenu } from "../messages/not-sent.js";
+import { openNotSentMenu } from "../messages/not-sent.js";
 import { Receipt } from "../messages/receipt.js";
 import { addCodeBar } from "../messages/row.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
@@ -324,9 +324,6 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
   const unsent = crossing?.reason && administers ? crossing : null;
   const hereOnly = outbound[item.seq]?.state === "removed" && outbound[item.seq].why === "here_only";
   const mark = shared ? sharedMark() : markOf(item, post);
-  const [options, setOptions] = useState(null);
-  // The message can go out by itself while its menu is open. The menu then does not come back.
-  useLayoutEffect(() => { if (!unsent) setOptions(null); }, [!unsent]);
 
   function sharedMark() {
     if (post) {
@@ -346,17 +343,17 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     return (snapshot.messages?.findLast(taken) ?? feed.messages?.findLast(taken))?.seq === item.seq;
   }
 
+  // The menu stands outside the row (messages/not-sent.js), so a refresh that moves the row leaves it modal with its
+  // focus, and it re-anchors to the row's new place. When the message goes out by itself, its "Not sent" button is gone
+  // and the menu closes itself; it does not come back.
   function openOptions(button) {
-    // The browser gives the focus back to what had it when the menu opened.
-    button.focus();
-    setOptions(button);
+    openNotSentMenu(button, unsent.reason, [
+      unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
+        then: () => button.closest(".room")?.querySelector(".composer textarea")?.focus() },
+      administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },
+    ].filter(Boolean));
   }
 
-  const optionsMenu = () => html`<${NotSentMenu} reason=${unsent.reason} opener=${options} onClose=${() => setOptions(null)} entries=${[
-    unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
-      then: () => options.closest(".room")?.querySelector(".composer textarea")?.focus() },
-    administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },
-  ].filter(Boolean)} />`;
   const memberOpens = Boolean(sender.member) && opens(sender.member);
   const personOpens = Boolean(sender.person && onPerson);
   const face = kind !== "notice" && !continuation && html`<${Face} member=${sender.person ?? sender.face}
@@ -377,8 +374,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     </div>`;
   return html`
     <${Bubble} id=${item.id} kind=${kind} role=${sender.role} face=${face} head=${head}
-      after=${mark && html`<${Receipt} ...${mark} again=${unsent ? openOptions : () => sendPostAgain(roomId, item.id)} />
-        ${unsent && options && optionsMenu()}`} data-color=${(sender.member ?? sender.person)?.color}
+      after=${mark && html`<${Receipt} ...${mark} again=${unsent ? openOptions : () => sendPostAgain(roomId, item.id)} />`} data-color=${(sender.member ?? sender.person)?.color}
       data-marked=${shared && mark?.sign ? "" : undefined}
       data-short=${drawn.short && !image && !item.ref && !pitch ? "true" : undefined} data-folded=${folded ? "true" : undefined} data-seq=${item.seq}
       data-follows=${follows ? "" : undefined}

@@ -243,7 +243,7 @@ function joined(name, answer, alone) {
   return `${name} joined. It starts at the newest message${asks}${both}`;
 }
 
-function Agents({ roomId, members, snapshot, onClose }) {
+function Agents({ roomId, label, members, snapshot, onClose }) {
   const { sessions, read } = useStore(roomsState);
   const dialog = useRef(null);
   // What the person ticked and the stream does not show yet, and the words under a row. Both have one value for each ID.
@@ -291,7 +291,7 @@ function Agents({ roomId, members, snapshot, onClose }) {
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title="Agents" onClose=${onClose}>
+    <${RoomsDialog} dialog=${dialog} title="Agents" named=${`Agents of "${label}"`} onClose=${onClose}>
       <${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))} notes=${notes} onTick=${tick}
         locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />
       <div class="actions"><button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button></div>
@@ -658,7 +658,7 @@ export function RoomActs({ roomId, label, members, snapshot, act, setAct }) {
     last.current = act;
   }, [act]);
   if (act === "agents") {
-    return html`<${Agents} key="agents" roomId=${roomId} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
+    return html`<${Agents} key="agents" roomId=${roomId} label=${label} members=${members} snapshot=${snapshot} onClose=${closed("agents")} />`;
   }
   // A stream that begins again has no policy for a moment, or none any more.
   if (act === "order" && hasOrder(snapshot.policy)) {
