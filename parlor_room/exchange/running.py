@@ -237,8 +237,11 @@ class Running:
         return outbox.SecretCheck(files=self.exchange.secret_files, digests=digests)
 
     def people(self):
-        """The IDs of the accounts that may write here."""
-        access = self._access() or {"accounts": ()}
+        """The IDs of the accounts that may write here, or None while the access record cannot be read: then no
+        account of this site is known, and the outbox lets the lines of one wait instead of passing them over."""
+        access = self._access()
+        if access is None:
+            return None
         return [account["id"] for account in access["accounts"] if account["role"] in ("owner", "operator")]
 
     def _tell(self, unchecked):
