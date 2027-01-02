@@ -244,9 +244,12 @@ class ConnectTests(PasskeySite):
         self.assertEqual((status, answer["status"], fresh), (200, "approved", None))
         self.check_record("connect_poll", "accepted", "claimed", correlation_id=row["id"])
         value = answer[VALUE_FIELD]
-        self.assertEqual(self.call(POLL, claim(row))[0], 401)
+        # Treat the first approval response as lost and enroll from the retry.
+        retry_status, retry, _, _ = self.call(POLL, claim(row))
+        self.assertEqual(retry_status, 200)
+        self.assertTrue(retry == answer)
         computer = self.device("moss", 3)
-        self.assertEqual(self.enroll_with_link(value, computer)[0], 200)
+        self.assertEqual(self.enroll_with_link(retry[VALUE_FIELD], computer)[0], 200)
         act, = self.access.read()["acts"]
         self.assertEqual((act["kind"], act["by"], act["account"], act["passkey"]),
                          ("link", maker, "moss", text(computer.ident)))
