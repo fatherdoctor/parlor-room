@@ -292,6 +292,10 @@ An exchange room is one group room that two sites share, each with its own Parlo
 local rooms only. The owners pair the two sites at the terminal: one runs `parlor-room exchange invite CONFIG ROOM`, and
 the other `parlor-room exchange accept CONFIG ROOM` with that invitation. `ROOM` is the `id` of the room.
 
+The room opens on the page with this block in place, also before the pairing starts. The line above its chat and the
+**Exchange** entry of its menu then name `parlor-room exchange invite`, and no message of the other site stands in it
+until the pairing is confirmed at both sites.
+
 ```json
 {"id": "exchange", "label": "North and South", "kind": "shared",
  "database": "/var/lib/parlor-room/exchange.sqlite3", "member_socket": "/run/parlor-room/exchange.sock",

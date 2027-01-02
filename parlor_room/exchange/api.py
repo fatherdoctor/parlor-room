@@ -10,7 +10,8 @@ the room is unknown, or it has no `exchange` block; one answer for both.
 What this file holds — the five routes of the table, and `start_pass` beside them:
 
     status           the `exchange` key of the snapshot and the carrier, and for an owner only the revision,
-                     the open confirmation with its check digits (section 3.12) and the name of the repository
+                     the open confirmation with its check digits (section 3.12) and the name of the repository.
+                     A room whose pairing has not started gets the state `unpaired` and a null revision
     cut              the cut of section 3.11, with the cancellation of the open `external` triggers
     purge-external   the removal of this site's local copies of external messages; it sends nothing
     hold             the owner's choice for a held stream or a stopped carrier (sections 3.6 and 3.10)
@@ -29,6 +30,12 @@ from . import border, inbox, outbox, receipts, records, retention
 
 
 FAILURES = (*store.DATABASE_ERRORS, Refusal, RecursionError)
+
+# The state of a room whose pairing has not started: `parlor-room exchange invite` at the terminal has written no key
+# file yet (design section 3.3). It is no word of `records.PAIR_STATES`. Such a room opens like every other, and the
+# page draws this state and names that command (web/exchange/status.js, web/exchange/people.js), so a shared room with
+# no pairing is no room that fails to load.
+UNPAIRED = "unpaired"
 
 
 def running(room_id):
@@ -109,6 +116,27 @@ def carrier(site):
             "habit_broken": site.habit_broken}
 
 
+def unpaired(site):
+    """Whether the pairing of this room has not started: its key file does not stand. A look only, and it takes no
+    lock, as `keys.Keys.peek` is: the file is replaced whole, so one read gives one whole record."""
+    return site.keys.peek() is None
+
+
+def unpaired_key(site):
+    """The `exchange` key of the snapshot of that room: every field of `records.SNAPSHOT_FIELDS` and its own order,
+    with no pair, no partner and nothing that crossed. `site.exchange` is the room's own `exchange` block."""
+    return {"pair": None, "state": UNPAIRED, "site_slug": site.exchange.site_slug, "partner": None, "link": None,
+            "link_reason": None, "rewrite_supported": None, "last_in": None, "last_out": None, "held": None,
+            "external": {}, "outbound": {}, "not_taken_here": {}, "removed": []}
+
+
+def unpaired_carrier():
+    """The `carrier` key of that room: no pass ran, so nothing was fetched or pushed and no stop is known.
+    `carrier(site)` cannot say it: each of its keys reads the reports of the running exchange, and each report
+    compares its pair with the key file, which does not stand here."""
+    return {"fetch": None, "push": None, "rewrite_supported": None, "habit_broken": False}
+
+
 def snapshot(tx, record, reports):
     """Both routes hold the room writer and pairing lock through commit, including receipt changes.
 
@@ -162,6 +190,13 @@ def status(request):
     if site is None:
         return _error("no_exchange")
     try:
+        if unpaired(site):
+            # No key file stands, so `snapshot` has no record to read. There is no revision to write with and no
+            # confirmation open. An owner still reads which repository the room will use.
+            answer = {"exchange": unpaired_key(site), "carrier": unpaired_carrier()}
+            if _owner(request):
+                answer.update(revision=None, pending_confirm=None, repository=repository(site.exchange.repository))
+            return Response(200, answer)
         with site._writer() as (tx, record):
             answer = {"exchange": snapshot(tx, record, site.reports), "carrier": carrier(site)}
             if _owner(request):

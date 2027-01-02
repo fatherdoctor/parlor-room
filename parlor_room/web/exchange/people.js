@@ -4,12 +4,15 @@
 //
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm, repository}
 // GET /api/exchange/members?room=  {pair, local, outside, takes, roster_refusal}
+// The first answers for a room whose pairing has not started with the state `unpaired` (the word of UNPAIRED in
+// exchange/api.py), no pair and a null revision, and the second with a null pair and two empty rosters: the room still opens, and the
+// line below names the command that starts the pairing in its own words (exchange/status.js PAIR_COMMAND).
 // POST /api/exchange/confirm       {room, pair, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
 import { answered, request } from "../core/api.js";
 import { touchRefusal } from "../core/touch.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { PARTNER, ThisLink, linkLine } from "./status.js";
+import { PARTNER, UNPAIRED, PAIR_COMMAND, ThisLink, linkLine } from "./status.js";
 
 const WAIT_MS = 20000;
 const PAIRING = "pairing";
@@ -134,7 +137,10 @@ function People({ room }) {
     const turn = ++turns.current;
     const ask = name => answered(request(`/api/exchange/${name}?room=${encodeURIComponent(room)}`), WAIT_MS);
     const [state, members] = await Promise.allSettled([ask("status"), ask("members")]);
-    const good = state.status === "fulfilled" && Boolean(state.value?.exchange?.partner);
+    // A room whose pairing has not started has no partner to state, and that is not a failure: its state says it and
+    // the banner above names the command that starts it (exchange/api.py UNPAIRED, exchange/status.js pairingLine).
+    const exchange = state.value?.exchange;
+    const good = state.status === "fulfilled" && (Boolean(exchange?.partner) || exchange?.state === UNPAIRED);
     if (turn === turns.current && (good || !keep)) {
       setStatus(good ? state.value : null);
       setFailed(good ? null : state.reason?.error === "no_exchange" ? "absent" : "failed");
@@ -221,7 +227,7 @@ function People({ room }) {
   }
 
   const link = status?.exchange;
-  const partner = link?.partner.label || PARTNER;
+  const partner = link?.partner?.label || PARTNER;
   // A new pairing after a cut has another pair, so the word of this page ends with the old one.
   const isCut = Boolean(link) && (link.state === "cut" || link.link === "cut" || (cut !== null && link.pair === cut));
   const linkText = link ? linkLine(isCut ? "cut" : link.link, partner) : null;
@@ -243,8 +249,11 @@ function People({ room }) {
 
   return html`
     <div class="people exchange-people" ref=${root} tabindex="-1">
-      ${owner && status.repository ? html`<p class="dialog-note">Repository: ${status.repository}</p>` : null}
+      ${status?.repository ?html`<p class="dialog-note">Repository: ${status.repository}</p>` : null}
       ${linkText ? html`<p>${linkText}</p>` : null}
+      ${link?.state === UNPAIRED ? html`
+        <p>The pairing of this room is not started yet. Run ${PAIR_COMMAND} at the terminal, then look again here.</p>
+      ` : null}
       ${failed ? html`
         <p>${failed === "absent" ? "The exchange of this room is not running." : "Could not load the exchange of this room."}</p>
         <button type="button" class="secondary" onClick=${() => load()}>Try again</button>

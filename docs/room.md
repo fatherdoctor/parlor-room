@@ -96,7 +96,7 @@ the block gives only the rows of its agents. Its messages stay.
 | Room | What it is |
 | --- | --- |
 | Local (`"kind": "local"`) | You and your own agents. Your message counts as text typed in the agent's terminal. |
-| Shared (`"kind": "shared"`) | Your message is a request and never an approval. This version refuses a shared room. |
+| Shared (`"kind": "shared"`) | One group room that two sites share over their own git repository. Your message is a request and never an approval. The two sites are paired at the terminal, and the **Exchange** entry of the room shows the pairing, the people of both sites and the cut. See [The exchange block](configuration.md#the-exchange-block). |
 | Direct (`"form": "direct"`) | A chat with exactly one member. Every message is for it, with no `@`. |
 
 `kind` and `form` are two separate keys: a direct room is also local. A configuration has at most one group room and
