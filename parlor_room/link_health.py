@@ -14,6 +14,7 @@ account.
 """
 
 import json
+import os
 import secrets
 import socket
 import threading
@@ -34,18 +35,19 @@ NONE = "none"  # no session fits, or Codex itself is gone
 UNKNOWN = "unknown"
 # The result of the audit record when a session came back.
 BACK = "back"
+# The programs whose link Settings can repair. A Codex registration names no thread, so nothing proves its conversation.
+REPAIRED = ("claude", "agy")
 # Each word of a failed look and the one sentence of the row for it. The words of a gate and a wake endpoint are those
 # of `terminal_owner.SEARCH_WORDS`, written again here because that file needs Linux.
 SENTENCES = {
     NONE: "Its session does not run.",
     "no_name": "Its session does not run.",
-    "two": "Two sessions have its name. Its owner ends one of them.",
-    "other_conversation": "Another conversation runs under its name. Its owner runs `parlor-room join`.",
-    "tmux_restarted": "tmux was started again. Its owner runs `parlor-room join`.",
-    "no_receipt": ("A message was typed, and its conversation did not show it. Its owner looks at the session and "
-                   "runs `parlor-room join`."),
-    NO_HELPER: "Its helper does not run. Its owner runs `parlor-room join`.",
-    "not_open": "Codex runs, and this conversation is not open in it. Open it in its terminal.",
+    "two": "Two sessions have its name.",
+    "other_conversation": "Another conversation runs under its name.",
+    "tmux_restarted": "tmux was started again.",
+    "no_receipt": "A message was typed, and its conversation did not show it.",
+    NO_HELPER: "Its helper does not run.",
+    "not_open": "Codex runs, and this conversation is not open in it.",
     "old_server": "Codex did not end. Its old app-server still runs.",
 }
 # The longest wait for one helper, the connection included.
@@ -191,6 +193,18 @@ class Health:
         self.guard = threading.Lock()
         self.ended = None  # the event that ends the thread of the looks
 
+    def repairs(self, session_id):
+        """Whether Settings can offer a repair for this session at all: it is a link of the account of the page, of a
+        program that `onboard/repair.py` repairs, on a site that signs in with passkeys."""
+        row = self.settings.registry.rows.get(session_id, {})
+        return (row.get("owner_uid") == os.geteuid() and (row.get("asks") or {}).get("program") in REPAIRED
+                and self.settings.access.mode() == "passkey")
+
+    def sentence(self, session_id, word):
+        if word != "old_server" and self.repairs(session_id):
+            return SENTENCES[word] + " Connect it again in Settings."
+        return SENTENCES[word]
+
     def status(self, session_id, name, away=False):
         """The status of the row while a look failed, or None. An away row has a failed look from the start of the
         page on, also before the thread looked at it."""
@@ -202,12 +216,12 @@ class Health:
             return None
         if self.lost_seconds is None or self.clock() - since < self.lost_seconds:
             return RECONNECTING
-        return f"{name} did not come back. {SENTENCES[word]}"
+        return f"{name} did not come back. {self.sentence(session_id, word)}"
 
     def line(self, session_id):
         """The sentence for the line of the member in a room, or None when the look has none."""
         seen = self.seen.get(session_id)
-        return None if seen is None or seen.line is None else SENTENCES[seen.line]
+        return None if seen is None or seen.line is None else self.sentence(session_id, seen.line)
 
     def round(self):
         """Look at each linked session of the page whose time has come, one helper socket at a time. A row that was
