@@ -67,6 +67,10 @@ HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 # stays only between two characters that are not spaces.
 JOINERS = "\u200c\u200d"
 SPACES = "\u00a0\u202f\u3000"
+# The three flags that Unicode recommends: a black flag, the tag letters of the region and the cancel tag. A tag is
+# invisible on its own, so tags pass only as one of these three whole flags.
+FLAGS = re.compile("\U0001f3f4(?:%s)\U000e007f" % "|".join(
+    "".join(chr(0xE0000 + ord(letter)) for letter in region) for region in ("gbeng", "gbsct", "gbwls")))
 
 
 def _joins(character):
@@ -75,9 +79,11 @@ def _joins(character):
 
 
 def _shows(value, also=""):
-    """True when a person can see every character of `value`: printable text, the spaces and the joiners above, and
-    `also` on top of them. A joiner stands alone between two visible characters, and never at an end or beside a
-    space, for one at an end and two in a row hide what they stand in."""
+    """True when a person can see every character of `value`: printable text, the spaces, the joiners and the flags
+    above, and `also` on top of them. A joiner stands alone between two visible characters, and never at an end or
+    beside a space, for one at an end and two in a row hide what they stand in."""
+    # One pass, so that what stands behind a flag is never read as the rest of another one.
+    value = FLAGS.sub("\U0001f3f4", value)
     if not all(character.isprintable() or character in also or character in SPACES or character in JOINERS
                for character in value):
         return False

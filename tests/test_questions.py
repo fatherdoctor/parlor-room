@@ -25,6 +25,13 @@ LINK = CASES["link"]["entry"]["link"]
 PERSIAN = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
 FLAME = "\u2764\ufe0f\u200d\U0001f525"
 FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+
+
+def tags(letters):
+    """`letters` as invisible tag characters, with the cancel tag that ends a flag."""
+    return "".join(chr(0xE0000 + ord(letter)) for letter in letters) + "\U000e007f"
+
+
 # One row for each character that decides the boundary. `str.isprintable()` alone refuses the joiner of a Persian
 # word, the no-break space of a phone keyboard and the ideographic space of East Asian text, and a person must see all
 # of what is asked, so nothing else invisible passes beside them.
@@ -36,6 +43,11 @@ SEEN = (
     ("a Persian word with one joiner", PERSIAN, True),
     ("a flame over a heart", FLAME, True),
     ("a family of emoji", FAMILY, True),
+    ("the flag of England", "\U0001f3f4" + tags("gbeng"), True),
+    ("the flag of Scotland", "\U0001f3f4" + tags("gbsct"), True),
+    ("the flag of Wales", "\U0001f3f4" + tags("gbwls"), True),
+    ("hidden tag text after a black flag", "\U0001f3f4" + tags("hidden"), False),
+    ("tags left after a flag", "\U0001f3f4" + tags("gbeng") + tags("gbsct"), False),
     ("a control character", "shelf\x00notes", False),
     ("a zero width space", "shelf\u200bnotes", False),
     ("a bidi override", "shelf\u202enotes", False),
