@@ -627,9 +627,10 @@ async function agentBoxPress(session, state, press, redraw) {
     if (press === "look" || why || !look.clear || (press === "clear" && look.pictures && !copy)) {
       return Object.assign(view, { note: why });
     }
-    if (press !== "take" && look.pictures && !globalThis.confirm(
-      look.pictures === 1 ? "Clear the picture in the agent's box?" : "Clear the pictures in the agent's box?"
-    )) return;
+    // One clear empties the whole box, so the question also names a text that goes with the pictures.
+    const named = (look.pictures === 1 ? "picture" : "pictures")
+      + (look.masked || look.text?.trim() ? " and the text" : "");
+    if (press !== "take" && look.pictures && !globalThis.confirm(`Clear the ${named} in the agent's box?`)) return;
     if (press === "take") {
       agentBoxStage(state, look, copy);
       staged = true;
