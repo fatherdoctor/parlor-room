@@ -75,6 +75,7 @@ function showWork() {
 
 export function sessionStatus(state, label) {
   if (state.connection === "connecting") return ["connecting", "Connecting…"];
+  if (state.connection === "limited") return ["offline", "Too many windows are open. Close one to reconnect."];
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
   if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
   // The chat list takes only the kind for another chat, so the words are always those of the open one.

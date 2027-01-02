@@ -26,7 +26,7 @@ from ..room.api import refusal_response
 from ..room.pipeline import Refusal
 from ..routes import Response, Route
 from ..site_config import chosen_handle, numbered_handle
-from . import powers
+from . import powers, repair
 from .powers import No, Row
 
 
@@ -90,7 +90,11 @@ def described(settings, held, look, tap):
     session = look.sessions.get(tap.agent_id)
     label = getattr(session, "label", None) or tap.agent_id
     named = tap.state in ("allowed", "taken_back")
-    return {"id": tap.agent_id, "label": label, "program": tap.asks["program"], "folder": tap.asks["folder"],
+    guidance = (tap.state == "asks" and tap.owner_uid != powers.own_account()
+                and tap.asks["program"] in ("claude", "agy"))
+    return {**({"permission_guide": True} if guidance else {}),
+            **({"can_repair": False} if tap.state == "allowed" else {}),
+            "id": tap.agent_id, "label": label, "program": tap.asks["program"], "folder": tap.asks["folder"],
             "handle": tap.handle if named else proposed(settings, held, look, tap, label), "state": tap.state,
             "running": session is not None and running(session), "can_write": tap.can_write, "can_wake": tap.can_wake,
             "why": tap.why, "write": tap.write, "wake": tap.wake, "since": int(tap.since)}
@@ -111,6 +115,7 @@ def list_agents(request):
             rows = [described(request.settings, held, look, tap) for tap in look.taps.values() if tap.asks is not None]
     except Refusal as refusal:
         return refusal_response(refusal)
+    repair.describe(request, rows)
     rows.sort(key=lambda row: (0, row["since"], row["id"]) if row["state"] == "asks"
               else (1, row["label"].casefold(), row["id"]))
     return Response(200, {"agents": rows})
@@ -218,6 +223,10 @@ def change(act, several=False):
         settings, held, audit = request.settings, request.settings.powers, {}
         listed = several and "agents" in request.body
         try:
+            if "repair" in request.body:
+                if act is not set_powers:
+                    raise Refusal(422, "invalid_setting")
+                return repair.begin(request)
             # As for a send: the device can be revoked while the request waits, and nothing changes then.
             with settings.access.locked():
                 if not request.device.allowed():
@@ -248,6 +257,9 @@ def change(act, several=False):
                         audit.clear()  # A failure of the store is about no one agent.
                     if rows:
                         held.put(*rows)
+                        if act is take_back:
+                            for row in rows:
+                                repair.cancel(held, row.agent_id)
                         look = held.look()
                     records, answers = [], []
                     for agent_id in named:
@@ -271,8 +283,8 @@ def change(act, several=False):
 
 
 def gives_power(request):
-    """Whether the body turns a switch on, which needs a touch. Turning off never does."""
-    return any(request.body.get(key) is True for key in SWITCHES)
+    """Every repair and every switch turned on needs a touch."""
+    return "repair" in request.body or any(request.body.get(key) is True for key in SWITCHES)
 
 
 ROUTES = {

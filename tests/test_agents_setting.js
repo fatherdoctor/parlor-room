@@ -13,21 +13,37 @@ async function main() {
   const dialog = doc.getElementById("settings-dialog");
   let observe;
   globalThis.MutationObserver = class { constructor(callback) { observe = callback; } observe() {} disconnect() {} };
+  let repair = {};
+  const repairs = [];
   let hidden = [], post = null, reads = [];
   const reply = data => ({ ok: true, status: 200, json: async () => data });
   Object.assign(globalThis, { document: doc, localStorage: memoryStorage(),
     window: { matchMedia: () => new FakeNode("media") },
     requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout,
     fetch: async (url, options) => {
+      if (url === "/api/agents/powers") {
+        repairs.push(JSON.parse(options.body));
+        return reply({});
+      }
       if (url === "/api/settings/hidden") return post(JSON.parse(options.body));
       if (url === "/api/sessions") return reads.length ? reads.shift() : reply({ site: { hidden } });
       return reply({ agents: [
-      { id: "one", label: "One", state: "allowed" }, { id: "two", label: "Two", state: "allowed" },
+      { id: "one", label: "One", state: "allowed", can_wake: true, ...repair }, { id: "two", label: "Two", state: "allowed" },
       { id: "three", label: "Three", state: "asks" },
     ] }); },
   });
   const { createSlice } = await load("core/store.js"), { answerUpcalls } = await load("core/legacy-dom.js");
   const { html, render } = await load("vendor/preact-htm.js"), { loadAgents } = await load("onboard/join-card.js");
+  const { JoinCard } = await load("onboard/join-card.js");
+  const card = new FakeNode("div");
+  for (const [state, guide, links] of [["asks", true, 1], ["asks", false, 0], ["taken_back", true, 0]]) {
+    const agent = { id: "kite", label: "Kite", program: "agy", state, permission_guide: guide };
+    render(html`<${JoinCard} agent=${agent} />`, card);
+    const offered = card.all(node => node.localName === "a");
+    assert.equal(offered.length, links);
+    if (links) assert.match(offered[0].getAttribute("href"), /linking-agents\.md$/);
+  }
+  render(null, card);
   const { useSlot } = await load("core/slots.js");
   (await load("onboard/index.js")).init();
   const AgentsSetting = useSlot("settings")[0];
@@ -86,19 +102,25 @@ async function main() {
     if (up) assert.deepEqual([up.textContent, up.getAttribute("aria-label"), up.getAttribute("title")], ["↑", "Move up", "Move up"]);
     if (down) assert.deepEqual([down.textContent, down.getAttribute("aria-label"), down.getAttribute("title")], ["↓", "Move down", "Move down"]);
   }
-  // One table of like cases for the one note under the rows: the words it says, the one link that goes with them, and
-  // the two things it never names. The note is the same for an agent of this computer, for a chat of another computer,
-  // for an agent that asks and for an agent that was linked by hand: the page cannot tell the last two apart.
-  const notes = () => host.all(node => (node.getAttribute("class") ?? "").split(" ").includes("dialog-note"));
-  const note = () => notes().at(-1);
-  const said = "Hiding takes the agent off your list. Remove it on the host computer.";
-  for (const [what, found, expected] of [
-    ["the words of the note", note().textContent, `${said} How to remove an agent`],
-    ["the link that goes with them", note().all(node => node.localName === "a")[0]?.getAttribute("href")?.split("/").pop(),
-      "linking-agents.md"],
-    ["a command of the host computer", /parlor-room \S+/.exec(host.textContent)?.[0] ?? null, null],
-    ["the configuration", /configuration/i.test(host.textContent), false],
-  ]) assert.deepEqual(found, expected, what);
+  const note = () => host.all(node => node.getAttribute("class") === "dialog-note").at(-1);
+  const said = note().textContent;
+  assert.match(said, /Hiding.*list.*Remove access.*page.*rooms/);
+  assert.equal(note().all(node => node.localName === "a").length, 0);
+  assert.doesNotMatch(host.textContent, /host computer|parlor-room |configuration/i);
+  assert.deepEqual(rows().map(row => row.all(node => node.getAttribute("role") === "switch").length), [1, 1, 0, 0]);
+  const choices = ["Moss", "Kite"].map((folder, index) => ({ folder, started: 100 + index, pick: String(index) }));
+  for (const [action, index] of [["open", 0], ["connect", 0], ["pick", 1], [null, 0]]) {
+    repair = { repair: action, can_repair: !!action, choices };
+    await loadAgents(); await settle();
+    const controls = rows()[0].all(node => node.localName === "button" && !actions(rows()[0]).includes(node)
+      && !arrows(rows()[0]).includes(node));
+    assert.equal(controls.length, action === "pick" ? 2 : Number(!!action));
+    if (!action) continue;
+    if (index) assert(controls[index].textContent.includes(choices[index].folder));
+    controls[index].fire("click");
+    await settle();
+    assert.deepEqual(repairs.splice(0), [{ agent: "one", repair: action, ...(index ? { pick: choices[index].pick } : {}) }]);
+  }
   // Every button of a row is a plain button of the look, and the ones that open a window say so.
   for (const [index, row] of rows().entries()) {
     const buttons = row.all(node => node.localName === "button");
@@ -202,7 +224,7 @@ async function main() {
   sessions.update(() => []); observe(); await settle();
   assert.equal(rows().length, 0); assert(show());
   // The note of a hidden row alone says the same, and holds no command.
-  assert.equal(note().textContent, `${said} How to remove an agent`);
+  assert.equal(note().textContent, said);
   const older = deferred(), newer = deferred();
   reads.push(older.promise, newer.promise); observe(); observe();
   newer.resolve(reply({ site: { hidden: [{ id: "new", label: "Newest" }] } })); await settle();

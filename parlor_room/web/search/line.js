@@ -33,19 +33,110 @@ function When({ timestamp }) {
   return html`<time dateTime=${date.toISOString()} title=${rowDate.format(date)}>${(today ? rowClock : rowDate).format(date)}</time>`;
 }
 
-// What shows a table for sure: the end of one row and the start of the next, two divider cells, or a row whose outer pipe
-// is the first or the last character of the message.
-const TABLE = [/\| +\|/, /(?:^|[\s|…]):?-{2,}:? ?\| ?:?-{2,}:?(?=[\s|…]|$)/, /^\|\s[^|]+\|/, /\|[^|]+\s\|$/, /^\|[^|]+\|[^|]+\|$/];
-// What shows that spaced pipes belong to code: its punctuation, an option, a variable, or a usual command after a pipe.
-const CODE = /[`{};=\\]|\s--?[A-Za-z]|\$[A-Za-z_(]|\|\s(?:awk|bash|cat|cut|grep|head|jq|less|perl|python3?|rg|sed|sh|sort|tail|tee|tr|uniq|wc|xargs)\b/;
+// The divider of a table, with its outer pipes when it has them.
+const DIVIDER = /(?:^|\| ?|[\s…]):?-{2,}:?(?: ?\| ?:?-{2,}:?)*(?=[\s|…]|$)(?: ?\|)?/g;
+// The end of one row and, right behind the match, the start of the next.
+const BOUNDARY = /\| +(?=\|)/g;
+// What shows that a preview with no divider and no boundary is one row: its outer pipe is the first or the last character
+// of the message.
+const ROW = [/^\|\s[^|]+\|/, /\|[^|]+\s\|$/, /^\|[^|]+\|[^|]+\|$/];
+// A pipe with a usual command behind it.
+const COMMAND = /\|\s?(?:awk|bash|cat|cut|grep|head|jq|less|perl|python3?|rg|sed|sh|sort|tail|tee|tr|uniq|wc|xargs)\b/;
+// What else shows that spaced pipes belong to code: its punctuation, an option or a variable.
+const CODE = /[`{};=\\]|\s--?[A-Za-z]|\$[A-Za-z_(]/;
 // The opening of a code block with its language. The server folds the line break after it into a space.
 const FENCE = /(^|[\s…])(`{3,})[A-Za-z][\w+#.-]*(?=\s)/g;
 
-function tabular(text) {
-  if (TABLE.some(sign => sign.test(text))) return true;
+// True when the whole preview is a part of one table row.
+function oneRow(text) {
+  if (ROW.some(sign => sign.test(text))) return true;
   // A wide row can fill a preview that is cut at both ends. Backticks around one cell do not make the row code.
   const pipes = text.match(/[\s…]\|(?=[\s…])/g) ?? [];
-  return text.startsWith("…") && text.endsWith("…") && pipes.length > 1 && !CODE.test(text.replace(/`[^`|]*`/g, ""));
+  const words = text.replace(/`[^`|]*`/g, "");
+  return text.startsWith("…") && text.endsWith("…") && pipes.length > 1 && !CODE.test(words) && !COMMAND.test(words);
+}
+
+// The parts of a preview that are table rows, as [start, end] pairs in order. The server folds line breaks into spaces,
+// so the end of a row is known by the count of its pipes. Where a cut hides that count, a table ends at a pipe with a
+// usual command behind it.
+function tables(text) {
+  // A pipe behind a backslash is a character of its cell.
+  const pipes = [...text.matchAll(/\|/g)].map(({ index }) => index).filter(index => text[index - 1] !== "\\");
+  const within = (from, to) => pipes.filter(pipe => pipe >= from && pipe < to);
+  const command = pipe => text.slice(pipe).search(COMMAND) === 0;
+  // The end of the rows that start at `at` and have `size` pipes each.
+  const rowsEnd = (at, size) => {
+    let end = at;
+    while (/^\s*\|/.test(text.slice(end))) {
+      const own = within(end, text.length);
+      end = own.length < size ? text.length : own[size - 1] + 1;
+    }
+    return end;
+  };
+  // The end and the start of a table with rows of an unknown size. `least` pipes belong to it in any case.
+  const guessEnd = (from, to, least) => {
+    const own = within(from, to);
+    const stop = own.findIndex((pipe, index) => index >= least && command(pipe));
+    return stop < 0 ? to : stop === 0 ? from : own[stop - 1] + 1;
+  };
+  const guessStart = (from, to, least) => {
+    const own = within(from, to).reverse();
+    const stop = own.findIndex((pipe, index) => index >= least && command(pipe));
+    return stop < 0 ? from : stop === 0 ? to : own[stop - 1];
+  };
+  // The rows between two places that hold no whole divider: the divider was cut off, so only boundaries show them.
+  const loose = (from, to) => {
+    const starts = [...text.slice(from, to).matchAll(BOUNDARY)].map(({ 0: all, index }) => from + index + all.length);
+    if (!starts.length) return [];
+    const counts = [from, ...starts].slice(0, -1).map((start, index) => within(start, starts[index]).length);
+    // Text can stand in front of a header only, and then the divider is what the cut left behind the boundary.
+    const begin = /^\|[\s:|-]*…$/.test(text.slice(starts[0])) ? guessStart(from, starts[0], 0) : from;
+    if (text.slice(from, to).trimEnd().endsWith("|")) return [[begin, to]];
+    if (starts.length === 1) {
+      const complete = /^\s*\|/.test(text.slice(from, starts[0]));
+      return [[begin, complete ? Math.min(rowsEnd(starts[0], counts[0]), to) : guessEnd(starts[0], to, counts[0])]];
+    }
+    // A row between two boundaries is whole. An empty cell looks like a boundary too, so the longest row counts.
+    const size = Math.max(...counts);
+    let end = starts[0];
+    for (const start of starts) if (start >= end) end = rowsEnd(start, size);
+    return [[begin, Math.min(end, to)]];
+  };
+
+  const found = [];
+  let at = 0;
+  for (const { 0: all, index } of text.matchAll(DIVIDER)) {
+    if (index < at) continue;
+    const stop = index + all.length;
+    const past = text.slice(0, index);
+    const rest = text.slice(stop);
+    const cells = all.match(/-+/g).length;
+    const opened = all.startsWith("|");
+    const closed = all.endsWith("|");
+    const framed = opened && closed && /\|\s*$/.test(past);  // the header ends with a pipe of its own
+    const follows = /^\s*\|/.test(rest);
+    // Dashes alone are a divider of one column only between two rows.
+    if (cells === 1 && !(framed && follows)) continue;
+    const cutStart = /^…?\s?:?-?$/.test(past);
+    // With its start cut off, the divider does not tell the size of a row, and the boundary behind it is enough.
+    if (cutStart && closed && follows) continue;
+    const cutEnd = /^\s?:?-*…$/.test(rest);
+    const size = /\|\s*$/.test(past) ? cells + 1 : opened ? cells : cells - 1;  // the pipes of the header
+    const begin = cutEnd ? guessStart(at, index, size) : within(at, index).at(-size) ?? at;
+    const end = cutEnd ? text.length : framed ? rowsEnd(stop, size) : guessEnd(stop, text.length, closed ? 0 : cells - 1);
+    found.push(...loose(at, begin), [begin, end]);
+    at = end;
+  }
+  found.push(...loose(at, text.length));
+  return !found.length && oneRow(text) ? [[0, text.length]] : found;
+}
+
+// A text with spaces in the place of the pipes and the divider dashes of its tables. Its length stays the same.
+function unruled(text) {
+  return tables(text).reduce((whole, [start, end]) => whole.slice(0, start)
+    + whole.slice(start, end).replace(/\|/g, " ")
+      .replace(/(^|[\s…])(:?-{2,}:?)(?=[\s…]|$)/g, (all, gap, line) => gap + " ".repeat(line.length))
+    + whole.slice(end), text);
 }
 
 // A part without the languages of its code blocks. `past` is the text in front of the part and `rest` the text behind it.
@@ -57,16 +148,15 @@ function untagged(part, past, rest) {
   });
 }
 
-// A preview without the marks of its text. Backticks and the language of a code block go. In a table, pipes and divider
-// dashes go too. Any other pipe stays, as in a command.
+// A preview without the marks of its text. Backticks and the language of a code block go. In the rows of a table, pipes
+// and divider dashes go too. Any other pipe stays, as in a command that stands next to a table.
 // The match is shown as it is, because it is what was searched.
 function plain({ before = "", match = "", after = "" }) {
-  const table = tabular(`${before}${match}${after}`);
-  const clean = part => {
-    const words = part.replace(/`+/g, "");
-    return (table ? words.replace(/\|/g, " ").replace(/(^|[\s…]):?-{2,}:?(?=[\s…]|$)/g, "$1") : words).replace(/\s+/g, " ");
-  };
-  return { before: clean(untagged(before, "", match + after)), after: clean(untagged(after, before + match, "")) };
+  const text = unruled(`${before}${match}${after}`);
+  const past = text.slice(0, before.length);
+  const rest = text.slice(before.length + match.length);
+  const clean = part => part.replace(/`+/g, "").replace(/\s+/g, " ");
+  return { before: clean(untagged(past, "", match + rest)), after: clean(untagged(rest, past + match, "")) };
 }
 
 function Result({ result, entries, choose }) {

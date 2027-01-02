@@ -306,5 +306,138 @@ class UnixWebSocketTests(unittest.TestCase):
             self.assertFalse(failures)
 
 
+@unittest.skipUnless(os.name == "posix", "requires POSIX file locking")
+class PictureReceiptWaitTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.owner = self.root / "owner"
+        from parlor_room import pictures
+        self.enterContext(patch.dict(os.environ, {pictures.FOLDER_VARIABLE: str(self.owner)}))
+
+    def test_picture_receipt_wait(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from picture_delivery_rig import batch, value
+        from test_transcript_codex import THREAD as SAVED_THREAD, encode, item, meta
+
+        cases = (
+            ("third look, live", False, "delivered", 0.4, 1),
+            ("third look, saved file", True, "delivered", 0.4, 1),
+            ("no receipt, live", False, "unsure", 3, 1),
+            ("no receipt, saved file", True, "unsure", 3, 1),
+            ("read during wait", False, "delivered", 0.4, 1),
+            ("generation changes", False, "unsure", 0.2, 1),
+            ("read fails, live", False, "unsure", 0.2, 1),
+            ("read fails, saved file", True, "unsure", 0.2, 1),
+            ("send refused", False, "unsent", 0, 1),
+            ("picture later", False, "unsent", 0, 0),
+        )
+        for case, saved, expected, seconds, sends in cases:
+            with self.subTest(case=case):
+                thread = SAVED_THREAD if saved else THREAD
+                wire = ScriptedWebSocket(None)
+                wire.return_thread = thread
+                wire.status = "idle"
+                wire.outcomes["turn/start"] = {"turn": {"id": "Kite"}}
+                rollout = self.root / f"rollout-{value()}.jsonl"
+                if saved:
+                    rollout.write_bytes(encode(meta()))
+                    wire.settings = {"path": str(rollout)}
+                adapter = CodexAdapter(self.root / "socket", thread, allow_send=True,
+                                       rollout_root=self.root if saved else None)
+                self.addCleanup(adapter.close)
+                adapter._open = lambda wire=wire: wire
+                generation = adapter.snapshot()["generation"]
+                records = batch()
+                path = self.owner / (records[0][0]["id"] + ".png")
+                elapsed = 0
+                now = time.time()
+                snapshots = []
+                wrote = False
+                delivered_event = completed({
+                    "type": "userMessage", "id": "Moss", "startedAtMs": int(now * 1000),
+                    "content": [{"type": "localImage", "path": str(path)}],
+                }, "Kite")
+
+                def wait(step):
+                    nonlocal elapsed, wrote
+                    elapsed += step
+                    if case in ("read during wait", "generation changes") and not snapshots:
+                        def read():
+                            if case == "generation changes":
+                                adapter.close()
+                            snapshots.append(adapter.snapshot())
+
+                        reader = threading.Thread(target=read, daemon=True)
+                        reader.start()
+                        reader.join(1)
+                        self.assertEqual(len(snapshots), 1)
+                        if case == "generation changes":
+                            self.assertNotEqual(snapshots[0]["generation"], generation)
+                        else:
+                            self.assertEqual(snapshots[0]["generation"], generation)
+                    if case == "read fails, live":
+                        wire.outcomes["thread/read"] = "lost"
+                    if case == "read fails, saved file":
+                        rollout.unlink(missing_ok=True)
+                    if case == "generation changes" or (
+                            elapsed >= 0.4 and case in ("third look, live", "read during wait")):
+                        wire.next_read_events = [delivered_event]
+                    if not wrote and elapsed >= 0.4 and case == "third look, saved file":
+                        wrote = True
+                        row = item("UserMessage", hours=0, id="Moss",
+                                   content=[{"type": "localImage", "path": str(path)}])
+                        row["timestamp"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
+                        row["payload"]["turn_id"] = "Kite"
+                        with rollout.open("ab") as stream:
+                            stream.write(encode(row))
+
+                if case == "send refused":
+                    wire.outcomes["turn/start"] = "refused"
+                if case == "picture later":
+                    wire.status = "active"
+                clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=wait, time=lambda: now + elapsed)
+                with patch("parlor_room.codex_adapter.time", clock):
+                    answer = adapter.send_pictures("", generation, value(), records)
+                self.assertEqual(answer["state"], expected)
+                self.assertAlmostEqual(elapsed, seconds)
+                if case in ("send refused", "picture later"):
+                    self.assertEqual(answer.get("reason"), "picture_later")
+                if saved:
+                    self.assertEqual(wire.writes[-1]["method"], "turn/start")
+                self.assertEqual(sum(row.get("method") in ("turn/start", "turn/steer", "thread/queue/add")
+                                     for row in wire.writes), sends)
+
+    def test_a_look_cut_off_by_the_limit_keeps_the_conversation(self):
+        from types import SimpleNamespace
+        from picture_delivery_rig import batch, value
+
+        wire = ScriptedWebSocket(None)
+        wire.status = "idle"
+        wire.outcomes["turn/start"] = {"turn": {"id": "Kite"}}
+        adapter = CodexAdapter(self.root / "socket", THREAD, allow_send=True)
+        self.addCleanup(adapter.close)
+        adapter._open = lambda: wire
+        generation = adapter.snapshot()["generation"]
+        elapsed = 0
+        receive = wire.receive
+
+        def wait(step):
+            nonlocal elapsed
+            elapsed += step
+
+        def late(deadline):
+            if elapsed and wire.writes[-1].get("method") == "thread/read":
+                raise TimeoutError
+            return receive(deadline)
+
+        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=wait, time=time.time)
+        with patch("parlor_room.codex_adapter.time", clock), patch.object(wire, "receive", late):
+            answer = adapter.send_pictures("", generation, value(), batch())
+        self.assertEqual(answer["state"], "unsure")
+        self.assertEqual(adapter.snapshot()["generation"], generation)
+        self.assertEqual(sum(row.get("method") == "turn/start" for row in wire.writes), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

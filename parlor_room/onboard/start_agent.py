@@ -155,10 +155,11 @@ def same_path(one, other):
     return os.path.realpath(one) == os.path.realpath(other)
 
 
-def tmux(socket, *words):
+def tmux(socket, *words, prefix=()):
     where = [] if socket is None else ["-S", socket]
-    return subprocess.run([shutil.which("tmux") or "tmux", *where, *words], stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, errors="replace", timeout=TMUX_SECONDS)
+    command = [*prefix, shutil.which("tmux") or "tmux", *where, *words]
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                          timeout=TMUX_SECONDS)
 
 
 def failed(done, program):
@@ -168,6 +169,11 @@ def failed(done, program):
 def is_alive(pane):
     # A pane that is gone can also give an empty answer.
     return tmux(pane.socket, "display-message", "-p", "-t", pane.id, "#{pane_dead}").stdout.strip() == "0"
+
+
+def executable(program):
+    # The service can have a shorter search path than the terminal that made the link.
+    return shutil.which(program) or shutil.which(program, path=str(Path.home() / ".local" / "bin"))
 
 
 def words_of(program, folder, options):
@@ -183,12 +189,12 @@ def words_of(program, folder, options):
     path = os.pathsep.join(filter(None, (own, os.environ.get("PATH", os.defpath))))
     environ = [f"{name}={os.environ[name]}" for name in PASSED if os.environ.get(name)]
     away = [word for name in (*DROPPED, *PASSED) if name in DROPPED or not os.environ.get(name) for word in ("-u", name)]
-    words = ["env", *away, f"PATH={path}", *environ, shutil.which(program), *first, *options]
+    words = ["env", *away, f"PATH={path}", *environ, executable(program), *first, *options]
     # tmux takes a semicolon at the end of a word for the end of its command.
     return [f"{word[:-1]}\\;" if word.endswith(";") else word for word in words]
 
 
-def open_pane(program, folder, options):
+def open_pane(program, folder, options, prefix=()):
     """Start the agent in a session of its own, or in a window of the tmux that this terminal is in."""
     # tmux reads `#(...)` in the name of a folder as a command.
     end = ["-P", "-F", "#{pane_id} #{socket_path}", "-c", folder.replace("#", "##"), *words_of(program, folder, options)]
@@ -196,12 +202,13 @@ def open_pane(program, folder, options):
     where = inside()
     if where:
         # Beside the window of this terminal, which tmux knows by TMUX_PANE. It takes no pane as the target of a new window.
-        done = tmux(where, "new-window", "-d", "-a", "-n", name, *end)
+        done = tmux(where, "new-window", "-d", "-a", "-n", name, *end, prefix=prefix)
     else:
         size = shutil.get_terminal_size((120, 40))
         for number in range(1, MAX_NAMES):
             session = name if number == 1 else f"{name}-{number}"
-            done = tmux(None, "new-session", "-d", "-s", session, "-x", str(size.columns), "-y", str(size.lines), *end)
+            done = tmux(None, "new-session", "-d", "-s", session, "-x", str(size.columns), "-y", str(size.lines), *end,
+                        prefix=prefix)
             if "duplicate session" not in done.stderr:
                 break
     identifier, _, socket = done.stdout.strip().partition(" ")
@@ -216,16 +223,21 @@ def codex_socket():
     return find.own_folder(os.environ, "CODEX_HOME", Path.home() / ".codex") / find.APP_SOCKET
 
 
-def start_app_server():
+def start_app_server(prefix=()):
     """The page reads Codex through its shared app-server, so one must run before the agent."""
     path = str(codex_socket())
     if join.listens(path):
         return
     if not attend.wait_end(path):
         raise join.Stop(WORDS["old_server"])
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run([shutil.which("codex"), "app-server", "daemon", "start"], stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=SERVER_SECONDS)
+    try:
+        done = subprocess.run([*prefix, executable("codex"), "app-server", "daemon", "start"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=SERVER_SECONDS)
+        if prefix and done.returncode:
+            raise join.Stop(WORDS["no_server"])
+    except (OSError, subprocess.SubprocessError):
+        if prefix:
+            raise join.Stop(WORDS["no_server"]) from None
     end = time.monotonic() + START_SECONDS
     while not join.listens(path):
         if time.monotonic() > end:

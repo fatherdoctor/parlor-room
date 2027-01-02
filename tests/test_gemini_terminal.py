@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from parlor_room.gemini_terminal import GeminiGate
+from parlor_room.gemini_terminal_parts import attached_pictures
 from parlor_room.messages import TERMINAL_MULTILINE, MessageError
 from parlor_room.terminal_gate import FIELDS, DeliveryUnconfirmed
 from parlor_room.terminal_readiness import queued_messages
@@ -481,6 +482,24 @@ class GeminiGateTests(GeminiGateCase, unittest.TestCase):
                                          "owner_generation": self.gate.generation}, os.geteuid())
                 self.assertEqual(answer["accepted"], accepted)
         self.assertEqual(self.terminal.keys, ["Escape"])
+
+    def test_the_row_of_attached_pictures_is_read_and_other_text_is_not(self):
+        one = "  ▸ 📎 1 media attached (file, 72 B, image/png)  (ctrl+o to expand)"
+        two = "  ▸ 📎 2 media attached  (ctrl+o to expand)"
+        for name, row, count in (
+                ("one picture", one, 1),
+                ("two pictures", two, 2),
+                ("the prefix and a name", "▸ 📎 1 media attached (Kite.png)", 1),
+                ("the old form with a name", "  1 media attached (Kite.png)", 1),
+                ("the old form alone", "2 media attached", 2),
+                ("text before the sign", "Moss wrote: 1 media attached", None),
+                ("text that quotes the row", f"Rivet saw {one.strip()}", None),
+                ("text after the sign", "  1 media attached in the box", None),
+                ("text after the whole row", f"{two} and more", None),
+                ("a comment after the count", "2 media attached (I checked twice)", None),
+                ("the row of a sent picture", "  1 image(s) (Kite.png)", 0)):
+            with self.subTest(name):
+                self.assertEqual(attached_pictures([row, "────", "> ", "────", "? for shortcuts"], 2), count)
 
     def test_moving_screen_does_not_change_the_paste_guard(self):
         original = self.gate.call

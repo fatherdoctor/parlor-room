@@ -144,6 +144,7 @@ export function followSummaries({ sessions = [], activeId = null }) {
 const CONNECTIONS = {
   connected: ["ready", "Connected"], connecting: ["connecting", "Connecting…"],
   stalled: ["offline", "Unreachable"], disconnected: ["offline", "Unreachable"],
+  limited: ["offline", "Too many windows"],
 };
 
 function rowStatus(current, room, summary) {

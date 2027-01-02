@@ -61,6 +61,12 @@ def with_text(look, text):
     return SimpleNamespace(rows=rows, cursor=(x + len(text), y), size=look.size)
 
 
+def after_decline(look, header):
+    """The same menu with the rows that a declined menu of this kind leaves higher on the screen."""
+    return SimpleNamespace(rows=[header, "  ⎿  User declined the tool call", *look.rows[2:]], cursor=look.cursor,
+                           size=look.size)
+
+
 BOX = step("busy_before_menu")
 MENU = step("command_menu_open")
 AFTER = step("right_after_1")
@@ -249,6 +255,29 @@ class AnswerTests(unittest.TestCase):
                         self.terminal.at_press[number] = self.shows(AFTER)
                         self.assertEqual(self.answer(entry, choice), "applied")
                         self.assertEqual((self.terminal.keys, self.closed(entry)), ([number], "applied"))
+
+    def test_the_same_header_after_a_decline_leaves_the_next_menu_answerable(self):
+        command = after_decline(MENU, "Command")
+        create = after_decline(capture("01-four-menus-widths", "menus", "create_file", "120"), "Create file")
+        rows, at = command.rows, command.rows.index(TOUCH)
+        # One more row in the thing asked, and the menu starts one row higher: only its start tells them apart.
+        taller = SimpleNamespace(rows=[*rows[:at - 5], *rows[at - 4:at], "   touch kite.txt", *rows[at:]],
+                                 cursor=command.cursor, size=command.size)
+        # The screen, what it becomes before the number, the choice, its number, the word and the keys.
+        for name, screen, replacement, choice, number, word, keys in (
+                ("command allow", command, None, "allow", "1", "applied", ["1"]),
+                ("command deny", command, None, "deny", "4", "applied", ["4"]),
+                ("file allow", create, None, "allow", "1", "applied", ["1"]),
+                ("file deny", create, None, "deny", "2", "applied", ["2"]),
+                ("the text changes", command, changed(command, TOUCH, "   touch kite.txt"), "allow", "1", "gone", []),
+                ("the menu grows", command, taller, "allow", "1", "gone", [])):
+            with self.subTest(name):
+                self.fresh()
+                entry = self.card(screen)
+                if replacement is not None:
+                    self.terminal.before_press = self.shows(replacement)
+                self.terminal.at_press[number] = self.shows(AFTER)
+                self.assertEqual((self.answer(entry, choice), self.terminal.keys), (word, keys))
 
     def test_a_screen_that_changed_gets_no_number(self):
         def program():
@@ -480,6 +509,8 @@ class AnswerTests(unittest.TestCase):
 
         # Three parts with dots between them, made here.
         hidden = ".".join(("eyJ" + "x" * 20, "eyJ" + "x" * 20, "x" * 43))
+        ran = "● Ran (touch alpha.txt) (ctrl+o to expand)"
+        rule = MENU.rows[MENU.rows.index("Command") + 1]
         cases = {
             "a version without a list": {"version": "1.6.4"},
             "no answer about the version": {"version": None},
@@ -488,7 +519,9 @@ class AnswerTests(unittest.TestCase):
             "the owner has it off": {"wanted": lambda: False},
             "nobody turned the answers on": {"answers": False},
             "a sign that tmux reads": {"screen": changed(MENU, TOUCH, "   echo #(touch kite.txt)")},
-            "a row that also stands higher": {"screen": changed(MENU, "● Ran (touch alpha.txt) (ctrl+o to expand)", "Command")},
+            "a question that also stands higher": {"screen": changed(MENU, ran, "Run this command?")},
+            "an answer that also stands higher": {"screen": changed(MENU, ran, "  4. No, cancel")},
+            "a header and its rule that also stand higher": {"screen": changed(MENU, ran, "Command", rule)},
             "a text that the page may not show": {"screen": changed(MENU, TOUCH, "   echo " + hidden)},
             "no message box was seen": {"box": False},
         }
