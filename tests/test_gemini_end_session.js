@@ -25,7 +25,8 @@ function openMenu() {
     active, states: new Map([["rivet", state]]), notice, stopButton: page.stopButton, message: { value: "" },
     activityStatus: {}, events: { dataset: {} }, element: () => ({}), cardsCover: () => false,
     document: { createElement: () => ({ get isConnected() { return notice.buttons.includes(this); } }) },
-    takeUnreadBack: nothing, showDraftRecovery: nothing, renderSessionStatus: nothing, renderApprovals: nothing,
+    takeUnreadBack: nothing, showDraftRecovery: nothing, drawAgentBox: nothing, renderSessionStatus: nothing,
+    renderApprovals: nothing,
     renderContextChips: nothing, syncComposer: nothing, accessRequired: nothing, setTimeout: () => 1, clearTimeout: nothing,
     request: (url, body) => new Promise((resolve, reject) => page.sent.push({ url, body, resolve, reject })),
   };

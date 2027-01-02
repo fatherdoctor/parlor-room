@@ -4,6 +4,7 @@ import json
 import re
 import socketserver
 import subprocess
+import time
 
 from parlor_room.audit import audit
 from parlor_room.local_socket import clear_socket, peer_uid, unix_server
@@ -39,6 +40,26 @@ PATTERN_SIGNS = re.compile(r"[\\.\[()*+?{|^$]")
 FORMAT_SIGNS = re.compile(r"[,}]")
 # A tmux client sends a whole command in one message of at most 16 KiB.
 MAX_CONDITION = 12 * 1024
+# What stands in the box of the agent: the verbs of the gate (`AgentBox.box`), the limit of one such request, and the
+# longest answer. Only the answer to a look is long: it holds the whole draft, and no other place keeps it.
+BOX_VERBS = ("box_look", "box_clear", "box_restore")
+BOX_SECONDS = 5
+MAX_BOX_REPLY = 256 * 1024
+
+
+def gate_reply(channel, deadline, limit):
+    """The bytes of one answer of the gate, up to its line end, `limit` bytes or the end of the connection."""
+    receipt = bytearray()
+    while b"\n" not in receipt and len(receipt) < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("The operator input gate did not reply")
+        channel.settimeout(remaining)
+        chunk = channel.recv(limit - len(receipt))
+        if not chunk:
+            break
+        receipt.extend(chunk)
+    return receipt
 
 
 def rows_condition(rows, places):
@@ -61,6 +82,40 @@ def rows_condition(rows, places):
         parts = ["#{&&:" + ",".join(parts[at:at + 2]) + "}" if at + 1 < len(parts) else parts[at]
                  for at in range(0, len(parts), 2)]
     return parts[0] if len(parts[0].encode()) <= MAX_CONDITION else None
+
+
+def box_rows_condition(rows, places):
+    """Match readable rows at their original positions without interpreting draft text as a tmux format."""
+    parts = []
+    for place in places:
+        row = rows[place]
+        # Claude Code draws a no-break space behind its prompt sign.
+        if (row and not row.replace("\u00a0", " ").isprintable()) or "\ufffd" in row or rows.index(row) != place:
+            return None
+        pattern = PATTERN_SIGNS.sub(r"\\\g<0>", row.replace("#", "##"))
+        pattern = FORMAT_SIGNS.sub(r"#\g<0>", pattern)
+        parts.append(f"#{{==:#{{C/r:^{pattern} *$}},{place + 1}}}")
+    while len(parts) > 1:
+        parts = ["#{&&:" + ",".join(parts[at:at + 2]) + "}" if at + 1 < len(parts) else parts[at]
+                 for at in range(0, len(parts), 2)]
+    return parts[0] if parts and len(parts[0].encode()) <= MAX_CONDITION else None
+
+
+def guarded_box_key(gate, place, key, deadline):
+    """Evaluate the row and pane checks in the tmux command that queues the key.
+
+    Feed the command over stdin so the draft is absent from process arguments."""
+    state, x, y, size, rows = place
+    if rows is None or size is None or not gate.owner_current() or not gate.enabled():
+        return b"stale"
+    pane = gate.pane_condition(f"{CURSOR_FORMAT}:{SIZE_FORMAT}",
+                               f"{state[0]}:{x}:{y}:{size[0]}:{size[1]}", state[2])
+    condition = f"#{{&&:{pane},{rows}}}"
+    condition = re.sub(r'[\\"$]', lambda sign: "\\" + sign[0], condition)
+    command = (f'if-shell -F -t {gate.pane} "{condition}" '
+               f'"send-keys -t {gate.pane} {key} ; display-message -p pressed" '
+               '"display-message -p stale"\n')
+    return gate.call("source-file", "-", data=command.encode(), timeout=gate.remaining(deadline)).strip()
 
 
 class DeliveryUnconfirmed(RuntimeError):

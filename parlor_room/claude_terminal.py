@@ -32,7 +32,7 @@ from pathlib import Path
 from . import files, pictures
 from .audit import audit
 from .claude_terminal_parts import (
-    LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
+    LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, AgentBox, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
     bare, claude_screen_for_send, drawn_row, last_number, shown_number,
 )
 from .latest_turn import NO_TURN, LatestTurn
@@ -44,7 +44,7 @@ from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_B
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
-    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, NEW, claude_enqueued, claude_hidden,
+    BOX_VERBS, CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, NEW, claude_enqueued, claude_hidden,
     claude_user_text, complete_lines_backwards, is_written, matches_receipt, new_place, picture_record, proofs,
 )
 
@@ -100,8 +100,8 @@ def turn_prompt(row):
     return False
 
 
-class ShowGate(RegisteredGate):
-    """The command and its receipt are the same for both terminal programs."""
+class ShowGate(AgentBox, RegisteredGate):
+    """The command and its receipt are the same for both terminal programs, and so is the look into the box."""
 
     show_tried = True
 
@@ -114,6 +114,7 @@ class ShowGate(RegisteredGate):
         """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
         the socket of the new process."""
         super().relinked()
+        self.box_salt = self.box_left = None
         if getattr(self, "announced", False):
             self.announce()
 
@@ -412,6 +413,8 @@ class ClaudeGate(ShowGate):
         result = super().status()
         result["pictures"] = result["files"] = True
         result["controls"] = self.controls()
+        if self.box_waits():
+            result["box"] = True
         result["turn"] = None
         menu = self.open_menu()
         if menu is not None:
@@ -504,9 +507,12 @@ class ClaudeGate(ShowGate):
                         start = info.st_size
                 delivery = PictureSend(self, state, deadline, attempt)
                 sent_at = time.time()
-                with contextlib.suppress(subprocess.SubprocessError):
-                    if delivery.type_message(message):
-                        delivery.receipt(request, start, sent_at, message)
+                try:
+                    with contextlib.suppress(subprocess.SubprocessError):
+                        if delivery.type_message(message):
+                            delivery.receipt(request, start, sent_at, message)
+                finally:
+                    self.keep_left(request.get("submission"), attempt, delivery)
 
         return pictures.attempt(request.get("submission"), records, submit)
 
@@ -690,6 +696,11 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     action = None
                     with turn:
                         reply = gate.stop(request, uid)
+                elif kind in BOX_VERBS:
+                    # The gate writes its own record, with no word of the box.
+                    action = None
+                    with turn:
+                        reply = gate.box(request, uid)
                 elif kind in PERMISSION_VERBS:
                     # The relay writes its own records. An answer waits for the provider, so it holds no turn here.
                     action = None

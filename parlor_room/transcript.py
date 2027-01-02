@@ -18,6 +18,7 @@ from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text
 from .snapshot import (SHORTENED, DecisionRefused, Snapshot, file_changes, line_count, session_context, shown_answer,
                        transcript_detail)
 from .terminal_gate_more import CLAUDE_MENU_STATUS, terminal_status
+from .terminal_gate_parts import BOX_SECONDS, BOX_VERBS, MAX_BOX_REPLY, gate_reply
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_more import (
     CODEX_FORMAT, CODEX_VERSION, GEMINI_PERMISSION_CHOICES, MARK, MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_EVENTS,
@@ -474,7 +475,9 @@ class TranscriptAdapter:
             status, can_send = menu_status(gate, pending, status, can_send, stop)
         result = {"events": events, "pending": pending, "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
-                  "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
+                  "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words(),
+                  # Something stands in the box of the agent (`AgentBox.box_waits`). What it is comes only with a look.
+                  **({"box": True} if gate and gate.get("box") is True else {})}
         if self.answered:
             result["answered"] = [dict(line) for line, _ in self.answered.values()]
         if self.pictures:
@@ -649,6 +652,8 @@ class TranscriptAdapter:
         as it is. An answer that did not come is a `RuntimeError`; the stream then shows what happened.
         """
         self.adopt()
+        if action in BOX_VERBS:
+            return self.box(action, token, generation, message)
         offer = self.stop_offer
         if (action != "stop" or message is not None or not self.input_socket or not self.stop_shown
                 or offer is None or not self.owner_current()):
@@ -684,6 +689,19 @@ class TranscriptAdapter:
         raise MessageError(STOP_REFUSALS.get(reason if isinstance(reason, str) else None,
                                              "Could not stop: the terminal did not accept it."))
 
+    def box(self, action, token, generation, message=None):
+        """One request to the gate about what stands in the box of the agent, and its answer as the gate gave it.
+
+        `token` is the page's own value for a look, and the fingerprint of that look for a clear or a restore: the
+        gate compares it, under its input lock and in the tmux command that presses the key. The view must be the
+        one that the page shows, as for a send. A refusal here is a `ValueError` and asks the gate nothing. An answer
+        that did not come raises what `exchange` raises: the key of a clear may have left then."""
+        if (message is not None or not self.input_socket or not self.owner_current() or not self.view
+                or generation != self.view or not self.generation):
+            raise ValueError("The box changed. Wait for the live view to refresh.")
+        return self.exchange({"type": action, "transcript": self.generation, "mark": token,
+                              "owner_generation": self.owner_generation}, timeout=BOX_SECONDS)
+
     def exchange(self, request, *, timeout, body=None):
         request_id = secrets.token_hex(16)
         request = {**request, "id": request_id}
@@ -708,18 +726,9 @@ class TranscriptAdapter:
                 channel.shutdown(socket.SHUT_WR)
             if request["type"] == "picture":
                 return media.read_reply(channel, request_id)
-            limit = {"permission_list": MAX_PERMISSION_LIST, "put_file": MAX_FILE_REPLY}.get(request["type"],
-                                                                                         MAX_GATE_REPLY)
-            receipt = bytearray()
-            while b"\n" not in receipt and len(receipt) < limit:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("The operator input gate did not reply")
-                channel.settimeout(remaining)
-                chunk = channel.recv(limit - len(receipt))
-                if not chunk:
-                    break
-                receipt.extend(chunk)
+            limit = {"permission_list": MAX_PERMISSION_LIST, "put_file": MAX_FILE_REPLY,
+                     "box_look": MAX_BOX_REPLY}.get(request["type"], MAX_GATE_REPLY)
+            receipt = gate_reply(channel, deadline, limit)
             if limit == MAX_PERMISSION_LIST and len(receipt) >= limit and not receipt.endswith(b"\n"):
                 raise RuntimeError("The list of permission requests is larger than 72 KiB")
             result = json.loads(receipt) if receipt.endswith(b"\n") else None

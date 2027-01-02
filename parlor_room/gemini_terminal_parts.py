@@ -13,6 +13,7 @@ from pathlib import Path
 from . import pictures, terminal_owner
 from .audit import audit
 from .claude_terminal import ClaudeGate, PictureSend, ShowGate
+from .claude_terminal_parts import join_box_rows
 from .latest_turn import NO_TURN, LatestTurn
 from .messages import TERMINAL_MULTILINE, typed_text, validate_message
 from .room import image_check
@@ -660,6 +661,22 @@ class GeminiGate(ShowGate):
             return {"accepted": False}
         return ClaudeGate.put_file(self, request, uid, data)
 
+    # What stands in the box: the steps of `AgentBox.box`, with the facts of the trial with `agy` 1.5.30. It puts no
+    # draft aside, so there is nothing to restore.
+
+    def box_reader(self, state, deadline, attempt, request):
+        return GeminiPictureSend(self, state, deadline, attempt, request)
+
+    def box_parts(self, box, width):
+        # The pictures stand over the box and take no cell of its rows.
+        return join_box_rows(box.lstrip(SIGN), width), box.count(SIGN)
+
+    def box_key(self, box):
+        """One Escape takes all attached pictures away and leaves the text, and it goes out only while the look shows
+        their row: on an empty box it would offer a rewind. Ctrl+U then clears the last line, from the cursor at its
+        end, and Backspace joins the empty line to the one before it. Ctrl+C would end `agy`, and never goes out."""
+        return "Escape" if SIGN in box else "BSpace" if box.endswith("\n") else "C-u"
+
     def picture_receipts(self, request):
         """The message ID of each asked submission that is proven by now: a record can come long after the time limit of its
         send. This only reads the terminal's files and presses no key."""
@@ -737,6 +754,8 @@ class GeminiGate(ShowGate):
         result["files"] = self.files_tried
         if self.has_attached():
             result["attached"] = True
+        if self.box_waits():
+            result["box"] = True
         result["turn"] = None
         if result["phase"] == "busy":
             try:
