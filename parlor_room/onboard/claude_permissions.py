@@ -34,7 +34,7 @@ from parlor_room.masking import mask_text
 from parlor_room.onboard.member_files import locked, make_once, put, read_private
 from parlor_room.onboard.person import NoPerson, need_person
 from parlor_room.permission_relay import MAX_ENTRY, MAX_FORM, MAX_LINE, MAX_NAME, read_content, separated
-from parlor_room.questions import PLAN_CHOICES, QUESTION_CHOICES
+from parlor_room.questions import PLAN_CHOICES, QUESTION_CHOICES, question_text_clean
 from parlor_room.transcript_file import open_transcript
 
 
@@ -253,6 +253,11 @@ def visible(text):
     return "".join(map(escaped, mask_text(text)))
 
 
+def question_visible(text):
+    """True when a question text needs no masking and holds only characters a question card can show."""
+    return mask_text(text) == text and question_text_clean(text, multiline=True)
+
+
 def questions_of(tool_input, word):
     """The parts and the fields of an `AskUserQuestion` input, or None when it holds no entry. One field is built for
     each question, named by its place, and the value of an option is its place in the list, so that the labels that the
@@ -280,8 +285,8 @@ def questions_of(tool_input, word):
         if type(many) is not bool or not isinstance(header, str):
             return None
         # The fields go to the page beside the context, so `opening` does not mask them: a text that would have to be
-        # masked or escaped gives no entry.
-        if any(visible(shown) != shown for shown in (
+        # masked or holds hidden or control characters gives no entry.
+        if any(not question_visible(shown) for shown in (
                 text, header, *(option.get(key, "") for option in options for key in OPTION_KEYS))):
             return None
         parts[word if not parts else f"{word} {len(parts) + 1}"] = text
@@ -348,7 +353,8 @@ def opening(request, parts, cut, lifetime, fields=(), kind=None):
     buttons = {"question": ASKING, "plan": PLANNING}.get(kind, CHOICES)
     context, raw = {}, {}
     for label, text in parts.items():
-        shown, value = visible(label), visible(text)
+        shown = visible(label)
+        value = text if kind == "question" and question_visible(text) else visible(text)
         if not shown.strip() or len(shown) > MAX_NAME:
             shown, cut = shown.strip()[:MAX_NAME] or "(blank)", True
         base, number = shown, 1

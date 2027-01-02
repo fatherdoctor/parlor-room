@@ -25,7 +25,7 @@ import re
 from unicodedata import category
 from urllib.parse import urlsplit
 
-from .messages import MessageError
+from .messages import JOINERS, MessageError
 
 # The kinds of an entry, and the types of one field.
 KINDS = ("question", "plan")
@@ -61,21 +61,34 @@ HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 # an entry (`entry_problem`) and the small checks that the copied functions call.
 
 
-def _has_control_characters(value):
-    return any(category(character) == "Cc" for character in value)
+def _joinable(character):
+    return character.isprintable() and not character.isspace()
+
+
+def question_text_clean(value, *, multiline=False):
+    """True when `value` holds only printable text, Unicode spaces, joiners inside words or emoji, and optional
+    line breaks."""
+    for index, character in enumerate(value):
+        if character.isprintable() or category(character) == "Zs" or (multiline and character in "\n\t"):
+            continue
+        if (character in JOINERS and 0 < index < len(value) - 1
+                and _joinable(value[index - 1]) and _joinable(value[index + 1])):
+            continue
+        return False
+    return True
 
 
 def _is_text(value):
     """True for nonblank text of at most `MAX_TEXT` characters without control characters."""
     return (isinstance(value, str) and len(value) <= MAX_TEXT
-            and bool(value.strip()) and not _has_control_characters(value))
+            and bool(value.strip()) and question_text_clean(value))
 
 
 def _text_problem(field, value):
     """None when a typed text fits `field`, else a short reason. A blank text is no answer."""
     if not isinstance(value, str):
         return "takes text"
-    if _has_control_characters(value):
+    if not question_text_clean(value):
         return "takes text without control characters"
     if len(value) > MAX_TEXT:
         return f"takes at most {MAX_TEXT:,} characters"

@@ -4,13 +4,18 @@ Every name, label, address and text here is invented. The entries come from that
 the values are made here, one that fits and one that does not for each type and for each limit.
 """
 
+import contextlib
 import json
 import unittest
 from pathlib import Path
 
+import test_codex_approvals as codex_tests
+from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.messages import MessageError
+from parlor_room.onboard import claude_permissions
 from parlor_room.questions import (MAX_ADDRESS, MAX_FIELDS, MAX_LABEL, MAX_NAME, MAX_OPTIONS, MAX_TEXT, MAX_VALUES,
                                    TYPES, _check_answer, _question_link, entry_problem)
+from test_codex_adapter import MOCK_SOCKET, THREAD
 
 CASES = json.loads((Path(__file__).resolve().parent / "fixtures" / "questions.json").read_text(encoding="utf-8"))
 FORM = CASES["form-each-type"]["entry"]
@@ -109,6 +114,8 @@ class ValueTests(unittest.TestCase):
             ("ideographic space", "確認\u3000完了", True),
             ("ASCII control", "a\nb", False),
             ("C1 control", "a\u0085b", False),
+            ("bidi override", "one\u202etwo", False),
+            ("lone joiner", "\u200d", False),
             ("blank", "\u00a0\u3000", False),
         )
         for name, value, fits in table:
@@ -124,6 +131,58 @@ class ValueTests(unittest.TestCase):
                 else:
                     with self.assertRaises(MessageError):
                         _check_answer(form(), {"words": value})
+            with self.subTest(name, use="claude"):
+                tool_input = {"questions": [{"question": value, "header": value,
+                                             "options": [{"label": value, "description": value}]}]}
+                found = claude_permissions.context_of("AskUserQuestion", tool_input, "/srv/workshop")
+                opened = (claude_permissions.opening("req-1", found[0], found[1].get("cut", False), 60,
+                                                     found[1].get("fields", ()), found[1].get("kind"))
+                          if found else None)
+                self.assertEqual(opened is not None, fits)
+                if fits:
+                    self.assertNotIn("cut", opened)
+                    self.assertEqual(opened["context"]["Question"], value)
+                    decision = claude_permissions.decision_of(
+                        "AskUserQuestion", "answer", tool_input, {"0": {"other": value}}, opened["fields"])
+                    self.assertEqual(decision["updatedInput"]["answers"], {value: value})
+            for kind, event, reply in (
+                ("codex-input",
+                 codex_tests.asked(question=value, header=value, isOther=True,
+                                   options=[{"label": value, "description": value}]),
+                 {"question-1": {"other": value}}),
+                ("codex-form",
+                 codex_tests.form({"words": {"type": "string", "title": value, "description": value}},
+                                  ["words"], message=value),
+                 {"words": value}),
+            ):
+                with self.subTest(name, use=kind):
+                    wire = codex_tests.running()
+                    wire.resume_events = [event]
+                    with contextlib.closing(CodexAdapter(MOCK_SOCKET, THREAD, allow_approvals=True)) as adapter:
+                        adapter._open = iter((wire,)).__next__
+                        view = adapter.snapshot()
+                        self.assertEqual(bool(view["pending"]), fits)
+                        if fits:
+                            card, = view["pending"]
+                            adapter.decide(card["id"], "answer", reply)
+                            self.assertEqual(len(codex_tests.replies(wire)), 1)
+
+    def test_agent_question_cards_keep_masking_and_size_limits(self):
+        value = "gh" + "p_" + "x" * 40
+        masked_claude = {"questions": [{"question": f"use {value}", "options": [{"label": "Yes"}]}]}
+        self.assertIsNone(claude_permissions.context_of("AskUserQuestion", masked_claude, "/srv/workshop"))
+        cases = (
+            ("codex masked input", codex_tests.asked(question=f"use {value}")),
+            ("codex masked form", codex_tests.form({"words": {"type": "string"}}, message=f"use {value}")),
+            ("codex oversize form", codex_tests.form({"words": {"type": "string"}}, message="Prêt\u00a0" * 4000)),
+        )
+        for name, event in cases:
+            with self.subTest(name):
+                wire = codex_tests.running()
+                wire.resume_events = [event]
+                with contextlib.closing(CodexAdapter(MOCK_SOCKET, THREAD, allow_approvals=True)) as adapter:
+                    adapter._open = iter((wire,)).__next__
+                    self.assertFalse(adapter.snapshot()["pending"])
 
     def test_one_value_of_each_type_fits_and_another_does_not(self):
         # One row per type of the form: the field of that type, one value that fits and one that does not.
