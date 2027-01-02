@@ -280,9 +280,14 @@ def shown(book, site, row, blocked=None):
 
 @answering
 def members(request):
-    """Both rosters and the numbers that the partner states. A read: it works after a cut too."""
+    """Both rosters and the numbers that the partner states. A read: it works after a cut too, and also before the
+    pairing has started, where no member is stated at either site and the pair is none."""
     room_id = request.query.get("room", [""])[0]
     site = running(room_id)
+    if api.unpaired(site):
+        # No key file stands, so there is no pair to read the rosters by (`site.pair` reads the key file). The room
+        # opens with both rosters empty, as the room snapshot opens with its `unpaired` state.
+        return Response(200, {"pair": None, "local": [], "outside": [], "takes": None, "roster_refusal": None})
     with api_settings.room_tx(room_id) as tx:
         book = roster.Roster(tx, site.pair)
         rows = book.members()

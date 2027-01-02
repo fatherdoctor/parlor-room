@@ -32,6 +32,14 @@ export const REMOVED_WORDS = "Removed from the room";
 // The other site while it has no label yet.
 export const PARTNER = "the other site";
 
+// The state of a room whose pairing has not started: `parlor-room exchange invite` at the terminal has written no key
+// file yet. parlor_room/exchange/api.py owns the word (UNPAIRED), and it is no word of records.LINK_WORDS: the link
+// of such a room is not slow, held or cut, it has not begun.
+export const UNPAIRED = "unpaired";
+
+// The command that starts the pairing, as docs/configuration.md and docs/using-the-page.md name it.
+export const PAIR_COMMAND = "parlor-room exchange invite";
+
 // The sentence of the link above the room and in the Exchange window (F6, F15): every word of LINK_WORDS but `current`,
 // because a link that works is not worth a line. A word the contract does not have draws no line either.
 const LINK_LINES = {
@@ -45,6 +53,21 @@ const LINK_LINES = {
 
 export function linkLine(link, partner = PARTNER) {
   return typeof link === "string" && Object.hasOwn(LINK_LINES, link) ? LINK_LINES[link](partner) : null;
+}
+
+// The line of a room whose pairing has not started: the room opens, and the pairing begins at the terminal, where the
+// invitation is made and printed once (design 3.3, docs/configuration.md). It says nothing of the other site, because
+// there is none yet.
+export function pairingLine() {
+  return `This room is not paired yet. Run ${PAIR_COMMAND} at the terminal, then come back here.`;
+}
+
+// What frees a link that a blocked push stopped (F39): the carrier tries that push again on every pass and blocks it
+// again while those bytes stay on the branch, so the message that holds the value has to leave the room. It names no
+// value and no button: the removal of one's own message stands at its row (room-feed/message.js).
+export function blockedPushLine() {
+  return "The carrier tries that push again and blocks it again while those bytes stay on the branch. "
+    + "Remove that message from the room to free the link.";
 }
 
 // The notice of one `link_reason` (F33, F37, F38, F39): the page shows the exact cause. `habit_broken` and
@@ -172,8 +195,9 @@ const CUT = "/api/exchange/cut";
 const PURGE = "/api/exchange/purge-external";
 
 // The bar above the open shared room: what is wrong with the link, and for an owner the buttons that repair it. While
-// the link works it draws nothing. `exchange` is the snapshot's `exchange` key, absent in a local room, and `owner` is
-// can("administer").
+// the link works it draws nothing. A room whose pairing has not started draws the line that names the command that
+// starts it, and a push that the carrier blocked draws what frees the link beside its notice. `exchange` is the
+// snapshot's `exchange` key, absent in a local room, and `owner` is can("administer").
 export function ExchangeStatus({ roomId, exchange, owner = false }) {
   const [revision, setRevision] = useState(null);
   const [failed, setFailed] = useState(false);   // the newest read ended and brought no revision
@@ -183,6 +207,10 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
   const held = exchange?.held ?? null;
   const partner = exchange?.partner?.label || PARTNER;
   const isCut = link === "cut";
+  // A room whose pairing has not started (api.py UNPAIRED) has no link to say anything of, and a blocked push says
+  // what frees it beside its notice.
+  const unpaired = exchange?.state === UNPAIRED;
+  const blocked = !isCut && exchange?.link_reason === "secret_blocked";
   const linkText = linkLine(link, partner);
   const notice = isCut ? null : reasonNotice(exchange?.link_reason, partner);
   const heldText = isCut ? null : heldNotice(held, partner);
@@ -217,15 +245,17 @@ export function ExchangeStatus({ roomId, exchange, owner = false }) {
     };
   }, [roomId, repairs, exchange?.pair, exchange?.state, link]);
 
-  if (!linkText && !notice && !heldText) return null;
+  if (!linkText && !notice && !heldText && !unpaired && !blocked) return null;
   const pair = exchange.pair ?? null;
   const release = action => write(HOLD, { pair, origin: held.origin, epoch: held.epoch, held_n: held.n, action });
   const clearStop = () => write(HOLD, { pair, held_n: null, action: "resume_habit" });
   const button = (words, act) => html`
     <button type="button" class="secondary" disabled=${!ready} onClick=${act}>${words}</button>`;
   return html`<section class="exchange-status" aria-label="Exchange">
+    ${unpaired ? html`<p class="exchange-note">${pairingLine()}</p>` : null}
     ${linkText ? html`<p class="exchange-note">${linkText}</p>` : null}
     ${notice ? html`<p class="exchange-note">${notice}</p>` : null}
+    ${blocked ? html`<p class="exchange-note">${blockedPushLine()}</p>` : null}
     ${heldText ? html`<p class="exchange-note">${heldText}${owner ? html`
       ${button("Fetch again", () => release("again"))}
       ${heldSkippable(held.why) ? button("Skip", () => release("skip")) : null}` : null}</p>` : null}

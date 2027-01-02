@@ -382,12 +382,20 @@ The head of a room has its name and one menu, **⋮** at the right end. In a roo
 the entries of the room, for a person who may change it: **Rename**, **Agents**, which adds and removes agents,
 **Answers in order**, which asks them one after another, **Room limits**, which pauses the room, sets its active days
 and hours with a time zone, and sets the requests between agents from 0 (Off) to 5, **Messages without @**, which says whether
-such a message waits or wakes everybody, and **Delete room**. A line divides them from the entries of the page. The menu also says
+such a message waits or wakes everybody, **Delete room**, and **Exchange**, which opens the pairing, the people of both
+sites and the cut of a shared room. A line divides them from the entries of the page. The menu also says
 **About this room**, or **About this chat** in a direct room; select it to read what your messages count for there, and the dialog
 gives the kind its name, **Local room** or **Shared room**, and **Local chat** or **Shared chat** in a direct room. A shared room also always shows the short form in its head: "Requests, not
 approvals", or "Requests only" on a phone. Outside the active hours the head of the room says "Outside active hours"
 and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an
 ask ends if the hours do not open in time.
+
+A shared room opens whether or not its two sites are paired. Until one owner runs `parlor-room exchange invite`, the line
+above the chat says "This room is not paired yet. Run parlor-room exchange invite at the terminal, then come back here.",
+and the **Exchange** entry of the room's menu names the same command in its own words: "The pairing of this room is not
+started yet. Run parlor-room exchange invite at the terminal, then look again here." A line that a blocked push stopped
+says what frees the link: the carrier tries that push again and blocks it again while those bytes stay on the branch, so
+that message has to leave the room.
 
 The feed shows the messages in the order of the room. A date line stands before the first message of each day in your
 device's time zone. The message after it shows its author's face and name again. A chat with one agent also shows a
