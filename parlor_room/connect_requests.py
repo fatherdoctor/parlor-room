@@ -177,7 +177,9 @@ class Requests:
             if row["status"] == "waiting":
                 age = int(now - (row["end"] - WAIT))
                 return {"status": "waiting", "seconds_left": WAIT - age}
-            self._remove(ident, now)
             if row["status"] == "approved":
+                # A poll can finish here even when its response never reaches the device.
+                # Return the same one-use link until the original approval expires.
                 return {"status": "approved", VALUE_FIELD: row["value"]}
+            self._remove(ident, now)
             return {"status": "denied"}

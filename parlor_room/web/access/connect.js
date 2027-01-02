@@ -8,10 +8,11 @@
 //
 // Only a press on a number approves, and it approves one request. The page never does it by itself.
 import { answered, readWithin, request } from "../core/api.js";
-import { lists } from "../core/legacy-dom.js";
+import { conversationHistory, drawer, lists, rail, sessionsButton } from "../core/legacy-dom.js";
 import { can, me, refreshMe } from "../core/me.js";
 import { createSlice, getState, subscribe, useStore } from "../core/store.js";
 import { HISTORY_FULL, touchRefusal } from "../core/touch.js";
+import { PHONE } from "../shell/phone.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
 import { kindColor, listOf } from "./devices_parts.js";
 import { ANSWER_MS } from "./link-once.js";
@@ -287,6 +288,66 @@ export function ConnectCards() {
   `;
 }
 
+// --- The button above an open chat of a phone ---
+
+// On a phone the chat lists are out of sight while a chat or another view is open, and the cards with them. Without a chat
+// the list is the page (shell/layout.css), and then the card itself is in sight.
+const OPEN_VIEW = ".workspace:is(:not([data-fresh]), :has(> .conversation > .active-view:not([hidden])))";
+const WAITING_CSS = `
+.connect-waiting { display: none; }
+@media ${PHONE} {
+  ${OPEN_VIEW}:has(> .connect-waiting:not(:empty)) { grid-template-rows: auto minmax(0, 1fr) auto; }
+  ${OPEN_VIEW} > .connect-waiting:not(:empty) {
+    display: grid;
+    grid-row: 1;
+    padding: max(.25rem, var(--corner-top)) max(.5rem, var(--corner-side)) .25rem;
+    background: var(--panel);
+  }
+  ${OPEN_VIEW} > .connect-waiting:not(:empty) ~ .conversation { grid-row: 2; }
+  ${OPEN_VIEW} > .connect-waiting:not(:empty) ~ .passkey-note { grid-row: 3; }
+}`;
+
+function showCards() {
+  // The text of an earlier search keeps the results in the place of the cards.
+  const field = document.getElementById("drawer-search-field");
+  if (field?.value) {
+    field.value = "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (!drawer.open) sessionsButton.click();
+  drawer.querySelector(".connect-cards")?.focus();
+}
+
+function WaitingButton() {
+  const { waiting, acts } = useStore(connectState);
+  const shown = useStore(isAsked) && waiting.some(({ id }) => !acts[id]?.gone);
+  const button = useRef(null);
+  const returnFocus = !shown && button.current === document.activeElement;
+  // The button takes its room from the chat. Who reads the end stays there, so this is measured before the change.
+  const { scrollHeight, scrollTop, clientHeight } = conversationHistory;
+  const atEnd = scrollHeight - scrollTop - clientHeight < 4;
+  useLayoutEffect(() => {
+    if (atEnd) conversationHistory.scrollTop = conversationHistory.scrollHeight;
+    // A request can expire while someone is on the button.
+    if (returnFocus) sessionsButton.focus({ preventScroll: true });
+  }, [shown]);
+  if (!shown) return null;
+  return html`<button ref=${button} type="button" aria-haspopup="dialog" aria-controls="session-drawer"
+                     onClick=${showCards}>${TITLE}</button>`;
+}
+
+function startWaitingButton() {
+  // The styles come this way because the page allows no inline style.
+  if (!document.adoptedStyleSheets) return;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(WAITING_CSS);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  const host = document.createElement("div");
+  host.className = "connect-waiting";
+  rail.before(host);
+  render(html`<${WaitingButton} />`, host);
+}
+
 // --- The places ---
 
 // The cards stand before each chat list and not in it: the join cards of onboard/index.js go to the top of the list itself,
@@ -298,6 +359,7 @@ function start() {
     list.before(host);
     render(html`<${ConnectCards} />`, host);
   }
+  startWaitingButton();
   followWaiting();
   window.addEventListener("focus", () => void loadWaiting());
 }

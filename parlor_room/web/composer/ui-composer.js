@@ -57,6 +57,7 @@ export function sendBlockReason(session, state, draft = "") {
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
     return "Connection lost. Reconnecting…";
   }
+  if (session.provider === "gemini" && state.status?.startsWith("Gemini waits")) return state.status;
   if (!session.send) {
     return state.status && state.status !== "Connected" ? statusWords(state.status, session) : "View-only agent.";
   }
@@ -204,6 +205,10 @@ function judgeStop(state) {
     state.feedback = { text: "The turn ended.", error: true };
   }
   if (!press || (!press.given && !(press.retry && state.controlPending))) return;
+  if (press.given) press.timer ??= setTimeout(() => {
+    press.late = true;
+    if (active && states.get(active.id) === state) renderFooter();
+  }, STOP_WAIT_MS);
   if (press.retry) {
     const receipt = Array.isArray(state.answered) && state.answered.at(-1);
     press.changed ||= chatSelection !== press.selection || state.generation !== press.retry.generation
@@ -227,10 +232,6 @@ function judgeStop(state) {
     renderEvents(state);
     return;
   }
-  press.timer ??= setTimeout(() => {
-    press.late = true;
-    if (active && states.get(active.id) === state) renderFooter();
-  }, STOP_WAIT_MS);
   if (state.connection !== "connected") return;
   if (turnIsOver(state, press.token)) {
     clearTimeout(press.timer);
@@ -243,13 +244,19 @@ function judgeStop(state) {
   }
 }
 
-async function stopTurn(retry = null) {
+async function stopTurn(retry = null, confirmed = null) {
   const session = active;
   if (!session) return;
   const state = states.get(session.id);
   const token = state.controls?.stop;
   if (typeof token !== "string" || state.connection !== "connected" || state.controlPending
     || state.stopPress?.token === token) return;
+  const ending = session.provider === "gemini" && token.startsWith("?");
+  if (confirmed && (confirmed !== token || !ending)) return;
+  if (ending && !confirmed) {
+    state.confirmEnd ??= { turn: token };
+    return renderFooter();
+  }
   if (retry && (state.retry !== retry || retry.closed || retry.turn !== token)) return;
   if (retry) retry.closed = true;
   const press = state.stopPress = { token, retry, selection: retry ? chatSelection : null };
@@ -257,27 +264,22 @@ async function stopTurn(retry = null) {
   state.feedback = { text: "Stopping…", error: false };
   renderFooter();
   try {
-    const result = request("/api/control", { session: session.id, action: "stop", token, generation: state.generation });
+    const field = "token";
+    const result = request("/api/control", { session: session.id, action: "stop", generation: state.generation,
+      [field]: ending ? "!" + token.slice(1) : token });
     const answer = await (retry ? answered(result, STOP_WAIT_MS) : result);
-    if (retry && answer?.ok !== true) throw new Error("Stop was not confirmed");
-    press.given = true;
-    if (retry) press.timer = setTimeout(() => {
-      press.late = true;
-      if (active?.id === session.id) renderFooter();
-    }, STOP_WAIT_MS);
+    if ((retry || ending) && answer?.ok !== true) throw new Error("Stop was not confirmed");
+    if (ending) state.feedback = { text: "Stopped.", error: false };
+    else press.given = true;
   } catch (error) {
     if (error.status === 401) return accessRequired();
-    if (retry) {
-      state.feedback = { text: "Could not stop. Nothing was sent.", error: true };
-    } else if (error.status === 409 && error.error === "write_off") {
-      state.feedback = { text: WRITE_OFF, error: true };
-    } else if (error.status === 422 && typeof error.error === "string") {
-      state.feedback = { text: error.error, error: true };
-    } else if (error.status >= 400 && error.status < 500) {
-      state.feedback = press.refusal = { text: "The stop was not taken.", error: true };
-    } else {
-      state.feedback = { text: "Could not stop: no answer. Look at the session.", error: true };
-    }
+    const refused = error.status >= 400 && error.status < 500;
+    const text = retry ? "Could not stop. Nothing was sent."
+      : error.status === 409 && error.error === "write_off" ? WRITE_OFF
+      : error.status === 422 && typeof error.error === "string" ? error.error
+      : refused ? "The stop was not taken." : "Could not stop: no answer. Look at the session.";
+    state.feedback = { text, error: true };
+    if (text === "The stop was not taken.") press.refusal = state.feedback;
   } finally {
     state.controlPending = false;
     if (active?.id === session.id) renderFooter();
@@ -306,12 +308,13 @@ export function renderFooter() {
   // From a menu on, also one that only an answer named, until a snapshot without one can send (mayTakeNext).
   state.menuWait = menuOpen || Boolean(state.menuWait && (!state.canSend || state.answerPending));
   const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
-  const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
+  const unknown = active.provider === "gemini" && state.status?.startsWith("Gemini waits");
+  const separateWait = unknown || state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait
     || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
   // The line of such a wait. Without one of the two statuses it is an entry of `pending` that has no card.
-  const waitLine = stop => menuOpen
+  const waitLine = stop => unknown ? state.status : menuOpen
     ? `Claude has a ${menuKind} open. Your message goes when it is answered.${stop ? " Stop says no and ends the turn." : ""}`
     : ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status)
       ? statusWords(state.status, active, stop) : waitWords(active, stop);
@@ -332,24 +335,28 @@ export function renderFooter() {
   const receipts = [];
   for (const [id, check] of state.receiptChecks ?? []) {
     const line = Array.isArray(state.answered) && state.answered.find(item => item?.id === id);
-    if (state.connection === "connected" && line && line.word !== "unsure") {
-      state.receiptChecks.delete(id);
-    } else if (!receipts.includes(check.text)) {
-      receipts.push(check.text);
-    }
+    if (state.connection === "connected" && line && line.word !== "unsure") state.receiptChecks.delete(id);
+    else if (!receipts.includes(check.text)) receipts.push(check.text);
   }
-  if (state.retry) {
-    const retry = state.retry;
-    if (!retry.button?.isConnected || retry.receipts !== receipts.join(" ")) {
-      retry.receipts = receipts.join(" ");
-      setNotice("Claude still waits. ");
-      const button = retry.button = textElement("button", "Ask again");
-      button.type = "button";
-      button.addEventListener("click", () => {
-        if (button.isConnected && states.get(active?.id) === state) void stopTurn(retry);
-      });
-      notice.append(button);
-      if (receipts.length) notice.append(" ", receipts.join(" "));
+  if (!unknown || state.confirmEnd?.turn !== state.controls?.stop || !inTerminal) state.confirmEnd = null;
+  const retry = state.retry;
+  const offer = state.confirmEnd || retry;
+  if (offer) {
+    if (!offer.button?.isConnected || offer.receipts !== receipts.join(" ")) {
+      offer.receipts = receipts.join(" ");
+      setNotice(retry ? "Claude still waits. " : "Stop ends this Gemini session. Unsaved work may be lost.");
+      for (const label of retry ? ["Ask again"] : ["End session", "Cancel"]) {
+        const button = offer.button = textElement("button", label);
+        button.type = "button";
+        button.onclick = () => {
+          if (!button.isConnected || states.get(active?.id) !== state) return;
+          state.confirmEnd = null;
+          if (label === "Cancel") renderFooter();
+          else void stopTurn(retry, retry ? null : offer.turn);
+        };
+        notice.append(button);
+      }
+      if (receipts.length) notice.append(" ", offer.receipts);
     }
   } else if (state.feedback) {
     const { text, error } = state.feedback;
@@ -401,10 +408,7 @@ function sendMessage() {
   const session = active;
   const state = session && states.get(session.id);
   const reason = sendBlockReason(session, state, message.value);
-  if (reason === STALE_DRAFT && state.generation) {
-    keepStaleDraft(state);
-    return;
-  }
+  if (reason === STALE_DRAFT && state.generation) return keepStaleDraft(state);
   if (reason) {
     if (state) {
       state.feedback = {
@@ -443,7 +447,7 @@ function showOwnMessage(state) {
 // Some sessions take no message before the last one is confirmed. What the stream brings after
 // an open answer says so: a snapshot, or a heartbeat when nothing changed.
 function mayTakeNext(state) {
-  if (state.answerPending || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")) return false;
+  if (state.answerPending || /^(?:Gemini waits|Claude has a (?:question|plan) open\.)/.test(state.status ?? "")) return false;
   // After a menu a snapshot that cannot send says nothing of its end: the terminal is scrolled, slow or away.
   return state.canSend || (!state.menuWait && state.delivery !== "pending");
 }
@@ -729,11 +733,8 @@ export function initComposer() {
     wants: () => Boolean(chosen()) && offersAdd(active, chosen()), take: files => addChosen(active, chosen(), files),
   });
   element("clear-recovered-drafts").addEventListener("click", () => {
-    if (!active) {
-      showDraftRecovery();
-      return;
-    }
-    const state = states.get(active.id);
+    const state = chosen();
+    if (!state) return showDraftRecovery();
     state.recoveredDrafts = [];
     renderFooter();
     if (!message.disabled) message.focus({ preventScroll: true });

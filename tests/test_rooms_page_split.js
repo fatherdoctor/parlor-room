@@ -1,12 +1,17 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // Answers in order and Room limits: moved whole and unchanged from tests/test_rooms_page.js, so that each file stays
 // under 600 working lines. The fake server, the invented agents and the page come from tests/rooms_page_rig.js, so no
-// request leaves a test. Every name is invented.
+// request leaves a test. Every name is invented. The last test runs the real rooms/room-menu.js on stand-ins and needs
+// no browser of its own, but the file needs Playwright for the rest, so CI runs the whole file in the browser job.
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 const { test } = require("node:test");
 // CI reads this word in a test file to know that it needs a browser (checks.yml); the rig starts the browser.
 require("playwright");
 const { fixture, garden, origin, snapshotOf, until, withPage, WIDTHS } = require("./rooms_page_rig.js");
+const { moduleScript, web } = require("./web_source.js");
 
 // --- Answers in order ---
 
@@ -328,9 +333,9 @@ test("stored active hours keep their zone, and the switch off sends null", async
   }, { rooms: [trio] });
 });
 
-// The zone select of the active hours. Five like cases in one table, at each width: a new window, a saved alias the
-// browser leaves out, no enumeration at all, a browser that lists no zones, and a refused save. Each case takes its
-// own page from the rig.
+// The zone select of the active hours. Seven like cases in one table, at each width: a new window, a saved alias the
+// browser leaves out, no enumeration at all, a cleared field for another name, a cleared field with no saved zone, a
+// browser that lists no zones, and a refused save. Each case takes its own page from the rig.
 for (const width of WIDTHS) {
   test(`at ${width} px the time zone select of the active hours holds the zone and sends it with the window`, async () => {
     const table = [
@@ -432,6 +437,47 @@ for (const width of WIDTHS) {
           assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7,
             window: { days: [5], start: "10:00", end: "14:00", zone: "America/Phoenix" } }]]);
         } },
+      // Clearing the field for another name keeps the saved zone: the select opens on it again, the typed name leaves
+      // the choices, and a save that changes nothing sends nothing.
+      { run: async ({ page, server, emit, dialog, choose }) => {
+          await page.evaluate(() => { delete Intl.supportedValuesOf; });
+          const device = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          await emit(withPolicy({ window: { days: [5], start: "10:00", end: "14:00", zone: "America/Denver" } }));
+          await choose("Room limits");
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          const typed = dialog.getByLabel("Another IANA name", { exact: true });
+          await typed.fill("America/Phoenix");
+          assert.equal(await zone.inputValue(), "America/Phoenix", "the typed name shows on the select");
+          await typed.fill("");
+          assert.equal(await zone.inputValue(), "America/Denver", "clearing the field keeps the saved zone");
+          assert.equal(await typed.inputValue(), "", "the cleared field stays empty");
+          assert.deepEqual(await zone.locator("option").allTextContents(),
+            [...new Set(["UTC", device, "America/Denver"])].sort(), "the typed name leaves the choices");
+          await dialog.getByRole("button", { name: "Save", exact: true }).click();
+          await dialog.waitFor({ state: "detached" });
+          assert.deepEqual(server.posts, [], "the cleared field is no change, so nothing is sent");
+        } },
+      // Clearing the field in a window the room has no saved zone for — Active hours just turned on — keeps the device
+      // zone, and the save then sends the window as it opened.
+      { run: async ({ page, server, emit, dialog, choose }) => {
+          await page.evaluate(() => { delete Intl.supportedValuesOf; });
+          const device = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+          await emit(withPolicy({}));
+          await choose("Room limits");
+          await dialog.getByRole("switch", { name: "Active hours" }).click();
+          const zone = dialog.getByLabel("Time zone", { exact: true });
+          const typed = dialog.getByLabel("Another IANA name", { exact: true });
+          assert.equal(await zone.inputValue(), device, "the new window opens on the device zone");
+          await typed.fill("America/Phoenix");
+          assert.equal(await zone.inputValue(), "America/Phoenix", "the typed name shows on the select");
+          await typed.fill("");
+          assert.equal(await zone.inputValue(), device, "clearing keeps the device zone of the new window");
+          await dialog.getByRole("button", { name: "Save", exact: true }).click();
+          await dialog.waitFor({ state: "detached" });
+          assert.deepEqual(server.posts, [["/api/room/limits", { room: garden.id, revision: 7,
+            window: { days: [0, 1, 2, 3, 4], start: "09:00", end: "17:00", zone: device } }]],
+          "the save sends the window as it opened, on the device zone");
+        } },
       // A refused zone stays for another try: the server validation holds, the draft stays for correction, and the
       // corrected zone goes with the window.
       { run: async ({ page, server, emit, dialog, choose }) => {
@@ -510,4 +556,110 @@ test("the active hours words follow the order policy", async () => {
       if (policy.in_order !== true || policy.preset === "scheduled") assert.doesNotMatch(line, /skipped after/);
     }, { rooms: [trio] });
   }
+});
+
+// --- The zone a cleared field keeps, on stand-ins ---
+
+// The real rooms/room-menu.js on objects of its own: the real htm draws the vnodes, the hooks of preact stand in with
+// one slot per hook of each draw, and the other imports stay inert. The zone of the fallback field after a clear is
+// read from what the draw offers: the saved zone when the room has one, the device zone when it has none.
+test("the fallback time zone field keeps the saved zone, or the device zone, when it is cleared", async () => {
+  // The real htm, read as a data: URL the way tests/test_room_browser.js reads it: no copy of the page, no browser.
+  const bytes = fs.readFileSync(path.join(web, "vendor/preact-htm.js"));
+  const { html } = await import(`data:text/javascript;base64,${bytes.toString("base64")}`);
+  const slots = [];
+  let at = 0;
+  const box = vm.createContext({
+    html,
+    useState(init) {
+      const place = at++;
+      if (!(place in slots)) slots[place] = typeof init === "function" ? init() : init;
+      return [slots[place], next => { slots[place] = typeof next === "function" ? next(slots[place]) : next; }];
+    },
+    useRef(init) { const place = at++; return slots[place] ?? (slots[place] = { current: init }); },
+    useLayoutEffect() {},
+    createSlice: () => ({ update() {} }), getState: () => ({}), useStore: () => null,
+    can: () => true, useSlot: () => [], currentView: () => null, currentLook: () => null, isDirect: () => false,
+    Face: () => null, formalName: () => "", memberName: () => "", text: value => value, useMembers: () => [],
+    AgentList: () => null, FAILED: "", RoomsDialog: () => null, ask: async () => ({}), change: () => {},
+    deletedHere: new Set(), loadRooms: async () => ({}), refreshUntil: async () => {}, refusal: () => "",
+    roomsState: () => ({}),
+  });
+  vm.runInContext(moduleScript("rooms/room-menu.js"), box);
+  // This browser has no enumeration: zoneList() takes its catch, and the text field for another name stays.
+  vm.runInContext("Intl.supportedValuesOf = undefined", box);
+  const device = vm.runInContext('Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"', box);
+  // One draw of RoomLimits with the hook counter at the start; the draft stands in the slots between draws.
+  const draw = policy => {
+    at = 0;
+    return box.RoomLimits({ roomId: garden.id, snapshot: { policy }, onClose() {} });
+  };
+  const walk = (node, visit) => {
+    if (Array.isArray(node)) { for (const part of node) walk(part, visit); return; }
+    if (node == null || typeof node !== "object" || !node.props) return;
+    visit(node);
+    walk(node.props.children, visit);
+  };
+  const byId = (tree, id) => {
+    let hit = null;
+    walk(tree, node => { if (node.props.id === id) hit = node; });
+    return hit;
+  };
+  // The switch inside the label that holds these words, as the template writes it, and a press of it.
+  const toggle = (tree, words, on) => {
+    let label = null;
+    walk(tree, node => {
+      if (node.type === "label" && Array.isArray(node.props.children)
+        && node.props.children.some(part => typeof part === "string" && part.includes(words))) label = node;
+    });
+    label.props.children.find(part => part?.props?.role === "switch").props.onChange({ currentTarget: { checked: on } });
+  };
+
+  // A window the room saved: clearing the field keeps that zone, and the typed name leaves the choices.
+  slots.length = 0;
+  const saved = { revision: 7, paused: false, active: true, handoffs: 0, in_order: false,
+    window: { days: [5], start: "10:00", end: "14:00", zone: "America/Denver" } };
+  let tree = draw(saved);
+  let field = byId(tree, "room-limits-zone-other");
+  assert.equal(field.props.value, "", "the saved zone is one the select shows, so the field starts empty");
+  field.props.onInput({ currentTarget: { value: "America/Phoenix" } });
+  tree = draw(saved);
+  assert.equal(byId(tree, "room-limits-zone-other").props.value, "America/Phoenix", "the field shows what was typed");
+  assert.equal(byId(tree, "room-limits-zone").props.value, "America/Phoenix", "the select opens on the typed name");
+  byId(tree, "room-limits-zone-other").props.onInput({ currentTarget: { value: "" } });
+  tree = draw(saved);
+  field = byId(tree, "room-limits-zone-other");
+  const zone = byId(tree, "room-limits-zone");
+  assert.equal(field.props.value, "", "the cleared field stays empty");
+  assert.equal(zone.props.value, "America/Denver", "clearing the field keeps the saved zone");
+  assert.deepEqual(Array.from(zone.props.children, option => option.props.value),
+    [...new Set(["UTC", device, "America/Denver"])].sort(), "the typed name leaves the choices");
+  // The saved zone stands through an off and on of the switch: the fresh window opens on the device zone, and
+  // clearing a typed name still restores the saved zone — the rule the comment in the module states.
+  toggle(tree, "Active hours", false);
+  tree = draw(saved);
+  assert.equal(byId(tree, "room-limits-zone"), null, "the window is off, so no zone shows");
+  toggle(tree, "Active hours", true);
+  tree = draw(saved);
+  assert.equal(byId(tree, "room-limits-zone").props.value, device, "the fresh window opens on the device zone");
+  byId(tree, "room-limits-zone-other").props.onInput({ currentTarget: { value: "America/Phoenix" } });
+  tree = draw(saved);
+  byId(tree, "room-limits-zone-other").props.onInput({ currentTarget: { value: "" } });
+  tree = draw(saved);
+  assert.equal(byId(tree, "room-limits-zone").props.value, "America/Denver", "clearing still restores the saved zone");
+
+  // A window the room has no saved zone for — Active hours just turned on: clearing keeps the device zone.
+  slots.length = 0;
+  const plain = { ...saved, window: null };
+  tree = draw(plain);
+  toggle(tree, "Active hours", true);
+  tree = draw(plain);
+  assert.equal(byId(tree, "room-limits-zone").props.value, device, "the new window opens on the device zone");
+  byId(tree, "room-limits-zone-other").props.onInput({ currentTarget: { value: "America/Phoenix" } });
+  tree = draw(plain);
+  assert.equal(byId(tree, "room-limits-zone-other").props.value, "America/Phoenix", "the field shows what was typed");
+  byId(tree, "room-limits-zone-other").props.onInput({ currentTarget: { value: "" } });
+  tree = draw(plain);
+  assert.equal(byId(tree, "room-limits-zone").props.value, device, "clearing keeps the device zone of the new window");
+  assert.equal(byId(tree, "room-limits-zone-other").props.value, "", "and the cleared field stays empty");
 });

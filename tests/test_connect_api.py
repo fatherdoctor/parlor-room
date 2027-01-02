@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from parlor_room import access_history, audit, connect_requests, enroll_limit
 from parlor_room.access import digest, public_id
-from parlor_room.connect_requests import POLL_FIELD, VALUE_FIELD
+from parlor_room.connect_api import requests_of
+from parlor_room.connect_requests import POLL_FIELD, UNKNOWN, VALUE_FIELD
 from passkey_fakes import text
 from passkey_site import OPTIONS, ORIGIN, PasskeySite
 
@@ -195,6 +196,88 @@ class ConnectTests(PasskeySite):
         self.phone, self.cookie = self.add_person("rivet", "owner", 4)
         self.assertEqual(self.approve(data)[0], 200)
 
+    def clean_table(self, table):
+        # The moved clock left every deadline of the table ahead of the real one. Hand the
+        # table back clean, so what follows runs on the real clock alone.
+        table._now = float("-inf")
+        for name in ("_rows", "_recent", "_starts", "_wrong", "_approvals"):
+            getattr(table, name).clear()
+
+    def test_an_approval_in_the_last_instant_leaves_no_link_nobody_can_reach(self):
+        table = requests_of(self.access)
+        clock = [table._clock()]
+        real_take, real_room = table.take, access_history.has_room
+
+        def after_the_take(*args):
+            ticket = real_take(*args)
+            if not isinstance(ticket, str):
+                clock[0] += connect_requests.WAIT + 1
+            return ticket
+
+        def before_the_issue(*args):
+            clock[0] += connect_requests.WAIT + 1
+            return real_room(*args)
+
+        # The request expires in the window between the take and the finish, at two moments.
+        with patch.object(table, "_clock", lambda: clock[0]):
+            for when, holder, name, wrapper in (("after the take", table, "take", after_the_take),
+                                                ("before the issue", access_history, "has_room", before_the_issue)):
+                with self.subTest(when=when):
+                    row = self.start()
+                    with patch.object(holder, name, wrapper):
+                        status, answer = self.approve(body(row, self.owner))
+                    self.assertEqual((status, answer), (404, {"error": UNKNOWN}))
+                    self.check_record("connect_approve", "refused", UNKNOWN, correlation_id=row["id"])
+                    self.assertEqual(self.access.read()["invitations"], [])
+                    self.assertEqual(self.call(POLL, claim(row))[0], 401)
+        self.clean_table(table)
+        # A whole approval still delivers its one-use link.
+        row = self.start()
+        self.assertEqual(self.approve(body(row, self.owner)), (200, {"ok": True}))
+        self.assertEqual(self.call(POLL, claim(row))[1]["status"], "approved")
+        self.assertEqual(len(self.access.read()["invitations"]), 1)
+
+    def test_a_broken_take_back_still_answers_the_phone(self):
+        # The cleanup write fails: the honest 404 and its record stand whatever the write does.
+        table = requests_of(self.access)
+        clock = [table._clock()]
+        real_room = access_history.has_room
+
+        def before_the_issue(*args):
+            clock[0] += connect_requests.WAIT + 1
+            return real_room(*args)
+
+        with patch.object(table, "_clock", lambda: clock[0]):
+            row = self.start()
+            with patch.object(access_history, "has_room", before_the_issue), \
+                    patch.object(self.access, "change", side_effect=OSError) as broken:
+                status, answer = self.approve(body(row, self.owner))
+        self.clean_table(table)
+        # A code without the take-back never writes at all, and a take-back without its guard
+        # answers 503: this one write attempt, and only this answer, pin the guard.
+        broken.assert_called_once()
+        self.assertEqual((status, answer), (404, {"error": UNKNOWN}))
+        self.check_record("connect_approve", "refused", UNKNOWN, correlation_id=row["id"])
+
+    def test_a_failed_approval_leaves_the_accounts_own_links_where_they_were(self):
+        earlier = self.access.issue(account=self.owner)
+        table = requests_of(self.access)
+        clock = [table._clock()]
+        real_room = access_history.has_room
+
+        def before_the_issue(*args):
+            clock[0] += connect_requests.WAIT + 1
+            return real_room(*args)
+
+        with patch.object(table, "_clock", lambda: clock[0]):
+            row = self.start()
+            with patch.object(access_history, "has_room", before_the_issue):
+                status, answer = self.approve(body(row, self.owner))
+        self.clean_table(table)
+        self.assertEqual((status, answer), (404, {"error": UNKNOWN}))
+        links = self.access.read()["invitations"]
+        self.assertEqual([item["digest"] for item in links], [digest(earlier)])
+
     def test_six_approvals_and_one_live_link_per_account(self):
         value = None
         for _ in range(6):
@@ -244,9 +327,12 @@ class ConnectTests(PasskeySite):
         self.assertEqual((status, answer["status"], fresh), (200, "approved", None))
         self.check_record("connect_poll", "accepted", "claimed", correlation_id=row["id"])
         value = answer[VALUE_FIELD]
-        self.assertEqual(self.call(POLL, claim(row))[0], 401)
+        # Treat the first approval response as lost and enroll from the retry.
+        retry_status, retry, _, _ = self.call(POLL, claim(row))
+        self.assertEqual(retry_status, 200)
+        self.assertTrue(retry == answer)
         computer = self.device("moss", 3)
-        self.assertEqual(self.enroll_with_link(value, computer)[0], 200)
+        self.assertEqual(self.enroll_with_link(retry[VALUE_FIELD], computer)[0], 200)
         act, = self.access.read()["acts"]
         self.assertEqual((act["kind"], act["by"], act["account"], act["passkey"]),
                          ("link", maker, "moss", text(computer.ident)))

@@ -24,7 +24,7 @@ from .transcript_more import (
     MAX_HELD, MAX_HISTORY_SCAN, MAX_PICTURE_SCAN, MAX_RECORD, MAX_SHORT, MAX_TAIL, MIN_MESSAGES, PERMISSION_CHOICES,
     PERMISSION_TOOLS, PERMISSION_WORDS, PICTURE_TEXT, TURN_DURATION, UNSUPPORTED, UNSURE_SECONDS, GateUnreachable,
     HistoryScan, ReadBefore, Receipt, SentMessage, Unsupported, complete_lines_backwards, cursor_place,
-    permission_card, without_pictures,
+    menu_status, permission_card, without_pictures,
 )
 from .transcript_parts import (
     CLAUDE_INTERRUPTS, CLAUDE_NON_OPERATOR_PREFIXES, CLAUDE_PASTE, GEMINI_ENDED, GEMINI_TIMES,
@@ -265,7 +265,10 @@ class TranscriptAdapter:
         if not self.stop_shown:
             return None
         if self.stop_offer is None or self.stop_offer[:2] != (turn, self.owner_generation):
-            self.stop_offer = (turn, self.owner_generation, secrets.token_hex(16))
+            # A plain echo from a page without the confirmation must never end a session.
+            ending = self.provider == "gemini" and turn.startswith("menu-")
+            value = "?" + secrets.token_hex(16)[1:] if ending else secrets.token_hex(16)
+            self.stop_offer = (turn, self.owner_generation, value)
         return self.stop_offer[2]
 
     def owner_current(self):
@@ -467,6 +470,8 @@ class TranscriptAdapter:
         if not self.owner_current():
             return self.moved()
         pending = self.permission_requests(gate)
+        if self.provider == "gemini":
+            status, can_send = menu_status(gate, pending, status, can_send, stop)
         result = {"events": events, "pending": pending, "status": status,
                   "send": can_send and (self.receipt is None or self.registered_input), "generation": self.view,
                   "delivery": self.delivery, "earlier": earlier, "phase": phase, **self.followed_words()}
@@ -649,20 +654,24 @@ class TranscriptAdapter:
                 or offer is None or not self.owner_current()):
             raise ValueError("Use the terminal controls")
         turn, owner, current = offer
+        ending = current.startswith("?")
+        if ending:
+            current = "!" + current[1:]
         if (not isinstance(token, str) or not secrets.compare_digest(token.encode(), current.encode())
                 or not self.view or generation != self.view or owner != self.owner_generation
                 or not self.generation):
             raise ValueError("The turn changed. Wait for the live view to refresh.")
         try:
             result = self.exchange({"type": "stop", "transcript": self.generation, "turn": turn,
-                                    "owner_generation": owner}, timeout=STOP_SECONDS)
+                                    "owner_generation": owner, **({"mode": "end_session"} if ending else {})},
+                                   timeout=STOP_SECONDS)
         except GateUnreachable as exc:
             raise RuntimeError("Terminal unavailable") from exc
         except (OSError, RuntimeError, ValueError) as exc:
             # The key may have left. The offer ends here, so this press cannot go out again.
             self.stop_shown = False
             raise RuntimeError("Could not stop: no answer") from exc
-        if result.get("accepted") is True and result.get("result") == "pressed":
+        if result.get("accepted") is True and result.get("result") == ("exited" if ending else "pressed"):
             self.stop_shown = False
             if result.get("text_left") is True:
                 raise MessageError(STOP_TEXT_LEFT)
@@ -670,6 +679,8 @@ class TranscriptAdapter:
         reason = result.get("reason")
         if reason in ("unconfirmed", "again", "ended"):
             self.stop_shown = False
+        if ending and reason == "unconfirmed":
+            raise MessageError("Could not confirm that the Gemini session ended.")
         raise MessageError(STOP_REFUSALS.get(reason if isinstance(reason, str) else None,
                                              "Could not stop: the terminal did not accept it."))
 
