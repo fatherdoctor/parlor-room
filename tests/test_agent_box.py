@@ -127,6 +127,7 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
         address = "https://example.test/" + "a" * 97 + "b" * 118
         sentence = "Moss " * 23 + "is"
         wide = "界" * 58 + "a"
+        accented = "a" * 116 + "e\u0301"
         rule = "─" * self.terminal.columns
         for name, rows, expected in (
             ("address", [address[:118], address[118:], "end"], address + "end"),
@@ -134,6 +135,7 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
             ("line end", ["Kite", "Moss"], "Kite\nMoss"),
             ("blank row", [address[:118], "", "Moss"], address[:118] + "\n\nMoss"),
             ("wide cells", [wide, "界"], wide + " 界"),
+            ("combining accent in a wrapped row", [accented, "is"], accented + " is"),
             ("a word that fits only without its space", ["Moss " * 22 + "Kite i", "is"], "Moss " * 22 + "Kite i is"),
             ("address behind a picture", ["[Image #1] " + address[:107], address[107:225], address[225:]], address),
             ("sentence behind a picture", ["[Image #1]" + " Moss" * 21, "ready."], "Moss " * 21 + "ready."),

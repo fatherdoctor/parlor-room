@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 from . import pictures
@@ -53,13 +54,17 @@ def join_box_rows(text, width):
     more cell for its space. Without a width the rows stay as they are."""
     if width is None:
         return text
+
+    def display_cells(row):
+        return cells("".join(char for char in row if unicodedata.category(char) not in ("Mn", "Me")))
+
     rows = text.split("\n")
     draft = [rows[0]]
     for previous, current in zip(rows, rows[1:]):
-        free = width - cells(previous)
+        free = width - display_cells(previous)
         words = current.split()
         gap = "\n"
-        if previous.strip() and words and cells(words[0]) >= free:
+        if previous.strip() and words and display_cells(words[0]) >= free:
             gap = " " if free > 0 else ""
         draft.extend((gap, current))
     return "".join(draft)
