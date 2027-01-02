@@ -377,6 +377,7 @@ const PREVIEWS = [
   // into another: several pipes in one window are the cells of a table row, so its pipes go and its words stay.
   ["one row of a table", "| color | count | ", "tide", " | 3 | ", " color count tide 3 "],
   ["a table without its outer pipes", "Name | Value --- | --- ", "tide", " | 12", "Name Value tide 12"],
+  ["a table with an empty cell", "| color || ", "tide", " |", " color tide "],
   ["a row cut between its pipes", "… | ", "tide", " | the end", "… tide the end"],
   ["a command with several pipes", "ps aux | grep ", "tide", " | wc -l", "ps aux grep tide wc -l"],
   // The name that a fence gives to its block is no word of the message; the fence of "a fenced command" keeps its
