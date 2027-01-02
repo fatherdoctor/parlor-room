@@ -1,4 +1,7 @@
-"""`parlor-room doctor` over an invented site, invented agents and the real server in a thread."""
+"""`parlor-room doctor` over an invented site, invented agents and the real server in a thread.
+
+The tests of the unit files stand in `test_onboard_doctor_units.py`, which takes `DoctorCase` from here.
+"""
 
 import argparse
 import contextlib
@@ -10,7 +13,6 @@ import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -25,7 +27,7 @@ from parlor_room.access import Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.config_store import last_good_path, restore_last_good
 from parlor_room.first_setup import new_config
-from parlor_room.onboard import doctor, member_files, permission_rule, units
+from parlor_room.onboard import claude_permissions, doctor, member_files, permission_rule, units
 from parlor_room.onboard.find import Agent
 from parlor_room.onboard.words import say
 from parlor_room.server import Server
@@ -49,43 +51,35 @@ def agent(name="Rivet", **changes):
     return Agent(**{**values, **changes})
 
 
-# The checkout that runs these tests, and that `doctor` runs from: the folder that holds the package.
-CHECKOUT = str(Path(__file__).resolve().parents[1])
-
-
-def unit(mark, place):
-    """A unit file as `setup` or `join` writes one: its first line, the command, and the folder of the package."""
-    return (f"{mark}\n[Unit]\nDescription=Parlor Room\n\n[Service]\n"
-            f"ExecStart=\"{sys.executable}\" \"-s\" \"-P\" \"-m\" \"parlor_room\" \"serve\" \"/none\"\n"
-            f"Environment=\"PYTHONPATH={place}\"\n")
-
-
 def faults(lines):
     """The lines that are not ok, without the note that a site in link mode always has."""
     return [line for line in lines if not line.startswith(("ok: ", "Passkeys are off"))]
 
 
 class FakeLinks:
-    def __init__(self, helper=doctor.RUNS, powers=("write",), member="", wake="", bridge=None, kept=()):
-        self.answers = helper, powers, member, wake, bridge, kept
+    def __init__(self, helper=doctor.RUNS, powers=("write",), member="", wake="", bridge=None, kept=(), answers=None):
+        self.told = helper, powers, member, wake, bridge, kept, answers
 
     def helper(self, _agent):
-        return self.answers[0]
+        return self.told[0]
 
     def powers(self, _agent):
-        return self.answers[1]
+        return self.told[1]
 
     def member(self, _agent):
-        return self.answers[2]
+        return self.told[2]
 
     def wake(self, _agent):
-        return self.answers[3]
+        return self.told[3]
 
     def bridge(self, _agent):
-        return self.answers[4]
+        return self.told[4]
 
     def kept(self, _agent):
-        return self.answers[5]
+        return self.told[5]
+
+    def answers_old(self, _agent):
+        return self.told[6]
 
 
 def away(word, name="Rivet"):
@@ -115,7 +109,9 @@ class ParlorProgram(BaseHTTPRequestHandler):
         pass
 
 
-class DoctorTests(unittest.TestCase):
+class DoctorCase(unittest.TestCase):
+    """The invented site and the call of `doctor`, with no test of its own."""
+
     def setUp(self):
         # Neither the site nor the linked agents of the account that runs the tests count here.
         home = self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-home-"))
@@ -123,15 +119,6 @@ class DoctorTests(unittest.TestCase):
         # `doctor` tries the real `openssl`, also where the files of root show another owner.
         self.enterContext(openssl_of_another())
         self.enterContext(openssl_of_root())
-
-    @unittest.skipUnless(openssl_is_fit(DEFAULT_OPENSSL) and os.path.isdir("/dev/fd"),
-                         "system OpenSSL and inherited descriptors required")
-    def test_openssl_of_another_owner_passes_only_with_the_helper(self):
-        """The invented sandbox is one: with the product's own look at the owner, the same program is refused."""
-        with contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its audit record.
-            self.assertTrue(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
-            with patch.object(passkey_verify, "Path", Path):
-                self.assertFalse(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
 
     def site(self, server="ours"):
         """A site with one signed-in browser, and what holds its port: "ours", "other" or None."""
@@ -163,6 +150,17 @@ class DoctorTests(unittest.TestCase):
             status = doctor.run(parser.parse_args(["doctor", *map(str, arguments)]), links=links,
                                 agents=lambda: list(agents))
         return status, output.getvalue().splitlines()
+
+
+class DoctorTests(DoctorCase):
+    @unittest.skipUnless(openssl_is_fit(DEFAULT_OPENSSL) and os.path.isdir("/dev/fd"),
+                         "system OpenSSL and inherited descriptors required")
+    def test_openssl_of_another_owner_passes_only_with_the_helper(self):
+        """The invented sandbox is one: with the product's own look at the owner, the same program is refused."""
+        with contextlib.redirect_stderr(io.StringIO()):  # A refusal leaves its audit record.
+            self.assertTrue(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
+            with patch.object(passkey_verify, "Path", Path):
+                self.assertFalse(passkeys_command.openssl_proves(DEFAULT_OPENSSL))
 
     def files(self):
         return {str(path): (path.stat().st_mode, path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else b"")
@@ -337,85 +335,6 @@ class DoctorTests(unittest.TestCase):
         with patch.dict(os.environ, {"PARLOR_ROOM_HOME": "second"}):
             self.assertEqual(self.doctor(), (1, ["PARLOR_ROOM_HOME must be a whole path, and not second"]))
 
-    def test_a_unit_that_runs_another_folder(self):
-        """The unit of the server and the unit of each helper name the checkout that made them. Doctor names the old
-        folder and the cure when that folder is another one than this checkout, or one that is gone, and leaves a unit
-        that Parlor did not make alone."""
-        self.site()
-        places = (Path(doctor.SERVICE_FILE).expanduser(), units.user_file())
-        places[0].parent.mkdir(parents=True, exist_ok=True)
-        another = self.root / "another"
-        another.mkdir(mode=0o700)
-        cases = (  # the name, the folder that the units name, whether Parlor made them, whether each gets a line
-            ("the same folder", CHECKOUT, True, False),
-            ("another folder that exists", str(another), True, True),
-            ("another folder that is gone", str(self.root / "gone"), True, True),
-            ("a unit that Parlor did not make", str(another), False, False),
-        )
-        for name, place, ours, told in cases:
-            with self.subTest(name):
-                wrote = {path: unit(mark if ours else "# Another program.", place)
-                         for path, mark in zip(places, doctor.UNIT_MARKS)}
-                for path, text in wrote.items():
-                    path.write_text(text)
-                status, lines = self.doctor(self.config)
-                self.assertEqual((status, len(faults(lines))), (1, 2) if told else (0, 0))
-                for path, line in zip(places, faults(lines)):
-                    for part in (str(path), place, "./parlor-room setup", "./parlor-room join"):
-                        self.assertIn(part, line)
-                self.assertEqual({path: path.read_text() for path in places}, wrote)  # Nothing is changed.
-
-    def test_a_unit_with_another_python_and_a_folder_with_a_percent_sign(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-")))
-        path, here, beside = root / "a.service", root / "here" / "bin" / "python", root / "beside" / "bin" / "python"
-        for python in (here, beside):  # Two virtual environments, whose Python is a link to one and the same file.
-            python.parent.mkdir(parents=True)
-            python.symlink_to(os.path.realpath(sys.executable))
-            (python.parents[1] / "pyvenv.cfg").touch()
-        for python, told in ((here, False), (beside, True), (root / "gone", True)):
-            with self.subTest(python=python), patch.object(sys, "executable", str(here)):
-                path.write_text(unit(doctor.UNIT_MARKS[0], CHECKOUT).replace(str(here), str(python)))
-                self.assertEqual([str(python) in line.sentence for line in doctor.unit_lines([path])], [True] * told)
-        path.write_text(unit(doctor.UNIT_MARKS[0], "/srv/a%%b"))  # As `service_word` writes it.
-        with patch.object(doctor, "checkout", return_value="/srv/a%b"):
-            with patch.object(os.path, "exists", return_value=True):
-                self.assertEqual(doctor.unit_lines([path]), [])
-
-    def test_a_missing_current_folder_or_python(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doctor-")))
-        path = root / "unit.service"
-        missing = str(root / "gone")
-        path.write_text(unit(doctor.UNIT_MARKS[0], missing))
-        with patch.object(doctor, "checkout", return_value=missing):
-            self.assertIn(missing, doctor.unit_lines([path])[0].sentence)
-        path.write_text(unit(doctor.UNIT_MARKS[0], CHECKOUT).replace(sys.executable, missing))
-        with patch.object(sys, "executable", missing):
-            self.assertIn(missing, doctor.unit_lines([path])[0].sentence)
-
-    def test_a_second_copy_compares_only_its_own_units(self):
-        """The one name of the service belongs to the everyday copy, which alone writes it, and the name of a helper
-        unit to the copy whose agents folder gives it (docs/two-copies.md: the second copy has no user service). So the
-        cure of one copy cannot rewrite the units of the other, and each copy compares its own units only."""
-        self.site()
-        folder = Path(doctor.SERVICE_FILE).expanduser().parent
-        folder.mkdir(parents=True, exist_ok=True)
-        everyday = (Path(doctor.SERVICE_FILE).expanduser(), units.user_file())
-        elsewhere = self.root / "elsewhere"
-        elsewhere.mkdir(mode=0o700)
-        for path, mark in zip(everyday, doctor.UNIT_MARKS):
-            path.write_text(unit(mark, str(elsewhere)))
-        status, lines = self.doctor(self.config)  # The everyday copy names both and cures them.
-        self.assertEqual((status, faults(lines)),
-                         (1, [doctor.UNIT_OTHER.format(path=path, folder=elsewhere) for path in everyday]))
-        own = self.root / "next"
-        own.mkdir(mode=0o700)
-        with patch.dict(os.environ, {"PARLOR_ROOM_HOME": str(own)}):
-            mine = units.user_file()  # The name of this copy: the tag of the agents folder of the second copy.
-            self.assertNotEqual(mine, everyday[1])
-            mine.write_text(unit(doctor.UNIT_MARKS[1], str(elsewhere)))
-            status, lines = self.doctor(self.config)
-        self.assertEqual((status, faults(lines)), (1, [doctor.UNIT_OTHER.format(path=mine, folder=elsewhere)]))
-
     def test_a_site_open_with_no_https_is_a_fault(self):
         self.site(None)
         config = json.loads(self.config.read_text())
@@ -507,8 +426,10 @@ class DoctorTests(unittest.TestCase):
             self.addCleanup(looks.StandIn(path, kind, answer, []).end)
         return str(path)
 
-    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, work="/work/rivet", **answers):
-        """The files of `join` for the agent Rivet, with stand-ins for the sockets of its helper."""
+    def linked(self, program="claude", noted=(20, 200), console=None, kept_by=None, work="/work/rivet",
+               permissions=None, **answers):
+        """The files of `join` for the agent Rivet, with stand-ins for the sockets of its helper. `permissions` says what
+        the files of the page answers hold: the mark `on`, and the tools that the settings file names."""
         folder = member_files.agents_folder() / f"{program}-rivet"
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         link = self.root / f"{folder.name}.json"
@@ -527,6 +448,12 @@ class DoctorTests(unittest.TestCase):
                             **({"kept_by": kept_by} if kept_by else {})}}
         for name, value in files.items():
             member_files.put(folder / name, value)
+        if permissions is not None:
+            if permissions.get("on", True):
+                member_files.make_once(folder / claude_permissions.MARK, "on\n")
+            if "tools" in permissions:
+                member_files.put(folder / claude_permissions.SETTINGS,
+                                 {"hooks": {"PermissionRequest": [{"matcher": "|".join(permissions["tools"])}]}})
 
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
                          "requires /proc and SO_PEERCRED")
@@ -598,12 +525,36 @@ class DoctorTests(unittest.TestCase):
                                  [True] if noted else [])
                 self.assertEqual(status, int(answer["answer"] == "asks"))  # The note is no fault.
 
-    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes", answer=None):
+    @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.path.exists("/proc/self/stat"),
+                         "requires /proc and SO_PEERCRED")
+    def test_a_session_that_keeps_the_tools_of_an_older_version(self):
+        """A Claude Code agent that was switched on for page answers before an update keeps the settings file of that
+        day, and that file has no entry for a question and none for a plan, so both stay in the terminal. `doctor` names
+        it and gives the two commands that repair it. The switch off, another program, or the whole list of this version
+        say nothing."""
+        self.site()
+        today = tuple(claude_permissions.TOOLS)
+        before = tuple(set(today) - {"AskUserQuestion", "ExitPlanMode"})  # The list that an older version wrote.
+        settings = str(member_files.agents_folder() / "claude-rivet" / claude_permissions.SETTINGS)
+        cure = doctor.PERMISSIONS_OLD.format(name="Rivet", short="rivet", path=shlex.quote(settings))
+        cases = (  # the name, what the files of the page answers hold (the mark is on unless it says no), the sentence
+            ("the list of this version", {"tools": today}, None, 0),
+            ("the list of an older version", {"tools": before}, cure, 1),
+            ("no settings file at all", {}, cure, 1),
+            ("the switch is off", {"on": False, "tools": before}, None, 0),
+            ("another program", {"tools": before, "program": "codex"}, None, 0),
+        )
+        for name, held, told, code in cases:
+            with self.subTest(name):
+                status, lines = self.look_at({"program": held.get("program", "claude")}, permissions=held)
+                self.assertEqual((status, faults(lines)), (code, told.splitlines() if told else []))
+
+    def look_at(self, files, runs=True, unit=False, failed=False, linger="yes", answer=None, permissions=None):
         """`doctor` over the files of `linked`, on a computer that says this of the helper and what keeps it."""
         def call(program, *_):
             return SimpleNamespace(returncode=0 if program == "loginctl" or failed else 1, stdout=f"Linger={linger}\n")
 
-        self.linked(**files)
+        self.linked(permissions=permissions, **files)
         with (patch.object(join, "helpers", return_value=[1] if runs else []), patch.object(units, "call", call),
               patch.object(units, "is_enabled", return_value=unit),
               patch.object(join, "ask", return_value=answer or {"answer": "allowed", "write": True, "wake": True})):

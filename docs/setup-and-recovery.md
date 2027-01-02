@@ -47,6 +47,12 @@ in the start, check and sign-in commands below (or keep `PARLOR_ROOM_HOME` expor
    (in a second terminal if `serve` runs in the first). When it names no fault, open the saved address and send a
    message in the chat of an agent.
 
+Doctor also names a Claude Code agent whose session was switched on for page answers before this update: the settings
+file of that session still holds the tools of that day, so its questions and plans stay in the terminal. For each one
+that it names, run `parlor-room permissions on NAME` as the account of that agent, and then start that one session
+again with the line that the command prints
+([Linking agents](linking-agents.md#answer-claude-codes-permission-questions-from-the-page)).
+
 The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
 [Sign-in with passkeys](sign-in.md#coming-from-03) has the steps.
 
@@ -226,7 +232,9 @@ cp -a ~/parlor-room-before-beta-YYYYMMDD-HHMM ~/.config/parlor-room
 Then start the old server with your chosen configuration, and bring back the helpers as in step 4. For any agent that
 you ended with `leave` before the backup or before going back, check `parlor-room permissions status NAME` after
 rejoining and turn page answers back on yourself with `parlor-room permissions on NAME` if that version supports them
-and you want them.
+and you want them. The settings file of a session keeps the tools that the version which wrote it knows, so one that
+you switched on under 0.6 reads as old under 0.5 as well: run the same command under 0.5 once more, and then start that
+one session again, as [Get a newer version](#get-a-newer-version) says.
 
 ## Install gate
 
