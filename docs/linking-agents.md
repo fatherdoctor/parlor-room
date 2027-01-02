@@ -29,7 +29,9 @@ In **Settings**, find the agent under **Agents** and choose **Hide** to hide its
 The page links to these host instructions for removal; hiding alone does not remove the agent.
 
 An agent whose process ended can keep its row. For a Claude Code or Antigravity agent that you allowed, the page gives
-the command and folder for starting it again.
+the command and folder for starting it again. In **Settings**, an agent of the server's own account also offers
+**Open again** when it is not running and **Connect again** when it runs but is not connected, with a choice when two
+sessions have its name, and the switch **Let rooms wake this agent**.
 
 ### What keeps the helper
 

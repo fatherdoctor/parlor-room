@@ -41,8 +41,8 @@ export function detailRows(session, state, status, phone = false) {
     ["Chat", session.label],
     ["Agent", session.provider ?? "Unknown"],
     ["Status", status],
-    ["Messages", session.send ? "From this page" : "From the terminal only"],
-    ["Approvals", session.approvals ? "On this page" : "In the terminal"],
+    ["Messages", session.send ? "From this page" : "View only"],
+    ["Approvals", session.approvals ? "On this page" : "Not on this page"],
     ...(phone ? phoneChips(session, state) : contextChips(session, state)).map(chip => [chip.label, chip.value]),
   ];
 }

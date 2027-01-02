@@ -30,13 +30,13 @@ def validate_message(message, *, multiline, pictures=False):
     if not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE:
         raise MessageError(f"Enter a plain text message of at most {MAX_MESSAGE:,} characters.")
     if not multiline and any(char in message for char in "\r\n"):
-        raise MessageError("This provider accepts one line. Send multiple lines from the terminal.")
+        raise MessageError("This provider accepts one line.")
     # Escape and the C1 controls are among the refused ones, so the end mark of a bracketed paste (ESC [ 201 ~, or
     # U+009B 201 ~) can never stand in a text: the rest of that text would be keys.
     if not all(char.isprintable() or (multiline and char in PASTE_ONLY) for char in message):
         raise MessageError("Remove control characters from the message.")
     if message.lstrip().startswith(COMMAND_PREFIXES):
-        raise MessageError("Send provider commands from the terminal.")
+        raise MessageError("The message box cannot send provider commands.")
 
 
 def display_text(value, limit=MAX_TEXT):

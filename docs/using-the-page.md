@@ -25,23 +25,23 @@ After a press the page says "Stopping…". "Stopped." means that the terminal go
 
 In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself. Unless the page shows the question with its choices (see below), the line under the chat then reads "Answer in the terminal, or press Stop: it says no and ends the turn." With text in the box the button is Send; clear the text to get Stop back.
 
-One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer in the terminal, or with **Allow once** where the page offers it. For every other menu or question in the terminal the page offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. A Gemini session has no Stop while a question is open. Use the permission card when one appears, or answer in the terminal.
+One press of Stop answers the question with **no**. Nothing of what was asked runs, and the turn ends: the page says "Stopping…" and then "Stopped." Stop never says yes; to allow the action, answer with **Allow once** where the page offers it. For Claude Code every other menu or question offers no Stop, and the line reads "Answer permission prompts in the terminal." Codex shows its approvals on the page. For Gemini the page also offers Stop at a menu it does not know. Pressing it asks first: "Stop ends this Gemini session. Unsaved work may be lost.", and **End session** ends the Gemini session. Before the first message of a Gemini session there is no Stop at a menu.
 
 ## Permission questions of Claude Code
 
 Where the owner of a Claude Code agent has [turned this on](linking-agents.md#answer-claude-codes-permission-questions-from-the-page), a question to run a command (`Bash`), write or change a file (`Write`, `Edit`), read a web page (`WebFetch`) or search the web (`WebSearch`) also comes to the page, as a card **Permission required** above the message box. One sentence above the box says what is asked, such as "Claude wants to run a command". The card shows the whole input of the tool and the folder. A long line wraps, and a long text scrolls in a box of its own: a shadow at the edge of the box shows that more text follows.
 
-**Allow once** allows this one call. **Deny** refuses it: Claude Code is told that a user denied it on the page, and the turn goes on. Other choices, such as "don't ask again", are in the terminal. The terminal's menu stays usable, and the first answer wins. When the question closed before yours arrived, the page says "Too late: this question closed before your answer came. Nothing changed."
+**Allow once** allows this one call. **Deny** refuses it: Claude Code is told that a user denied it on the page, and the turn goes on. The terminal's menu stays usable, and the first answer wins. When the question closed before yours arrived, the page says "Too late: this question closed before your answer came. Nothing changed."
 
 **A comment that somebody is typing at the terminal menu in that moment is lost when the page answers.**
 
-Only **Deny** is there when the card cannot show exactly what will run: the input is too long, holds a token that the page hides or an invisible character, or has a field that the page does not know. Read it in the terminal.
+A long request shows its start and a **Show all of it** button, and **Allow once** comes only after the whole text is open. Only **Deny** is there while the text is still cut, hides a sign or has an unknown field.
 
-These stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool. For Gemini, see the next section: a menu that the page does not support stays in the terminal, and so does every question while page answers are off. The page shows one question of an agent at a time: the next one comes when the first is closed.
+For Gemini a known question and a known plan are answered on the page, once and with no lasting choice; multi-select, free text and cut menus stay in the terminal, and so does every question while page answers are off. For Claude Code these stay in the terminal: a question of the agent itself, a plan, the tools of connectors, the questions of helper agents (subagents) and of every other tool. The page shows one question of an agent at a time: the next one comes when the first is closed.
 
-A question waits on the page for just under 10 minutes. Then its line says "Expired", and the terminal still asks. No time limit and no fault ever allows anything.
+A question waits on the page for just under 10 minutes. When its time is over its line says "The time to answer is over. Nothing was allowed.", and the agent still asks. While the same question stands and Stop is offered, **Ask again** presses Stop — which says no — and then asks the agent to ask again; it never allows anything, and Gemini has no such button. No time limit and no fault ever allows anything.
 
-A question that you answered on the page, or that expired there, leaves a line in the chat, such as "Allowed once: git status". It starts with **Allowed once**, **Denied**, **Expired** or **Not sure it arrived**. The last one means that nobody knows whether your answer counted: look in the terminal. Tap a line to see what was asked. A chat keeps at most 20 lines, fewer when their texts are long. They are gone after a restart of the server and when the session starts a new conversation. A question that was answered in the terminal leaves no line, and a viewer sees neither questions nor lines.
+A question that you answered on the page, or that expired there, leaves a line in the chat, such as "Allowed once: git status". It starts with **Allowed once**, **Denied**, **Expired** or **Not sure it arrived**. The last one means that nobody knows whether your answer counted. Tap a line to see what was asked. A chat keeps at most 20 lines, fewer when their texts are long. They are gone after a restart of the server and when the session starts a new conversation. A question that was answered in the terminal leaves no line, and a viewer sees neither questions nor lines.
 
 ## Permission questions of Antigravity CLI
 
@@ -157,6 +157,8 @@ only.
 ## Settings Agents
 
 Open **Settings** and find an agent under **Agents**. On a wide page, the buttons sit to the right of the agent’s name, with the arrows at the end. When space is tight, the arrows stay beside the name and the other buttons move below it. Scroll sideways across those buttons if the text needs more room. Choose **Rename** to change its names, face and color, **Trophies** to see the ones it has, the arrows **↑** (Move up) and **↓** (Move down) to change its place in the side menu, or **Hide** to hide it across the site. A hidden agent keeps its chat and stays in its rooms. Choose **Show** under **Hidden from the list** to restore it. **Remove access** withdraws permission; the agent must be allowed again.
+
+For a linked agent of the server's own account the page can repair its link. It offers **Open again** when the agent is not running and **Connect again** when it runs but is not connected, and a choice when two sessions have its name. The switch **Let rooms wake this agent** sets its wake power.
 
 To remove an agent, use the host computer. The link below the list opens the [removal instructions](linking-agents.md#link-an-agent-in-your-account).
 When adding the first agent, choose its program and copy the start command into a terminal on the host computer. The
@@ -289,13 +291,11 @@ Send uploads the pictures first and then sends the message. The **Check options*
 message does not arrive:
 
 - "The picture did not reach the agent. Nothing was sent."
-- "A picture is still in the box of the terminal. Remove it there."
 - "The terminal has a draft."
 - "Codex takes no picture in this step. Send it again in a moment."
 - "Gemini takes no picture in this step. Send it again in a moment." — while Gemini works on a message.
 
-When it says "Your terminal draft was saved. Restore it in the terminal.", the text that stood in the terminal is safe: press
-Ctrl+S there to show it again. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
+When something waits in the agent's box, a strip above the message box says "Something is waiting in the agent's box" and offers **Look**, **Take** and **Clear**. **Take** brings what stands there into your message box without sending it, and **Clear** empties the agent's box. A picture that cannot be taken over can only be cleared. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
 for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
 pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
 whose pictures had yet to reach the server gives only its text back.
@@ -324,8 +324,7 @@ page never opens a file or makes a link of it.
 
 The box can also say what the agent does first:
 
-- "The agent may ask in its terminal before it reads this file." Claude Code, for a PDF, an office file or a text over
-  200 KB. Answer in the terminal.
+- "The agent may ask before it reads this file." Claude Code, for a PDF, an office file or a text over 200 KB.
 - "The agent needs a tool on its computer to read this kind of file." Codex, for a PDF or an office file.
 
 A Gemini chat takes no file yet; its **+** takes pictures, with a text of their own. An older helper that takes
