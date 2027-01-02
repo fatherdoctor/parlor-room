@@ -16,7 +16,7 @@ from unittest.mock import patch
 import test_touch_acts
 from parlor_room import registry
 from parlor_room.link_health import Seen
-from parlor_room.onboard import find, join, member_files, powers, start_agent, units
+from parlor_room.onboard import find, join, member_files, powers, repair, start_agent, units
 from parlor_room.room.wake_first import FirstNote
 from parlor_room.transcript import process_start
 from passkey_site import PasskeySite
@@ -192,9 +192,12 @@ class RepairTests(PasskeySite):
         # Another process than the one of the link, and no record of its conversation.
         self.found = [replace(self.agent, pid=again.pid, start_ticks=ticks, conversation=None)]
         for argv, known in (((option, self.identifier), True), ((option, self.identifier, "--model", "high"), True),
+                            (("-r", self.identifier, "--model", "high"), True),
                             (("--model", "high", option, self.identifier, "--sandbox"), True),
                             ((option, other, "--model", "high"), False), (("--model", "high"), False),
-                            ((option, other, option, self.identifier), False), ((self.identifier, option), False)):
+                            ((option, other, option, self.identifier), False),
+                            ((option, self.identifier, "--resume", other), False),
+                            ((option, self.identifier, f"--resume={other}"), False), ((self.identifier, option), False)):
             with self.subTest(argv=argv):
                 process = replace(find.read_process(Path("/proc") / str(again.pid), again.pid), argv=("agy", *argv))
                 with patch.object(find, "read_process", return_value=process):
@@ -237,6 +240,31 @@ class RepairTests(PasskeySite):
                     self.finish(end)
                     self.assertNotEqual((session.stat().st_ino, session.stat().st_mtime), (file, saved))
                     self.assertEqual(proven(), known)
+
+    def test_transcript_appearing_during_repair_stays_unproven(self):
+        self.register()
+        self.allow()
+        transcript = Path(self.agent.conversation)
+        transcript.unlink()
+        session = self.record.path("session.json")
+        os.utime(session, (1, 1))
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.found = [replace(self.agent, pid=other.pid, start_ticks=process_start(other.pid))]
+        put_session = repair.put_session
+
+        def appears(link, value, proof):
+            transcript.write_text(json.dumps({"sessionId": self.identifier, "timestamp": "2020-01-01T00:00:00Z"}) + "\n")
+            put_session(link, value, proof)
+
+        with patch.object(repair, "put_session", side_effect=appears):
+            self.assertEqual(self.post("connect")[0], 200)
+            self.finish("done")
+        note = FirstNote(session, self.record.path("wake.stamp"), transcript)
+        with transcript.open("rb") as source:
+            info = os.fstat(source.fileno())
+            self.assertIsNone(note.pin(source.fileno(), (info.st_dev, info.st_ino), self.identifier))
 
     def test_choice_is_bound_to_live_process(self):
         self.register()

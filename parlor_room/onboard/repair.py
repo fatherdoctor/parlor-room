@@ -123,11 +123,12 @@ def verified(settings, name):
     return link
 
 
-def names_conversation(argv, options):
-    """Whether these arguments of a program open exactly the conversation of `options`, an option and its ID. Other
-    options can stand before and behind them. The option twice proves nothing."""
-    at = [place for place, word in enumerate(argv) if word == options[0]]
-    return len(at) == 1 and list(argv[at[0]:at[0] + 2]) == options
+def names_conversation(argv, identifier):
+    """An Antigravity resume option and its ID prove the conversation only when the option occurs once."""
+    flags = ("--conversation", "--resume", "-r")
+    at = [place for place, word in enumerate(argv) if word.partition("=")[0] in flags]
+    return (len(at) == 1 and argv[at[0]] in flags
+            and list(argv[at[0] + 1:at[0] + 2]) == [identifier])
 
 
 def matches(link, found):
@@ -142,7 +143,7 @@ def matches(link, found):
             process = find.read_process(Path("/proc") / str(agent.pid), agent.pid)
             if process and process.start_ticks == agent.start_ticks and process.uid == link.answer.owner_uid:
                 if (member_files.process_of(agent) == link.data["owner_process"]
-                        or link.options() and names_conversation(process.argv, link.options())):
+                        or link.options() and names_conversation(process.argv, link.options()[1])):
                     path = link.transcript
         if not path:
             uncertain = True
@@ -376,7 +377,7 @@ def first_proof(link):
     try:
         fd = os.open(link.transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return None
+        return {"state": "open"}
     try:
         info = os.fstat(fd)
         identity, session = (info.st_dev, info.st_ino), Path(link.transcript).stem
