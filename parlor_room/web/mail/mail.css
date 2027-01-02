@@ -1,3 +1,6 @@
+.mail-entry:not(:empty) { margin-block-start: .5rem; }
+#drawer-search[data-searching] ~ .mail-entry { display: none; }
+
 /* The view of the mail: the list of a mailbox and the open message. The colors are the tokens of shell/app.css. */
 
 /* The bar above keeps its menus. The name, the state and the limits in it belong to the chat, which is not shown. */

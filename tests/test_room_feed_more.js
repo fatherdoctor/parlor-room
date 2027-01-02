@@ -1,17 +1,14 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// The picture of the room (its sizes and places with the look of the page), the operator's post, and the row in
-// the chat list: these checks moved, unchanged, from tests/test_room_feed.js, so that each file stays under
-// 1,000 lines. This file needs the playwright module like the one it moved from. The shared helpers (withRoom,
-// the message builders and the rest) come from there, and that file runs its own checks only when it is started
-// itself. The snapshot is tests/fixtures/room_snapshot.json; every other message is invented, and no request
-// leaves the test.
+// The picture of the room (its sizes and places with the look of the page): these checks moved, unchanged, from
+// tests/test_room_feed.js, and the operator's post and the row in the chat list moved, unchanged, to
+// tests/test_room_feed_more_split.js, so that each file stays at most 600 working lines. This file needs the
+// playwright module like the one it moved from. The shared helpers (withRoom, the message builders and the rest)
+// come from tests/test_room_feed.js, and that file runs its own checks only when it is started itself. The
+// snapshot is tests/fixtures/room_snapshot.json; every other message is invented, and no request leaves the test.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { agents, desk, fixture, fromEnd, lookLoaded, message, scrollTo, span, snapshotOf, waitForDraft, waitForSeq,
+const { agents, fixture, lookLoaded, message, span, snapshotOf, waitForDraft, waitForSeq,
   withRoom } = require("./test_room_feed.js");
-
-const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session" };
-const draftOf = page => page.locator(".room .composer textarea").inputValue();
 
 // --- The picture: sizes and places with the look of the page ---
 
@@ -94,27 +91,33 @@ test("on a phone of 360 px the message box takes at least 85 % of the page, and 
   }, { viewport: { width: 360, height: 740 }, touch: true });
 });
 
-test("the person's own message is filled: on a phone as wide as the others with the face at the right, on a wide page narrow at the right without face and name", async () => {
+test("the person's own message is filled and as wide as the others, with the face at the left and the sharp corner at the right, on a phone and on a wide page", async () => {
   for (const width of [390, 1280]) {
     await withRoom(async ({ page, emit }) => {
       await emit(snapshotOf([message(1, { role: "user", sender_id: "operator", text: "Short." }), message(2, { text: "Short." }),
-        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) })]));
-      await waitForSeq(page, 3);
+        message(3, { role: "user", sender_id: "operator", text: "A long line. ".repeat(40) }),
+        message(4, { role: "user", sender_id: "operator", text: "Short." })]));
+      await waitForSeq(page, 4);
       await lookLoaded(page);
-      const [own, other, face, name] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
-        '[data-seq="1"] .name'].map(part => boxOf(page, `.feed ${part}`)));
-      if (width === 390) {
-        assert.ok(Math.abs(own.width - other.width) <= 1, `${own.width} and ${other.width}`);
-        assert.ok(face.left > name.right && face.top < name.bottom, "the face is at the right, in the line of the name");
-        assert.ok(face.right < own.right && face.top > own.top, "inside the bubble");
-      } else {
-        const long = await boxOf(page, '.feed [data-seq="3"] .body');
-        for (const box of [own, long]) {
-          assert.ok(Math.abs(box.right - other.right) <= 1 && box.width <= other.width * .75 + 1, `${box.width} of ${other.width}`);
-        }
-        assert.ok(own.width < long.width, "a short text has a small ground");
-        assert.deepEqual([face.width, name.width], [0, 0], "no face and no name");
+      const [own, other, face, name, theirs] = await Promise.all(['[data-seq="1"] .body', '[data-seq="2"] .body', '[data-seq="1"] .face',
+        '[data-seq="1"] .name', '[data-seq="2"] .face'].map(part => boxOf(page, `.feed ${part}`)));
+      const long = await boxOf(page, '.feed [data-seq="3"] .body');
+      for (const box of [own, long]) {
+        assert.ok(Math.abs(box.left - other.left) <= 1 && Math.abs(box.right - other.right) <= 1, `${box.width} and ${other.width}`);
       }
+      assert.ok(name.width > 0 && name.left - own.left < 60, "the name is at the left");
+      assert.ok(Math.abs(face.left - theirs.left) <= 1, `the face is where the other faces are: ${face.left} and ${theirs.left}`);
+      assert.ok(face.right < name.left && face.top < name.bottom && face.top > own.top, "the name follows the face, inside the bubble");
+      const corners = await Promise.all([1, 2, 4].map(seq => page.locator(`.feed [data-seq="${seq}"] .body`)
+        .evaluate(node => getComputedStyle(node).borderRadius)));
+      assert.deepEqual(corners, ["14px 4px 14px 14px", "4px 14px 14px", "14px 4px 14px 14px"]);
+      const rows = await Promise.all([2, 3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"]`)));
+      const groupGap = rows[1].top - rows[0].bottom;
+      const insideGap = rows[2].top - rows[1].bottom;
+      assert.ok(insideGap > 0 && Math.abs(insideGap * 4 - groupGap) <= 1, `${insideGap} and ${groupGap}`);
+      const copies = await Promise.all([3, 4].map(seq => boxOf(page, `.feed [data-seq="${seq}"] .copy`)));
+      assert.ok(Math.abs(copies[0].left - copies[1].left) <= 1, "the grouped text shares one left edge");
+      assert.equal(await page.locator('.feed [data-seq="4"] .face').isVisible(), false);
       const [fill, plain] = await page.locator(".feed .body").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor));
       assert.notEqual(fill, plain);
     }, { viewport: { width, height: 740 } });
@@ -145,25 +148,41 @@ test("nothing scrolls the page sideways at 320 px or at twice the text size", as
   }, { viewport: { width: 320, height: 640 } });
 });
 
-for (const width of [360, 412]) {
-  test(`at ${width} px the faces of four agents all stand beside the title`, async () => {
+// On a phone two faces stand beside the title and the button "+N" takes the rest, so a name of twelve characters
+// stands whole; a wide page keeps every face, also of a room with more than four agents.
+for (const [width, height, total, rest, name] of [[360, 740, 4, "+2", "House"], [390, 844, 4, "+2", "Studio Rooms"],
+  [390, 844, 3, "+1", "Studio Rooms"], [412, 740, 3, "+1", "Studio Rooms"]]) {
+  test(`at ${width} x ${height} px two faces stand beside "${name}" and the button says ${rest}`, async () => {
     await withRoom(async ({ page, emit }) => {
-      await emit(snapshotOf(span(1, 3), { room: { ...fixture.room, label: "House" }, members: agents(4) }));
+      await emit(snapshotOf(span(1, 3), { room: { ...fixture.room, label: name }, members: agents(total) }));
       await waitForSeq(page, 3);
       await lookLoaded(page);
       const targets = await page.locator(".face-row button").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
       const title = await page.locator(".room-title h1").evaluate(node => ({ ...node.getBoundingClientRect().toJSON(),
         cut: node.scrollWidth > node.clientWidth || node.offsetHeight > 1.5 * parseFloat(getComputedStyle(node).lineHeight) }));
-      assert.equal(targets.length, 4);
-      assert.equal(await page.locator(".open-members").count(), 0);
+      assert.equal(targets.length, 3, "two faces and the button");
+      assert.equal(await page.locator(".open-members").textContent(), rest);
       assert.equal(title.cut, false, "the name is whole and has one line");
       for (const [index, box] of targets.entries()) {
         assert.ok(box.width >= 40 && box.height >= 44 && box.left >= (index ? targets[index - 1].right : title.right), JSON.stringify(targets));
         assert.equal(box.top, targets[0].top, "one row");
       }
-      assert.ok(targets[3].right <= (await boxOf(page, "#open-menu")).left, "clear of the three dots");
+      assert.ok(targets[2].right <= (await boxOf(page, "#open-menu")).left, "clear of the three dots");
       assert.ok((await boxOf(page, ".room-head")).height <= 56);
-    }, { viewport: { width, height: 740 }, touch: true });
+    }, { viewport: { width, height }, touch: true });
+  });
+}
+
+for (const width of [1180, 2560]) {
+  test(`at ${width} px the wide page keeps every face of a room of six`, async () => {
+    await withRoom(async ({ page, emit }) => {
+      await emit(snapshotOf(span(1, 3), { members: agents(6) }));
+      await waitForSeq(page, 3);
+      await lookLoaded(page);
+      assert.equal(await page.locator(".face-row .face").evaluateAll(nodes => nodes.length), 6, "the head holds them all");
+      assert.equal(await page.locator(".open-members").count(), 0);
+      assert.equal(await page.locator(".room-side .member[data-color]:not([data-role])").count(), 6, "the list beside the feed has them all");
+    }, { viewport: { width, height: 800 } });
   });
 }
 
@@ -203,7 +222,7 @@ test("a member has one face and one color in every place, and no two members sha
     assert.ok(side.every(words => !/blank|slate|undefined/.test(words)), side.join());
     assert.deepEqual(await facesIn(".feed"), side);
     assert.deepEqual(await facesIn(".face-row"), side);
-    for (const [width, count, rest] of [[412, 3, "+2"], [360, 3, "+2"], [340, 2, "+3"]]) {
+    for (const [width, count, rest] of [[412, 2, "+3"], [360, 2, "+3"], [340, 2, "+3"]]) {
       await page.setViewportSize({ width, height: 740 });
       await page.waitForFunction(text => document.querySelector(".open-members")?.textContent === text, rest);
       assert.deepEqual(await facesIn(".face-row"), side.slice(0, count));
@@ -216,6 +235,10 @@ test("a member has one face and one color in every place, and no two members sha
       }
       assert.ok(targets[0].left >= (await boxOf(page, ".room-title")).right, "beside the title");
     }
+    // Back on a wide page the head listens for the width: the button goes, and every face stands beside the title again.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForFunction(() => !document.querySelector(".open-members"));
+    assert.deepEqual(await facesIn(".face-row"), side);
   });
 });
 
@@ -231,21 +254,21 @@ test("in the head of a phone the busy faces come first, and none moves while the
       .map(node => node.dataset.color).join(), expected.join());
     const signs = () => row.locator(".face").evaluateAll(nodes => nodes.map(node => node.dataset.busy ?? ""));
     await show([]);
-    await waitFor(["teal", "amber", "blue"]);
+    await waitFor(["teal", "amber"]);
     await show([1, 4]);
-    await waitFor(["amber", "green", "teal"]);
-    assert.deepEqual(await signs(), ["true", "true", ""]);
-    assert.equal(await row.locator(".open-members").textContent(), "+2");
+    await waitFor(["amber", "green"]);
+    assert.deepEqual(await signs(), ["true", "true"]);
+    assert.equal(await row.locator(".open-members").textContent(), "+3");
 
     for (const [hold, release] of [[() => button.focus(), () => page.evaluate(() => document.activeElement.blur())], [() => row.hover(), () => page.mouse.move(5, 600)]]) {
       await hold();
       await show([3]);
       await page.waitForFunction(() => !document.querySelector(".face-row .face[data-busy]"));
-      assert.deepEqual(await colors(), ["amber", "green", "teal"], "nothing jumps");
+      assert.deepEqual(await colors(), ["amber", "green"], "nothing jumps");
       await release();
-      await waitFor(["rose", "teal", "amber"]);
+      await waitFor(["rose", "teal"]);
       await show([1, 4]);
-      await waitFor(["amber", "green", "teal"]);
+      await waitFor(["amber", "green"]);
     }
 
     // The sign stays clear of the middle of the face.
@@ -296,7 +319,10 @@ test("in full screen the controls stay clear of the round corners of a phone, an
       const away = async name => {
         for (const box of await page.locator(name).evaluateAll(nodes => nodes.filter(node => node.offsetWidth).map(node => {
           const { left, top, right, bottom } = node.getBoundingClientRect();
-          return [left, top, innerWidth - right, innerHeight - bottom];
+          // An entry of a menu fills its row to both edges, so its words have to stay clear.
+          const { paddingLeft, paddingRight } = getComputedStyle(node);
+          const [start, end] = node.matches(".menu-items > button") ? [paddingLeft, paddingRight].map(parseFloat) : [0, 0];
+          return [left + start, top, innerWidth - right + end, innerHeight - bottom];
         }))) {
           assert.ok(Math.min(box[0], box[2]) >= 19.5 && Math.min(box[1], box[3]) >= 17.5, `${name}: ${box}`);
         }
@@ -367,7 +393,7 @@ test("the times follow the setting of the reader, in the feed and in a notice", 
     await withRoom(async ({ page, emit }) => {
       await emit(fixture);
       await waitForSeq(page, 415);
-      const times = await page.locator(".feed time").allTextContents();
+      const times = await page.locator(".feed .message time").allTextContents();
       assert.equal(times.length, 3);
       for (const time of times) assert.match(time, words, locale);
     }, { locale });
@@ -390,240 +416,18 @@ test("the message box shows the keyboard focus, and code has a ground of its own
   });
 });
 
-// --- The operator's post ---
-
-// The person's own messages: the text, the word of the mark, and the line below, if there is one.
-const ownRows = page => page.locator('.feed .message[data-role="operator"]').evaluateAll(rows => rows.map(row =>
-  [row.querySelector(".copy").textContent, row.querySelector(".receipt")?.dataset.word ?? null, row.querySelector(".again")?.textContent ?? null]));
-const ownMark = (page, text, word) => page.locator('.feed .message[data-role="operator"]').filter({ hasText: text })
-  .locator(`.receipt[data-word="${word}"]`).waitFor({ state: "attached" });
-const again = page => page.locator(".receipt .again");
-const stored = (seq, body) => message(seq, { role: "user", sender_id: "operator", text: body.text, client_msg_id: body.client_msg_id });
-const sendsReach = async (sends, count) => {
-  const end = Date.now() + 10000;
-  while (sends.length < count) {
-    assert.ok(Date.now() < end, `${sends.length} of ${count} posts went out`);
-    await new Promise(resolve => setTimeout(resolve, 10));
+test("the line about a room that takes no messages gives head words, and never a code", async () => {
+  for (const [reason, wanted] of [
+    ["outside_active_window", "This room takes no messages now: Outside active hours."],
+    ["read_only", "This room takes no messages now: It is read only."],
+    [null, "This room takes no messages now."],
+    ["a_code_no_word_knows", "This room takes no messages now."],
+  ]) {
+    await withRoom(async ({ page, emit }) => {
+      await emit({ ...fixture, policy: { ...fixture.policy, may_send: false, send_reason: reason } });
+      await waitForSeq(page, 415);
+      await page.locator(".room .composer textarea").fill("Hello");
+      assert.equal(await page.locator(".send-line").textContent(), wanted, String(reason));
+    });
   }
-};
-
-test("a post stands in the feed at once, is filled when the room has it, and never shows twice", async () => {
-  let answer = null;
-  await withRoom(async ({ page, emit, sends }) => {
-    await emit(snapshotOf(span(1, 30)));
-    await waitForSeq(page, 30);
-    await lookLoaded(page);
-    await scrollTo(page, 200);
-    const field = page.locator(".room .composer textarea");
-    await field.fill("@claude-a\u00a0please look\u200d");
-    await page.locator(".room .composer").getByRole("button", { name: "Send" }).tap(); // Enter makes a line under a finger.
-    await ownMark(page, "please look", "Sent");
-    assert.equal(await draftOf(page), "", "the box is empty and ready");
-    assert.equal(await field.evaluate(node => node === document.activeElement), true);
-    assert.equal(await page.getByText("Sending").count(), 0);
-    assert.ok(await fromEnd(page) <= 1, "the person sees the own message");
-    await sendsReach(sends, 1);
-    assert.equal(sends[0].room, "desk");
-    assert.equal(sends[0].text, "@claude-a please look");
-    assert.match(sends[0].client_msg_id, /^[0-9a-f]{32}$/);
-    assert.deepEqual(Object.keys(sends[0]).sort(), ["client_msg_id", "room", "text"]);
-
-    // The same element from the press to the copy of the room, at the same place: nothing flickers and nothing moves.
-    const row = page.locator('.feed .message[data-role="operator"]');
-    await row.evaluate(node => { window.ownRow = node; });
-    const places = () => row.evaluate(node => [".body", ".sign"].map(name => {
-      const { left, top, width, height } = node.querySelector(name).getBoundingClientRect();
-      return [left, top, width, height].map(Math.round);
-    }));
-    const before = await places();
-    await answer();
-    await ownMark(page, "please look", "Received");
-    assert.deepEqual(await places(), before);
-    await emit(snapshotOf([...span(1, 30), stored(31, sends[0])]));
-    await waitForSeq(page, 31);
-    assert.deepEqual((await ownRows(page)).map(([, word]) => word), ["Received"]);
-    assert.equal(await row.evaluate(node => node === window.ownRow), true);
-    assert.deepEqual(await places(), before);
-  }, { viewport: { width: 390, height: 844 }, touch: true,
-    send: route => new Promise(resolve => { answer = async () => { await route.fulfill({ json: { ok: true } }); resolve(); }; }) });
-});
-
-test("two posts in a row keep their order, and each has its own mark", async () => {
-  const answers = [];
-  await withRoom(async ({ page, emit, sends }) => {
-    await emit(snapshotOf(span(1, 3)));
-    const field = page.locator(".room .composer textarea");
-    for (const text of ["One", "Two"]) {
-      await field.fill(text);
-      await field.press("Enter");
-    }
-    await ownMark(page, "Two", "Sent");
-    assert.deepEqual(await ownRows(page), [["One", "Sent", null], ["Two", "Sent", null]]);
-    await sendsReach(sends, 1);
-    await new Promise(resolve => setTimeout(resolve, 100));
-    assert.deepEqual(sends.map(body => body.text), ["One"], "the second one waits for the answer of the first");
-    await answers[0].fulfill({ status: 409, json: { error: "other" } });
-    await ownMark(page, "One", "Not sent");
-    await sendsReach(sends, 2);
-    await answers[1].fulfill({ json: { ok: true } });
-    await ownMark(page, "Two", "Received");
-    assert.deepEqual(await ownRows(page), [["One", "Not sent", "Not sent. Tap to try again"], ["Two", "Received", null]]);
-  }, { send: route => { answers.push(route); } });
-});
-
-for (const [width, touch] of [[360, true], [390, true], [900, false], [1024, true], [1440, false]]) {
-  test(`at ${width} px the mark of a post lies on the lower right edge of its bubble, as in a chat, and covers nothing`, async () => {
-    const answers = [];
-    await withRoom(async ({ page, emit, sends }) => {
-      await emit(snapshotOf(span(1, 3)));
-      await waitForSeq(page, 3);
-      await lookLoaded(page);
-      const field = page.locator(".room .composer textarea");
-      for (const text of ["Yes", "No", "Later"]) {
-        await field.fill(text);
-        await field.press(touch ? "Control+Enter" : "Enter"); // Enter makes a line under a finger.
-      }
-      await sendsReach(sends, 1);
-      await answers[0].fulfill({ json: { ok: true } });
-      await sendsReach(sends, 2);
-      await answers[1].fulfill({ status: 409, json: { error: "other" } });
-      await sendsReach(sends, 3);
-      for (const [text, word] of [["Yes", "Received"], ["No", "Not sent"], ["Later", "Sent"]]) await ownMark(page, text, word);
-      const rows = await page.locator('.feed .message[data-role="operator"]').evaluateAll(nodes => nodes.map(node => Object.fromEntries(
-        [["sign", ".sign"], ["bubble", ".body"], ["face", ".face"], ["time", "time"], ["text", ".copy > p"], ["line", ".again"]]
-          .map(([name, part]) => [name, node.querySelector(part)?.getBoundingClientRect().toJSON() ?? null]))));
-      assert.equal(rows.length, 3);
-      for (const [index, { sign, bubble, face, time, text, line }] of rows.entries()) {
-        const name = `${index}: ${JSON.stringify({ sign, bubble })}`;
-        assert.deepEqual([sign.width, sign.height], [18, 18], name);
-        assert.ok(Math.abs(sign.top + 9 - bubble.bottom) <= 1, `half over the edge, ${name}`);
-        assert.ok(Math.abs(bubble.right - sign.right - 12) <= 1, `at the right, ${name}`);
-        // The ring around the mark has 2 px.
-        for (const above of [face, time, text]) assert.ok(above.bottom <= sign.top - 1, `${name}: ${JSON.stringify(above)}`);
-        const next = rows[index + 1]?.bubble;
-        if (next) assert.ok(next.top >= sign.bottom + 2 && next.top >= (line?.bottom ?? 0), `the next bubble is free, ${name}`);
-      }
-    }, { viewport: { width, height: 844 }, touch, send: route => { answers.push(route); } });
-  });
-}
-
-test("a 429 keeps the text and its client_msg_id, and says when to try again", async () => {
-  const send = (route, body, count) => count === 1
-    ? route.fulfill({ status: 429, json: { error: "rate_limited", retry_after: 1 } })
-    : route.fulfill({ json: { ok: true } });
-  await withRoom(async ({ page, emit, sends }) => {
-    await emit(fixture);
-    const field = page.locator(".room .composer textarea");
-    await field.fill("One too many");
-    await field.press("Enter");
-    await again(page).waitFor();
-    assert.equal(await again(page).textContent(), "Not sent: too many messages. Tap to try again after 1 second");
-    await field.fill("Another text");
-    await field.press("Enter");
-    assert.equal(sends.length, 1, "nothing goes out before the time");
-    assert.equal(await draftOf(page), "Another text");
-    await page.waitForFunction(() => document.querySelector(".send-line").textContent === "");
-    await again(page).click();
-    await ownMark(page, "One too many", "Received");
-    assert.equal(sends[1].client_msg_id, sends[0].client_msg_id);
-  }, { send });
-});
-
-test("a post with no answer is repeated with one client_msg_id, then unsure, and a press tries again", async () => {
-  await withRoom(async ({ page, emit, sends }) => {
-    await emit(fixture);
-    const field = page.locator(".room .composer textarea");
-    await field.fill("Is anybody there?");
-    await field.press("Enter");
-    await ownMark(page, "Is anybody there?", "Sent");
-    await again(page).waitFor({ timeout: 20000 });
-    assert.equal(await again(page).textContent(), "Not sure it arrived. Tap to try again");
-    assert.equal(sends.length, 4, "one try and three repeats");
-    assert.equal(await draftOf(page), "");
-    assert.equal(await page.locator(".send-line").textContent(), "", "one line about it, at the message");
-
-    await again(page).click();
-    await ownMark(page, "Is anybody there?", "Not sent");
-    await again(page).click();
-    await ownMark(page, "Is anybody there?", "Received");
-    assert.equal(new Set(sends.map(body => body.client_msg_id)).size, 1, "the room can never store it twice");
-  }, { send: (route, body, count) => count <= 4 ? route.abort()
-    : count === 5 ? route.fulfill({ status: 409, json: { error: "other" } }) : route.fulfill({ json: { ok: true } }) });
-});
-
-test("a reload keeps each post with its client_msg_id, and sends nothing by itself", async () => {
-  await withRoom(async ({ page, emit, sends }) => {
-    const field = page.locator(".room .composer textarea");
-    const reload = async (messages = span(1, 3)) => {
-      await page.reload();
-      await page.waitForFunction(() => window.testStream);
-      await emit(snapshotOf(messages));
-      await waitForSeq(page, 3);
-    };
-    await emit(snapshotOf(span(1, 3)));
-    for (const text of ["Is anybody there?", "And here?"]) {
-      await field.fill(text);
-      await field.press("Enter");
-    }
-    await sendsReach(sends, 1);
-    await reload();
-    await again(page).first().waitFor();
-    assert.deepEqual(await ownRows(page), [["Is anybody there?", "Not sure", "Not sure it arrived. Tap to try again"],
-      ["And here?", "Not sent", "Not sent. Tap to try again"]]);
-    assert.equal(await draftOf(page), "");
-    assert.equal(sends.length, 1);
-    await again(page).first().click();
-    await ownMark(page, "Is anybody there?", "Received");
-    assert.equal(sends[1].client_msg_id, sends[0].client_msg_id);
-
-    // The room has the first one now, so only the other one comes back.
-    await emit(snapshotOf([...span(1, 3), stored(4, sends[0])]));
-    await waitForSeq(page, 4);
-    await reload([...span(1, 3), stored(4, sends[0])]);
-    await again(page).waitFor();
-    assert.deepEqual((await ownRows(page)).map(([text, word]) => [text, word]), [["Is anybody there?", null], ["And here?", "Not sent"]]);
-  }, { send: (route, body, count) => count === 1 ? new Promise(() => {}) : route.fulfill({ json: { ok: true } }) });
-});
-
-test("a message on the stream answers the post that is still waiting", async () => {
-  await withRoom(async ({ page, emit, sends }) => {
-    await emit(snapshotOf(span(1, 3)));
-    const field = page.locator(".room .composer textarea");
-    await field.fill("Hello all");
-    await field.press("Enter");
-    await sendsReach(sends, 1);
-    await emit(snapshotOf([...span(1, 3), stored(4, sends[0])]));
-    await waitForSeq(page, 4);
-    assert.deepEqual(await ownRows(page), [["Hello all", "Received", null]]);
-    // Longer than the wait before the first repeat.
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    assert.equal(sends.length, 1, "nothing is repeated");
-    assert.equal(await page.getByText("Hello all").count(), 1);
-  }, { send: route => new Promise(resolve => setTimeout(resolve, 300)).then(() => route.abort()) });
-});
-
-// --- The row in the chat list ---
-
-test("the row counts what this device has not shown, and opening the room ends the count", async () => {
-  let last = 10;
-  const summary = () => ({ room_generation: fixture.room_generation, last_seq: last, new_to_person: last - 10, member_count: 2, paused: false, muted: false });
-  await withRoom(async ({ page, emit }) => {
-    const row = page.locator('#session-list [data-session="desk"]');
-    // A wide page has the state as the label of the dot. The drawer of a phone shows the whole line.
-    await row.getByRole("img", { name: "Connected", exact: true }).waitFor();
-    assert.match(await row.textContent(), /^\s*Desk.*2 agents/);
-    assert.match(await page.locator('#mobile-session-list [data-session="desk"]').textContent(), /Desk.*Connected · 2 agents/);
-    assert.equal(await row.locator(".unread").count(), 0, "an old history is not news on a new device");
-    last = 13;
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await row.getByText("3 unread messages for you").waitFor();
-
-    await row.click();
-    await page.waitForFunction(() => window.testStream.url.startsWith("/api/room/events"));
-    await emit(snapshotOf(span(1, 13)));
-    await waitForSeq(page, 13);
-    await row.locator(".unread").waitFor({ state: "detached" });
-    const seen = await page.evaluate(() => JSON.parse(localStorage.getItem("parlor-room:room-seen:desk")));
-    assert.deepEqual(seen, { generation: fixture.room_generation, seq: 13 });
-  }, { sessions: [chat, desk], summary, hash: "#s=demo" });
 });

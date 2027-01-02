@@ -49,6 +49,13 @@ function lift(press) {
   row.dataset.lifted = "";
 }
 
+// The trophies of a row stand on a line of their own after it (trophies/shelf.js), and move with it.
+function moveRow(row, transform) {
+  row.style.transform = transform;
+  const next = row.nextElementSibling;
+  if (next?.classList.contains("shelf-line")) next.style.transform = transform;
+}
+
 function preview(press) {
   const { rows, boxes, from, row, scroller, y, startY } = press;
   const scroll = scroller.scrollTop - press.scrollTop;
@@ -66,9 +73,9 @@ function preview(press) {
     if (index === from) {
       const offset = Math.max(boxes[0].top - boxes[from].top,
         Math.min(shift, boxes.at(-1).bottom - boxes[from].bottom));
-      row.style.transform = `translateY(${offset}px)`;
+      moveRow(row, `translateY(${offset}px)`);
     } else {
-      rows[index].style.transform = `translateY(${top - boxes[index].top}px)`;
+      moveRow(rows[index], `translateY(${top - boxes[index].top}px)`);
     }
     top += boxes[index].height + gap;
   }
@@ -115,7 +122,7 @@ function finish(press, accept) {
   delete press.list.dataset.arranging;
   delete press.row.dataset.lifted;
   for (const row of press.rows) {
-    row.style.transform = "";
+    moveRow(row, "");
     delete row.dataset.dropAt;
   }
   waitForDrop = undefined;

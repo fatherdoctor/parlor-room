@@ -23,6 +23,7 @@
   color: inherit;
   font-weight: 500;
 }
+.app-menu button + #open-details { border-block-start: 1px solid var(--line); border-start-start-radius: 0; border-start-end-radius: 0; }
 .app-menu button:hover { background: var(--raised); }
 
 .connection-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .4rem .9rem; margin-block: .75rem; }
@@ -86,6 +87,7 @@
 }
 .live-setting > button { color: var(--accent); }
 .live-setting-options { display: grid; gap: .25rem; margin-block-start: .35rem; }
+.live-setting-options small { display: block; color: var(--muted); }
 .live-setting-options button[aria-current="true"] { background: var(--current); }
 .live-setting-options button[aria-disabled="true"] { color: var(--muted); cursor: default; }
 .live-setting p { margin: .35rem 0; }

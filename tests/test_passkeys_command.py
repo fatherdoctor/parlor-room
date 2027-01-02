@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import passkey_api, passkeys_command
-from parlor_room.access import Access, digest
+from parlor_room.access import MAX_PASSKEYS, Access, digest
 from parlor_room.challenges import Pending
 from parlor_room.first_setup import new_config
 from parlor_room.main import is_loopback, main
@@ -81,6 +81,8 @@ class TerminalTests(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for name, result in {**PROOFS, **proofs}.items():
                 stack.enter_context(patch.object(passkeys_command, name, return_value=result))
+            stack.enter_context(patch.object(passkeys_command, "_proved", set()))  # Each command is a new process.
+            stack.enter_context(patch.object(passkeys_command, "_answers", {}))
             stack.enter_context(patch.object(passkeys_command, "need_person"))
             stack.enter_context(patch("parlor_room.main.need_person"))
             stack.enter_context(patch("sys.stdin", io.StringIO(answer)))
@@ -123,7 +125,7 @@ class TerminalTests(unittest.TestCase):
         word, value = LINK.match(out).groups()
         return next(row for row in self.stored()["invitations"] if row["digest"] == digest(value)), word
 
-    def make_passkey(self, out, ident, row=None):
+    def make_passkey(self, out, ident, row=None, previous=None):
         """What the page does with a printed link, or with its row as the page saw it: store a proved passkey.
         Returns the cookie of its session."""
         row = row or self.link_row(out)[0]
@@ -131,7 +133,7 @@ class TerminalTests(unittest.TestCase):
                           revision=row["revision"], purpose=row["purpose"], link_row=row)
         judged = {"id": ident, "algorithm": -7, "key": {"x": "KEYX", "y": "KEYY"}, "count": 0,
                   "backup_eligible": True, "backed_up": True}
-        return self.access.store_passkey(pending, judged)
+        return self.access.store_passkey(pending, judged, previous=previous)
 
     def passkeys_on(self):
         """The site in passkey mode with one passkey of the owner. Returns the cookie of its session."""
@@ -230,9 +232,13 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(self.refused("key", *more, answer=answer), "failed" if answer == "y\n" else "cancelled")
         self.assertIn("2 passkeys", self.errors, "the question says what goes")
         for what, options in (("an output that takes nothing", {"out": FullDisk()}),
-                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME})):
+                              ("a site with no name for a passkey", {"passkeys_missing": NO_PASSKEY_NAME}),
+                              ("no openssl", {"passkeys_missing": NO_OPENSSL.format(path=DEFAULT_OPENSSL)}),
+                              ("an openssl that fails", {"openssl_proves": False})):
             with self.subTest(what):
                 self.assertEqual(self.refused("key", "--account", self.owner, answer="y\n", **options), "failed")
+        with self.subTest("enroll-device with an openssl that fails"):
+            self.assertEqual(self.refused("enroll-device", "--account", self.owner, openssl_proves=False), "failed")
         with self.subTest("the mode changes while key runs"), patch.object(Access, "mode", return_value="link"):
             self.assertEqual(self.refused("key", "--account", self.owner), "failed")
         if not ROOT:
@@ -274,7 +280,8 @@ class TerminalTests(unittest.TestCase):
         _, out, _, _ = self.run_command("enroll-device")
         row, word = self.link_row(out)
         self.assertEqual((row["purpose"], word), ("session", "key"))
-        self.assertTrue(self.access.allows(self.access.redeem(LINK.match(out)[2])))
+        from_link = self.access.redeem(LINK.match(out)[2])
+        self.assertTrue(self.access.allows(from_link))
 
         code, out, _, _ = self.run_command("passkeys on")
         self.assertEqual((code, self.link_row(out)[0]["purpose"]), (0, "mode-change"), self.errors)
@@ -285,7 +292,37 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(offer["publicKey"]["excludeCredentials"], [])
         self.assertTrue(self.access.allows(self.make_passkey(out, "cred-9")))
         self.assertEqual(self.stored()["sign_in"]["mode"], "passkey")
-        self.assertFalse(self.access.allows(session), "the owner's old sessions end with the mode")
+        self.assertFalse(self.access.allows(from_link), "a session that has no passkey ends with the mode")
+        self.assertTrue(self.access.allows(session), "a session that a passkey made stays")
+
+    def test_full_owner_can_recover_from_emergency_link_mode(self):
+        session = self.passkeys_on()
+        for number in range(1, MAX_PASSKEYS):
+            code, out, _, _ = self.run_command("enroll-device")
+            self.assertEqual(code, 0, self.errors)
+            session = self.make_passkey(out, f"cred-{number}", previous=session)
+        self.assertTrue(self.access.allows(session))
+        self.refused("passkeys off", answer="y\n")
+        code, _, _, _ = self.run_command("passkeys off", "--emergency", answer="y\n")
+        self.assertEqual((code, self.access.mode()), (0, "link"), self.errors)
+        code, out, _, _ = self.run_command("enroll-device")
+        self.assertEqual(code, 0, self.errors)
+        from_link = self.access.redeem(LINK.match(out)[2])
+        self.assertTrue(self.access.allows(from_link))
+
+        self.refused("passkeys on")
+        self.refused("passkeys on", "--reset-passkeys", answer="n\n")
+        self.assertTrue(self.access.allows(session))
+        self.assertTrue(self.access.allows(from_link))
+
+        code, out, _, _ = self.run_command("passkeys on", "--reset-passkeys", answer="y\n")
+        self.assertEqual((code, self.access.mode()), (0, "link"), self.errors)
+        self.assertFalse(self.access.allows(session))
+        self.assertTrue(self.access.allows(from_link))
+        self.assertTrue(self.access.allows(self.make_passkey(out, "cred-new")))
+        self.assertEqual(self.access.mode(), "passkey")
+        self.assertEqual(self.access.account_passkeys(self.owner), ("cred-new",))
+        self.assertFalse(self.access.allows(from_link))
 
     @staticmethod
     def forget_answers():

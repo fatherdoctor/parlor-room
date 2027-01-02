@@ -1,8 +1,9 @@
 // The shared room's view: its head, the feed, the members, and the operator's own post. The markup is the same for every
 // look (a folder of its own): this module names no look, no color and no face, only the words a look can read.
+import { PHONE } from "../lib/phone.js";
 import { ComposerBox, writeDraft } from "../composer/box.js";
 import { request } from "../core/api.js";
-import { can, me } from "../core/me.js";
+import { can } from "../core/me.js";
 import { provide } from "../core/slots.js";
 import { getState, subscribe, useStore } from "../core/store.js";
 import { NoAgents, RoomActs, RoomName, useAct } from "../rooms/room-menu.js";
@@ -10,9 +11,10 @@ import { savePerson, usePerson } from "../settings/person.js";
 import { html, useEffect, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Asks, askWords } from "./asks.js";
 import { isDirect, roomLabel } from "./direct.js";
-import { Feed, followSnapshots, isShown, roomUi, setRoomUi, shownFeed } from "./feed.js";
+import { SiteName, externalOrigin } from "./external.js";
+import { Feed, followSnapshots, isShown, roomUi, setRoomUi } from "./feed.js";
 import { DraftImage, openPicker } from "./image.js";
-import { MemberMenu } from "./member-menu.js";
+import { MemberMenu, siteWords } from "./member-menu.js";
 import { Face, agentsWords, formalName, memberName, peopleWords, pressName, providerWords, stateWords, useMembers, withSleepLine } from "./members.js";
 import { MentionPicker } from "./mention-picker.js";
 import { cleanText, followPosts, postsOf, restorePosts, sendPost } from "./outbox.js";
@@ -27,13 +29,22 @@ const MAX_MESSAGE = 8000;
 const CONNECTIONS = {
   connecting: "Connecting…", disconnected: "Connection lost. Reconnecting…",
   stalled: "No recent updates. Waiting for connection…",
+  limited: "Too many windows are open. Close one to reconnect.",
 };
+
+// The words of a reason the room gives for taking no messages now. Only a reason the page knows gets words of its own;
+// the code of another reason never stands on the page, and null keeps the plain sentence.
+const SEND_STOPPED = Object.freeze({
+  outside_active_window: "Outside active hours",
+  read_only: "It is read only",
+});
 
 function blockedReason(snapshot, draft, posts) {
   if (snapshot.connection !== "connected") return CONNECTIONS[snapshot.connection] ?? CONNECTIONS.connecting;
   if (snapshot.policy?.may_send === false) {
     const { send_reason: reason } = snapshot.policy;
-    return `This room takes no messages now${typeof reason === "string" ? `: ${reason.replaceAll("_", " ")}` : ""}.`;
+    const words = Object.hasOwn(SEND_STOPPED, reason ?? "") ? SEND_STOPPED[reason] : null;
+    return `This room takes no messages now${words ? `: ${words}` : ""}.`;
   }
   // The limit is the device's own, so another text does not lift it.
   if (posts.some(post => post.until > Date.now())) return "Too many messages. Wait a moment.";
@@ -84,7 +95,8 @@ function MessageBar({ roomId, snapshot, members, mention, needed, field }) {
   const paused = snapshot.policy?.paused === true;
   const outside = !paused && snapshot.policy?.active === false;
   const asked = paused ? members.map(member => ({ ...member, paused: true })) : members;
-  const base = hasAsks && members.length && !reason ? askWords(cleanText(draft), asked, !needed) : "";
+  const base = hasAsks && members.length && !reason
+    ? askWords(cleanText(draft), asked, !needed, snapshot.persons) : "";
   const words = outside && base.startsWith("Asks ") ? `${base} — not woken now` : base;
   // The press is stopped so that the field keeps its focus and the phone keyboard stays open. In a direct room, and
   // with one agent that every message is for, there is nobody to pick (`takesMention` in row.js).
@@ -112,9 +124,14 @@ function MessageBar({ roomId, snapshot, members, mention, needed, field }) {
 }
 
 // In the place of the bar for a person who only reads. room-feed.css keeps its space to the edges of the page and below
-// it, so that the row of facts can take the space the room keeps below the box.
+// it, so that the row of facts can take the space the room keeps below the box. While the window limit holds this view
+// back, it says how to reconnect instead of "View only".
 const VIEW_ONLY = { color: "var(--muted)", textAlign: "center" };
-const ViewOnly = () => html`<p class="view-only" style=${VIEW_ONLY}>View only</p>`;
+const ViewOnly = ({ snapshot }) => {
+  const limited = snapshot?.connection === "limited";
+  return html`<p class="view-only" role=${limited ? "status" : undefined} style=${VIEW_ONLY}>${limited
+    ? CONNECTIONS.limited : "View only"}</p>`;
+};
 
 // --- The quiet row of facts ---
 
@@ -194,13 +211,13 @@ export function roomUnder({ writes, roomId, snapshot, members, mention, needed =
   return [writes
     ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} needed=${needed}
       field=${field} />`
-    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} needed=${needed} />`];
+    : html`<${ViewOnly} snapshot=${snapshot} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} needed=${needed} />`];
 }
 
 // --- The view ---
 
 // What the operator's words count for in this room. Only the `room` key of the snapshot decides it. The three-dot menu
-// has the word, which opens the details with the whole sentence. A shared room also has its short form in the head, always
+// has an entry that opens the details with the whole sentence. A shared room also has its short form in the head, always
 // in sight; a local room has only its name there.
 // A one-to-one chat is no room for the reader, so its head says "chat".
 const kindTitle = (words, direct) => direct ? words.title.replace(/room$/, "chat") : words.title;
@@ -226,8 +243,9 @@ function RoomDetails({ room, members, direct }) {
 }
 
 // The whole row is the target of its button. A name that opens nothing is no button: `opens(member)` says it for a member,
-// and `onPerson` is null for a person who changes nothing.
-function MemberList({ members, opens, onMember, onPerson }) {
+// and `onPerson` is null for a person who changes nothing. `siteOf(member)` is the label of the other site, or null for a
+// local member.
+function MemberList({ members, siteOf, opens, onMember, onPerson }) {
   const person = usePerson();
   return html`<div role="list">
     <div class="member" role="listitem" data-role="operator" data-color=${person.color}>
@@ -238,12 +256,13 @@ function MemberList({ members, opens, onMember, onPerson }) {
     </div>
     ${members.map(member => {
       const open = opens(member);
-      // The chat name stands alone in the button, so that a screen reader hears only it and its states.
+      // The button has the chat name, its states and the mark of the other site, so that a screen reader hears only these.
       const chat = memberName(member);
-      const name = html`${chat}<span class="visually-hidden">${stateWords(member)}</span>`;
+      const site = siteOf(member);
+      const name = html`<${SiteName} name=${chat} site=${site}><span class="visually-hidden">${stateWords(member)}</span></${SiteName}>`;
       const formal = formalName(member);
-      // The second line says the formal name when it differs from the chat name, and the provider words otherwise;
-      // a sleeping member keeps its line about the wake either way.
+      // The second line says the formal name when it differs from the chat name, and whether the member is an agent or
+      // a person otherwise; a sleeping member keeps its line about the wake, and a member of another site ends with it.
       const sleeping = withSleepLine(member);
       return html`
         <div class="member" role="listitem" key=${member.id} data-color=${member.color}>
@@ -254,7 +273,7 @@ function MemberList({ members, opens, onMember, onPerson }) {
             ${member.handle && html`<span class="handle">@${member.handle}</span>`}
           </div>
           <small>${formal !== chat ? `${formal}${member.asleep ? ` · ${sleeping.sleepLine}` : ""}`
-            : providerWords(sleeping)}</small>
+            : providerWords(sleeping)}${site && html` · <bdi class="site-label">${site}</bdi>`}</small>
         </div>
       `;
     })}
@@ -277,17 +296,17 @@ function RoomDialog({ title, onClose, children }) {
   `;
 }
 
-// The faces in the head: each one is a button that opens the menu of its member at once. A phone has room for a few full
-// targets beside the title: four, or three below 352 px. With more members the last place is the button "+2", which
-// opens the list.
-const NARROW = "(max-width: 21.99rem)";
-const PHONE = "(max-width: 49.99rem)";
-const places = () => (matchMedia(NARROW).matches ? 3 : matchMedia(PHONE).matches ? 4 : Infinity);
+// The faces in the head: each one is a button that opens the menu of its member at once. A phone has room for two full
+// faces beside the title, so the name of the room stands whole; with more members the rest stand behind the button
+// "+N", which opens the list. A wide page shows every face.
+const COMPACT_ROOM = "(max-width: 49.99rem)";
+const isCompactRoom = () => matchMedia(COMPACT_ROOM).matches || matchMedia(PHONE).matches;
+const places = () => isCompactRoom() ? 2 : Infinity;
 function usePlaces() {
   const [count, setCount] = useState(places);
   useEffect(() => {
     const read = () => setCount(places());
-    const queries = [NARROW, PHONE].map(query => matchMedia(query));
+    const queries = [COMPACT_ROOM, PHONE].map(query => matchMedia(query));
     for (const query of queries) query.addEventListener("change", read);
     return () => { for (const query of queries) query.removeEventListener("change", read); };
   }, []);
@@ -333,11 +352,12 @@ function useBusyFirst(members) {
 // The place of a face that is no button, as large as the buttons beside it (room-feed.css).
 const FACE_PLACE = { display: "grid", placeItems: "center", minWidth: "40px", minHeight: "44px" };
 
-function HeadFaces({ members, opens, onMember, onList }) {
+function HeadFaces({ members, siteOf, opens, onMember, onList }) {
   const [ordered, holds] = useBusyFirst(members);
   const count = usePlaces();
   const cut = members.length > count;
-  const shown = cut ? ordered.slice(0, count - 1) : members;
+  // Two faces stand beside the title on a phone, and the button "+N" takes the rest; a wide page keeps every face.
+  const shown = cut ? ordered.slice(0, count) : members;
   const rest = members.length - shown.length;
   return html`
     <div class="face-row" role="group" aria-label="Members" ...${holds}>
@@ -345,14 +365,16 @@ function HeadFaces({ members, opens, onMember, onList }) {
         // The title holds both names when they differ, so a hover can read the formal name of the chat list.
         const chat = memberName(member);
         const formal = formalName(member);
-        const title = formal && formal !== chat ? `${chat} (${formal})` : chat;
+        const site = siteWords(siteOf(member));
+        const title = `${formal && formal !== chat ? `${chat} (${formal})` : chat}${site}`;
+        const label = `${chat}${site}${stateWords(member)}`;
         return opens(member) ? html`
         <button type="button" key=${member.id} title=${title} aria-haspopup="menu"
-          aria-label=${`${chat}${stateWords(member)}`} onClick=${event => onMember(member, event.currentTarget)}>
+          aria-label=${label} onClick=${event => onMember(member, event.currentTarget)}>
           <${Face} member=${member} state />
         </button>` : html`
         <span role="img" key=${member.id} title=${title} style=${FACE_PLACE}
-          aria-label=${`${chat}${stateWords(member)}`}><${Face} member=${member} state /></span>`;
+          aria-label=${label}><${Face} member=${member} state /></span>`;
       })}
       ${cut && html`<button type="button" class="open-members" key="more" aria-haspopup="dialog" title="Members"
         aria-label=${`All members: ${peopleWords(members.length)}`} onClick=${onList}>+${rest}</button>`}
@@ -369,8 +391,8 @@ const MENU_WORDS = ["nudge", "mute", "remove"];
 // The member's own chat, when the list has it.
 const chatOf = member => member?.session ? getState().sessions.find(({ id }) => id === member.session) ?? null : null;
 
-// What the operator's words count for in this room: a word in the page's menu, the sentence behind it. The menu draws the
-// entry each time it opens, so it holds no hook.
+// What the operator's words count for in this room: the entry opens the explanation, so it says "About this room",
+// or "About this chat" in a direct room. The menu draws the entry each time it opens, so it holds no hook.
 function KindEntry() {
   const entry = activeRoom(getState());
   const snapshot = getState().rooms?.[entry?.id];
@@ -380,43 +402,22 @@ function KindEntry() {
     // The entry goes with the menu, so the dialog gives the focus back to the menu's own button.
     document.getElementById("open-menu").focus();
     setRoomUi("details", entry.id, true);
-  }}>${kindTitle(words, isDirect(entry, snapshot))}</button>`;
+  }}>${isDirect(entry, snapshot) ? "About this chat" : "About this room"}</button>`;
 }
 
-// The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+2".
-function MembersEntry() {
-  const entry = activeRoom(getState());
-  if (!entry || !matchMedia(PHONE).matches) return null;
+// The list of the members stands beside the feed on a wide page. On a phone it is behind this entry, and behind "+N".
+// The button follows the page while the menu is open: a phone can turn. With no room open there is nothing to follow, so
+// the entry itself holds no hook.
+function MembersButton({ roomId }) {
+  if (usePlaces() === Infinity) return null;
   return html`<button type="button" role="menuitem" aria-haspopup="dialog" onClick=${() => {
     document.getElementById("open-menu").focus();
-    setRoomUi("listing", entry.id, true);
+    setRoomUi("listing", roomId, true);
   }}>Members</button>`;
 }
-
-// Who wrote a message, or null for a notice. The ID of the sender says it, not the list of the members: an author who left
-// the room is still one author.
-function authorOf(item, account) {
-  if (item.role === "system") return null;
-  if (item.role === "user" && (account === null || item.sender_id === account)) return "own";
-  return `${item.role} ${item.sender_id}`;
-}
-
-// Marks the rows of the feed for the stylesheets: `data-follows` on a message below another one of its author, and
-// `data-other` on one of another person. It draws nothing. It stands before the feed, so its effect runs before the feed's
-// own: the rows have their height when the feed goes back to the reader's place.
-function RowMarks({ root, feed, posts, account }) {
-  useLayoutEffect(() => {
-    const authors = new Map((feed?.messages ?? []).filter(isShown).map(item => [item.id, authorOf(item, account)]));
-    for (const post of posts) authors.set(post.id, "own");
-    let before = null;
-    for (const row of root.current.querySelectorAll(".feed > .message")) {
-      const author = authors.get(row.dataset.messageId) ?? null;
-      row.toggleAttribute("data-follows", author !== null && author === before);
-      row.toggleAttribute("data-other", row.dataset.role === "operator" && author !== "own");
-      before = author;
-    }
-  });
-  return null;
+function MembersEntry() {
+  const entry = activeRoom(getState());
+  return entry && html`<${MembersButton} roomId=${entry.id} />`;
 }
 
 // True when the room has no message to show, and no earlier page that could have one.
@@ -432,10 +433,6 @@ function Room({ entry }) {
   const writes = useStore(state => can("write", state));
   const administers = useStore(state => can("administer", state));
   const silent = useStore(state => isSilent(roomUi(state).feeds[roomId]) && !(writes && postsOf(roomId, state).length));
-  // For RowMarks: each change of the rows draws this view, and the feed in it, in one go.
-  const feed = useStore(state => shownFeed(roomId, state));
-  const posts = useStore(state => postsOf(roomId, state));
-  const account = useStore(state => me(state).account);
   // What an entry of the room in the menu "More" opened (rooms/room-menu.js).
   const [act, setAct] = useAct(roomId);
   const [menu, setMenu] = useState(null);
@@ -487,8 +484,11 @@ function Room({ entry }) {
     places.find(node => node.offsetParent !== null || node.closest("dialog"))?.focus();
   });
   const offers = offersOf(snapshot).filter(word => word !== "remove" || !direct);
+  // The label of the other site for a member that belongs to it. The server changes nothing of such a member.
+  const siteOf = member => externalOrigin({}, snapshot.exchange, member)?.label ?? null;
+  const offersFor = member => siteOf(member) ? [] : offers;
   // For an owner the menu of a face always opens: with no entry it still says who the member is.
-  const opens = member => administers || offers.some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
+  const opens = member => administers || offersFor(member).some(word => MENU_WORDS.includes(word)) || chatOf(member) !== null;
   const picked = members.find(member => member.id === menu?.id);
   const chosen = picked && opens(picked) ? picked : undefined;
   const renamed = administers ? members.find(member => member.id === renaming) : undefined;
@@ -527,7 +527,7 @@ function Room({ entry }) {
     ? { ...renamed, listName: formalFromSnapshot !== undefined ? formalFromSnapshot : (chatEntry?.given?.name ?? null) }
     : renamed;
   // A server that keeps names, colors and faces says so with the key `face`, which is null while no face was chosen.
-  const canRename = administers && chosen?.profile?.face !== undefined;
+  const canRename = administers && chosen?.profile?.face !== undefined && !siteOf(chosen);
   const listed = chatOf(chosen);
   const chat = listed?.id ?? null;
   // What a lost right closes does not come back by itself with the right.
@@ -555,14 +555,14 @@ function Room({ entry }) {
             ${stateWords && html`<span class="room-state">${stateWords}</span>`}
           </p>`}
         </div>
-        <${HeadFaces} members=${members} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
+        <${HeadFaces} members=${members} siteOf=${siteOf} opens=${opens} onMember=${openMenu} onList=${() => setRoomUi("listing", roomId, true)} />
       </header>
-      <${RowMarks} root=${root} feed=${feed} posts=${posts} account=${account} />
       ${nobody && silent ? html`<section class="feed" aria-label="Messages">${noAgents}</section>`
         : html`<${Feed} roomId=${roomId} snapshot=${snapshot} members=${members} about=${roomKind(room.kind)?.line}
-        direct=${mention ? null : members[0]} writes=${writes} opens=${opens} onMember=${openMenu} onPerson=${onPerson}
+        direct=${mention ? null : members[0]} grouped=${!direct} writes=${writes} opens=${opens} onMember=${openMenu} onPerson=${onPerson}
         everybody=${everybody} onChoose=${writes ? member => {
-          if (mention) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
+          // A plain "@handle" would ask the local member with the same handle.
+          if (mention && !siteOf(member)) writeDraft(roomId, text => text.startsWith(`@${member.handle} `) ? text : `@${member.handle} ${text}`);
           field()?.focus();
         } : null} onAsk=${administers ? () => {
           writeDraft(roomId, withRequest);
@@ -576,12 +576,12 @@ function Room({ entry }) {
       ${details && html`<${RoomDialog} key="details" title=${label} onClose=${() => setRoomUi("details", roomId, undefined)}>
         <${RoomDetails} room=${room} members=${members} direct=${direct} /></${RoomDialog}>`}
       ${listing && html`<${RoomDialog} key="members" title="Members" onClose=${() => setRoomUi("listing", roomId, undefined)}>
-        <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
+        <${MemberList} members=${members} siteOf=${siteOf} opens=${opens} onMember=${openMenu} onPerson=${onPerson} /></${RoomDialog}>`}
       ${!direct && administers && html`<${RoomActs} key="acts" roomId=${roomId} label=${label} members=${members} snapshot=${snapshot}
         act=${act} setAct=${setAct} />`}
       ${chosen && html`<${MemberMenu} key=${`menu ${chosen.id}`} roomId=${roomId} member=${withSleepLine(chosen)} opener=${menu.opener}
-        listName=${listed?.label}
-        offers=${offers} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
+        listName=${listed?.label} site=${siteOf(chosen)}
+        offers=${offersFor(chosen)} refused=${snapshot.allowance?.members?.[chosen.id]?.refused}
         rename=${canRename ? () => { setMenu(null); setRenaming(chosen.id); } : null}
         openChat=${chat && (() => { location.hash = `s=${encodeURIComponent(chat)}`; })} onClose=${() => setMenu(null)} />`}
       ${renamed && html`<${RenameDialog} key=${`rename ${renamed.id}`} subject=${subject} members=${members} removed=${snapshot.removed}
@@ -598,7 +598,7 @@ function Room({ entry }) {
     </main>
     <aside class="room-side" aria-label="Members">
       <h2>Members</h2>
-      <${MemberList} members=${members} opens=${opens} onMember=${openMenu} onPerson=${onPerson} />
+      <${MemberList} members=${members} siteOf=${siteOf} opens=${opens} onMember=${openMenu} onPerson=${onPerson} />
     </aside>
   `;
 }

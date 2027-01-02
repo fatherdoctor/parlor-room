@@ -141,8 +141,9 @@ test("an image has its words and its place before it loads, and the feed does no
       assert.equal(await image.getAttribute("loading"), "lazy");
       assert.equal(await image.getAttribute("src"), `/api/room/image?room=desk&id=${hexId("5f", index + 6)}`);
       const box = await image.boundingBox();
-      assert.ok(box.width > 20 && Math.abs(box.width / box.height - width / height) < 0.1, `${width}x${height}: ${JSON.stringify(box)}`);
-      assert.ok(box.height <= 22 * 16 + 1 && box.width <= width, "it is not larger than its limit or itself");
+      const words = `${width}x${height}: ${JSON.stringify(box)}`;
+      assert.ok(box.width > 20 && box.width <= Math.min(width, 22 * 16 * width / height) + 1, words);
+      assert.ok(Math.abs(box.height - Math.min(12 * 16, box.width * height / width)) <= 1, words);
     }
     const layout = () => page.locator(".feed").evaluate(node => [node.scrollHeight, node.scrollTop,
       ...Array.from(node.querySelectorAll(".message"), row => row.getBoundingClientRect().top)]);
@@ -166,22 +167,83 @@ test("an image has its words and its place before it loads, and the feed does no
   }, { serve: route => { waiting.push(route); } });
 });
 
-test("an image opens at its full size in the page, and closing it returns to the image", async () => {
-  await withRoom(async ({ page, emit }) => {
-    await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1, 3000, 3000) }));
-    await page.getByRole("button", { name: "Image from You" }).click();
-    const view = page.locator("dialog.image-view[open]");
-    await view.waitFor();
-    assert.equal(await view.getAttribute("aria-label"), "Image from You");
-    const full = await view.locator("img").boundingBox();
-    assert.deepEqual([full.width, full.height], [3000, 3000]);
-    const outer = await view.boundingBox();
-    assert.ok(outer.width <= 1280 && outer.height <= 720, "the view stays in the window and its image scrolls");
-    assert.ok(await view.locator(".image-scroll").evaluate(node => node.scrollHeight > node.clientHeight));
-    await view.getByRole("button", { name: "Close" }).click();
-    await view.waitFor({ state: "detached" });
-    assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true);
+for (const [viewport, limit] of [[{ width: 390, height: 844 }, 130], [{ width: 1280, height: 800 }, 192]]) {
+  test(`an image has a low height and its full width, sent or on its way: ${viewport.width} px`, async () => {
+    const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= 1, `${words}: ${value}, not ${expected}`);
+    // `kept` is the width that the image had before its height got a limit; without it the bubble decides.
+    const table = [
+      { name: "a tall screenshot", size: [390, 844], kept: 22 * 16 * 390 / 844 },
+      { name: "a wide photo", size: [1600, 400] },
+      { name: "a tiny picture", size: [60, 48], kept: 60 },
+    ].flatMap(shape => [{ ...shape, make: own }, { ...shape, make: message }]);
+    await withRoom(async ({ page, emit }) => {
+      await until(() => page.evaluate(() => Boolean(document.documentElement.dataset.look)), "the look");
+      const messages = table.map(({ make }, index) => make(index + 1));
+      await emit(snapshotOf(messages, Object.fromEntries(table.map(({ size }, index) =>
+        [messages[index].id, record(index + 1, ...size)]))));
+      for (const [index, { name, size: [width, height], kept }] of table.entries()) {
+        const words = `${name}, ${messages[index].role}`;
+        const box = await page.locator(`[data-seq="${index + 1}"] .image img`).boundingBox();
+        if (kept) near(box.width, kept, `${words}, the width`);
+        else assert.ok(box.width > viewport.width / 2, `${words}, the width: ${box.width}`);
+        near(box.height, Math.min(limit, box.width * height / width), `${words}, the height`);
+      }
+
+      // The picture of a message that the room does not have yet: a square of 160 pixels.
+      await addImage(page, large);
+      await field(page).fill("Look at this");
+      await field(page).press("Enter");
+      const local = page.locator('.message[data-role="operator"] .image canvas');
+      await local.waitFor();
+      const box = await local.boundingBox();
+      near(box.width, 160, "on its way, the width");
+      near(box.height, Math.min(limit, 160), "on its way, the height");
+    }, { viewport });
   });
+}
+
+// The view is the one of a chat: tests/test_large_picture.js has the rest of it.
+test("an image opens whole in a view that covers the window, and closing it returns to the image", async () => {
+  await withRoom(async ({ page, emit }) => {
+    await emit(snapshotOf([own(1)], { [hexId("aa", 1)]: record(1) }));
+    const view = page.locator("dialog.image-view[open]");
+    const image = view.locator("img");
+    const width = async () => Math.round((await image.boundingBox()).width);
+    for (const [name, close] of [
+      ["the button", () => view.getByRole("button", { name: "Close" }).click()],
+      ["Escape", () => page.keyboard.press("Escape")],
+      ["the back key", () => page.evaluate(() => window.history.back())],
+      ["a click beside the image", () => page.mouse.click(20, 820)],
+    ]) {
+      await page.getByRole("button", { name: "Image from You" }).click();
+      await view.waitFor();
+      assert.equal(await view.getAttribute("aria-label"), "Image from You");
+      assert.equal(await view.getByRole("heading").count(), 0, "there is no head");
+      assert.deepEqual(await view.boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
+      await until(() => image.evaluate(node => node.naturalWidth > 0), "the image");
+      const whole = await image.boundingBox();
+      assert.deepEqual([whole.x, whole.y, whole.width, whole.height].map(Math.round), [0, 227, 390, 390]);
+      assert.equal(await image.evaluate(node => getComputedStyle(node).borderTopLeftRadius), "0px", "no corner is cut");
+      const button = await view.getByRole("button", { name: "Close" }).boundingBox();
+      assert.deepEqual([button.width, button.height], [44, 44]);
+      await page.mouse.dblclick(195, 422);
+      await until(async () => await width() === 975, "the double click");
+      assert.deepEqual(await view.getByRole("button", { name: "Close" }).boundingBox(), button);
+      await page.mouse.dblclick(195, 422);
+      await until(async () => await width() === 390, "the next double click");
+      await close();
+      await view.waitFor({ state: "detached" });
+      await until(() => page.evaluate(() => !window.history.state?.largePicture), "the history");
+      assert.equal(await page.locator(".image-open").evaluate(node => node === document.activeElement), true, name);
+    }
+    await page.getByRole("button", { name: "Image from You" }).click();
+    await view.waitFor();
+    await image.evaluate(node => node.dispatchEvent(new Event("error")));
+    const missing = view.getByText("Picture not available");
+    await missing.waitFor();
+    assert.equal(await missing.evaluate(node => getComputedStyle(node).color), "rgb(255, 255, 255)");
+    await view.getByRole("button", { name: "Close" }).click();
+  }, { viewport: { width: 390, height: 844 } });
 });
 
 test("a removed image is words, and one that did not load can be loaded again", async () => {
@@ -273,9 +335,10 @@ test("a second try keeps the client_msg_id and the upload; the next message has 
     await field(page).press("Enter");
     await until(() => count("send") === 1, "the send");
     await again(page).waitFor();
-    assert.equal(await again(page).textContent(), "Not sent. Tap to try again");
+    assert.equal(await again(page).textContent(), "Not sent. Check options");
     const first = calls.at(-1)[1];
     await again(page).click();
+    await page.getByRole("menuitem", { name: "Send again" }).click();
     await until(() => count("send") === 2, "the second try");
     assert.deepEqual(calls.at(-1)[1], first);
     assert.equal(count("upload"), 1);
@@ -292,21 +355,140 @@ test("a second try keeps the client_msg_id and the upload; the next message has 
   }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
 });
 
-test("a reload during a send keeps the text and says that the picture is lost", async () => {
+// After an upload that worked and a send that the room refused, Edit looks at the box. One table of its three
+// shapes: a photo of the next message alone, a text alone, and an empty box. Edit sends nothing in every one.
+test("Edit keeps a photo and its caption together, and a box that holds either stays", async () => {
+  const table = [
+    { box: "a second photo alone", put: async page => {
+      await addImage(page, large);
+      await draft(page).locator("canvas").waitFor();
+    } },
+    { box: "text alone", put: async page => { await field(page).fill("A text of its own"); } },
+    { box: "an empty box", put: async () => {} },
+  ];
+  for (const { box, put } of table) {
+    await withRoom(async ({ page, emit, count }) => {
+      await emit(fixture);
+      await addImage(page, small);
+      await field(page).fill("The first caption");
+      await field(page).press("Enter");
+      await until(() => count("send") === 1, "the send");
+      await again(page).waitFor();
+      await put(page);
+      await again(page).click();
+      const menu = page.getByRole("dialog", { name: "Not sent" });
+      await menu.getByRole("menuitem", { name: "Edit" }).click();
+      if (box === "an empty box") {
+        await menu.waitFor({ state: "detached" });
+        await until(() => field(page).inputValue().then(value => value === "The first caption"), "the caption");
+        await draft(page).getByRole("button", { name: "Remove the image" }).waitFor();
+        assert.equal(await again(page).count(), 0, "the row of the message goes");
+      } else {
+        await menu.getByText("Send or clear your draft first.").waitFor();
+        assert.equal(await field(page).inputValue(), box === "text alone" ? "A text of its own" : "", box);
+        assert.equal(await draft(page).locator("canvas").count(), box === "a second photo alone" ? 1 : 0, box);
+        assert.equal(await again(page).count(), 1, "the row of the message stays");
+      }
+      assert.deepEqual([count("upload"), count("send")], [1, 1], `${box}: Edit sends nothing`);
+    }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
+  }
+});
+
+// A message with text and no photo: its refusal has no photo to bring back, so Edit leaves the box with no image group.
+test("Edit of a refused text-only message brings the caption back and leaves no image in the box", async () => {
   await withRoom(async ({ page, emit, count }) => {
     await emit(fixture);
-    await addImage(page, small);
-    await field(page).fill("Look at this");
+    await field(page).fill("Just words");
     await field(page).press("Enter");
     await until(() => count("send") === 1, "the send");
-    await page.reload();
-    await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
-    await emit(fixture);
     await again(page).waitFor();
-    assert.equal(await again(page).textContent(), "Not sure it arrived. Tap to try again. The picture is lost");
-    assert.equal(await page.locator('.message[data-role="operator"]').last().locator(".copy").textContent(), "Look at this");
-    assert.equal(await field(page).inputValue(), "");
-  }, { send: () => new Promise(() => {}) });
+    await again(page).click();
+    const menu = page.getByRole("dialog", { name: "Not sent" });
+    await menu.getByRole("menuitem", { name: "Edit" }).click();
+    await menu.waitFor({ state: "detached" });
+    await until(() => field(page).inputValue().then(value => value === "Just words"), "the caption");
+    assert.equal(await draft(page).count(), 0, "no image group at all");
+    assert.equal(await again(page).count(), 0, "the row of the message goes");
+    assert.deepEqual([count("upload"), count("send")], [0, 1], "Edit sends nothing");
+  }, { send: route => route.fulfill({ status: 409, json: { error: "other" } }) });
+});
+
+// A reload loses the local picture. Whether the room can have the message is another question, and only a message whose
+// request got no answer warns about it. `leave` brings the message with the photo to the state that the reload meets.
+test("a reload keeps the text of a message with a photo, and warns only when the room may have it", async () => {
+  const caption = "What is on this one?";
+  const row = page => page.locator('.feed .message[data-role="operator"]').filter({ hasText: caption });
+  const post = async (page, text) => {
+    await field(page).fill(text);
+    await field(page).press("Enter");
+  };
+  const postPhoto = async page => {
+    await addImage(page, small);
+    await post(page, caption);
+  };
+  const silent = () => new Promise(() => {});
+  const table = [
+    { name: "a pending send", warns: true, send: silent, leave: async ({ page, count }) => {
+      await postPhoto(page);
+      await until(() => count("send") === 1, "the send");
+    } },
+    { name: "a new try that waits behind another post", warns: true,
+      send: (route, count) => count <= 4 ? route.abort() : silent(), leave: async ({ page, count }) => {
+        await postPhoto(page);
+        await again(row(page)).waitFor({ timeout: 20000 });
+        await post(page, "Another post");
+        await until(() => count("send") === 5, "the other post");
+        await again(row(page)).click();
+        await page.getByRole("menuitem", { name: "Send again" }).click();
+        await again(row(page)).waitFor({ state: "detached" });
+      } },
+    { name: "a queued post that never left", warns: false, send: silent, leave: async ({ page, count }) => {
+      await post(page, "Another post");
+      await until(() => count("send") === 1, "the other post");
+      await postPhoto(page);
+      await row(page).waitFor();
+      assert.equal(count("upload"), 0, "the photo waits");
+    } },
+    { name: "a definite refusal", warns: false,
+      send: route => route.fulfill({ status: 409, json: { error: "other" } }), leave: async ({ page }) => {
+        await postPhoto(page);
+        await again(row(page)).waitFor();
+      } },
+  ];
+  for (const { name, warns, send, leave } of table) {
+    await withRoom(async ({ page, emit, calls, count }) => {
+      await emit(fixture);
+      await leave({ page, count });
+      const sends = count("send");
+      // The second reload reads what the first one wrote.
+      for (let reload = 0; reload < 2; reload++) {
+        await page.reload();
+        await until(() => page.evaluate(() => Boolean(window.testStream)), "the stream");
+        await emit(fixture);
+        await again(row(page)).waitFor();
+      }
+      const title = warns ? "Not sure it arrived" : "Not sent";
+      assert.equal(await again(row(page)).textContent(), `${title}. Check options`, name);
+      assert.equal(await row(page).locator(".receipt").getAttribute("data-word"), warns ? "Not sure" : "Not sent", name);
+      await again(row(page)).click();
+      const menu = page.getByRole("dialog", { name: title, exact: true });
+      const reason = await menu.locator("#not-sent-reason").textContent();
+      assert.match(reason, /picture/i, name);
+      assert.equal(/look at the room/i.test(reason), warns, `${name}: ${reason}`);
+      assert.equal(await menu.getByRole("menuitem", { name: "Send again" }).count(), 0, name);
+      assert.equal(await field(page).inputValue(), "", name);
+      assert.equal(count("send"), sends, `${name}: a reload sends nothing`);
+      if (!warns) return;
+
+      // The room took the first request after all.
+      const { client_msg_id } = calls.find(([kind, body]) => kind === "send" && body.text === caption)[1];
+      const seq = fixture.messages.at(-1).seq + 1;
+      const late = own(seq, { text: caption, client_msg_id });
+      await emit({ ...fixture, messages: [...fixture.messages, late], images: { ...fixture.images, [late.id]: record(seq) } });
+      await again(row(page)).waitFor({ state: "detached" });
+      assert.equal(await row(page).count(), 1, `${name}: one message`);
+    }, { send });
+  }
 });
 
 test("a picture can be pasted or dropped, and a file that the room refuses is named at once", async () => {

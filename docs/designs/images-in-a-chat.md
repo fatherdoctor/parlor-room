@@ -6,10 +6,10 @@ pictures on Claude Code 2.1.355, the app-server of Codex 0.179.0 and agy 1.5.30.
 
 ## 1. What a person sees
 - The "+" of the room stands in the box of a chat too: a photo, a screenshot, a pasted or dropped picture, up to four. Each waits above the
-  text as a small picture with an "x". Text is optional.
+  text as a small picture with an "x". Gemini requires text.
 - The sent bubble shows the pictures over the text. No path and no "[Image #1]" is ever shown. A tap makes a picture large.
 - A picture of the agent stands at its place in the conversation, with its caption. A tap makes it large.
-- "+" is there only when the agent's side says that it takes pictures. An older helper, a session that is only read, and for now Gemini have none.
+- "+" is there only when the agent's side says that it takes pictures. Older helpers and read-only sessions have no picture input.
 
 ## 2. A fault of today that comes first
 
@@ -31,7 +31,7 @@ request on the owner's socket. The owner's side checks them, and writes them int
 |---|---|---|
 | Claude | A pasted path that stands **alone in its paste** turns into `[Image #1]`. Then the text follows in a second paste, then Enter. No permission question | [trial] PNG, JPEG, WebP, GIF, a space in the name, two and more, idle and in a turn |
 | Codex | `localImage` with a path, in `turn/steer` while a turn runs and in `turn/start` when it is idle | [trial] the model saw the colors in both |
-| Gemini | The same as Claude; the sign is a line over the box, `1 media attached`, `2 media attached` | [trial] one, two, and in a turn; no permission question |
+| Gemini | The same as Claude; the sign is a line over the box, `1 media attached`, `2 media attached` | [trial] 20 of 20 pictures arrived with `agy` 1.5.30, including two together and a JPEG, across idle and active turns |
 
 ### One submission, one attempt
 - The page gives each press on Send a **submission ID**; it is the ID of the message in the page's outbox, whose check marks show the state.
@@ -53,7 +53,7 @@ request on the owner's socket. The owner's side checks them, and writes them int
 | The file is deleted after the sign | The picture still arrives |
 | A draft was in the box | Ctrl+S puts it aside. After Enter Claude **brings it back by itself**, also with two lines and in a turn |
 | A draft was in the box, and we stop | Ctrl+U empties the box, Ctrl+S brings the draft back, whole |
-| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | **[open]**, none was tried |
+| **Gemini:** Ctrl+U on an attached picture; a draft in the box; are the copies the same bytes? | [trial] Ctrl+U clears only the text, a draft blocks the send. Small copies had the same bytes, but a PNG screenshot of 581,332 bytes was stored as a JPEG of 221,080 bytes |
 
 A number of signs alone does not say which pictures are sent. So with pictures the gate works **only in a box that it has seen empty**:
 
@@ -74,11 +74,17 @@ A send with pictures has 8 seconds in all; one without keeps its 2.7 seconds and
 in their order, and the time. When the text fits and a name does not, it is `unsure`, never `delivered`.
 
 ### Gemini
+
+A Gemini chat takes one to four pictures with text, as tried with `agy` 1.5.30. Pictures without text are refused.
+While Gemini works, the page says "Send it again in a moment."
+
 The same steps with its own sign, which stands over the box. agy **copies the file under a name of its own** [trial], so its record
-does not name our pictures. The owner's side compares the copies with ours by sha256: it knows the upload folder from the place of its registered
-transcript, and takes only the last part of the name. All fit, in their order: `delivered`. **Else, or when a copy cannot be read, it stays `unsure`,**
-also when text, number and time fit [open]. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
-when the picture stays attached, no more keys, and the next send with pictures is refused. Until the open rows are tried, Gemini has no "+".
+does not name our pictures. It can also save a picture anew, a PNG as a smaller JPEG [trial], so the bytes are no proof. The owner's side pasted the
+pictures itself and looked at the box before Enter, so this is enough for `delivered`: a record that came after the Enter, with our text and the same
+number of pictures, each an image file of the account in the upload folder. That folder is known from the place of the registered transcript, and only
+the last part of a name is taken. **Else, or when a copy cannot be read, it stays `unsure`.** Open sends with the same text and the same number of
+pictures are one group, also with different pictures: the oldest record goes to the oldest send, and with fewer records than sends nothing changes. No way is known to put a draft aside: a box with a draft gives `unsent`. After a stop the guarded Ctrl+U is pressed;
+when the picture stays attached, no more keys, and the next send with pictures is refused.
 
 ### Codex
 - `turn/start` and `turn/steer` say yes to a file that does not exist [trial]. So the file is written and checked before the call.
@@ -100,8 +106,10 @@ the record. Else `404`.
 
 1. The command asks the gate of its session over the owner's socket. The gate takes the process of the caller from the socket, not from its words, and it
    must descend from the agent process of **this** gate (the walk of the room's members [code: `members.Identity`]). Two sessions of one account are two processes.
-2. The transcript has the running tool call already while the command runs [trial]. The gate takes the one open call whose command has
-   `parlor-room show`. None or two: refused, "Run it alone".
+2. The transcript gets the running tool call while the command runs, but it can stand there a moment after the command has started (seen with
+   2.1.358). The gate takes the one open call whose command has `parlor-room show`. Two: refused at once, "Run it alone". None: the gate looks
+   again every 0.1 seconds for at most 2 seconds, with the same checks of owner and process, and holds up no send of a person. Still none:
+   refused, "The call is not in the chat yet. Try again". A record that is cut or too long is refused at once.
 3. The gate reads the picture's bytes from the command, cleans them (at most 5 MiB), writes the file, and keeps the receipt on the disk: a new random ID,
    the session, the ID of the tool call, the sha256. The command prints `Shown in the chat: <id> caption`.
 4. The server sees this line in the answer of a call, and asks **the gate of that session** for the ID **and** the ID of that call. The gate gives the bytes only when
@@ -136,7 +144,7 @@ The owner's folder keeps its files 30 days too: the agent may still need one ("p
 |---|---|
 | An older helper | It names no `pictures` in its status: no "+", and the server refuses such a send. It must never type the text alone |
 | No receipt after Enter | `unsure`. Its pictures stay bound to it. A second send, which the person decides, gets copies with new IDs; no new upload |
-| The first one arrives after the second send | The names in the record say which it is. The first turns `delivered`; both bubbles stand there. For Gemini the bytes are the same: both stay `unsure` |
+| The first one arrives after the second send | The names in the record say which it is. The first turns `delivered`; both bubbles stand there. For Gemini the record does not say it: with the same text and number of pictures both stay `unsure` until both records are there |
 | A side stops between `asked` and the answer | At its start each `asked` becomes `unsure` |
 | Stop is pressed right after a send with pictures | Claude puts signs and text back into the box. They stay there; the page says so [open with pictures] |
 

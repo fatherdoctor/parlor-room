@@ -1,15 +1,18 @@
-// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Room limits, Unnamed messages and
+// The entries of a group room in the menu "More": Rename, Agents, Answers in order, Room limits, Messages without @ and
 // Delete room (docs/designs/rooms-from-the-page.md, section 11), and what they open. index.js puts the entries into the menu,
 // and room-feed/index.js draws the open part in the head or in the view of the room. `act` says which one is open: "rename",
 // "agents", "order", "limits", "without-name", "delete" or null.
 import { can } from "../core/me.js";
+import { useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { currentView } from "../core/view.js";
+import { PHONE } from "../lib/phone.js";
 import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
 import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
+import { AgentList, FAILED, NOT_READ, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal,
+  roomsState } from "./new-room.js";
 
 // The menu stands outside the view of the room, so the open part is in the store.
 const actSlice = createSlice("ui.room-act", { roomId: null, act: null });
@@ -88,21 +91,21 @@ function NameForm({ roomId, label, onDone }) {
   // The room as it was when the person began, so that a change of another device meanwhile is seen.
   const known = useRef(null);
   useLayoutEffect(() => {
-    const media = window.matchMedia("(min-width: 44.0625rem)");
+    const phone = window.matchMedia(PHONE);
     const update = () => {
       const box = windowBox.current;
       const focused = document.activeElement;
       if (box.open) box.close();
-      if (media.matches) box.showModal();
-      else box.show();
+      if (phone.matches) box.show();
+      else box.showModal();
       if (box.contains(focused)) focused.focus({ preventScroll: true });
     };
     update();
-    media.addEventListener("change", update);
+    phone.addEventListener("change", update);
     field.current.focus();
     field.current.select();
     known.current = readRoom(roomId);
-    return () => media.removeEventListener("change", update);
+    return () => phone.removeEventListener("change", update);
   }, []);
 
   async function send(next, again = true) {
@@ -170,9 +173,11 @@ function NameForm({ roomId, label, onDone }) {
 
 export function RoomName({ roomId, label, act, setAct }) {
   const renaming = act === "rename";
+  const extras = useSlot("title:room");
   return html`
     <div class="room-name">
       <h1 id="room-title" title=${label}>${label}</h1>
+      ${extras.map(Part => html`<${Part} />`)}
       ${renaming && html`<${NameForm} roomId=${roomId} label=${label} onDone=${() => {
         setAct(null);
         focusMore();
@@ -185,7 +190,7 @@ export function RoomName({ roomId, label, act, setAct }) {
 
 // What a message without a name can do: the word of the server, the words of the choice and the line below them.
 const WITHOUT_NAME = [
-  ["wait", "Wait", "Asks nobody. The agents see it at their next read."],
+  ["wait", "Wait", "Wait until an agent checks in."],
   ["wake_everybody", "Wake everybody", "Asks every agent, as @everyone does."],
 ];
 
@@ -216,7 +221,7 @@ function Menu({ onChoose }) {
         ${item("agents", "Agents")}
         ${ordered && item("order", "Answers in order")}
         ${limits && item("limits", "Room limits")}
-        ${unnamed && item("without-name", "Unnamed messages")}
+        ${unnamed && item("without-name", "Messages without @")}
         ${full && item("delete", "Delete room")}
       </div>
       <div role="separator"></div>
@@ -240,31 +245,41 @@ export function RoomEntries() {
 
 // --- Agents ---
 
-// `alone` is true when one agent was in the room before: only then the rule of the @ is new.
+// `alone` is true when one agent was in the room before: only then the rule of the @ is new. The answer has a `handle` only
+// when the agent has another @ name in this room than its usual one.
 function joined(name, answer, alone) {
+  const handle = text(answer?.handle) ? ` Its @ name in this room is @${answer.handle}.` : "";
   const open = answer?.open_asks;
   const asks = open > 0 ? ` and will not answer the ${open} ${open === 1 ? "ask that is" : "asks that are"} open. Ask again to include it.` : ".";
   const both = alone && answer?.needs_mention === true ? " Two agents are here now. Write @name or @everyone to ask." : "";
-  return `${name} joined. It starts at the newest message${asks}${both}`;
+  return `${name} joined.${handle} It starts at the newest message${asks}${both}`;
 }
 
 function Agents({ roomId, members, snapshot, onClose }) {
-  const { sessions, read } = useStore(roomsState);
+  const { sessions, read, state, line } = useStore(roomsState);
   const dialog = useRef(null);
+  const [failed, setFailed] = useState(false);
   // What the person ticked and the stream does not show yet, and the words under a row. Both have one value for each ID.
   const [wanted, setWanted] = useState({});
   const [notes, setNotes] = useState({});
   const sent = useRef(new Set());
-  useLayoutEffect(() => { void loadRooms(); }, []);
+  useLayoutEffect(() => { void loadRooms().then(answer => setFailed(answer === null)); }, []);
+  // The list is missing and should be there. An older server ("none") has no list, and an earlier list stays in use.
+  const unread = !read && (state === "off" || (failed && state !== "none"));
 
   const inRoom = new Map(members.map(member => [member.id, member]));
   const listed = new Set(sessions.map(({ id }) => id));
+  const out = Array.isArray(snapshot.removed) ? snapshot.removed.filter(agent => typeof agent?.id === "string") : [];
   // A runner is no session, and an older server has no list: then the room itself says who was taken out.
-  const removed = !read && Array.isArray(snapshot.removed) ? snapshot.removed.filter(agent => typeof agent?.id === "string") : [];
+  const removed = read ? [] : out;
+  // The list has the usual @ name of an agent. The room has the one that counts here, also for an agent that was taken out,
+  // and until the stream shows a new agent the answer of its add has it.
+  const here = new Map([...out, ...members].map(({ id, handle }) => [id, handle]));
+  const handleOf = ({ id, handle }) => text(here.get(id)) ?? text(notes[id]?.handle) ?? handle;
   const all = [...sessions, ...members.filter(({ id }) => !listed.has(id)).map(member => ({ ...member, state: "ready" })),
     ...removed.filter(({ id }) => !inRoom.has(id))];
   // A member looks here as it does in the room.
-  const rows = useMembers({ members: all.map(row => ({ ...row, profile: inRoom.get(row.id)?.profile ?? row.profile })) })
+  const rows = useMembers({ members: all.map(row => ({ ...row, handle: handleOf(row), profile: inRoom.get(row.id)?.profile ?? row.profile })) })
     .map(row => inRoom.has(row.id) ? { ...row, face: inRoom.get(row.id).face, color: inRoom.get(row.id).color } : row);
   const isIn = id => wanted[id] ?? inRoom.has(id);
 
@@ -280,14 +295,14 @@ function Agents({ roomId, members, snapshot, onClose }) {
     if (sent.current.has(id)) return setNotes(current => ({ ...current }));
     const name = memberName(row);
     const alone = rows.filter(other => other.id !== id && isIn(other.id)).length === 1;
-    const note = (words, refused = false) => setNotes(current => ({ ...current, [id]: { words, refused } }));
+    const note = (words, refused = false, handle = null) => setNotes(current => ({ ...current, [id]: { words, refused, handle } }));
     sent.current.add(id);
     setWanted(current => ({ ...current, [id]: on }));
     note("");
     try {
       const answer = await ask(`/api/room/${on ? "add" : "remove"}`, { room: roomId, member: id });
       sent.current.delete(id);
-      note(on ? joined(name, answer, alone) : `${name} left the room.`);
+      note(on ? joined(name, answer, alone) : `${name} left the room.`, false, on ? answer?.handle : null);
     } catch (error) {
       sent.current.delete(id);
       settle(id);
@@ -297,8 +312,10 @@ function Agents({ roomId, members, snapshot, onClose }) {
 
   return html`
     <${RoomsDialog} dialog=${dialog} title="Agents" onClose=${onClose}>
-      <${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))} notes=${notes} onTick=${tick}
-        locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />
+      ${unread && html`<p role="alert">${NOT_READ}${state === "off" && line ? ` ${line}` : ""}</p>`}
+      ${(rows.length > 0 || !unread) && html`<${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))}
+        notes=${notes} onTick=${tick}
+        locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />`}
       <div class="actions"><button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button></div>
     </${RoomsDialog}>
   `;
@@ -390,8 +407,8 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
       <form noValidate onSubmit=${save}>
         <label class="erase"><input type="checkbox" role="switch" checked=${shown.in_order} aria-disabled=${String(saving)}
           onChange=${event => edit({ in_order: event.currentTarget.checked })} /> One agent after another</label>
-        <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone takes this order. Names in a
-          message have their own.</p>
+        <p>Each agent is asked when the one before it is done, and reads its answer first. @everyone uses this order. Specific
+          @names reply as written.</p>
         <ol class="agent-order">${rows.map((row, place) => {
           // The chat name stands on the line, and the formal name beside it when the two differ.
           const chat = memberName(row);
@@ -415,7 +432,7 @@ function AnswersInOrder({ roomId, members, snapshot, onClose }) {
 
 // --- Room limits ---
 
-// The numbers the server takes for the asks between agents: 0 is off, and 1 to 5 are rounds for each of your messages.
+// The numbers the server takes for the requests between agents: 0 is off, and 1 to 5 are rounds for each of your messages.
 const HANDOFFS = [0, 1, 2, 3, 4, 5];
 
 // The active hours: seven days, a start and an end time, and the zone they are read in. The browser's own zone is the
@@ -448,12 +465,14 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   const current = { revision, paused, window, handoffs };
   const { dialog, shown, edit, save, saving, note, setNote } = useSettingDraft(roomId, "/api/room/limits", current, limitsBody);
   const policy = snapshot.policy;
-  const waitMinutes = Math.round((policy.reply_wait ?? 180) / 60);
-  const hoursWords = policy.in_order === true
-    ? ` An ask for one agent waits for the hours for 60 minutes at most and then ends. For a message that asks two or more agents, each is passed over after ${waitMinutes} ${waitMinutes === 1 ? "minute" : "minutes"} and is not woken for that message later.`
-    : ` Its ask waits for the hours for 60 minutes at most and then ends.`;
+  const wait = policy.reply_wait ?? 180;
+  const waitWords = wait % 60 ? `${wait} seconds` : wait === 60 ? "1 minute" : `${wait / 60} minutes`;
+  // As the server reads it: the preset "scheduled" never asks in order.
+  const hoursWords = policy.in_order === true && policy.preset !== "scheduled"
+    ? `Requests to one agent expire after 60 minutes unless active hours start. With several agents, each is skipped after ${waitWords} without an answer.`
+    : "Requests expire after 60 minutes unless active hours start.";
   // The words describe the active hours, so the dialog shows them only while the Active hours switch is on.
-  const hoursLine = `Outside these hours no agent is woken and none can answer. Your message is stored at once.${hoursWords}`;
+  const hoursLine = `Messages save right away. Agents cannot answer outside active hours. ${hoursWords}`;
 
   function toggleDay(day) {
     if (saving) return;
@@ -505,7 +524,7 @@ function RoomLimits({ roomId, snapshot, onClose }) {
               onClick=${() => { if (!saving) edit({ window: { ...shown.window, zone: browserZone() } }); }}>Use this device's time zone</button>`}
             <p>${hoursLine}</p>
           `}
-          <label class="room-limits-pick">Asks between agents
+          <label class="room-limits-pick">Requests between agents
             <select value=${String(shown.handoffs)} aria-disabled=${String(saving)}
               onChange=${event => edit({ handoffs: Number(event.currentTarget.value) })}>
               ${HANDOFFS.map(one => html`<option key=${one} value=${String(one)}
@@ -524,13 +543,13 @@ function RoomLimits({ roomId, snapshot, onClose }) {
   `;
 }
 
-// --- Unnamed messages ---
+// --- Messages without @ ---
 
 function WithoutName({ roomId, snapshot, onClose }) {
   const { revision, without_name } = snapshot.policy;
   const { dialog, shown, edit, save, saving, note } = useSettingDraft(roomId, "/api/room/without-name", { revision, without_name });
   return html`
-    <${RoomsDialog} dialog=${dialog} title="Unnamed messages" onClose=${onClose}>
+    <${RoomsDialog} dialog=${dialog} title="Messages without @" onClose=${onClose}>
       <form noValidate onSubmit=${save}>
         <div role="radiogroup" aria-labelledby="rooms-dialog-title">${WITHOUT_NAME.map(([word, words, line]) => html`
           <label class="room-choice" key=${word}>
@@ -597,7 +616,7 @@ function DeleteRoom({ roomId, label, onClose }) {
   return html`
     <${RoomsDialog} dialog=${dialog} title=${`Delete "${label}"?`} question=${true} onClose=${onClose}>
       <p>The room closes for you and its agents. ${erase ? "Its messages are erased for good."
-        : "Its messages are moved aside on the server, not erased."}</p>
+        : "The server keeps the room’s messages."}</p>
       <label class="erase"><input type="checkbox" checked=${erase}
         onChange=${event => setErase(event.currentTarget.checked)} /> Remove the messages too</label>
       <p class="refusal" role="alert">${note}</p>

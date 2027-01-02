@@ -13,6 +13,12 @@ from parlor_room.sessions import Session
 
 
 GENERATION = "a" * 32
+ANOTHER_GENERATION = "b" * 32
+# One message of a conversation, and one of another: the IDs are what a read shows.
+MESSAGE = {"id": "e1", "kind": "message", "role": "assistant", "text": "Hello, Rivet.", "timestamp": 1_700_000_000}
+NEW_MESSAGE = {"id": "e2", "kind": "message", "role": "assistant", "text": "A new conversation.",
+               "timestamp": 1_700_000_001}
+ASK = {"id": "one", "summary": "Run a command"}
 
 
 class FakeProvider:
@@ -28,6 +34,9 @@ class FakeProvider:
         self.entered = threading.Event()
         self.open = threading.Event()
         self.open.set()
+        # What the next reads do instead of the usual answer: raise `broken`, or answer with these fields of another.
+        self.broken = None
+        self.fields = {}
 
     def block(self):
         self.entered.clear()
@@ -51,8 +60,10 @@ class FakeProvider:
         self.entered.set()
         # The limit only ends the thread of a test that failed.
         self.open.wait(10)
+        if self.broken is not None:
+            raise self.broken
         return {"events": [], "pending": [], "status": self.status, "send": True, "generation": GENERATION,
-                "delivery": None, "phase": "busy", "controls": {"active": True, "stop": "b" * 32}}
+                "delivery": None, "phase": "busy", "controls": {"active": True, "stop": "b" * 32}, **self.fields}
 
     def send(self, message, generation):
         self.alone(lambda: self.calls.append("send"))
@@ -115,6 +126,67 @@ class SlowProviderTests(unittest.TestCase):
         self.adapter.block()
         self.assertEqual(self.view(), {"events": [], "pending": [], "status": "Provider unavailable", "send": False,
                                        "generation": None, "delivery": None, "last_activity": None})
+
+    def test_the_conversation_stays_when_a_read_shows_none(self):
+        """A read that failed keeps the last conversation that a read showed, also when no look at a helper failed: the
+        events stay, send is off, no question, no Stop and no file offer come, and the generation stays, so the draft
+        of the page is not called old when the same conversation comes back. A read that answered is not held, also one
+        that shows no conversation: a session that moved or ended then says what it said, so no other conversation
+        stands under this name, its events never mix with the old ones, and its generation is not the old one, so the
+        draft of the page is called old as today."""
+        good = {"events": [MESSAGE], "pending": [ASK]}
+        another = {"events": [NEW_MESSAGE], "generation": ANOTHER_GENERATION}
+        slow = TimeoutError("App-server response timed out")
+        cut = ConnectionError("App-server connection closed")
+        # The two answers of an adapter whose session is another one now: `transcript.py` for a session that moved, and
+        # `codex_adapter.py` for a thread that is not loaded. Both give no events and no generation.
+        moved = {"events": [], "generation": None, "send": False,
+                 "status": "Session moved. Ask the administrator to reconnect it."}
+        gone = {"events": [], "generation": None, "send": False, "status": "Codex unavailable"}
+        # Each wanted line: the IDs of the events, the open questions, the generation, the status, send, and the
+        # offers of a stop, of pictures, of a file and of a setting. The generation is what the page compares with the
+        # one a draft was typed under (parlor_room/web/composer/ui-composer.js), so a line that keeps GENERATION keeps
+        # the draft of that conversation valid.
+        rows = [
+            ("a failed read after a good one", [good, {"broken": slow}], [
+                (["e1"], ["one"], GENERATION, "Connected", True, ("controls",)),
+                (["e1"], [], GENERATION, "Provider unavailable", False, ()),
+            ]),
+            ("the good read after the failed one", [good, {"broken": slow}, good], [
+                (["e1"], ["one"], GENERATION, "Connected", True, ("controls",)),
+                (["e1"], [], GENERATION, "Provider unavailable", False, ()),
+                (["e1"], ["one"], GENERATION, "Connected", True, ("controls",)),
+            ]),
+            ("a failed read with nothing shown before", [{"broken": cut}], [
+                ([], [], None, "Provider unavailable", False, ()),
+            ]),
+            ("another conversation after a failed one", [good, {"broken": cut}, another], [
+                (["e1"], ["one"], GENERATION, "Connected", True, ("controls",)),
+                (["e1"], [], GENERATION, "Provider unavailable", False, ()),
+                (["e2"], [], ANOTHER_GENERATION, "Connected", True, ("controls",)),
+            ]),
+            ("a session that moved", [good, moved], [
+                (["e1"], ["one"], GENERATION, "Connected", True, ("controls",)),
+                ([], [], None, moved["status"], False, ()),
+            ]),
+            ("a thread that is not loaded", [good, gone], [
+                (["e1"], ["one"], GENERATION, "Connected", True, ("controls",)),
+                ([], [], None, "Codex unavailable", False, ()),
+            ]),
+        ]
+        for name, steps, wanted in rows:
+            with self.subTest(name):
+                adapter = FakeProvider()
+                session = session_for(adapter)
+                for step, one in zip(steps, wanted):
+                    adapter.broken = step.get("broken")
+                    adapter.fields = {key: value for key, value in step.items() if key != "broken"}
+                    session.refreshed = 0
+                    view = json.loads(self.quick(session.snapshot))
+                    seen = ([event["id"] for event in view["events"]],
+                            [card["id"] for card in view["pending"]], view["generation"], view["status"], view["send"],
+                            tuple(key for key in ("controls", "pictures", "files", "setting_offers") if key in view))
+                    self.assertEqual(seen, one, name)
 
     def test_another_session_answers_as_usual(self):
         self.stall()

@@ -222,6 +222,21 @@ class SocketTests(MemberCase):
                 self.assert_refused(self.command(verb, *argv, stdin="Reviewed."),
                                     "429 reply_rate_limited", "try again in 42 seconds")
 
+    def test_a_refusal_that_ends_the_work_says_so_behind_its_code(self):
+        post, note = ("post", TRIGGER), ("note",)
+        for argv, code, error, words in (
+            (post, 403, "member_not_active", ("taken out", "deleted", "wait to be let in", "ask is over")),
+            (note, 403, "member_not_active", ("taken out", "deleted", "wait to be let in")),
+            (post, 403, "muted", ("muted you", "asks are over")),
+            (note, 403, "muted", ("muted you",)),
+            (post, 409, "trigger_cancelled", ("ask is over",)),
+        ):
+            with self.subTest(verb=argv[0], error=error):
+                self.server.answer = {"ok": False, "code": code, "error": error, "retry_after": None}
+                result = self.command(*argv, stdin="Reviewed.")
+                self.assert_refused(result, f"refused: {code} {error}", "Stop", "do not try again", *words)
+                self.assertEqual(len(result[2].splitlines()), 1)
+
     def test_a_refusal_before_the_request_was_read_has_no_id(self):
         self.server.answer = {"id": None, "ok": False, "code": 403, "error": "member_auth_refused",
                               "retry_after": None}

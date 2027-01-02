@@ -11,12 +11,15 @@ import * as sessions from "./sessions/index.js";
 import * as roomFeed from "./room-feed/index.js";
 import * as rooms from "./rooms/index.js";
 import * as access from "./access/index.js";
+import * as hosts from "./hosts/index.js";
 import * as mail from "./mail/index.js";
 import * as usage from "./usage/index.js";
 import * as onboard from "./onboard/index.js";
 import * as search from "./search/index.js";
+import * as trophies from "./trophies/index.js";
+import * as exchange from "./exchange/index.js";
 
 export const modules = Object.freeze([
-  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, rooms, access, mail, usage, onboard,
-  search,
+  settings, menu, messages, approvals, shell, composer, sessions, roomFeed, rooms, access, hosts, mail, usage, onboard,
+  search, trophies, exchange,
 ]);

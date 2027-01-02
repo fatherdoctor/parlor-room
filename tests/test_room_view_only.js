@@ -168,7 +168,7 @@ const CONTROLS = [
   ["Agents of the room", page => roomEntry(page, "Agents"), "dialog[open]"],
   ["Answers in order", page => roomEntry(page, "Answers in order"), "dialog[open]"],
   ["Room limits", page => roomEntry(page, "Room limits"), "dialog[open]"],
-  ["Unnamed messages", page => roomEntry(page, "Unnamed messages"), "dialog[open]"],
+  ["Messages without @", page => roomEntry(page, "Messages without @"), "dialog[open]"],
   ["Delete room", page => roomEntry(page, "Delete room"), "dialog[open]"],
   ["the menu of a face", faceMenu, "dialog.member-menu[open]"],
   ["the name of an agent in the room", async page => {
@@ -176,12 +176,15 @@ const CONTROLS = [
     await page.getByRole("menuitem", { name: "Name and icon" }).click();
   }, NAMING],
   ["the name of an agent in the list", page => page.locator('#session-list [data-session="moss"]').click({ button: "right" }), NAMING],
-  ["the colors in Settings", page => menuEntry(page, "Settings"), "#settings-dialog .color-sets"],
+  ["the colors in Settings", async page => {
+    await page.locator("#rail-settings").click();
+    await page.locator(".settings-nav").getByRole("button", { name: "Look" }).click();
+  }, "#settings-dialog .color-sets"],
   // A wide page has the own name only in the list of the members.
   ["the own name, from the talk", page => page.locator('.feed [data-seq="1"] button.name').click(), NAMING, 390],
   ["the own name, from the list of the members", page => page.locator('.room-side .member[data-role="operator"] button.name').click(), NAMING],
   ["the own name in Settings", async page => {
-    await menuEntry(page, "Settings");
+    await page.locator("#rail-settings").click();
     await page.getByRole("navigation", { name: "Settings sections" })
       .getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice").click();
@@ -222,7 +225,7 @@ test("who is no owner any more has no New room and no Name and icon", async () =
     await page.evaluate(() => { location.hash = "#s=moss"; });
     await page.locator("#session-title", { hasText: "Moss" }).waitFor();
     await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+    await page.locator("#open-details").waitFor();
     assert.equal(await page.getByRole("menuitem", { name: "Name and icon" }).count(), 0);
   });
 });

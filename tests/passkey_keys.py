@@ -1,7 +1,7 @@
 """Generate disposable test keys. Keep their private parts in memory.
 
 `openssl_of_root` lets the system `openssl` pass as a program of root, and `openssl_of_another` shows it as such a sandbox
-does, so that a test which uses both proves on every computer that it works there.
+does, so that a test which uses it with `openssl_of_root` proves on every computer that it works there.
 """
 
 import os

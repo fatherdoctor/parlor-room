@@ -4,6 +4,7 @@ import { writeDraft } from "../composer/box.js";
 import { useStore } from "../core/store.js";
 import { currentLook, groupFace } from "../looks.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { SiteName, externalOrigin } from "./external.js";
 import { Face, formalName, memberName, providerWords, roster, stateWords, useMembers } from "./members.js";
 import { takesMention } from "./row.js";
 
@@ -20,12 +21,17 @@ export function mentionAt(text, caret) {
   const before = /@([\p{L}\p{N}_-]*)$/u.exec(text.slice(0, caret));
   if (!before || !startsMention(text, before.index)) return null;
   const rest = /^[\p{L}\p{N}_-]*/u.exec(text.slice(caret))[0];
+  if (text[caret + rest.length] === "/") return null;
   const query = before[1].toLowerCase();
   return { start: before.index, end: caret + rest.length, query, token: query + rest.toLowerCase() };
 }
 
 const starts = (value, query) => typeof value === "string"
   && [value, ...value.split(/[^\p{L}\p{N}]+/u)].some(part => part.toLowerCase().startsWith(query));
+
+// The people of both sites in a shared room. They are no agents, so they stand beside `members` and never in it.
+const personsOf = snapshot => Array.isArray(snapshot?.persons)
+  ? snapshot.persons.filter(person => typeof person?.id === "string") : [];
 
 function memberOrder(snapshot, sessions) {
   const members = roster(snapshot);
@@ -41,11 +47,18 @@ function memberOrder(snapshot, sessions) {
   return new Map([...order].map((id, rank) => [id, rank]));
 }
 
-// A row is { handle, member }, and Everyone has no member.
+// A row is { handle, member }, and Everyone has no member. Members of both sites are offered with their short "@handle".
 export function choicesFor(mention, snapshot, sessions = [], order = null) {
-  if (!mention || !takesMention(null, snapshot)) return [];
-  const members = roster(snapshot).filter(member => member.state !== "offline" && HANDLE.test(member.handle ?? "")
-    && !WHOLE_ROOM.includes(member.handle.toLowerCase()));
+  const persons = personsOf(snapshot);
+  // With one agent no name is needed to ask it, but there can still be a person to name.
+  const offers = takesMention(null, snapshot) || (persons.length > 0 && snapshot.room?.form !== "direct");
+  if (!mention || !offers) return [];
+  const listed = [...roster(snapshot), ...persons];
+  const local = new Set(listed.filter(member => member.site !== "outside").map(member => member.handle?.toLowerCase()));
+  const shared = snapshot?.exchange?.state === "confirmed";
+  const members = listed.filter(member => member.state !== "offline"
+    && HANDLE.test(member.handle ?? "") && !WHOLE_ROOM.includes(member.handle.toLowerCase())
+    && (member.site !== "outside" || shared && !local.has(member.handle.toLowerCase())));
   if (!members.length) return [];
   const { query, token } = mention;
   const everyone = WHOLE_ROOM.some(word => word.startsWith(query)) ? [{ handle: "everyone", member: null }] : [];
@@ -65,20 +78,21 @@ export function choicesFor(mention, snapshot, sessions = [], order = null) {
 const isRow = ({ handle, member }, word) => member ? handle.toLowerCase() === word : WHOLE_ROOM.includes(word);
 const rowId = row => `mention-${row.handle}`;
 
-function Choice({ row, selected, onChoose }) {
+function Choice({ row, selected, onChoose, site }) {
   const { member, handle } = row;
   const look = useStore(currentLook);
   // The first line is the chat name; the second says the formal name when it differs, and the provider words otherwise.
   const chat = member ? memberName(member) : "Everyone";
   const formal = member && formalName(member);
+  const state = member && html`<span class="visually-hidden">${stateWords(member)}</span>`;
   // The press must not take the focus from the text, or the phone keyboard would close.
   return html`
     <li class="member" role="option" id=${rowId(row)} aria-selected=${String(selected)} data-color=${member?.color}
       onMouseDown=${event => event.preventDefault()} onClick=${() => onChoose(row)}>
       ${member ? html`<${Face} member=${member} state />` : html`<${Face} member=${{ face: groupFace(look) }} />`}
-      <span class="name">${chat}${member && html`<span class="visually-hidden">${stateWords(member)}</span>`}</span>
+      <span class="name">${member ? html`<${SiteName} name=${chat} site=${site}>${state}</${SiteName}>` : chat}</span>
       <small><span class="handle">@${handle}</span> · <span class="provider">${member ? (formal && formal !== chat
-        ? formal : providerWords(member)) : "all at once"}</span></small>
+        ? formal : member.role === "operator" ? "Person" : providerWords(member)) : "all at once"}</span></small>
     </li>
   `;
 }
@@ -88,8 +102,10 @@ function Choice({ row, selected, onChoose }) {
 export function MentionPicker({ viewId, text, field }) {
   const room = useStore(state => state.rooms?.[viewId]);
   const sessions = useStore(state => state.sessions);
-  // The members with the face and the color that the rest of the room shows.
-  const snapshot = { ...room, members: useMembers(room) };
+  const personFace = useStore(currentLook)?.person;
+  // The members with the face and the color that the rest of the room shows. A person has the face of the look.
+  const snapshot = { ...room, members: useMembers(room),
+    persons: personsOf(room).map(person => ({ ...person, face: personFace })) };
   const [mention, setMention] = useState(null);
   // The row that the arrow keys marked, for one query only: other letters start again at the first row.
   const [marked, setMarked] = useState(null);
@@ -178,10 +194,13 @@ export function MentionPicker({ viewId, text, field }) {
     return () => { for (const name of Object.keys(state)) node.removeAttribute(name); };
   }, [activeId]);
 
+  const siteOf = member => externalOrigin({}, room?.exchange, member)?.label ?? null;
+
   if (!active) return null;
   return html`
     <ul class="picker" id="mention-picker" role="listbox" aria-label="Members to mention">
-      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active} onChoose=${choose} />`)}
+      ${rows.map(row => html`<${Choice} key=${row.handle} row=${row} selected=${row === active}
+        site=${siteOf(row.member)} onChoose=${choose} />`)}
     </ul>
   `;
 }

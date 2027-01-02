@@ -160,6 +160,8 @@ class Snapshot(TypedDict):
     send: bool
     generation: str | None
     pictures: NotRequired[bool]
+    # What a page can send as a file (`files.capability`); absent when this session takes none.
+    files: NotRequired[dict]
     # Never for a viewer: the viewer's form names the keys that it takes.
     answered: NotRequired[list[Answered]]
     submissions: NotRequired[list[dict]]

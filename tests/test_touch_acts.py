@@ -13,6 +13,7 @@ from test_registry import OWNER, Room
 ALLOW, POWERS, UPDATE = "/api/agents/allow", "/api/agents/powers", "/api/accounts/update"
 REVOKE, ACCOUNTS = "/api/devices/revoke", "/api/accounts"
 PAIRS = [{"id": "box-1", "label": "Garden"}, {"id": "box-2", "label": "Desk"}]
+SIGNED_OUT = (401, {"error": "Open a one-time Parlor Room link"})
 
 
 def agent(name, handle=None):
@@ -133,7 +134,24 @@ class TouchActTests(PasskeySite):
         self.assertEqual([(r["member_id"], r["result"], r["actor_id"]) for r in self.records()[-2:]],
                          [(name, "accepted", self.owner) for name in ("rivet", "scout")])
 
+    def test_turning_passkeys_on_ends_every_sign_in_that_has_no_passkey(self):
+        """The write that turns passkeys on ends every sign-in that has no passkey, of every account. A session that
+        a passkey made is its own, and it stays."""
+        other = list(self.add_person("juniper", "viewer", 4, make_passkey=False))
+        self.assertTrue(self.access.allows(other[1]))
+        self.people()  # The owner's first passkey turns passkeys on.
+        for name, cookie, stays in (("the owner's own, from a link", self.old, False),
+                                    ("another person's, from a link", other[1], False),
+                                    ("one that a passkey made", self.owner_who[1], True)):
+            with self.subTest(name):
+                self.assertEqual(self.access.allows(cookie), stays)
+        for path, data, _, _ in self.acts():
+            with self.subTest(path=path):
+                self.assertEqual(self.send(path, data(), other), (False, *SIGNED_OUT))
+
     def test_an_old_cookie_takes_away_and_gives_nothing(self):
+        # A session whose row holds no passkey, as one written before 0.4 does. No link can make one now and the write
+        # that turns passkeys on ends them, so the row is written here, after that write.
         self.people()
         old = [None, self.add_person("juniper", "owner", 4, make_passkey=False)[1]]
         self.access.change(lambda data: data["accounts"][1].update(mail=["box-1"]))
@@ -144,6 +162,22 @@ class TouchActTests(PasskeySite):
             with self.subTest(path=path, data=data):
                 self.assertEqual(self.send(path, data, old), (False, 403, {"error": "passkey_needed"}))
         self.assertEqual(self.send(REVOKE, {"device": self.device_of(old)}, old)[:2], (False, 200))
+
+    def test_turning_passkeys_on_again_ends_only_what_has_no_passkey(self):
+        """The write that turns passkeys on again ends the sign-ins that have no passkey and keeps the ones a passkey
+        made, of every account. The first write keeps none, since no passkey is stored yet."""
+        self.people()  # Passkeys are on: the owner, moss and pebble each hold a passkey and a session.
+        self.access.set_link_mode()  # `parlor-room passkeys off` keeps the passkeys and the sessions.
+        none = [None, self.add_person("juniper", "viewer", 4, make_passkey=False)[1]]  # A sign-in with no passkey.
+        device = self.device(number=5)  # A new credential ID: the site keeps the passkeys.
+        status, _, cookie, _ = self.enroll_with_link(self.access.mode_change_link(), device)
+        self.assertEqual(status, 200)
+        for name, who, stays in (("the owner's own", self.owner_who[1], True),
+                                 ("another person's", self.moss[1], True),
+                                 ("one that has no passkey", none[1], False)):
+            with self.subTest(name):
+                self.assertEqual(self.access.allows(who), stays)
+        self.assertTrue(self.access.allows(cookie))
 
     def test_link_mode_asks_for_nothing_and_leaves_no_act(self):
         self.people()

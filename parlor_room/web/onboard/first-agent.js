@@ -1,14 +1,16 @@
 // "Add your first agent": the three steps in the place of the conversation while the list is empty, and the same view in the
 // dialog "Add another agent" (docs/designs/first-install.md, sections 4.3 and 5). The page starts no agent: it shows the
-// command, and the card comes when the agent asks.
+// command, and the card comes when the agent asks. After "Allow", the status of an agent whose chat is late stands here
+// while this view is there; join-card.js draws it above the chat list when the view is not, and the row goes when the
+// chat comes into the list.
 import { useStore } from "../core/store.js";
 import { html, useEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { JoinCard, JoinCards, agentsState, isAsking, isPutOff, loadAgents } from "./join-card.js";
+import { JoinCard, JoinCards, PROGRAMS, WaitingChats, agentsState, isAsking, isPutOff, loadAgents } from "./join-card.js";
 
 const DOCS = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/linking-agents.md";
 const ASK_MS = 2000;
 const COPIED_MS = 1500;
-// The programs that `start-agent` takes.
+// The programs that `start-agent` takes. A button shows the name of its program, and the command keeps the word.
 const STARTS = ["claude", "codex", "agy"];
 const PUT_OFF = { not_now: "Not now", taken_back: "Taken back" };
 
@@ -86,8 +88,9 @@ export function FirstAgent({ site, titled = true, onAllowed }) {
     return html`
       <section class="first-setup first-agent">
         <h2>${name}</h2>
-        <p>No agents yet.${state === "none" && html` Add an existing agent session to start a conversation. <a href=${DOCS}
+        <p>No agents yet.${state === "none" && html` Add an existing agent to start a conversation. <a href=${DOCS}
           target="_blank" rel="noopener noreferrer">How to link an agent</a>`}</p>
+        <${WaitingChats} />
       </section>
     `;
   }
@@ -99,12 +102,15 @@ export function FirstAgent({ site, titled = true, onAllowed }) {
         <li><p>Open a new terminal window on the computer where Parlor Room runs, in the folder of your work.</p></li>
         <li>
           <div class="programs" role="group" aria-label="Program">${STARTS.map(word => html`<button type="button" class="secondary"
-            key=${word} aria-pressed=${String(word === program)} onClick=${() => setProgram(word)}>${word}</button>`)}</div>
+            key=${word} aria-pressed=${String(word === program)} onClick=${() => setProgram(word)}>${PROGRAMS[word] ?? word}</button>`)}</div>
           <${Command} words=${startCommand(program)} />
           <p>It runs already? <code>parlor-room join</code>, in any terminal of that computer.</p>
         </li>
-        <li>${state === "off" || agents.some(isAsking) ? html`<${JoinCards} onDone=${settled} />`
-          : html`<p class="waits"><span class="pulse" data-on=${String(visible)} aria-hidden="true"></span>It asks here to join.</p>`}</li>
+        <li>
+          ${state === "off" || agents.some(isAsking) ? html`<${JoinCards} onDone=${settled} />`
+            : html`<p class="waits"><span class="pulse" data-on=${String(visible)} aria-hidden="true"></span>It asks here to join.</p>`}
+          <${WaitingChats} />
+        </li>
       </ol>
       ${later.length > 0 && html`<ul class="later">${later.map(agent => html`<${PutOff} key=${agent.id} agent=${agent}
         onDone=${settled} />`)}</ul>`}

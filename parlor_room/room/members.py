@@ -13,8 +13,8 @@ A direct room has a socket of its own (`Listener`). All other rooms share the on
 agent first and its room then, and `read` without a room gives the room that waits longest.
 
 The configuration (`tx.room.members`) says who can be in the room, and the table `room_removed` who was taken out.
-The roster is the first without the second. The socket still knows a removed member, and answers its verbs with
-`403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
+The roster also includes the confirmed outside agents of an exchange room. The socket still knows a removed member,
+and answers its verbs with `403 member_not_active`. `set_in_room` takes a member out and brings it back; `removed` lists who is out. Both are
 methods of `Removal` with a module name beside them, as `mutes.set_muted` is. A member that comes back starts at the
 newest message, so `Removal` writes its rows in `deliveries` and `delivery_marks`, the tables of `fanout.py`.
 
@@ -32,12 +32,16 @@ To say whether a runner has a call open, `summary` reads `wake_state` and `reply
 and `triggers.py`. While one of them does not exist, no call is open.
 
 The helpers are methods, because every function of a room module is part of its interface.
+
+`Identity`, `Request` and their limits live in `members_parts.py`, split out of this file so that each file stays at most
+600 working lines; every name of that file can still be imported from here.
 """
 
 import copy
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -46,6 +50,7 @@ import socketserver
 import stat
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 
 from .. import terminal_owner
@@ -54,6 +59,9 @@ from ..local_socket import peer_identity, unix_server
 from ..messages import MAX_JSON, MAX_MESSAGE
 from . import cli, pipeline
 from .pipeline import Decision, PostContext, Principal, Refusal
+# Some names of these imports (`hashlib`, `hmac`, `re`, `terminal_owner`, `MAX_MESSAGE`, `Principal` and the three limits)
+# are used only in members_parts.py now. They stay here so that every name of this module can still be imported from it.
+from .members_parts import MAX_NOTE, MAX_TOKEN, MAX_WORKING, Identity, Request
 from .roster import RUNNER_CALL_SECONDS, Handles, Profiles, Removal, Roster, Site
 
 
@@ -74,7 +82,8 @@ SITE_CONNECTIONS = 8
 TRANSFERS = 2
 TRANSFER_SECONDS = 10
 TRANSFER_PIECE = 64 * 1024
-# Requests of one member, counted before the verb runs.
+# Requests of one member, counted before the verb runs. On the socket of the site, those that no room counted have the
+# same limit in memory.
 REQUEST_LIMIT, REQUEST_WINDOW = 30, 60
 # The first answers of declines that this socket keeps, so that a repeat changes nothing.
 DECLINES_KEPT = 512
@@ -82,10 +91,7 @@ DECLINES_KEPT = 512
 POLL_SECONDS = 0.5
 
 WORKING_BODY = "On it."
-MAX_WORKING = 200
-MAX_TOKEN = 512
 FEED_KEYS = ("acked_through", "unread", "items", "triggers", "more", "notes")
-MAX_NOTE = 400
 # The numbers in `person_new` of one answer.
 MAX_PERSON_NEW = 20
 # The verbs that change the room: each success is one audit record.
@@ -133,13 +139,16 @@ class Connection:
     """One accepted connection: what the kernel says of the caller, and the two fields of its request that the
     identity needs. `token` and `verb` stay None until the request line was read."""
 
-    def __init__(self, channel, room, known=None, asking=()):
+    def __init__(self, channel, room, known=None, asking=(), taken=(), waiting=()):
         self.channel = channel
         self.room = room  # None on the socket of the site
         # Who can call here: the members of the room, or on the socket of the site every linked agent.
         self.known = Roster.of(room) if known is None else tuple(known)
         # The IDs of the known agents whose link asks to join. Each can ask for its own answer, also before it is allowed.
         self.asking = frozenset(asking)
+        # The IDs of the known agents that get no further on the socket of the site: the handle belongs to another agent,
+        # or the link asks and is not allowed.
+        self.taken, self.waiting = frozenset(taken), frozenset(waiting)
         self.token = None
         self.verb = None
         self.member = None  # the field `member` of an `idle` note, and of no other request
@@ -157,224 +166,6 @@ class Connection:
             self.refused = True
             audit("member_auth", "peer_refused", **({} if self.room is None else {"room_id": self.room.id}))
         return Refusal(403, "member_auth_refused")
-
-
-class Identity:
-    """The three steps of the design, section 4.3."""
-
-    WALK_STEPS = 32
-
-    @staticmethod
-    def candidates(connection):
-        """Step 1: the known members that the caller's account owns, each with its owner process. It needs nothing of the
-        request, so it runs before a byte is read."""
-        if any(type(value) is not int or value <= 0 for value in (connection.pid, connection.uid)):
-            return []
-        found = []
-        for member in connection.known:
-            uid, process = Roster.owner(member, member.member_id in connection.asking)
-            if uid is not None and uid == connection.uid:
-                found.append((member, process))
-        return found
-
-    @staticmethod
-    def holds(member, digest):
-        stored = member.token_sha256
-        return isinstance(stored, str) and stored.isascii() and hmac.compare_digest(digest, stored)
-
-    @classmethod
-    def descends(cls, pid, uid, process):
-        """Step 3: `pid` is the owner process or one of its descendants, and every process on the way belongs to
-        `uid`. A lookup with no answer refuses: a process that ended, or a host that hides the process table."""
-        look = terminal_owner.process_identity
-        owner_pid, owner_ticks = process["pid"], process["start_ticks"]
-        owner, caller = look(owner_pid, uid), look(pid, uid)
-        if owner is None or owner[1] != owner_ticks or caller is None:
-            return False
-        at, identity = pid, caller
-        for _ in range(cls.WALK_STEPS):
-            if at == owner_pid:
-                # Both ends once more: neither the caller nor the owner process ended, and gave its PID to
-                # another process, while the walk ran.
-                return identity[1] == owner_ticks and look(pid, uid) == caller and look(owner_pid, uid) == owner
-            parent = identity[0]
-            if parent <= 1 or parent == at:
-                return False
-            above = look(parent, uid)
-            # A parent starts before its child. A later start is a PID that was given out again.
-            if above is None or above[1] > identity[1]:
-                return False
-            at, identity = parent, above
-        return False
-
-    @classmethod
-    def of(cls, connection):
-        candidates = cls.candidates(connection)
-        token = connection.token
-        if not candidates or not isinstance(token, str) or not 0 < len(token) <= MAX_TOKEN or not token.isascii():
-            raise connection.refuse()
-        # Step 2. Every candidate is compared, so the time says nothing about which one matched.
-        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-        matches = [pair for pair in candidates if cls.holds(pair[0], digest)]
-        if isinstance(connection.verb, str) and connection.verb == "powers":
-            # The helper of the agent asks, and it is no child of the session. So the token alone names the agent, among
-            # those of the caller's account whose link asks. A link that never asked has no answer: its caller is nobody.
-            matches = [pair for pair in matches if pair[0].member_id in connection.asking]
-        elif isinstance(connection.verb, str) and connection.verb == "idle":
-            # The note comes from the owner's wake endpoint, which is no child of the session. So it can name its agent, one
-            # of this account and token, and it can do no more than ask for a look.
-            if connection.member is not None:
-                matches = [pair for pair in matches if pair[0].member_id == connection.member]
-        else:
-            # Step 3 for every match: agents of one account share one token, and only the walk tells them apart. One with no
-            # pinned process has nothing to walk to, so it counts only when the token names nobody else.
-            alone = len(matches) == 1
-            matches = [(member, process) for member, process in matches
-                       if (alone if process is None else cls.descends(connection.pid, connection.uid, process))]
-        if len(matches) != 1:
-            raise connection.refuse()
-        member = matches[0][0]
-        return Principal(member.member_id, "agent", member.site, member.kind)
-
-
-class Request:
-    """What a request must hold. Any other shape is `422 invalid_message`, before a gate runs."""
-
-    HEX = re.compile(r"[0-9a-f]{32}")
-    ACTION_KEY = re.compile(r"k-[0-9a-f]{32}")
-    REF_ID = re.compile(r"(?!\.+\Z)[A-Za-z0-9._-]{1,128}")
-    HANDLE = re.compile(r"[a-z0-9-]{2,24}")
-    REASONS = ("declined", "failed", "timeout", "stopped")
-    MAX_SEQ = 10 ** 18
-    BASE = frozenset({"id", "verb", "room", "token"})
-    # verb -> the fields it needs and the fields it may hold, beside those of BASE.
-    FIELDS = {
-        "read": ((), ("after", "limit")),
-        "ack": (("through",), ()),
-        "image": (("seq",), ()),
-        "post": (("trigger", "client_msg_id", "body"), ("outcome", "outcome_key", "ref")),
-        "working": (("trigger",), ("client_msg_id", "body", "ref")),
-        "decline": (("trigger", "reason"), ("outcome", "outcome_key")),
-        "note": (("client_msg_id", "body"), ("to",)),
-        "idle": ((), ("member",)),
-    }
-    # The verbs that find their room among several, on the socket of the site only. Every other one needs its name then.
-    ROOMLESS = ("read", "idle")
-
-    @staticmethod
-    def matches(pattern, value):
-        return isinstance(value, str) and pattern.fullmatch(value) is not None
-
-    @staticmethod
-    def whole(value, low, high):
-        return type(value) is int and low <= value <= high
-
-    @staticmethod
-    def derived(trigger, part):
-        """The one `client_msg_id` of a part of a trigger, as `cli.reply_id` makes it."""
-        return hashlib.sha256(f"{trigger}\n{part}".encode()).hexdigest()[:32]
-
-    @classmethod
-    def identifier(cls, fields):
-        """The request ID for the answer, or None when the request has no well-formed one."""
-        value = fields.get("id")
-        return value if cls.matches(cls.HEX, value) else None
-
-    @classmethod
-    def outcome(cls, fields):
-        if "outcome" not in fields and "outcome_key" not in fields:
-            return True
-        outcome = fields.get("outcome")
-        return (isinstance(outcome, str) and outcome == "uncertain"
-                and cls.matches(cls.ACTION_KEY, fields.get("outcome_key")))
-
-    @classmethod
-    def reference(cls, fields, room):
-        if "ref" not in fields:
-            return True
-        ref = fields["ref"]
-        if not isinstance(ref, dict) or set(ref) != {"kind", "id"} or not isinstance(ref["kind"], str):
-            return False
-        if room is None:
-            # The links are those of the room, which is not known yet. `SiteListener.for_room` asks again.
-            return cls.matches(cls.REF_ID, ref["id"])
-        kinds = {link.kind for link in getattr(room, "links", None) or ()}
-        return ref["kind"] in kinds and cls.matches(cls.REF_ID, ref["id"])
-
-    @classmethod
-    def read(cls, fields, room):
-        return (fields.get("after") is None or cls.whole(fields["after"], 0, cls.MAX_SEQ)) and (
-            "limit" not in fields or cls.whole(fields["limit"], 1, 50))
-
-    @classmethod
-    def ack(cls, fields, room):
-        return cls.whole(fields["through"], 0, cls.MAX_SEQ)
-
-    @classmethod
-    def image(cls, fields, room):
-        return cls.whole(fields["seq"], 1, cls.MAX_SEQ)
-
-    @classmethod
-    def post(cls, fields, room):
-        body = fields["body"]
-        # The other limits of a body are those of `store.append`, with the same answer.
-        return (cls.matches(cls.HEX, fields["trigger"]) and cls.matches(cls.HEX, fields["client_msg_id"])
-                and isinstance(body, str) and len(body) <= MAX_MESSAGE
-                and cls.outcome(fields) and cls.reference(fields, room))
-
-    @classmethod
-    def working(cls, fields, room):
-        if not cls.matches(cls.HEX, fields["trigger"]):
-            return False
-        # One acknowledgement for each trigger: its ID is made from the trigger here, and a request may only
-        # repeat that ID.
-        if "client_msg_id" in fields and fields["client_msg_id"] != cls.derived(fields["trigger"], "working"):
-            return False
-        if "body" in fields:
-            body = fields["body"]
-            if (not isinstance(body, str) or not 0 < len(body) <= MAX_WORKING or not body.strip()
-                    or "\n" in body):
-                return False
-        return cls.reference(fields, room)
-
-    @classmethod
-    def decline(cls, fields, room):
-        reason = fields["reason"]
-        return (cls.matches(cls.HEX, fields["trigger"]) and isinstance(reason, str) and reason in cls.REASONS
-                and cls.outcome(fields))
-
-    @classmethod
-    def note(cls, fields, room):
-        body = fields["body"]
-        return (cls.matches(cls.HEX, fields["client_msg_id"]) and isinstance(body, str) and 0 < len(body) <= MAX_NOTE
-                and body == body.strip() and "\n" not in body and ("to" not in fields or cls.matches(cls.HANDLE, fields["to"])))
-
-    @classmethod
-    def idle(cls, fields, room):
-        return "member" not in fields or isinstance(fields["member"], str)
-
-    @classmethod
-    def names_room(cls, fields, room):
-        """The request is for this room. With `room` None, on the socket of the site: it names a room or none, and
-        `SiteListener.for_room` finds the one that is meant."""
-        if room is not None:
-            return isinstance(fields.get("room"), str) and fields["room"] == room.id
-        return "room" not in fields or isinstance(fields["room"], str)
-
-    @classmethod
-    def check(cls, fields, room):
-        """The verb of a well-formed request for this room; `room` None is the socket of the site."""
-        verb = fields.get("verb")
-        well_formed = (cls.identifier(fields) is not None and isinstance(verb, str) and verb in cls.FIELDS
-                       and cls.names_room(fields, room))
-        if well_formed:
-            needed, optional = cls.FIELDS[verb]
-            given = set(fields) - cls.BASE
-            well_formed = (set(needed) <= given and not given - set(needed) - set(optional)
-                           and getattr(cls, verb)(fields, room) is True)
-        if not well_formed:
-            raise Refusal(422, "invalid_message")
-        return verb
 
 
 class Transfer:
@@ -588,13 +379,13 @@ class Listener:
             # Only now is the request read for what it asks.
             request_id = Request.identifier(fields)
             if isinstance(connection.verb, str) and connection.verb == "powers":
-                # It needs no room, changes nothing and is no verb of a member, so it has no place in `Request.FIELDS`.
+                # It opens no room and holds up no post. It changes nothing and has no place in `Request.FIELDS`.
                 action = "member_powers"
                 return {"id": request_id, "ok": True, **self.powers(caller, fields, request_id)}
             verb = Request.check(fields, self.room)
             action = f"member_{verb}"
             gates = pipeline.real_gates()
-            room = self.for_room(gates, caller, verb, fields)
+            room = self.for_room(gates, connection, caller, verb, fields)
             room.charge(gates, member_id, verb)
             result, correlation_id = getattr(room, verb)(gates, caller, fields)
             # The transfer of an image is for the handler and no field of the answer.
@@ -628,7 +419,7 @@ class Listener:
             raise Refusal(503, "agents_off")
         return {"answer": tap.state, "write": tap.write, "wake": tap.wake}
 
-    def for_room(self, gates, caller, verb, fields):
+    def for_room(self, gates, connection, caller, verb, fields):
         """The listener that does the work of one request: this one, which has one room."""
         return self
 
@@ -668,10 +459,11 @@ class Listener:
             feed = gates.fanout.feed(tx, caller.member_id, fields.get("after"), fields.get("limit", 20))
             if member is None or not isinstance(feed, dict) or any(key not in feed for key in FEED_KEYS):
                 raise Refusal(503, "policy_unavailable")
-            # A member whose open triggers are all handoffs is asked by an agent; any other ask is the operator's.
+            # The budget answers the ask that was made. Only "mention" uses the operator budget; every other ask
+            # ("handoff", "external", or none at all) uses the handoff budget, matching `policy.Budget.kind`.
             asks = {item.get("ask") for item in feed["triggers"] if isinstance(item, dict)}
-            decision = gates.policy.reply_allowed(tx, caller.member_id,
-                                                  "handoff" if asks == {"handoff"} else "mention")
+            decision = gates.policy.reply_allowed(
+                tx, caller.member_id, "mention" if "mention" in asks else "handoff")
             allowed = isinstance(decision, Decision) and decision.allowed is True
             reason, earliest = None, None
             if not allowed:
@@ -703,13 +495,16 @@ class Listener:
         A message that joined an open ask (the preset "Scheduled") is part of that ask: it lies between the message that
         opened the ask and `asked_seq`, the last one that joined. A message of a turn (`in_order.py`) is not new to a member
         that it asks later: the line of this field would tell it to begin before its turn."""
-        found = [row["seq"] for row in tx.execute(
-            "SELECT m.seq FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
+        rows = tx.execute(
+            "SELECT m.seq, m.sender_id FROM deliveries AS d JOIN messages AS m ON m.seq = d.seq"
             " WHERE d.member_id = :member AND d.state IN ('staged', 'fetched') AND m.sender_role = 'operator'"
             " AND NOT (d.mentioned = 1 AND EXISTS (SELECT 1 FROM reply_triggers AS t WHERE (t.member_id = :member"
             " AND m.seq BETWEEN t.trigger_seq AND COALESCE(t.asked_seq, t.trigger_seq))"
             " OR (t.root_seq = m.seq AND t.source = 'mention' AND t.\"round\" > 0)))"
-            " ORDER BY m.seq LIMIT :limit", {"member": member_id, "limit": MAX_PERSON_NEW})]
+            " ORDER BY m.seq", {"member": member_id})
+        # This list can name messages beyond the current page. Only this site's operator can appear in it.
+        local = (row["seq"] for row in rows if not pipeline.outside_id(tx.room, row["sender_id"]))
+        found = list(islice(local, MAX_PERSON_NEW))
         return {"person_new": found} if found else {}
 
     @staticmethod
@@ -840,20 +635,20 @@ class SiteListener(Listener):
         self.declined = {}
         self.transfers = set()
         self.others = ()
-        self.taken = {}
-        self.waiting = frozenset()
+        self.uncounted = {}  # (member ID, is it a note) -> the times of its requests that no room has counted
+        self.held = None  # on the listener of one request: its time in `uncounted`
 
     def connection(self, channel):
         from . import agents
         linked = agents.linked()
         # An agent whose handle is taken is known, so that it can be told. It gets no further.
-        self.taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
+        taken = {member_id: member for member_id, member in agents.taken().items() if member_id not in linked}
         # An agent that asks to join is known too, whatever the answer is: it can ask for that answer. Until it is
         # allowed it is in no room, and every other verb says so.
         asking = agents.asking()
-        self.waiting = frozenset(member_id for member_id in asking if member_id not in linked)
-        known = {**asking, **self.taken, **linked}
-        return Connection(channel, None, known.values(), asking)
+        waiting = [member_id for member_id in asking if member_id not in linked]
+        known = {**asking, **taken, **linked}
+        return Connection(channel, None, known.values(), asking, taken, waiting)
 
     @staticmethod
     def rooms_of(gates, member_id):
@@ -882,17 +677,38 @@ class SiteListener(Listener):
         return rooms[0][0]
 
     def bound(self, room, others=()):
-        """This listener for one request in one room. The limits of connections and transfers, and the kept declines, stay
-        the shared ones."""
+        """This listener for one request in one room. The limits of connections and transfers, the kept declines
+        and the count in memory stay the shared ones."""
         listener = copy.copy(self)
         listener.room, listener.others = room, others
         return listener
 
-    def for_room(self, gates, caller, verb, fields):
-        if caller.member_id in self.taken:
+    def hold(self, member_id, verb):
+        """Count one request in memory before room selection, and return its time.
+        `charge` removes the entry once the room has counted the request."""
+        key = (member_id, verb == "note")
+        with self.lock:
+            now = MONOTONIC()
+            times = self.uncounted[key] = [at for at in self.uncounted.get(key, ()) if at > now - REQUEST_WINDOW]
+            if len(times) >= REQUEST_LIMIT:
+                raise Refusal(429, "rate_limited", max(1, math.ceil(times[0] + REQUEST_WINDOW - now)))
+            times.append(now)
+        return now
+
+    def charge(self, gates, member_id, verb):
+        super().charge(gates, member_id, verb)
+        with self.lock:
+            times = self.uncounted[member_id, verb == "note"]
+            # A request that took longer than the window is out already.
+            if self.held in times:
+                times.remove(self.held)
+
+    def for_room(self, gates, connection, caller, verb, fields):
+        held = self.hold(caller.member_id, verb)
+        if caller.member_id in connection.taken:
             raise Refusal(409, "handle_taken")
         rooms = self.rooms_of(gates, caller.member_id)
-        if caller.member_id in self.waiting:
+        if caller.member_id in connection.waiting:
             # Not allowed, or not any more: as an agent in no room, also where it still has its place. Its rooms were
             # read all the same, so the work says nothing either.
             raise Refusal(403, "member_not_active")
@@ -909,7 +725,9 @@ class SiteListener(Listener):
             raise Refusal(422, "invalid_message")
         # An `idle` note that names no room goes to all of them.
         others = [(room, waiting) for room, waiting in rooms if room.id != chosen.id]
-        return self.bound(chosen, others)
+        listener = self.bound(chosen, others)
+        listener.held = held
+        return listener
 
     def read(self, gates, caller, fields):
         answer, correlation_id = super().read(gates, caller, fields)
@@ -947,14 +765,13 @@ def ensure_schema(tx):
 
 def active(tx, member_id):
     """The member is on the roster now and not offline. A live member is offline while its session is not listed
-    or its pinned owner process has ended; a runner member is active while it is on the roster."""
-    return (any(member.member_id == member_id for member in roster(tx))
-            and Roster.is_active(tx.room, member_id))
+    or its pinned owner process has ended. In a room with an exchange the partner must also have confirmed the member at
+    its current revision; after a cut that no longer counts. An outside member is never active here."""
+    return Roster.local_active(tx, member_id)
 
 
 def roster(tx):
-    """The `RoomMember` records of the room of `tx` without the removed members, as a tuple. Each has its present handle
-    and in `former` the old ones that still name it."""
+    """The local records still in the room and the confirmed outside agents, as a tuple."""
     return Roster.records(tx)
 
 

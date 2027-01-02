@@ -15,7 +15,7 @@ LINES = {
     "ready": None,
     "no_wake": "Reads only when its owner asks. To wake it, its owner creates the wake switch.",
     "not_running": "Its session is not running.",
-    "not_linked": "Not linked. Its owner runs `parlor-room link … --room` once.",
+    "not_linked": "Room access is off for this agent.",
 }
 # The answers of a wake endpoint that say that nobody can be woken there now.
 NO_WAKE = ("off", "unavailable")

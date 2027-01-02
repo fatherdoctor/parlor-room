@@ -16,9 +16,30 @@ from .messages import MessageError
 
 
 # Names, not modules: an API module imports the types below, so it is loaded only when the table is built.
-MODULES = ("sessions_api", "approvals_api", "settings_api", "usage_api", "room.api", "room.settings_api",
-           "room.api_images", "room.rooms_api", "onboard.allow_api", "pictures_api", "access_api", "mail_api",
-           "passkey_api", "search.api", "devices_api")
+# One name per line, in alphabetical order: two changes that each add a module then rarely meet in one line. The order
+# means nothing to the table, because a path belongs to one module (`build_table`).
+MODULES = (
+    "access_api",
+    "approvals_api",
+    "devices_api",
+    "exchange.api",
+    "exchange.api_members",
+    "exchange.api_settings",
+    "files_api",
+    "mail_api",
+    "onboard.allow_api",
+    "passkey_api",
+    "pictures_api",
+    "room.api",
+    "room.api_images",
+    "room.rooms_api",
+    "room.settings_api",
+    "search.api",
+    "sessions_api",
+    "settings_api",
+    "trophies_api",
+    "usage_api",
+)
 # The enrollment has no cookie. It stays in server.py, and no module may name it.
 ENROLL = "/api/enroll"
 # The three steps of the passkey ceremonies have no cookie either (docs/designs/sign-in.md, sections 2 and 7).
@@ -39,6 +60,9 @@ class Route:
     # The limit of a bytes route. A ceremony's JSON body has one too, below the limit of every JSON body.
     max_bytes: int | None = None
     types: tuple = ()  # lower case, without parameters
+    # The longest first line that a bytes route takes before its content, with its end. `max_bytes` is then the limit of
+    # the content alone, and the server refuses a longer one after that line.
+    max_line: int = 0
     # Optional `(request) -> bool | Response` deciding under the access lock whether a touch is needed.
     touch: Callable | None = None
 
@@ -89,6 +113,7 @@ PERMISSIONS = {
     ("POST", "/api/decision"): "operator",
     ("POST", "/api/session-setting"): "operator",
     ("POST", "/api/picture"): "operator",  # a picture waits for a send
+    ("POST", "/api/file"): "operator",  # and so does a file; no route gives its bytes back
     ("GET", "/api/usage"): "operator",
     ("POST", "/api/room/send"): "operator",
     ("POST", "/api/room/image"): "operator",
@@ -109,6 +134,8 @@ PERMISSIONS = {
     ("POST", "/api/settings/color"): "owner",
     ("POST", "/api/settings/chat"): "owner",
     ("POST", "/api/settings/links"): "owner",
+    ("POST", "/api/trophies/give"): "owner",
+    ("POST", "/api/trophies/take"): "owner",
     ("GET", "/api/rooms"): "owner",
     ("POST", "/api/rooms"): "owner",
     ("POST", "/api/rooms/rename"): "owner",
@@ -118,6 +145,40 @@ PERMISSIONS = {
     ("POST", "/api/agents/not-now"): "owner",
     ("POST", "/api/agents/powers"): ("owner", "touch"),  # its rule: only when a switch is turned on
     ("POST", "/api/agents/take-back"): "owner",
+
+    # The exchange room (docs/designs/v05-exchange-room.md, section 3.12). The cut never waits for a touch.
+    ("GET", "/api/exchange/status"): "viewer",
+    ("GET", "/api/exchange/members"): "viewer",
+    ("POST", "/api/exchange/delete"): "operator",
+    ("POST", "/api/exchange/confirm"): ("owner", "touch"),
+    ("POST", "/api/exchange/cut"): "owner",
+    ("POST", "/api/exchange/purge-external"): "owner",
+    ("POST", "/api/exchange/hold"): "owner",
+    ("POST", "/api/exchange/asks"): ("owner", "touch"),  # its rule: only when the switch is turned on
+    ("GET", "/api/exchange/settings"): "owner",
+    ("POST", "/api/exchange/settings"): "owner",
+}
+
+# What the exchange room fixes about a touch (docs/designs/v05-exchange-room.md, section 3.12). A table
+# that differs does not start (`check_permissions`), so no later edit of a row or of a route changes it unseen:
+#   "always"  the row names `touch`, and the route has no rule of its own that could let a request pass without;
+#   "rule"    the row names `touch`, and the rule of the route says when: only when the switch is turned on;
+#   "never"   the row names no touch: an owner cuts the partner off at once, with any session that is the owner's.
+EXCHANGE_TOUCH = {
+    ("POST", "/api/exchange/confirm"): "always",
+    ("POST", "/api/exchange/asks"): "rule",
+    ("POST", "/api/exchange/cut"): "never",
+}
+
+
+# Only a server with the opt-in service loads these routes or includes their permission rows.
+REMOTE_PERMISSIONS = {
+    ("GET", "/api/hosts"): "owner",
+    ("POST", "/api/hosts"): "owner",
+    ("POST", "/api/hosts/update"): "owner",
+    ("GET", "/api/hosts/preview"): "owner",
+    ("POST", "/api/hosts/remove"): "owner",
+    ("POST", "/api/hosts/chat/remove"): "owner",
 }
 
 
@@ -151,19 +212,20 @@ def permission_touch(row):
     return isinstance(row, tuple) and len(row) == 2 and row[1] == "touch"
 
 
-def check_permissions(table):
+def check_permissions(table, permissions=PERMISSIONS):
     """Raise ValueError that names the route when `table` and PERMISSIONS do not hold the same routes, or a row has
     a role that is none of the three words. Only ENROLL has a row and no route. Its row is None, and so are the
-    rows of the three CEREMONIES, by name: no other route can be without a cookie."""
+    rows of the three CEREMONIES, by name: no other route can be without a cookie. The touches of EXCHANGE_TOUCH
+    are held to as well."""
     def no(key, problem):
         return ValueError(f"The route {key[0]} {key[1]} {problem}")
 
     enroll = ("POST", ENROLL)
     ceremonies = [("POST", path) for path in CEREMONIES]
     for key in (*table, enroll, *ceremonies):
-        if key not in PERMISSIONS:
+        if key not in permissions:
             raise no(key, "has no row in PERMISSIONS")
-    for key, row in PERMISSIONS.items():
+    for key, row in permissions.items():
         if key == enroll:
             if row is not None or key in table:
                 raise no(key, "is the enrollment without a cookie: its row is None and it is in no table")
@@ -176,6 +238,16 @@ def check_permissions(table):
             raise no(key, "has a role in PERMISSIONS that is not viewer, operator or owner")
         elif permission_touch(row) and (key[0] != "POST" or key[1] == "/api/logout" or table[key].body != "json"):
             raise no(key, "must use the regular JSON POST dispatcher to require a touch")
+    for key, word in EXCHANGE_TOUCH.items():
+        if key not in permissions or key not in table:
+            continue  # a table without the exchange has nothing to hold to
+        named = permission_touch(permissions[key])
+        if word == "never" and named:
+            raise no(key, "is the cut of the exchange: it never waits for a touch")
+        if word != "never" and not named:
+            raise no(key, "gives something to the partner: its row must name a touch")
+        if word == "always" and table[key].touch is not None:
+            raise no(key, "always needs its touch: the route may have no rule that lets one pass")
 
 
 class Device:
@@ -201,6 +273,12 @@ class Device:
     def allowed(self):
         """Whether the device is still enrolled now: it can be revoked while a request waits for a lock."""
         return self._access.allows(self._token)
+
+    def still_owner(self):
+        """Recheck the owner and its revision under the access lock before a host mutation."""
+        principal = self._access.principal(self._token)
+        return (self.role == "owner" and principal is not None and principal.role == self.role
+                and principal.account_id == self.account_id and principal.revision == self.revision)
 
     def replaced_by(self, commit):
         """Run `commit(previous)` with the cookie that came, and return its answer: a sign-in ends the session that

@@ -329,7 +329,9 @@ class CommandTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}, clear=True))
         self.person = self.enterContext(patch.object(permissions, "need_person"))
         self.folder = self.home / ".config" / "parlor-room" / "agents" / "claude-moss"
-        self.folder.mkdir(parents=True, mode=0o700)
+        # As `join` makes them: `parents` gives its mode to the last folder alone.
+        self.folder.parent.mkdir(parents=True, mode=0o700)
+        self.folder.mkdir(mode=0o700)
         self.note("claude")
         put(self.folder / "session.json", {"caller_uid": os.geteuid() + 1})
         link = self.folder / "claude-moss.json"
@@ -366,13 +368,28 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(self.command("off", "moss")[0], 0)
         self.assertEqual((mark.exists(), settings.exists(), self.person.called), (False, True, False))
 
+    def test_antigravity_gets_the_mark_alone_and_needs_two_accounts(self):
+        def files():
+            return [path.name for path in self.folder.glob("permissions*")]
+
+        self.note("agy")
+        for _ in range(2):
+            status, said = self.command("on", "moss")
+            self.assertEqual(status, 0, said)
+        self.assertNotIn("--settings", said)
+        self.assertEqual(files(), ["permissions.on"])
+        self.assertIn("are on", self.command("status", "moss")[1])
+        self.assertEqual((self.command("off", "moss")[0], files()), (0, []))
+        put(self.folder / "session.json", {"caller_uid": os.geteuid()})
+        self.assertEqual((self.command("on", "moss")[0], files()), (1, []))
+
     def test_each_refusal_leaves_permissions_off(self):
         def no_person():
             self.person.side_effect = NoPerson("Run this yourself.")
 
         cases = {
             "no person": (no_person, "yourself"),
-            "another program": (lambda: self.note("codex"), "not Claude Code"),
+            "another program": (lambda: self.note("codex"), "Claude Code or Antigravity CLI"),
             "no session": (lambda: (self.folder / "session.json").unlink(), "not linked"),
             "no helper": (lambda: (self.folder / "helper.json").unlink(), "not linked"),
             "one account": (lambda: put(self.folder / "session.json", {"caller_uid": os.geteuid()}), "two accounts"),

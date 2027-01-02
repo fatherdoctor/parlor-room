@@ -1,4 +1,4 @@
-// "This device is lost" in Settings, "Devices": what the lost passkey allowed, and one press that takes it back
+// Lost-device clean-up in Settings, "Devices": what a removed lost passkey allowed, and one press that takes it back
 // (docs/designs/sign-in.md, sections 4 and 11). The words of a day and of a refusal of a passkey act are here too.
 //
 // `/api/me` gives the person's reports as `lost`: [{ passkey, label, at }], the way back to a list.
@@ -36,6 +36,12 @@ export function refusal({ status, error, message }) {
   if (status === 429) return "Too many tries. Wait a little, then try again.";
   return status === undefined ? "No answer came. Try again." : "Could not do it. Try again.";
 }
+
+const RANK = { viewer: 0, operator: 1, owner: 2 };
+// A role that went down gave nothing, so the clean-up has nothing to take back, and it raises no role.
+const wentDown = ({ change }) => Boolean(change?.role) && RANK[change.role[1]] < RANK[change.role[0]];
+const goneWords = entry => (wentDown(entry)
+  ? "a lower role is not raised from this list. An owner can change it in People." : "already gone");
 
 function entryWords({ kind, name, label, at, change }, mail) {
   const who = label || "No name";
@@ -118,21 +124,21 @@ export function LostList({ passkey, name, found, mail, onFound, onClose }) {
                   <span>Remove: ${entryWords(entry, mail)}${entry.this ? " (this device)" : ""}${entry.only && !ticked(entry)
                     ? `: kept as the only passkey of this person.${stop(entry)}` : ""}</span>
                 </label>
-              ` : html`<p class="lost-entry">${entryWords(entry, mail)}: ${!entry.only ? "already gone"
+              ` : html`<p class="lost-entry">${entryWords(entry, mail)}: ${!entry.only ? goneWords(entry)
                 : `the only passkey of this person.${stop(entry)}`}</p>`}
             </li>
           `)}
         </ul>
       ` : null}
-      <div class="device-actions">
-        <button type="button" class="secondary" data-first aria-disabled=${off}
+      <div class="act">
+        <button type="button" class="bt" data-first aria-disabled=${off}
                 onClick=${() => sent.current || onClose()}>${cleaned || !removable.length ? "Done" : "Keep all"}</button>
-        ${stale ? html`<button type="button" class="secondary" aria-disabled=${off} onClick=${reload}>Load the list again</button>`
+        ${stale ? html`<button type="button" class="bt" aria-disabled=${off} onClick=${reload}>Load the list again</button>`
           : removable.length ? html`
-            <button type="button" class="secondary" aria-disabled=${off} onClick=${clean}>Remove what is ticked</button>
+            <button type="button" class="bt fullred" aria-disabled=${off} onClick=${clean}>Remove what is ticked</button>
           ` : null}
       </div>
-      <p class="dialog-note" role="status">${note}</p>
+      <p class="dv-note" role="status">${note}</p>
     </div>
   `;
 }
@@ -145,7 +151,7 @@ export function LostReport({ report, mail }) {
   const sent = useRef(false);
   const drawn = useRef(false);
   const row = useRef(null);
-  const name = report.label || "No name";
+  const name = report.label || "Passkey";
 
   // The button gives way to the list and comes back, and the focus goes with it unless the person is somewhere else.
   useLayoutEffect(() => {
@@ -174,15 +180,19 @@ export function LostReport({ report, mail }) {
   }
 
   return html`
-    <li class="device" ref=${row}>
+    <li class="dv off dv-report" ref=${row}>
       ${found ? html`
-        <${LostList} passkey=${report.passkey} name=${name} found=${found} mail=${mail} onFound=${setFound}
-                     onClose=${() => setFound(null)} />
+        <div class="ask">
+          <${LostList} passkey=${report.passkey} name=${name} found=${found} mail=${mail} onFound=${setFound}
+                       onClose=${() => setFound(null)} />
+        </div>
       ` : html`
-        <p class="dialog-note">"${name}" was reported as lost on ${dayWords(new Date(report.at * 1000))}.</p>
-        <button type="button" class="secondary" aria-disabled=${busy ? "true" : undefined} onClick=${see}>See what it allowed</button>
+        <p class="dv-report-text">"${name}" was reported as lost on ${dayWords(new Date(report.at * 1000))}.</p>
+        <div class="act">
+          <button type="button" class="bt" aria-disabled=${busy ? "true" : undefined} onClick=${see}>See what it allowed</button>
+        </div>
       `}
-      <p class="device-line dialog-note" role="status">${note}</p>
+      <p class="dv-note" role="status">${note}</p>
     </li>
   `;
 }

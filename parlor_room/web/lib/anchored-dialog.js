@@ -1,8 +1,10 @@
 // Keep a modal panel beside its opener on a wide page.
+import { PHONE } from "./phone.js";
+
 export function anchorDialog(dialog, opener, { phoneBackdrop = false } = {}) {
-  const wide = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 44.0625rem)') : { matches: false };
+  const phone = window.matchMedia?.(PHONE) ?? { matches: true };
   const position = () => {
-    if (!wide.matches || !opener) {
+    if (phone.matches || !opener) {
       dialog.style.removeProperty('left'); dialog.style.removeProperty('top');
       return;
     }
@@ -17,11 +19,8 @@ export function anchorDialog(dialog, opener, { phoneBackdrop = false } = {}) {
     dialog.style.top = `${top}px`;
   };
   const outside = event => {
-    if (event.target !== dialog) return;
-    if (!wide.matches) {
-      if (phoneBackdrop) dialog.close();
-      return;
-    }
+    if (event.target !== dialog || (phone.matches && !phoneBackdrop)) return;
+    // A press on the padding of the dialog also lands on the dialog element, so its place decides.
     const box = dialog.getBoundingClientRect();
     if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
   };

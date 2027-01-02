@@ -1,17 +1,16 @@
 // The dialogs of the settings module: Text size, Theme, and Settings, which shows the `settings` slot. Also the person and
 // the gear in the foot of the side menu.
 import { anchorDialog } from "../lib/anchored-dialog.js";
-import { request } from "../core/api.js";
-import { element, upcalls } from "../core/legacy-dom.js";
+import { PHONE } from "../lib/phone.js";
+import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
 import { useSlot } from "../core/slots.js";
 import { useStore } from "../core/store.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { LookSetting } from "../looks.js";
 import { usePerson } from "./person.js";
+import { ColorSetting } from "./colors.js";
 import { chooseDisplay, displaySettings } from "./ui-settings.js";
-
-// A call into the module above this one (see core/legacy-dom.js).
-const { accessRequired } = upcalls("accessRequired");
 
 const TEXT_SIZES = [["small", "Small"], ["standard", "Standard"], ["large", "Large"], ["extra-large", "Extra large"]];
 const THEMES = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -58,96 +57,14 @@ function Theme() {
   `;
 }
 
-async function signOut() {
-  try {
-    await request("/api/logout", {});
-  } catch (error) {
-    // Without a cookie this device is signed out already.
-    if (error.status !== 401) throw error;
-  }
-  // The empty list: no draft is offered for recovery, because the next person at this computer would read it.
-  accessRequired(undefined, []);
-  element("settings-dialog").close();
-  try {
-    // A room message that was not confirmed waits here, with its text, for a reload of the tab.
-    sessionStorage.clear();
-  } catch {
-    // Storage can be turned off. It then holds nothing.
-  }
-  // Room drafts, images and requests on their way live in other modules. A reload drops them all, and the page then
-  // starts at its sign-in screen. The address loses the name of the open chat first.
-  window.history.replaceState(null, "", window.location.pathname);
-  window.location.reload();
-}
+// The condition of the wide page in settings.css: wide enough, and no phone held sideways.
+const WIDE_ENOUGH = "(min-width: 44.0625rem)";
+const wideScreen = () => typeof window.matchMedia === "function" && window.matchMedia(WIDE_ENOUGH).matches &&
+  !window.matchMedia(PHONE).matches;
 
-const wideScreen = () => typeof window.matchMedia === "function" && window.matchMedia("(min-width: 44.0625rem)").matches;
-
-function ThisDevice() {
-  const [asking, setAsking] = useState(false);
-  const [note, setNote] = useState("");
-  const [wide, setWide] = useState(false);
-  const question = useRef(null);
-  const sent = useRef(false);
-  const drawn = useRef(false);
-  const opener = useRef(null);
-  const cancel = useRef(null);
-  // The pressed button goes away with each change, so the focus moves to the one that took its place.
-  useLayoutEffect(() => {
-    if (drawn.current) {
-      if (asking && wide) question.current?.showModal();
-      (asking ? cancel : opener).current?.focus();
-    }
-    drawn.current = true;
-  }, [asking]);
-
-  function ask(value) {
-    if (value) setWide(wideScreen());
-    setAsking(value);
-    setNote("");
-  }
-
-  async function confirm(event) {
-    // The second press of a double click answers no question.
-    if (event.detail > 1 || sent.current) return;
-    sent.current = true;
-    setNote("Signing out…");
-    try {
-      await signOut();
-    } catch {
-      sent.current = false;
-      setNote("Could not sign out. This device may still be signed in. Try again.");
-    }
-  }
-
-  return html`
-    <h3>This device</h3>
-    ${!asking || wide ? html`
-      <p class="dialog-note">Other devices stay signed in.</p>
-      <button type="button" key="ask" class="secondary" ref=${opener} onClick=${() => { if (!asking) ask(true); }}>Sign out this device</button>
-    ` : null}
-    ${asking && !wide ? html`
-      <p>Sign out this device? You need a new access link to sign in again. Drafts on this page are lost.</p>
-      <button type="button" key="cancel" class="secondary" ref=${cancel} onClick=${() => ask(false)}>Cancel</button>
-      ${" "}<button type="button" key="confirm" class="secondary" onClick=${confirm}>Sign out</button>
-    ` : null}
-    ${asking && wide ? html`
-      <dialog class="desktop-window desktop-question" ref=${question} aria-labelledby="sign-out-title"
-              onClose=${() => ask(false)}>
-        <h3 id="sign-out-title">Sign out this device?</h3>
-        <p>You need a new access link to sign in again. Drafts on this page are lost.</p>
-        <div class="desktop-actions">
-          <button type="button" class="secondary" ref=${cancel} onClick=${() => question.current.close()}>Cancel</button>
-          <button type="button" class="primary" onClick=${confirm}>Sign out</button>
-        </div>
-        <p class="dialog-note" role="status">${note}</p>
-      </dialog>
-    ` : null}
-    ${!wide || !asking ? html`<p class="dialog-note" role="status">${note}</p>` : null}
-  `;
-}
-
-// One section for each entry of the slot, by order, and the one of this device last. An entry that draws nothing
-// leaves its section empty, and settings.css hides that section.
+// One section for each entry of the slot, by order. An entry that draws nothing leaves its section empty, and
+// settings.css hides that section. The title holds `tabindex="-1"` so that openDialog can put the focus on it when the
+// sheet opens; it stays out of the order of Tab.
 function Settings() {
   useStore(me);
   const entries = useSlot("settings");
@@ -157,10 +74,10 @@ function Settings() {
   const [selected, setSelected] = useState(null);
   useLayoutEffect(() => {
     if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia("(min-width: 44.0625rem)");
-    const update = () => setWide(media.matches);
-    media.addEventListener?.("change", update);
-    return () => media.removeEventListener?.("change", update);
+    const queries = [WIDE_ENOUGH, PHONE].map(query => window.matchMedia(query));
+    const update = () => setWide(wideScreen());
+    for (const media of queries) media.addEventListener?.("change", update);
+    return () => { for (const media of queries) media.removeEventListener?.("change", update); };
   }, []);
   useLayoutEffect(() => {
     if (!wide) return;
@@ -184,7 +101,7 @@ function Settings() {
   }, [wide, sections, selected]);
   return html`
     <div class="settings-sidebar">
-      <h2 id="settings-title">Settings</h2>
+      <h2 id="settings-title" tabindex="-1">Settings</h2>
       ${wide && html`<nav aria-label="Settings sections" class="settings-nav">
         ${sections.map(({ node, title }) => html`<button type="button" key=${node} aria-current=${node === selected ? "true" : undefined}
           onClick=${() => setSelected(node)}>${title}</button>`)}
@@ -193,21 +110,22 @@ function Settings() {
     <div class="settings-main">
       ${wide && html`<form method="dialog" class="desktop-window-close"><button type="submit" aria-label="Close settings" title="Close">×</button></form>`}
       <div class="settings-sections" ref=${container}>
-        ${entries.map(Entry => html`<section key=${Entry} class="settings-section"><${Entry} /></section>`)}
-        <section key="this-device" class="settings-section this-device"><${ThisDevice} /></section>
+        ${entries.filter(Entry => Entry !== ColorSetting).map(Entry => html`<section key=${Entry} class="settings-section">
+          <${Entry} />
+          ${Entry === LookSetting && html`
+            <h3 class="display-title">Look</h3>
+            <div class="display-buttons">
+              <button type="button" class="secondary" id="open-text-size" aria-haspopup="dialog" aria-controls="text-size-dialog">Text size</button>
+              <button type="button" class="secondary" id="open-theme" aria-haspopup="dialog" aria-controls="theme-dialog">Theme</button>
+            </div>
+            ${entries.includes(ColorSetting) && html`<${ColorSetting} />`}
+          `}
+        </section>`)}
       </div>
       <form method="dialog" class="settings-close">
-        <button type="submit" class="secondary" autofocus>Done</button>
+        <button type="submit" class="secondary">Done</button>
       </form>
     </div>
-  `;
-}
-
-// The entry of the More menu that opens Settings. settings.css hides it while no section draws anything.
-export function SettingsMenuItem() {
-  return html`
-    <button type="button" id="open-settings" role="menuitem" aria-haspopup="dialog"
-            aria-controls="settings-dialog">Settings</button>
   `;
 }
 
@@ -227,31 +145,25 @@ function RailPerson() {
   `;
 }
 
-// The listener is on the document because the menu module draws the buttons and may draw them again.
+// Focus explicitly for browsers where a tap leaves focus elsewhere. showModal restores it on close.
 function openDialog(event) {
-  const gear = event.target.closest("#rail-settings");
-  if (gear) {
-    // Not every browser gives a pressed button the focus, and the dialog gives it back at the end.
-    gear.focus();
-    // The entry of the menu opens the dialog, because other modules read their lists again when it is pressed.
-    element("open-settings").click();
-    element("settings-dialog").dataset.menuOpener = "false";
+  const opener = event.target.closest("#rail-settings, #open-text-size, #open-theme");
+  if (!opener) return;
+  opener.focus();
+  const dialog = element(opener.getAttribute("aria-controls"));
+  if (dialog.id === "settings-dialog") {
+    dialog.showModal();
+    // The focus stands on the title, and the sheet starts at its top. autofocus on the Done button at the foot opened
+    // a phone past "Settings" and "Colors".
+    element("settings-title")?.focus();
+    dialog.scrollTop = 0;
+    document.dispatchEvent(new Event("settings-open"));
     return;
   }
-  const opener = event.target.closest("#open-text-size, #open-theme, #open-settings");
-  if (opener) {
-    const dialog = element(opener.getAttribute("aria-controls"));
-    if (dialog.id === "settings-dialog") dialog.dataset.menuOpener = String(Boolean(opener.closest("#app-menu")));
-    if (dialog.id !== "settings-dialog") {
-      const more = element("open-menu");
-      const anchor = opener.getBoundingClientRect().width ? opener : more;
-      dialog.classList.add("desktop-panel");
-      dialog.showModal();
-      anchorDialog(dialog, anchor);
-      if (wideScreen()) dialog.addEventListener("close", () => more?.focus(), { once: true });
-      if (wideScreen()) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
-    } else dialog.showModal();
-  }
+  dialog.classList.add("desktop-panel");
+  dialog.showModal();
+  anchorDialog(dialog, opener, { phoneBackdrop: true });
+  if (wideScreen()) dialog.querySelector('[role="radio"][aria-checked="true"]')?.focus();
 }
 
 // The two dialog elements are in index.html; what they hold is drawn here, in place of the markup they came with.
@@ -269,10 +181,6 @@ export function mountSettings() {
   const dialog = document.createElement("dialog");
   dialog.id = "settings-dialog";
   dialog.setAttribute("class", "settings-dialog desktop-window");
-  dialog.addEventListener("close", () => {
-    if (dialog.dataset.menuOpener === "true") element("open-menu")?.focus();
-    delete dialog.dataset.menuOpener;
-  });
   dialog.setAttribute("aria-labelledby", "settings-title");
   document.body.append(dialog);
   render(html`<${Settings} />`, dialog);

@@ -6,7 +6,8 @@ the file rules of the catalog of the rooms: a folder and a file of the server's 
 reach, and never a link. An agent with a link that asks and no row has the state `asks`; no row says so.
 
 A row belongs to the agent with its ID, the hash of its token and the account of its owner. A link with the same ID
-and another hash or another account is another agent: its row goes, and it asks anew.
+and another hash or another account is another agent: when it asks, the row goes and it asks anew. When it does not ask,
+the row stays, so the ID stays under the tap, and the answer in it does not count for this link.
 
 Nothing here says yes by an error. While the file cannot be read or written, no agent that asks is allowed, the
 routes answer `503 agents_off`, and the agents whose links never asked go on as before. A site with no such link
@@ -274,15 +275,16 @@ class Store:
         return row.owner_uid == link["owner_uid"] and (digest is None or hmac.compare_digest(row.token_sha256, digest))
 
     def settle(self, links, now):
-        """What a look has to write: the row of an ID that another agent took goes, a row whose link is there notes it
-        now and then, and a "Not now" or "Take back" whose link was away too long is forgotten."""
+        """What a look has to write: the row of an ID that another agent asks for goes, a row whose link is there notes
+        it now and then, and a "Not now" or "Take back" whose link was away too long is forgotten."""
         statements = []
         for agent_id, row in self.rows.items():
             link = links.get(agent_id)
             if link is None:
                 if row.state != "allowed" and now - row.last_seen > AWAY_SECONDS:
                     statements.append(("DELETE FROM agents WHERE agent_id = ?", (agent_id,)))
-            elif not self.same(row, link):
+            elif link.get("asks") is not None and not self.same(row, link):
+                # Without `asks` the row stays: with no row the ID would leave the tap.
                 statements.append(("DELETE FROM agents WHERE agent_id = ?", (agent_id,)))
             elif not 0 <= now - row.last_seen < SEEN_SECONDS:
                 statements.append(("UPDATE agents SET last_seen = ? WHERE agent_id = ?", (now, agent_id)))
@@ -308,6 +310,8 @@ class Store:
                 continue
             # No answer counts while the store is off, and none for a link that does not say which agent it is.
             row = None if off or digest is None else self.rows.get(agent_id)
+            if row is not None and not self.same(row, link):
+                row = None  # The answer of another agent, kept by `settle`.
             if row is None:
                 mark = (digest, link["owner_uid"])
                 if self.first.get(agent_id, (None,))[0] != mark:

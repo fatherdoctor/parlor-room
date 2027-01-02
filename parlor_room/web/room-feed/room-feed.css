@@ -72,10 +72,11 @@
 /* The kind and the state of the room, the last line of the title. The target of the kind reaches over the lines around it
    and takes no space of its own. */
 .room-about { color: var(--muted); font-size: .75rem; line-height: 1.25; }
-.room .room-kind { position: relative; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
+/* Above the feed: the target of the word reaches below the head, where the bubbles of the messages are positioned. */
+.room .room-kind { position: relative; z-index: 1; min-width: 44px; min-height: 0; padding: 0; border: 0; text-align: start; }
 .room-kind::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
 .room-kind > .brief { display: none; }
-@media (max-width: 49.99rem) {
+@media (max-width: 49.99rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .room-kind > .short { display: none; }
   .room-kind > .brief { display: inline; }
 }
@@ -88,10 +89,11 @@
 
 /* The view keeps the reader's place itself (feed.js). The browser's own anchoring would move it a second time. */
 .room > .feed {
+  --feed-gap: .7rem;
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: .7rem;
+  gap: var(--feed-gap);
   min-height: 0;
   overflow: auto;
   overflow-anchor: none;
@@ -100,6 +102,31 @@
   padding: .8rem max(0px, var(--room-edge) - var(--scrollbar));
 }
 .feed > * { flex: none; }
+.feed > .date-line {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  margin-block: 1rem .5rem;
+  color: var(--muted);
+  font-size: .8125rem;
+  line-height: 1.25rem;
+  text-align: center;
+  white-space: normal;
+}
+.date-line::before, .date-line::after {
+  content: "";
+  flex: 1 1 0;
+  block-size: 1px;
+  background: var(--line);
+}
+.room[data-form="group"] > .feed > [data-follows] { margin-block-start: calc(-.75 * var(--feed-gap)); }
+/* The small gap has no room for the delivery sign, so the last message of a group shows it for those before it. A message
+   that did not arrive always shows its own, and the hidden ones keep their word for a screen reader. In a shared room each
+   mark says something of its own message alone (data-marked, message.js): it stays, and the next bubble has the normal gap. */
+.room[data-form="group"] > .feed > .message:not([data-marked]):has(+ [data-follows]) > .receipt:is([data-word="Sent"], [data-word="Received"]) > .sign {
+  display: none;
+}
+.room[data-form="group"] > .feed > .message[data-marked] + [data-follows] { margin-block-start: 0; }
 .feed:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .feed > .actions { align-self: center; text-align: center; }
 .new-line { position: sticky; inset-block-end: 0; align-self: center; }
@@ -129,6 +156,22 @@
 .room .by { display: flex; flex-wrap: wrap; align-items: center; column-gap: .35rem; min-width: 0; overflow-wrap: anywhere; }
 .room .message[data-kind="message"] .by time { margin-inline-start: auto; }
 .room .by :is(.handle, .provider, time) { color: var(--muted); }
+/* A later message of a group has its time in a column of its own, so the text and the actions never run under it. */
+.room .body:has(> .group-time) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: .5rem;
+  align-items: baseline;
+}
+.room .body:has(> .group-time) > * { grid-column: 1 / -1; }
+.room .body > .group-time {
+  grid-area: 1 / 2;
+  font-size: .6875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.room .body:has(> .group-time) > .copy { grid-area: 1 / 1; }
+.room .body:has(> .group-time) > .fold { justify-self: start; }
 .room .mention, .room .reference a { color: var(--accent); }
 .room .reference { overflow-wrap: anywhere; }
 
@@ -159,23 +202,40 @@
 .room .asks:not(:empty) ~ .send-line { flex: none; padding-inline: 0; }
 .room .asks > button { display: block; max-inline-size: 100%; padding: 0 .25rem; color: var(--muted); font-size: .8125rem; font-weight: 400; line-height: 1.3; text-align: start; }
 .room .asks > button > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .room .asks:empty { display: none; }
 }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   /* The head is as low as the bar of a chat. The faces keep their target and reach over it. */
   .conversation:has(> .active-view > .active-view-body > .room) > .topbar, .room-head { padding-block: var(--room-top) 0; }
   .face-row { margin-block: min(0px, (var(--bar-height) - 44px) / 2); }
   /* The text column of a one-on-one chat (messages/messages.css). */
   .room { --room-edge: max(var(--room-side), calc((100% - 46.25rem) / 2)); }
-  .room > .feed { gap: 1.375rem; }
-  .room .message[data-kind="message"] .by time { margin-inline-start: 0; }
   .room .message .body > :is(.image, .reference) { margin-block-start: .75rem; }
-  /* The person's own message, and one that follows another of its author, have only their time (index.js sets the marks). */
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
-  .room .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
-  .room .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
+  /* A direct room is a one-on-one chat: text on the page, with wide gaps, and only the time at the person's own message. */
+  .room[data-form="direct"] > .feed { --feed-gap: 1.375rem; }
+  .room[data-form="direct"] .message[data-kind="message"] .by time { margin-inline-start: 0; }
+  .room[data-form="direct"] .message[data-role="operator"]:not([data-other]) > .body > .by { justify-content: end; }
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .face,
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by > :not(time) { display: none; }
+  .room[data-form="direct"] .message:is([data-follows], [data-role="operator"]:not([data-other])) > .body > .by { min-block-size: 0; margin-block-end: 0; padding-inline: 0; }
+
+  /* In a group room a message is a bubble as wide as the message box, as on a phone. This takes back the plain text and the
+     narrow own message of a one-on-one chat (messages/bubble.css). */
+  .room[data-form="group"] .message[data-kind="message"][data-role] > .body {
+    justify-self: stretch;
+    max-inline-size: none;
+    padding: .5rem .875rem .625rem;
+    border: 1px solid var(--line);
+    background: var(--raised);
+  }
+  /* A light tint of the main color marks the own message. The quiet text on it is stronger, so that it is readable with every
+     main color. */
+  .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    --muted: color-mix(in srgb, var(--text) 80%, var(--page));
+    border-color: color-mix(in srgb, var(--accent) 30%, var(--page));
+    background: color-mix(in srgb, var(--accent) 14%, var(--page));
+  }
 
   .room > .composer { grid-template-columns: minmax(0, 1fr) repeat(3, auto); }
   /* One row of facts under the box, as wide as the box: the agents and what wakes them at the left, the open hours at
@@ -220,49 +280,62 @@
 @media (min-width: 40rem) and (max-width: 44rem) {
   .room[data-form="group"] :is(.asks, .send-line) { order: -1; }
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .room > .composer:focus-within { margin-block-end: var(--room-typing); }
 }
 .member { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; padding-block: .5rem; overflow-wrap: anywhere; }
 .member > .face { grid-row: 1 / span 2; }
 .member > :not(.face) { grid-column: 2; justify-self: start; }
-.member small { color: var(--muted); }
+.member small { min-width: 0; max-inline-size: 100%; color: var(--muted); }
 .member .list-name { font-weight: 400; }
 /* The whole row presses its button, also when the name stands in the head of the row. */
 .member button.name::after { content: ""; position: absolute; inset: 0; }
 /* The head of a row holds the chat name and the "@ handle" beside it; on a narrow column the handle wraps below. */
 .member-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .35rem; min-width: 0; }
-.member-head .handle { color: var(--muted); font-size: .8125rem; }
+.member-head .handle { min-width: 0; color: var(--muted); font-size: .8125rem; }
+/* The name of a member of the other site and the globe after it (external.js). The name is cut, and never the globe. The
+   look gives the globe its blue, which is readable on every ground of a name. */
+.member > :is(.member-head, .name) { max-inline-size: 100%; }
+.site-name { display: flex; align-items: center; column-gap: .3em; min-width: 0; }
+.site-name > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site-mark { flex: none; display: block; inline-size: .85em; block-size: .85em; color: var(--who, var(--accent)); }
+.site-mark > svg { display: block; inline-size: 100%; block-size: 100%; }
+/* The button of a row covers the row. The globe in it stands above that, for its title, and stays below the page's bar. */
+.member-head { isolation: isolate; }
+.member-head .site-mark { position: relative; z-index: 1; }
 
 /* The menu of a face. member-menu.js puts it beside the face. */
 .member-menu {
   position: fixed;
   inset: auto;
   width: min(17rem, calc(100% - 2 * var(--room-gap)));
-  max-height: calc(100% - 2 * var(--room-gap));
+  max-height: calc(var(--visible-height, 100%) - 2 * var(--room-gap));
   margin: var(--room-gap);
   padding: 0;
   overflow: auto;
 }
 .member-menu::backdrop { background: none; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .member-menu.member-question { inset: 0; margin: auto; }
   .member-question::backdrop { background: var(--backdrop); }
   .member-question .menu-body { padding: 0; }
   .menu-body > .actions.desktop-actions { display: flex; }
   .member-menu .menu-items > button { min-height: 2rem; font-size: .875rem; }
 }
-@media (min-width: 44.0625rem) and (any-pointer: coarse) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) and (any-pointer: coarse) {
   .member-menu .menu-items > button, .member-question button { min-width: 44px; min-height: 44px; }
 }
-.menu-body { padding: .5rem .75rem; }
-.menu-items { display: grid; }
-.menu-items > button { padding-inline: 0; border: 0; text-align: start; }
+/* An entry reaches over the padding of the menu to both edges, and its words stay in line with what stands above them. */
+.menu-body { --menu-side: .75rem; padding: .5rem var(--menu-side); }
+.menu-items { display: grid; margin-inline: calc(-1 * var(--menu-side)); }
+.menu-items > button { padding-inline: var(--menu-side); border: 0; text-align: start; }
+/* Also for a focus that came with the mouse. A look can draw the entry in use in another way. */
+.menu-items > button:focus { outline: 2px solid var(--accent); outline-offset: -3px; }
 /* On a phone the menu is a sheet at the lower edge, near the thumb. A tap beside it closes it. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .member-menu { inset: auto 0 calc(100% - var(--visible-top, 0px) - var(--visible-height, 100%)); width: 100%; max-width: none; margin: 0; }
   .member-menu::backdrop { background: var(--backdrop); }
-  .menu-body { padding: .75rem max(1rem, var(--corner-side)) max(.75rem, var(--corner-bottom)); }
+  .menu-body { --menu-side: var(--sheet-side); padding: .75rem var(--menu-side) max(.75rem, var(--corner-bottom)); }
   .menu-items > button { min-height: 3.25rem; }
 }
 /* Two halves: member-menu.js puts Remove on the one that was not pressed before. */
@@ -287,7 +360,7 @@
 .person-choice { display: flex; align-items: center; gap: .75rem; inline-size: 100%; min-block-size: 3.5rem; margin-block-start: .5rem; text-align: start; }
 .person-choice > :last-child { margin-inline-start: auto; color: var(--accent); }
 .room-side h2 { margin-block-end: .5rem; }
-@media (min-width: 50rem) {
+@media (min-width: 50rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .conversation { --room-side: 1.5rem; }
   .active-view-body:has(> .room) { grid-template-columns: minmax(0, 1fr) clamp(12rem, 20vw, 17rem); }
   .room-side {
@@ -342,3 +415,24 @@
 /* The headings have the indent of the rows: the border of the row, and its padding. */
 .list-heading { padding-inline: calc(.65rem + 1px); color: var(--muted); font-size: .77rem; font-weight: 700; line-height: 1.4; }
 .session-button ~ .list-heading { margin-block-start: .6rem; }
+
+/* The sender of a message of the other site: a press on the name opens the details. */
+.room .external-sender { min-inline-size: 0; max-inline-size: 100%; }
+.room .external-sender summary { display: flex; column-gap: .3em; inline-size: fit-content; max-inline-size: 100%; cursor: pointer; }
+.room .external-sender summary::-webkit-details-marker { display: none; }
+.room .external-sender summary::before { content: "▸"; flex: none; }
+.room .external-sender[open] summary::before { content: "▾"; }
+.room .external-details { margin-block: .25rem; color: var(--muted); }
+
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  .conversation:has(> .active-view > .active-view-body > .room) > .topbar,
+  .room-head { padding-block: var(--room-top) 0; }
+  .room { --room-edge: var(--room-side); }
+  .room > .feed { --feed-gap: .35rem; padding-block: .25rem; }
+  .room > .composer { margin-block-start: 0; }
+  .room .composer-actions { max-width: 48vw; }
+  .room[data-form="group"] :is(.asks, .send-line) { order: -1; }
+  .room .asks, .room .send-line { flex-basis: auto; }
+  .room .draft-image { padding-block: 0; }
+  .room .draft-image canvas { max-height: var(--tap); }
+}

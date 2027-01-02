@@ -18,15 +18,21 @@ For agents in the site's account, `join` grants no powers. When run by an agent,
 This stops a text that talks an agent into running those commands. A determined agent of the same account can
 start its own terminal outside that process ancestry.
 
+`link` does not make this check, because it can run at every start of a session. It writes a link that does not ask
+for **Allow**. For an agent ID with a stored answer, the server keeps the ID under that answer: such a link with
+another token or from another account is not allowed, and `join` makes it ask. For an ID with no stored answer, the
+link works without **Allow**, within the limits of the grant ("Registration grants" below).
+
 Before each write or wake, the helper checks the owner's `write.stopped` or `wake.stopped` file, then asks
 the server's member socket for `powers` when the page decides. It checks the server's account and treats a
 missing answer as a refusal. The first allowed Claude Code wake adds the narrow
 `Bash(parlor-room member:*)` rule to the project's `.claude/settings.local.json`. The owner can use
 `parlor-room stop NAME` to block writes and wakes even after an Allow.
 
-**Not now** and **Take back** hold until the person changes the answer for that agent. Repeating `join` or
+**Not now** and **Remove access** hold until the person changes the answer for that agent. Repeating `join` or
 restarting the agent does not undo either choice. An answer belongs to one agent ID and one token. An agent
-with a new token asks again. If a refused link stays away for 30 days, its old answer can expire.
+with a new token asks again when its link comes from `join`. If a refused link stays away for 30 days, its old
+answer can expire.
 
 
 ## Sign-in with passkeys
@@ -70,6 +76,17 @@ request is stored. Taking a right away always happens, even when it cannot be wr
 falls out. Whoever holds a lost device can fill that person's history, so gifts of that person can be refused until
 the device is reported and its list cleaned; taking away and reporting still work. It keeps 16 reports of each
 account: at that limit the oldest one of the account falls out.
+
+**The name of a device.** When a browser makes a passkey or signs in, the server reads its `User-Agent` and keeps
+one word from a list of seven: Windows PC, Mac, Linux computer, Android phone, Android tablet, iPhone, iPad. The
+access file holds that word and nothing else of the text: no model, no version, no browser. The text itself is not
+stored and not logged. A passkey gets the word of the browser that made it, also when another one sends the proof: the
+word waits in memory for that proof. The server names a device only when the text fits the length limit, uses plain characters,
+and identifies a known browser and exactly one known platform. The name helps tell devices apart. Access checks
+do not use it. A sign-in also names the passkey that made it by the short public ID. Only the person, and an owner
+in the list of accounts, are shown these. For an older sign-in or a link sign-in, the device list gives a null
+passkey ID. An access file of 0.4.0 or of the first beta of 0.5 loads as it is, and its entries have no name.
+Those earlier versions cannot read a file with the new device metadata.
 
 **Streams.** When a session loses a right (a removed passkey or device, a role, access off, `key`), its open streams
 close within a moment, not at its next request.
@@ -116,7 +133,7 @@ with a route that has no row there.
 
 | Route | Role | A touch | What it does |
 |---|---|---|---|
-| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings; only an owner gets the names of hidden rows |
+| `GET /api/sessions` | viewer | No | Lists the sessions and the open rooms, with the site's display settings and the trophies of each agent; every viewer gets the reason of a trophy and the label of the account that gave it; only an owner gets the names of hidden rows |
 | `GET /api/events` | viewer | No | Streams one session; a viewer gets no open approvals and no controls |
 | `GET /api/history` | viewer | No | Gives an earlier page of one session |
 | `GET /api/search` | viewer | No | Searches the chats of the list ("Search" below) |
@@ -135,10 +152,11 @@ with a route that has no row there.
 | Route | Role | A touch | What it does |
 |---|---|---|---|
 | `POST /api/send` | operator | No | Sends a message to one session |
-| `POST /api/session-setting` | operator | No | Changes the model of an idle Codex session to one that Codex lists |
+| `POST /api/session-setting` | operator | No | Changes the model or the permissions of an idle Codex session to ones that Codex lists. Each change of the permissions needs `confirmed` in the request, and the server checks that itself ("Codex permissions" below) |
 | `POST /api/control` | operator | No | Stops the turn that the page shows |
 | `POST /api/decision` | operator | No | Accepts or declines one approval request of a session; for Claude Code, allows once or denies one permission request |
 | `POST /api/picture` | operator | No | Uploads one picture that waits for a send to a session |
+| `POST /api/file` | operator | No | Uploads one file that waits for a send to a session; no route gives it back |
 | `POST /api/room/send` | operator | No | Posts one message in a room as the operator |
 | `POST /api/room/image` | operator | No | Uploads one image for a message in a room |
 | `POST /api/room/nudge` | operator | No | Asks for one more wake of a member that has an unread ask |
@@ -169,6 +187,8 @@ with a route that has no row there.
 | `POST /api/settings/order` | owner | No | Moves one row of the chat list |
 | `POST /api/settings/hidden` | owner | No | Hides an agent's row of the chat list, or shows it again |
 | `POST /api/settings/links` | owner | No | Saves the quick links of the side menu |
+| `POST /api/trophies/give` | owner | No | Gives an agent a trophy, with one line why that everyone can read |
+| `POST /api/trophies/take` | owner | No | Takes one trophy away |
 
 **The accounts and the agents.**
 
@@ -197,13 +217,13 @@ An owner links a session through a grant folder ([Linking agents](linking-agents
 - the `owner_process`, when given, is a live process of the owner with those start ticks;
 - `send` is on only when the grant allows it, with a live `input_socket` of the owner. The room sets the gate's
   owner UID from the grant, never from the file;
-- `approvals` is true or false, and true only with `send` on for a Claude Code session;
+- `approvals` is true or false, and true only with `send` on for a Claude Code or a Gemini session;
 - a Codex registration names only an owner `read_socket`; a raw app-server socket and approvals are never linked;
 - the ID is new: a configured session, or an earlier file in sorted order, keeps an ID that repeats.
 
 ## Input gates
 
-Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. The approvals of Gemini stay in the terminal; those of Claude Code too, unless the owner of the agent turns the answers from the page on.
+Sends and approvals default to off. Claude and Gemini accept browser input only through a verified owner-side gate on a dedicated Unix socket. Configure its owner UID as `input_uid`. The gate takes one input at a time. It checks the registered pane, program and process before it pastes the text, and again before it presses Enter. If the second check fails, it sends no Enter and does not try again; the pasted text can stay in the terminal. The text on the screen is not otherwise a reason to refuse: a message is typed at once during a turn, over a draft and at an open question. A send to Antigravity is refused while the look at the screen says a menu is open. A wake is stricter and waits for an idle, empty prompt (see "Wakes"). One short gap stays: tmux compares only the program's name at Enter, so an agent in a script that ends just after the second process check can leave that Enter to the script's shell. The gate accepts one bounded JSON line with `type`, `id`, `transcript`, and `text`. It replies with the same `id` and `accepted: true` only when that one submission reached the intended live session. No automatic retry follows a missing receipt. For Claude, a line typed during a turn counts as received when Claude Code records it as mid-turn input (a `queued_command` attachment). The page shows "Sent. Receipt pending." until a receipt or a timeout. After a timeout, the room keeps looking for the text for two minutes: a late match shows "Delivered.", and the warning ends after the two minutes in any case. Permission answers for Claude Code and Gemini stay in the terminal unless the owner of the agent turns answers from the page on.
 
 **Answers to permission requests of Claude Code.** They are off until a person runs [`parlor-room permissions on`](linking-agents.md#answer-claude-codes-permission-questions-from-the-page) for one agent, and they need two accounts, one for the server and one for the agent. A request goes this way:
 
@@ -214,6 +234,15 @@ Sends and approvals default to off. Claude and Gemini accept browser input only 
 - The hook prints a decision only for an answer that came from the helper. In every other case it prints nothing, and the terminal goes on asking.
 
 The audit records hold no text of a request. This is no wall against the agent's own account: code that runs as that account can already type in the agent's terminal.
+
+**Answers to permission menus of Antigravity CLI.** They are off until a person runs [`parlor-room permissions on`](linking-agents.md#answer-antigravity-cli-permission-questions-from-the-page) for one agent. `agy` has no hook, so the gate reads the menu from the screen and types the number of one row. The two accounts, the fresh ID and the one answer for each request are those of Claude Code. In addition:
+
+- No process can connect as the producer: it is a part of the helper and has no socket.
+- Only a version of `agy` with captured menus counts, and only a screen that fits one of them row by row. A menu that is cut, that hides a token, or that tmux cannot compare without doubt stays in the terminal.
+- The gate types one digit, for "allow once" or for "No". It refuses a row with "always" or "Persist".
+- Right before the digit it looks again and needs the same question. One tmux command then compares the pane, its size, the cursor, the program, the tag and the rows of the menu, and types the digit.
+- No second number goes out, whatever happens. When the digit reaches the message box instead, one Ctrl+U takes it away, and only when it stands there alone. Otherwise nothing is touched, and the gate refuses messages from the page until the box is empty or as it was before.
+- One case is left, and the owner of the project accepted it on 2026-12-27: when a person answers a question in the terminal in the same hundredth of a second in which the page's number goes out, the number can answer the next question, in the worst case with "Allow once" for a command that nobody saw.
 
 **Stop for Claude.** The page can stop the turn of a Claude session that it shows. The gate presses Escape once, and Escape names no turn, so this is what the gate proves before the key:
 
@@ -247,6 +276,15 @@ A menu that leaves the empty prompt row and its rule line in place with the curs
 
 Parlor Room connects to a Codex owner endpoint through the existing app-server protocol. It never resumes a thread to obtain a subscription. Enable Codex writes only after a controlled proof, with an owner-filtered endpoint that restricts methods and the thread ID. Enable browser approvals only after that connection proves that provider requests and resolutions reach the second client.
 
+**Codex permissions.** An operator can change the permissions of an idle Codex session to a profile that Codex lists and allows. The change is for the next turns, and it leaves the approval policy as it is.
+
+- **Wider or not.** The order is read only, workspace, full access. A profile of the user's own has no known order, so each change to it or from it counts as wider, and it counts as full access; the question before the change says that what it allows is not known here.
+- **The present permissions.** Codex tells them only to a client that joined the thread. Parlor Room does not join: it is not proven that the approval requests of a joined thread always stay with the terminal, and a resume can load a closed thread again. It uses a report (`thread/settings/updated`) that the owner's endpoint forwards on the same connection, and forgets it when that connection ends and with each change of the permissions: a report that comes before the answer to a change does not count. Without a report the page says **Not known**, and every choice counts as wider.
+- **The second question.** The page asks before each change of the permissions, and the server refuses each one whose request is not confirmed, also a narrower one. Another client can change the permissions while its report is still on the way, so what Parlor Room knows as wider is for the page to show, and no check rests on it. An offer from before a reported change, or for another session, is refused. `confirmed` is what the page says: it is no proof that a person read the question.
+- **Approval requests.** Reading the list and changing a setting never answer one. A request that Parlor Room reads on its own connection during the checks before a change stops that change with `busy`, also where approvals are off on the page. This is no promise about every request: one that is still on the way, or that Codex sends only to the terminal, is not seen. There only the state of the thread and of its last turn, as Codex gives them right before the change, can stop it.
+- **The record.** The `session_setting` audit record has the outcome as `code` and, when a change went out and Codex did not refuse it, the name of the profile as `permissions`. A name with other characters than letters, digits, `.`, `_`, `-` and a first `:`, or with more than 63 of them, is left out.
+- **What is not shown.** Codex takes the change, and another client of the same thread gets its report. It has not been shown that a terminal that is already open displays the new permissions.
+
 ## Windows named pipe
 
 `parlor_room/windows_pipe.py` is the Windows counterpart of a Unix socket with `SO_PEERCRED`. No session uses it yet. Both ends must run as the same Windows account:
@@ -274,7 +312,7 @@ The tests run as one account. They show that it cannot name another account as t
 
 ## Audit records
 
-The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, and `passkey` (the short ID of a passkey, never its credential ID or key).
+The room writes one JSON line to standard error with `action`, UTC `time`, and `result` for sends, decisions, enrollments, and access resets, and for the shared room's posts, refused callers, wakes and runner calls. The only optional fields are `room_id`, `member_id`, `correlation_id`, `code`, `duration_ms`, `count`, `actor_id`, `subject_id`, `device_id`, `pair_id`, `old_role`, `new_role`, `host_id` (the ID of another computer), `session_id` (the ID of a linked session), `passkey` (the short ID of a passkey, never its credential ID or key), and `permissions` (the name of a Codex permission profile).
 
 The service drops any other fields. Tests can enable strict field checking, which raises before writing a record if a caller supplies an unlisted field such as `body`. Callers must keep keys, message text, and approval details out of audit values.
 
@@ -385,7 +423,8 @@ when the member file pins `local`; otherwise it counts the wake as `auto`.
 
 | Limit | Live member | Runner |
 |---|---|---|
-| Any two wakes | 10 seconds apart | 10 seconds apart |
+| An automatic wake after a wake of any cause | 10 seconds | 10 seconds |
+| An operator-caused wake after a wake of any cause | 2 seconds | 2 seconds |
 | Automatic wakes | 2 in 300 seconds | 1 start in 20 seconds; 30 an hour unless the owner sets it |
 | All wakes in an hour, owner's side | operator-caused: 120 unless the owner sets it | 60 starts unless the owner sets it |
 
@@ -407,7 +446,7 @@ pauses the room with `POST /api/room/limits` and mutes one member with `POST /ap
 
 ## The menu at a face
 
-The menu can show **Open session**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
+The menu can show **Open chat**, **Nudge**, **Mute**, **Remove from room**, and the page menu **Add an agent**
 (for a linked agent that is not in the room). The server offers each role only what it may do: Nudge needs the role
 operator, and Mute, Remove and Add need the role owner. A one-to-one chat offers only Nudge and Mute.
 
@@ -415,8 +454,8 @@ The server checks the Host, Origin, cookie and role before any write, whatever t
 request on the member socket.
 
 Each of the four sends only the room, the member and, for Mute, on or off. It sends no text and no stop, so it
-stops no work, and it reads no session. **Open
-session** is a link in the page to the chat that the chat list already shows, with the same access.
+stops no work, and it reads no session. **Open chat** is a link in the page to the chat that the chat list
+already shows, with the same access.
 
 ## Images
 
@@ -442,10 +481,13 @@ no stored file; of a photo only the way it is turned stays.
 | Where | What | Who can read it | How long |
 |---|---|---|---|
 | `pictures.sqlite` beside the access file, and `images/pictures.sqlite/` for the files | The pictures of all chats, from the page (at most 1 MiB) and from agents (at most 5 MiB), and what became of each send with pictures | The account of the server; a signed-in page, through `GET /api/picture` | 30 days. All together 1 GiB: the oldest over a day go first. A row with the caption stays |
-| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate of the account removes it at its start and then once an hour |
+| `~/.local/state/parlor-room/pictures/` of the agent's account (`PARLOR_ROOM_PICTURES` names another folder) | The pictures for and from its agents, their captions and receipts | That account | 30 days. An older one is never given out; a running gate or Codex bridge of the account, or the server when it runs under that account, removes it at its start and then once an hour |
+| `files.sqlite` beside the access file, and `images/files.sqlite/` for the files | The files that the page sends (at most 20 MB each), with the name, the start of a text and what became of each send | The account of the server; a signed-in page sees the name, the size and the start of a text. No route gives the file back | 60 minutes without a send, else 30 days. All together 1 GiB: the oldest over a day go first. The start of the text goes with the file |
+| `files/` in the folder of the agent's account above | The files for its agents, each as `files/<id>/<name>` | That account | 30 days, removed as the pictures are. All together 1 GiB |
 
-Folders have the mode `0700` and files `0600`. No file is made before the first picture. A device has at most 8 pictures
-that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes.
+Folders have the mode `0700` and files `0600`. No file is made before the first picture or the first file. A device has at most 8 pictures
+that wait for a send, each for 60 minutes, and may upload 20 in 10 minutes. The limits of 8 waiting and 20 in 10 minutes
+count for files too.
 
 **Each fetch is checked again.** An earlier one counts for nothing. The server looks at the sign-in and at the
 session, before and after the read: a session that was removed or replaced meanwhile gives nothing (the server sees an `unlink` within about a second). The picture must belong
@@ -466,7 +508,8 @@ a symbolic link.
 
 **One send.** The ID of a send is on the disk before a byte leaves. The same ID again gives its state and starts nothing, also
 after a restart, which turns every open send into "not sure". Only the person can send such a one again; it is then a
-new send with copies of the pictures.
+new send with copies of the pictures. A file send can also be repeated while its state is still "asked": a good send
+of a file stays "asked" until the transcript shows its line, and that line can stay away.
 
 ## Per-turn runner
 
@@ -490,8 +533,10 @@ and declines the ask as failed. The flags state the intent; only the canary proo
 the owner's flags instead. Apart from a short refused list, nothing checks them, and the call can do whatever they
 and the account allow.
 
-Before it posts a reply, the runner looks for the member token and the lines of the owner's `secret_files`. This
-catches a plain copy only.
+Before it posts a reply, the runner looks for the member token and for plain copies from the owner's `secret_files`.
+It checks each line, the part after its first equals sign, and the contents of a quoted assignment if they have at
+least 16 characters after trimming whitespace. For JSON it checks exact text values with at least 16 characters,
+along with trimmed values and their trimmed lines that meet the same minimum.
 
 ## Search
 
@@ -552,4 +597,21 @@ of labels and HTTP or HTTPS URLs, with up to 20 links in each. If the old list n
 the answer is `409` with `{"error": "links_changed"}`. The route leaves a `set_links` audit record without the
 labels or URLs and saves the list as JSON beside the access file, with `.links` appended to its name.
 
+Only a signed-in owner gives a trophy (`POST /api/trophies/give`) or takes one away (`POST /api/trophies/take`). No
+command, no member socket and no job can do it, so an agent cannot give itself one. Both routes pass the same checks
+and leave a `trophy_give` or `trophy_take` audit record without the agent, the trophy or the reason. Every signed-in
+device sees the trophies of the agents in its list: the reason, the date and the label of the account that gave it. A
+trophy changes no access, grant or message.
+
 With `POST /api/room/person` an owner changes how the person is shown in the rooms: a chat name, one of eight color names and a face word. It refuses a name that a reader could take for a member, leaves a `room_person` audit record without the name, and no agent gets the values.
+
+## Remote hosts
+
+Remote hosts are off without a `remote` configuration block. When enabled, a separate listener accepts
+outbound connector connections under the configured grants. Remote chats expose read-only snapshots. They do
+not gain input, approval, room membership, or file-write authority. See [Remote hosts](remote-hosts.md) and
+[Configuration](configuration.md#remote-hosts).
+
+Host management routes require an owner and the site's normal request checks. Writes recheck owner authority.
+Host removal checks the revision shown in the preview, revokes the host key and its bindings, and disconnects
+the host. Other hosts are separate. Viewer session data includes only the host label and state. Protect the private state and backups described in Configuration.

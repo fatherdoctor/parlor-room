@@ -144,6 +144,7 @@ export function followSummaries({ sessions = [], activeId = null }) {
 const CONNECTIONS = {
   connected: ["ready", "Connected"], connecting: ["connecting", "Connecting…"],
   stalled: ["offline", "Unreachable"], disconnected: ["offline", "Unreachable"],
+  limited: ["offline", "Too many windows"],
 };
 
 function rowStatus(current, room, summary) {
@@ -151,7 +152,6 @@ function rowStatus(current, room, summary) {
   if (!current && !summary) return CONNECTIONS.connecting;
   if (!current && summary.failed) return CONNECTIONS.disconnected;
   if (current ? room.policy?.paused === true : summary.paused === true) return ["paused", "Paused"];
-  if (!current && summary.muted === true) return ["muted", "Muted"];
   return CONNECTIONS.connected;
 }
 
@@ -214,8 +214,7 @@ function Row({ entry, current, agent, picture }) {
   return html`
     <${Face} member=${agent ?? picture} />
     <span class="session-name" title=${label} ref=${root}><strong>${label}</strong></span>
-    <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}
-      data-muted=${kind === "muted" ? "true" : undefined}>
+    <span class="session-list-status" data-paused=${kind === "paused" ? "true" : undefined}>
       <span class="status-dot" data-state=${kind} role="img" aria-label=${words}></span>
       ${detail ? html`
         <span class="room-list-line"><span aria-hidden="true">${`${words} · ${detail}`}</span><span

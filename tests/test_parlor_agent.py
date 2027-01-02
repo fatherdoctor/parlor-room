@@ -1,5 +1,7 @@
 """The way of docs/first-install.md with the real programs: only Claude Code is a stand-in, in a tmux server of the test."""
 
+import contextlib
+import io
 import json
 import os
 import secrets
@@ -12,11 +14,14 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 if not hasattr(socket, "SO_PEERCRED"):
     raise unittest.SkipTest("the room needs a system that names the owner of a socket")
 
 from parlor_room.access import COOKIE, Access
+from parlor_room.onboard import join
 from parlor_room.onboard.person import agent_above
 from test_room_live import AGENT, ROOT, TMUX
 
@@ -268,6 +273,33 @@ class FirstInstallTests(unittest.TestCase):
             self.assertEqual(answer.status, 200)
         self.assertFalse((self.base / "https/ca.key").exists())
 
+    def test_a_certificate_run_that_breaks_off_changes_no_file(self):
+        self.helper("page", "--port", str(self.port))
+        https, stub, calls = self.base / "https", self.home / "bin/openssl", self.home / "calls"
+
+        def files():
+            return {str(path.relative_to(https)): path.is_file() and path.read_bytes() for path in https.rglob("*")}
+
+        for earlier in (False, True):
+            if earlier:
+                (https / "ca.key").write_text("left by an older version")
+                self.helper("phone", "127.0.0.2")
+                self.assertNotIn("ca.key", files())
+            before = files()
+            self.assertEqual(bool(before), earlier)
+            for broken in (1, 2, 3):
+                with self.subTest(earlier=earlier, broken=broken):
+                    # The real program writes its files, and then this call says that it failed.
+                    calls.write_text("")
+                    stub.write_text(f'#!/bin/sh\necho call >> "{calls}"\nPATH=/usr/bin:/bin\nopenssl "$@"\n'
+                                    f'[ "$(wc -l < "{calls}")" -ne {broken} ]\n')
+                    stub.chmod(0o700)
+                    self.assertIn("openssl says", self.helper("phone", "127.0.0.3", status=1, answer="yes\n"))
+                    self.assertEqual(len(calls.read_text().splitlines()), broken)
+                    self.assertEqual(files(), before)
+            stub.unlink()
+            self.assertIn("The page runs", self.helper("page"))
+
     def test_a_tmux_session_of_the_person_is_left_alone(self):
         self.helper("page", "--port", str(self.port))
         self.tmux("new-session", "-d", "-s", "ben", "sleep 600")
@@ -321,6 +353,58 @@ class FirstInstallTests(unittest.TestCase):
         self.assertRegex(self.helper("page", "--port", str(self.port)), r"with Parlor Room \d+\.\d+\.\d+(-beta\.\d+)?\.")
         self.assertIn("stays in", self.helper("remove", answer="yes\n"))
         self.assertEqual([path.name for path in self.base.rglob("*")], ["data", "notes.txt"])
+
+    def test_remove_names_every_room_and_waits_for_what_setup_and_join_started(self):
+        self.helper("page", "--port", str(self.port))
+        self.sign_in()
+        self.agent("rivet")
+        self.helper("team", "Garden team", "rivet")
+        made = self.http("/api/rooms", {"label": "Kitchen plans", "agents": ["rivet"]})
+        said = self.helper("remove", answer="no\n", status=1)
+        for label in ("Garden team", "Kitchen plans"):
+            self.assertIn(label, said)
+        self.assertTrue((self.base / f"access/rooms/{made['id']}.sqlite").exists())
+        # What `join` and `setup` leave behind.
+        joined, service = self.base / "agents/moss-1", self.home / ".config/systemd/user/parlor-room.service"
+        joined.mkdir(mode=0o700)
+        service.parent.mkdir(parents=True)
+        about = {"id": "moss-1", "program": "claude", "name": "Moss", "folder": "/work"}
+        for name, value in (("agent.json", about), ("helper.json", {"id": "moss-1", "page_decides": True})):
+            (joined / name).write_text(json.dumps(value))
+            (joined / name).chmod(0o600)
+        service.write_text(f'ExecStart="python3" "serve" "{self.base}/config.json"\n')
+
+        def leave():
+            # In this process, because an agent can run the tests, and then `leave` is for that agent only.
+            with (patch.dict(os.environ, self.env, clear=True), patch.object(join, "under_agent", return_value=False),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(join.run(SimpleNamespace(command="leave", name="moss-1")), 0)
+
+        before = self.sessions()
+        for command, follow in (("systemctl --user disable --now parlor-room", service.unlink),
+                                ("parlor-room leave moss-1", leave)):
+            with self.subTest(command):
+                self.assertIn(command, self.helper("remove", answer="yes\n", status=1))
+                self.assertEqual(self.sessions(), before)
+                self.assertTrue((self.base / "config.json").exists() and (joined / "helper.json").exists())
+                follow()
+        self.assertTrue((joined / "agent.json").exists())
+        self.helper("remove", answer="yes\n")
+        self.assertFalse(self.base.exists())
+
+    def test_a_switch_that_the_owner_removed_stays_away(self):
+        self.helper("page", "--port", str(self.port))
+        self.agent("rivet")
+        switches = [self.base / "agents/rivet" / name for name in ("wake.enabled", "send.enabled")]
+        self.assertTrue(all(switch.exists() for switch in switches))
+        for switch in switches:
+            with self.subTest(switch.name):
+                switch.unlink()
+                self.assertIn(str(switch), self.helper("connect", "rivet"))
+                self.assertFalse(switch.exists())
+        self.tmux("kill-session", "-t", "=rivet")
+        self.agent("rivet")
+        self.assertFalse(any(switch.exists() for switch in switches))
 
     def test_inside_a_tmux_of_the_person_it_says_how_to_come_back(self):
         self.helper("page", "--port", str(self.port))

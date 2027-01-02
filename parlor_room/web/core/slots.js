@@ -4,7 +4,7 @@ import { can } from "./me.js";
 
 const NAMES = new Set([
   "view:session", "view:room", "view:mail", "list-row:session", "list-row:room", "menu:session", "menu:room", "menu:all",
-  "settings", "banner", "composer-extra:room",
+  "settings", "banner", "composer-extra:room", "title:room",
 ]);
 const CAPABILITIES = ["read", "write", "administer"];
 // The settings that belong to the person or to this device. Every other one is for the whole site.

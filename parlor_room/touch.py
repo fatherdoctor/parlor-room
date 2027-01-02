@@ -168,6 +168,9 @@ def authorize(request, route, path, raw, *, actor, token, proofs, peer, enroll_l
         except FAILURES as exc:
             # The old cookie is dead already: an act that fails must still hand over the new one.
             response = failure(exc)
+        except Exception:
+            # Any other failure too. Its text can hold a private path, so the answer does not repeat it.
+            response = Response(500, {"error": "Unexpected failure; the result is unconfirmed"})
         if isinstance(response, Response) and response.token is None:
             return replace(response, token=new_token, max_age=max_age)
         return response

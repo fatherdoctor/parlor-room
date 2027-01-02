@@ -1,8 +1,9 @@
 // The header menu: open and close, its entries with the `menu:*` slots, and the Connection details of the selected
 // session.
+import { PHONE } from "../lib/phone.js";
 import { element } from "../core/legacy-dom.js";
 import { me } from "../core/me.js";
-import { useSlot } from "../core/slots.js";
+import { provide, useSlot } from "../core/slots.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { html, render, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
@@ -46,7 +47,8 @@ function showDetails() {
     : [["Status", element("session-status-text").textContent]];
   startSettingsDetails(active, state);
   render(html`<${DetailRows} rows=${rows} session=${active?.id}
-    choices=${matchMedia("(max-width: 44rem)").matches} />`, element("connection-details"));
+    choices=${matchMedia(PHONE).matches} />`, element("connection-details"));
+  element("open-menu").focus();
   element("details-dialog").showModal();
 }
 
@@ -57,8 +59,23 @@ export function setRoomPart(component) {
   RoomPart = component;
 }
 
-// The first draw takes over the same markup in index.html and keeps its nodes, because the settings module listens on
-// the Text size and Theme buttons. So these buttons keep the attributes index.html gives them.
+// Name and trophies apply to both sessions and direct rooms. Keep those shared actions
+// together before the details, with the entries specific to one kind after them.
+function Actions({ actions = [] }) {
+  return html`
+    ${RoomPart && html`<${RoomPart} />`}
+    ${actions.map(Entry => html`<${Entry} />`)}
+  `;
+}
+
+function Details({ details = [] }) {
+  return html`
+    <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
+            aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
+    ${details.map(Entry => html`<${Entry} />`)}
+  `;
+}
+
 // A slot filled after that draw, and the part of the room, show at the latest when the menu opens, because opening draws again.
 function Menu() {
   const open = useStore(menuOpen);
@@ -66,6 +83,9 @@ function Menu() {
   // useSlot leaves out what the person may not use, but it does not draw again by itself.
   const rights = useStore(state => me(state).capabilities.join(" "));
   const entries = useSlot(`menu:${kind}`);
+  const other = useSlot(kind === "room" ? "menu:session" : "menu:room");
+  const actions = entries.filter(Entry => other.includes(Entry));
+  const details = entries.filter(Entry => !other.includes(Entry));
   const panel = useRef();
   useLayoutEffect(() => {
     if (open) panel.current.querySelector("button").focus();
@@ -90,21 +110,15 @@ function Menu() {
             onClick=${() => setMenuOpen(!menuOpen(getState()))}><span class="menu-dots" aria-hidden="true"></span></button>
     <div id="app-menu" class="app-menu" role="menu" hidden=${!open} ref=${panel} onClick=${closeAfterChoice}
          onKeyDown=${walk}>
-      ${RoomPart && html`<${RoomPart} />`}
-      <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
-              aria-controls="text-size-dialog">Text size</button>
-      <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
-              aria-controls="theme-dialog">Theme</button>
-      <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
-              aria-controls="details-dialog" onClick=${showDetails}>Connection details</button>
-      ${entries.map(Entry => html`<${Entry} />`)}
-      ${useSlot("menu:all").map(Entry => html`<${Entry} />`)}
+      ${useSlot("menu:all").map(Entry => html`<${Entry} actions=${actions} details=${details} />`)}
     </div>
     <${SettingList} />
   `;
 }
 
 export function initMenu() {
+  provide("menu:all", { id: "actions", order: -20, component: Actions });
+  provide("menu:all", { id: "details", order: -10, component: Details });
   render(html`<${Menu} />`, document.querySelector(".menu-anchor"));
   document.addEventListener("click", event => {
     if (menuOpen(getState()) && !event.target.closest(".menu-anchor")) setMenuOpen(false);

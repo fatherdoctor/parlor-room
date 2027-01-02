@@ -1,6 +1,8 @@
 // The ring of a one-on-one chat, and the sheet "Limits" behind it. On a phone it stands at the top right of the chat, on a
 // wide page in the foot of the side menu.
+import { can } from "../core/me.js";
 import { subscribe } from "../core/store.js";
+import { PHONE } from "../lib/phone.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { UsageRing, loadUsage } from "./ring.js";
 
@@ -8,19 +10,19 @@ const REFRESH_MS = 5 * 60 * 1000;
 
 // There is one ring, and it changes its place with the width of the page. An open sheet closes with that.
 function placeRing() {
-  const wide = window.matchMedia("(min-width: 44.0625rem)");
+  const phone = window.matchMedia(PHONE);
   const bar = document.getElementById("usage");
   // A test of the modules alone has no side menu.
   const foot = document.getElementById("rail-usage") ?? bar;
   let host = null;
   const place = () => {
-    const next = wide.matches ? foot : bar;
+    const next = phone.matches ? bar : foot;
     if (next === host) return;
     if (host) render(null, host);
     host = next;
     render(html`<${UsageRing} />`, host);
   };
-  wide.addEventListener("change", place);
+  phone.addEventListener("change", place);
   place();
 }
 
@@ -30,7 +32,9 @@ export function init() {
   const stop = subscribe(({ site }) => {
     if (!site) return;
     stop();
-    void loadUsage();
-    setInterval(() => { if (!document.hidden) void loadUsage(); }, REFRESH_MS);
+    // The server gives the numbers only to a user who may write.
+    const read = () => { if (can("write")) void loadUsage(); };
+    read();
+    setInterval(() => { if (!document.hidden) read(); }, REFRESH_MS);
   });
 }

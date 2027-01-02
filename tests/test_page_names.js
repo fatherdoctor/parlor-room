@@ -54,6 +54,7 @@ test("a slot gives another array when the capabilities change, and keeps it afte
 
 // What Preact and the modules ask of a browser, beside the document.
 function startBrowser(doc) {
+  doc.createElementNS = (_namespace, name) => doc.createElement(name);
   Object.assign(globalThis, {
     document: doc, localStorage: memoryStorage(),
     window: { matchMedia: () => Object.assign(new FakeNode("media"), { matches: false }) },
@@ -109,7 +110,7 @@ test("with the owner of today the new modules hold their places and add nothing 
   const doc = fakeDocument([
     ["nav", "session-list"], ["nav", "mobile-session-list"], ["dialog", "session-drawer"], ["aside", "session-rail"],
     ["button", "open-sessions"], ["div", "events"], ["button", "clear-recovered-drafts"],
-    ["dialog", "text-size-dialog"], ["dialog", "theme-dialog"], ["div", "menu-anchor"], ["span", "usage"],
+    ["dialog", "text-size-dialog"], ["dialog", "theme-dialog"], ["div", "menu-anchor"], ["span", "usage"], ["span", "title-trophies"],
   ]);
   const { querySelector } = doc;
   doc.querySelector = selector => selector === ".menu-anchor" ? doc.getElementById("menu-anchor") : querySelector(selector);
@@ -122,8 +123,8 @@ test("with the owner of today the new modules hold their places and add nothing 
 
   // For each slot the entries that it holds, and those of them that draw something with no chat selected.
   const expected = {
-    "menu:all": [2, 1], settings: [6, 2], "view:mail": [1, 0], "view:room": [1, 0], banner: [0, 0],
-    "menu:session": [1, 0], "menu:room": [3, 0],
+    "menu:all": [2, 1], settings: [8, 3], "view:mail": [1, 0], "view:room": [1, 0], banner: [1, 0],
+    "menu:session": [3, 0], "menu:room": [5, 0],
   };
   for (const [slot, counts] of Object.entries(expected)) {
     const components = useSlot(slot);

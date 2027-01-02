@@ -2,186 +2,37 @@
 
 Every way a configuration enters Parlor Room (serve, the enrollment commands, and later first setup and the
 settings editor) passes through `load_site_config`, so one set of rules validates them all.
+
+The constants, the records of the model and `is_localhost` live in `site_config_parts.py`, split out of this file so
+that each file stays at most 600 working lines; every name of that file still imports from here.
 """
 
 import copy
 import ipaddress
+import os
 import posixpath
 import re
 import subprocess
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-
-SCHEMA_VERSION = 1
-TEXT_SIZES = ("small", "standard", "large", "extra-large")
-DENSITIES = ("comfortable", "compact")
-THEMES = ("system", "light", "dark")
-DISPLAY_CHOICES = {"text_size": TEXT_SIZES, "density": DENSITIES, "theme": THEMES}
-DEFAULT_SITE = {"name": "Parlor Room", "time_zone": "UTC",
-                "display": {"text_size": "standard", "density": "comfortable", "theme": "system"}}
-MAX_NAME = 60
-MAX_SESSION_ID = 64
-MAX_LINK_LABEL = 60
-MAX_LINK_URL = 2048
-MAX_ROOM_MEMBERS = 8
-# A later version raises this after its whole-room test passes with two rooms. Direct rooms have their own limit.
-MAX_GROUP_ROOMS = 1
-MAX_DIRECT_ROOMS = 8
-MAX_ROOM_LINKS = 4
-MAX_ROOM_LINK_LABEL = 40
-MAX_CHAT_NAME = 40
-ROOM_KEYS = frozenset({"id", "label", "database", "member_socket", "members"})
-ROOM_OPTIONAL_KEYS = frozenset({"kind", "form", "waker", "links", "notes"})
-MEMBER_KEYS = frozenset({"session", "runner", "handle", "wake_socket", "token_sha256", "site", "profile"})
-RUNNER_KEYS = frozenset({"id", "label", "provider", "uid"})
-ROOM_KINDS = ("local", "shared")
-ROOM_FORMS = ("group", "direct")
-ROOM_WAKERS = ("room", "outside")
-MEMBER_SITES = ("local", "outside")
-RUNNER_PROVIDERS = ("claude", "codex", "gemini")
-LOOKS = ("teal", "blue", "violet", "rose", "amber", "green", "slate", "brown")
-LOCAL_ONLY = "v0.2 opens local rooms only"
-# The operator's member ID. A message's `sender_id` is a member ID, so no agent may have this one.
-OPERATOR_ID = "operator"
-RESERVED_HANDLES = frozenset({"everyone", "all", "operator", "you", "room", "notice"})
-RESERVED_CHAT_NAMES = frozenset({"you", "operator"})
-# Lower case only, so two handles that differ are still different without regard to case.
-ROOM_HANDLE = re.compile(r"[a-z0-9-]{2,24}")
-# A handle that is chosen in a room is shorter, so that a number fits behind it.
-MAX_CHOSEN_HANDLE = 20
-CHOSEN_HANDLE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,18}[a-z0-9])")
-ROOM_LINK_KIND = re.compile(r"[a-z]{2,16}")
-TOKEN_SHA256 = re.compile(r"[0-9a-f]{64}")
-WAKE_LEDGER_NAME = "wake-ledger.jsonl"
-# The folder of the rooms that the page makes, beside the access file, and what stands in it.
-ROOM_DATA_NAME, CATALOG_NAME, DELETED_NAME, SOCKET_NAME = "rooms", "catalog.sqlite", "deleted", "agents.sock"
-# Sign-in with a passkey (docs/designs/sign-in.md, section 5).
-DEFAULT_OPENSSL = "/usr/bin/openssl"
-OPENSSL_SECONDS = 5
-OPENSSL_VERSION = re.compile(r"OpenSSL (\d+)\.(\d+)\.(\d+)")
-# Small letters only: a browser writes a host so, and a passkey is bound to exactly these letters.
-DOMAIN_NAME = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
-# A browser reads a host with such a last part as an IP address, also in a short form such as 127.1.
-NUMBER_LABEL = re.compile(r"[0-9]+|0x[0-9a-f]*")
-NO_PASSKEY_NAME = ("Passkeys are off: this site has no name that a passkey can use (HTTPS with a trusted certificate, or "
-                   "parlor.localhost)")
-NO_OPENSSL = "Passkeys are off: they need the program openssl, version 1.1.1 or newer, at {path}"
-
-
-@dataclass(frozen=True)
-class Profile:
-    """How a member is shown in one room. Display only: it never says who the member is."""
-
-    name: str | None = None
-    look: str | None = None
-
-
-@dataclass(frozen=True)
-class RoomMember:
-    """One agent of a room. A live member names its session, and that is its `member_id`. A runner member has no
-    session: `session` is None, and `member_id`, `label`, `provider` and `uid` come from its row.
-
-    `handle` is None only for an agent that is linked without one; no room has such a member. `former` holds the old
-    handles that still name this member in its room."""
-
-    session: str | None
-    handle: str | None
-    token_sha256: str
-    wake_socket: str | None = None
-    member_id: str = ""
-    kind: str = "live"
-    site: str = "local"
-    label: str | None = None
-    provider: str | None = None
-    uid: int | None = None
-    profile: Profile | None = None
-    former: tuple[str, ...] = ()
-
-    def __post_init__(self):
-        if not self.member_id and self.session is not None:
-            object.__setattr__(self, "member_id", self.session)
-
-
-@dataclass(frozen=True)
-class RoomLink:
-    """Where a reference of one kind points: `url` holds `{id}` once, after the host."""
-
-    kind: str
-    label: str
-    url: str
-
-
-@dataclass(frozen=True)
-class RoomConfig:
-    """One room block: the room and its roster of agent members."""
-
-    id: str
-    label: str
-    database: str
-    member_socket: str
-    members: tuple[RoomMember, ...]
-    kind: str = "local"
-    form: str = "group"
-    waker: str = "room"
-    links: tuple[RoomLink, ...] = ()
-    # Whether the members can write notes. Off, the room takes none, gives none to a member and shows none.
-    notes: bool = True
-
-
-@dataclass(frozen=True)
-class DisplayDefaults:
-    text_size: str
-    density: str
-    theme: str
-
-
-@dataclass(frozen=True)
-class SiteLink:
-    label: str
-    url: str
-
-
-@dataclass(frozen=True)
-class SignIn:
-    """The block `sign_in`: the name that a passkey belongs to, and the program that checks a signature."""
-
-    name: str
-    # The one canonical origin, as a browser writes it. A printed link and the check of a passkey both take it here.
-    origin: str
-    openssl: str = DEFAULT_OPENSSL
-
-    @property
-    def is_local(self):
-        return is_localhost(self.name)
-
-
-@dataclass(frozen=True)
-class SiteDefaults:
-    name: str
-    time_zone: str
-    display: DisplayDefaults
-    links: tuple[SiteLink, ...] = ()
-    # The key `room_data` of the configuration, which stands beside the site block. No browser gets it.
-    room_data: str | None = None
-    # The path of the one member socket of the site, or None: no room of the page can have an agent then.
-    agent_socket: str | None = None
-    # The key `sign_in`, or None for a site from before. No browser gets it.
-    sign_in: SignIn | None = None
-
-    def description(self):
-        """The defaults a signed-in browser needs; a device preference overrides each display value.
-
-        The links appear only when the owner set some, so a site without them answers as it always did.
-        """
-        described = {"name": self.name, "timeZone": self.time_zone,
-                     "display": {"textSize": self.display.text_size, "density": self.display.density,
-                                 "theme": self.display.theme}}
-        if self.links:
-            described["links"] = [{"label": link.label, "url": link.url} for link in self.links]
-        return described
+# The limits, the records and `is_localhost` lie in the parts module; this module still gives each name it gave
+# before the split, also the ones that nothing below reads.
+from .site_config_parts import (CATALOG_NAME, CHOSEN_HANDLE, DEFAULT_OPENSSL, DEFAULT_SITE, DELETED_NAME, DENSITIES,
+                                DISPLAY_CHOICES, DOMAIN_NAME, EXCHANGE_KEYS, EXCHANGE_OPTIONAL_KEYS, LOOKS,
+                                MAX_CHAT_NAME, MAX_CHOSEN_HANDLE, MAX_DIRECT_ROOMS, MAX_EXCHANGE_ROOMS,
+                                MAX_GROUP_ROOMS, MAX_LINK_LABEL, MAX_LINK_URL, MAX_NAME, MAX_ROOM_LINKS,
+                                MAX_ROOM_LINK_LABEL, MAX_ROOM_MEMBERS, MAX_SESSION_ID, MEMBER_KEYS, MEMBER_SITES,
+                                NO_OPENSSL, NO_PASSKEY_NAME, NUMBER_LABEL, OPENSSL_SECONDS, OPENSSL_VERSION,
+                                OPERATOR_ID, REPOSITORY, RESERVED_CHAT_NAMES, RESERVED_HANDLES, ROOM_DATA_NAME,
+                                ROOM_FORMS, ROOM_HANDLE, ROOM_KEYS, ROOM_KINDS, ROOM_LINK_KIND, ROOM_OPTIONAL_KEYS,
+                                ROOM_WAKERS, RUNNER_KEYS, RUNNER_PROVIDERS, SCHEMA_VERSION, SOCKET_NAME, TEXT_SIZES,
+                                THEMES, TOKEN_SHA256, WAKE_LEDGER_NAME, DisplayDefaults, Profile, RoomConfig,
+                                RoomExchange, RoomLink, RoomMember, SignIn, SiteDefaults, SiteLink, _HOST,
+                                _REMOTE_PATH, _USER_AT, is_localhost)
 
 
 def upgrade(config):
@@ -318,10 +169,19 @@ def chat_name_key(name):
 
 
 def handle_from(label):
-    """The handle that a label suggests: small letters, no accents, and a "-" for everything else. It can be empty, too
-    short or a reserved word, so `chosen_handle` checks it."""
+    """The word that a tmux window, a session or an agent ID takes from a label: small letters, no accents, and a "-" for
+    every other character. The default @ name of an agent follows another rule: `default_handle`."""
     plain = "".join(char for char in unicodedata.normalize("NFKD", label.lower()) if not unicodedata.combining(char))
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:MAX_CHOSEN_HANDLE].rstrip("-")
+
+
+def default_handle(name):
+    """The @ name that the screen name of an agent suggests: small letters, no accents, and every character that is not a
+    letter or a digit removed, so "Juniper Vale" gives "junipervale" and "Dr. Moss-Hill 2" gives "drmosshill2". It is cut
+    at the end to the limit of a chosen handle. Return None when the result is too short or reserved."""
+    plain = unicodedata.normalize("NFKD", name).lower()
+    handle = re.sub(r"[^a-z0-9]", "", plain)[:MAX_CHOSEN_HANDLE]
+    return handle if CHOSEN_HANDLE.fullmatch(handle) and handle not in RESERVED_HANDLES else None
 
 
 def chosen_handle(value):
@@ -335,11 +195,11 @@ def chosen_handle(value):
 
 
 def numbered_handle(handle, is_taken):
-    """The handle with the first number from 2 behind it that is not taken ("helper-2")."""
+    """The handle with the first free number from 2 directly behind it, and no "-" ("junipervale2")."""
     base, number = handle.strip("-") or "agent", 2
     while True:
-        end = f"-{number}"
-        found = base[:MAX_CHOSEN_HANDLE - len(end)].rstrip("-") + end
+        end = str(number)
+        found = base[:MAX_CHOSEN_HANDLE - len(end)] + end
         if not is_taken(found):
             return found
         number += 1
@@ -423,7 +283,7 @@ def parse_member(row):
         raise ValueError("A runner needs a wake_socket: the wake is the only way it ever runs")
     site = room_choice(row, "site", MEMBER_SITES, "A room member site")
     if site != "local":
-        raise ValueError(f"A room member of another site is refused: {LOCAL_ONLY}")
+        raise ValueError("A room member of another site is refused: the other site names its own members")
     profile = parse_profile(row["profile"]) if "profile" in row else None
     return RoomMember(session, handle, token, wake_socket, site=site, profile=profile, **runner)
 
@@ -440,6 +300,83 @@ def check_chat_names(members):
         if key in taken:
             raise ValueError("Two room members share one chat name")
         taken.add(key)
+
+
+def exchange_secret_files(raw):
+    """The optional key `secret_files` of the exchange block, under the rules of the runner's key of the same name:
+    a list of texts, and each of them an absolute printable path. A refusal names no path of a file."""
+    value = raw.get("secret_files", [])
+    if not isinstance(value, list) or not all(isinstance(part, str) and "\x00" not in part for part in value):
+        raise ValueError("The exchange secret_files must be a list of texts")
+    if not all(os.path.isabs(part) and part.isprintable() for part in value):
+        raise ValueError("Each path of the exchange secret_files must be absolute")
+    return tuple(value)
+
+
+def parse_exchange(raw):
+    """The key `exchange` of a room block. No refusal repeats the repository, which can hold a password by mistake."""
+    # Here and not above: the records take names from this module, and a site with local rooms never reads the family.
+    from .exchange import records
+    if (not isinstance(raw, dict) or not EXCHANGE_KEYS <= set(raw)
+            or set(raw) - EXCHANGE_KEYS - EXCHANGE_OPTIONAL_KEYS):
+        raise ValueError("The exchange block holds exactly " + ", ".join(sorted(EXCHANGE_KEYS))
+                         + "; it may hold " + ", ".join(sorted(EXCHANGE_OPTIONAL_KEYS)))
+    slug, repository = raw["site_slug"], raw["repository"]
+    if not isinstance(slug, str) or not records.SITE_SLUG.fullmatch(slug) or slug in RESERVED_HANDLES:
+        raise ValueError("The exchange site_slug is 2 to 20 characters of a-z, 0-9 and -, with a letter or digit at both "
+                         "ends, and not a reserved word")
+    remote = REPOSITORY.fullmatch(repository) if isinstance(repository, str) and len(repository) <= MAX_LINK_URL else None
+    port = remote.group("port") if remote else None
+    if remote is None or port is not None and not 1 <= int(port) <= 65535:
+        raise ValueError("The exchange repository is an https:// address with no user name or password, an ssh:// address "
+                         "with no password, or git@host:owner/repo.git")
+    pair_file = room_path(raw["pair_file"], "The exchange pair_file")
+    carrier_socket = room_path(raw["carrier_socket"], "The exchange carrier_socket")
+    if type(raw["carrier_uid"]) is not int or raw["carrier_uid"] <= 0:
+        raise ValueError("The exchange carrier_uid is one unprivileged UID")
+    name = room_text(raw["operator_name"], "The exchange operator_name", records.MAX_LABEL)
+    # The roster of an exchange room folds a chat name the same way (`_clash` in `exchange/roster.py`), but that
+    # module reads `chat_name_key` from here, so the same folding stands here: `chat_name_key` of the name,
+    # stripped, against `RESERVED_HANDLES`, and the empty key such a name can fold to, which `_clash` also refuses.
+    key = chat_name_key(name).strip()
+    if not key:
+        raise ValueError("The exchange operator_name is not only @ and spaces")
+    if key in RESERVED_HANDLES:
+        raise ValueError("The exchange operator_name cannot be Operator, You, Room, All, Everyone or Notice")
+    return RoomExchange(slug, repository, pair_file, carrier_socket, raw["carrier_uid"], name,
+                        exchange_secret_files(raw))
+
+
+def lies_in(path, folder):
+    """Whether a path is a folder or lies in it, as both are written or with their links followed."""
+    pairs = ((plain_path(path), plain_path(folder)), (os.path.realpath(path), os.path.realpath(folder)))
+    return any(one == other or one.startswith(other.rstrip("/") + "/") for one, other in pairs)
+
+
+def check_pair_file(path, config):
+    """The key file of a pairing stands beside the access file, and in no folder that an agent or a commit can reach."""
+    if lies_in(path, str(Path(__file__).resolve().parents[1])):
+        raise ValueError("The exchange pair_file must be outside the checkout of Parlor Room")
+    # The grants are checked after the rooms (`registry.parse_grants`), so a malformed one is passed over here.
+    grants = config.get("registrations")
+    folders = []
+    for grant in grants if isinstance(grants, list) else ():
+        if isinstance(grant, dict):
+            roots = grant.get("roots")
+            folders += [grant.get("dir"), *(roots if isinstance(roots, list) else ())]
+    folders += [posixpath.dirname(row["transcript"]) for row in config["sessions"] if isinstance(row.get("transcript"), str)]
+    for folder in folders:
+        if isinstance(folder, str) and folder.startswith("/") and "\x00" not in folder and lies_in(path, folder):
+            raise ValueError("The exchange pair_file must be outside every grant root, registration folder and "
+                             "transcript folder")
+    access = config.get("access_file")
+    if isinstance(access, str) and "\x00" not in access:
+        access = posixpath.abspath(access)
+        if os.path.realpath(posixpath.dirname(path)) != os.path.realpath(posixpath.dirname(access)):
+            raise ValueError("The exchange pair_file must stand in the folder of the access_file")
+        access_paths = (access, str(Path(access).with_suffix(".lock")))
+        if any(plain_path(path) == other or os.path.realpath(path) == os.path.realpath(other) for other in access_paths):
+            raise ValueError("The exchange pair_file needs a path of its own, not the access_file or its lock")
 
 
 def parse_room(raw):
@@ -459,9 +396,12 @@ def parse_room(raw):
     if plain_path(database) == plain_path(member_socket):
         raise ValueError("The room database and the member socket need different paths")
     kind = room_choice(raw, "kind", ROOM_KINDS, "The room kind")
-    if kind != "local":
-        raise ValueError(f"A shared room is refused: {LOCAL_ONLY}")
+    if (kind == "shared") != ("exchange" in raw):
+        raise ValueError("A shared room needs an exchange block, and a local room has none")
     form = room_choice(raw, "form", ROOM_FORMS, "The room form")
+    if kind == "shared" and form != "group":
+        raise ValueError("A shared room is a group room")
+    exchange = parse_exchange(raw["exchange"]) if "exchange" in raw else None
     waker = room_choice(raw, "waker", ROOM_WAKERS, "The room waker")
     links = parse_room_links(raw.get("links", {}))
     notes = raw.get("notes", True)
@@ -481,7 +421,7 @@ def parse_room(raw):
         if len(set(values)) != len(values):
             raise ValueError(f"Two room members share one {what}")
     check_chat_names(members)
-    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links, notes)
+    return RoomConfig(identifier, label, database, member_socket, members, kind, form, waker, links, notes, exchange)
 
 
 def parse_rooms(config):
@@ -493,10 +433,13 @@ def parse_rooms(config):
     if not isinstance(raw, list):
         raise ValueError("Configure rooms as a list of room blocks")
     rooms = tuple(parse_room(block) for block in raw)
-    groups = sum(room.form == "group" for room in rooms)
+    shared = [room for room in rooms if room.exchange is not None]
+    groups = sum(room.form == "group" for room in rooms) - len(shared)
     if groups > MAX_GROUP_ROOMS:
         raise ValueError(f"This version opens at most {MAX_GROUP_ROOMS} group room")
-    if len(rooms) - groups > MAX_DIRECT_ROOMS:
+    if len(shared) > MAX_EXCHANGE_ROOMS:
+        raise ValueError(f"This version opens at most {MAX_EXCHANGE_ROOMS} exchange room")
+    if len(rooms) - groups - len(shared) > MAX_DIRECT_ROOMS:
         raise ValueError(f"Configure at most {MAX_DIRECT_ROOMS} direct rooms")
     # The file is the room and the socket is its door. A repeat would mix two rosters.
     databases = {plain_path(room.database) for room in rooms}
@@ -506,6 +449,11 @@ def parse_rooms(config):
             raise ValueError(f"Two rooms share one {what}")
     if databases & sockets:
         raise ValueError("The database of one room is the member socket of another")
+    used = [plain_path(path) for room in rooms for path in room.paths]
+    if len(set(used)) != len(used):
+        raise ValueError("The exchange pair_file and carrier_socket need paths of their own")
+    for room in shared:
+        check_pair_file(room.exchange.pair_file, config)
     check_room_ids(rooms, {row["id"] for row in config["sessions"]})
     return rooms
 
@@ -533,8 +481,8 @@ def parse_wake_ledger(config, rooms):
     else:
         return None
     # The ledger is written whole and renamed into place, which would replace a room's file.
-    if plain_path(path) in {plain_path(used) for room in rooms for used in (room.database, room.member_socket)}:
-        raise ValueError("The wake_ledger needs a path of its own, not a room's database or member socket")
+    if plain_path(path) in {plain_path(used) for room in rooms for used in room.paths}:
+        raise ValueError("The wake_ledger needs a path of its own, not a room's database, socket or key file")
     return path
 
 
@@ -550,7 +498,7 @@ def parse_room_data(config, rooms):
     # The catalog and the files of a deleted room are the server's own. No room, socket or ledger may lie on them.
     own, deleted = posixpath.join(folder, CATALOG_NAME), posixpath.join(folder, DELETED_NAME)
     ledger = parse_wake_ledger(config, rooms)
-    for path in [used for room in rooms for used in (room.database, room.member_socket)] + ([ledger] if ledger else []):
+    for path in [used for room in rooms for used in room.paths] + ([ledger] if ledger else []):
         if plain_path(path) == own or plain_path(path) == deleted or plain_path(path).startswith(deleted + "/"):
             raise ValueError("A path of the configuration lies on the catalog or the deleted rooms of room_data")
     return folder
@@ -558,24 +506,21 @@ def parse_room_data(config, rooms):
 
 def parse_agent_socket(config, rooms, room_data):
     """The member socket for every room but the direct ones: the key `agent_socket`, or the member socket of the
-    configured group room, so that the member files of before keep their path. A site with neither has it in `room_data`,
-    which only agents of the server's own account can reach."""
-    group = next((room for room in rooms if room.form == "group"), None)
+    configured group room, so that the member files of before keep their path. The local one goes before the exchange
+    room, in any order of the file. A site with neither has it in `room_data`, which only agents of the server's own
+    account can reach."""
+    group = min((room for room in rooms if room.form == "group"), key=lambda room: room.exchange is not None, default=None)
     if "agent_socket" not in config:
         if group is not None:
             return group.member_socket
         return None if room_data is None else posixpath.join(room_data, SOCKET_NAME)
     path = plain_path(room_path(config["agent_socket"], "The agent_socket"))
-    used = [room.database for room in rooms] + [room.member_socket for room in rooms if room is not group]
+    used = [other for room in rooms for other in room.paths if room is not group or other != room.member_socket]
     ledger = parse_wake_ledger(config, rooms)
     if (path in {plain_path(other) for other in used + ([ledger] if ledger else [])}
             or room_data is not None and (path == room_data or path.startswith(room_data + "/"))):
         raise ValueError("The agent_socket needs a path of its own")
     return path
-
-
-def is_localhost(name):
-    return name == "localhost" or name.endswith(".localhost")
 
 
 def parse_sign_in(config):
@@ -631,7 +576,7 @@ def passkeys_missing(site):
 
 def load_site_config(config):
     """Upgrade a configuration and validate its site block, session IDs, rooms and sign-in name; return the upgraded
-    configuration and the site."""
+    configuration and the site. An exchange room is refused while a module of `parlor_room.exchange` is not built."""
     upgraded = upgrade(config)
     site = parse_site(upgraded.get("site", {}))
     sessions = upgraded.get("sessions")
@@ -649,5 +594,10 @@ def load_site_config(config):
     rooms = parse_rooms(upgraded)
     parse_wake_ledger(upgraded, rooms)
     room_data = parse_room_data(upgraded, rooms)
-    return upgraded, replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
-                             sign_in=parse_sign_in(upgraded))
+    site = replace(site, room_data=room_data, agent_socket=parse_agent_socket(upgraded, rooms, room_data),
+                   sign_in=parse_sign_in(upgraded))
+    if any(room.exchange is not None for room in rooms):
+        # Last, so a mistake in the block is named first. A site with local rooms never reads the family.
+        from . import exchange
+        exchange.start_check(rooms)
+    return upgraded, site

@@ -23,7 +23,7 @@ const chat = { status: "Connected", send: true, generation: "demo", pending: [],
 const room = { ...fixture, earlier: null, images: {}, messages: texts.map(([role, text], index) => ({ id: `aa${String(index).padStart(30, "0")}`,
   seq: index + 1, kind: "message", role, text, timestamp, sender_id: role === "user" ? "operator" : "claude-a", mentions: [] })) };
 
-async function open(browser, id, colorScheme, width) {
+async function open(browser, id, colorScheme, width, snapshot = id === "desk" ? room : chat) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: width < 700, hasTouch: width < 700, colorScheme, locale: "en-US" });
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget {
@@ -46,7 +46,7 @@ async function open(browser, id, colorScheme, width) {
   await page.goto(`${origin}/#s=${id}`);
   await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
   await page.evaluate(value => window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(value) })),
-    id === "desk" ? room : chat);
+    snapshot);
   await page.locator(".message").nth(3).waitFor();
   return page;
 }
@@ -107,6 +107,54 @@ test("on a wide page a message has no buttons, and a wider page finds the time a
     const page = await open(browser, "demo", "dark", 1280);
     assert.equal(await page.locator(".message-actions").count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("outside operators keep their neutral bubble and their own picture on phones and wide pages", async () => {
+  const sender = { id: "out.moss", name: "Moss", role: "operator", site: "outside", profile: { face: "fox" } };
+  const outsideRoom = {
+    ...room,
+    members: [...room.members, sender],
+    messages: room.messages.map((row, index) => index === 1 || index === 3
+      ? { ...row, role: "user", sender_id: index === 1 ? sender.id : "out.kite", site_label: "North" }
+      : row),
+  };
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const cases = [
+      { scheme: "light", width: 1400 },
+      { scheme: "light", width: 390 },
+      { scheme: "dark", width: 1400 },
+      { scheme: "dark", width: 390 },
+    ];
+    const wide = new Map();
+    for (const { scheme, width } of cases) {
+      const page = await open(browser, "desk", scheme, width, outsideRoom);
+      const [own, outside, agent, fallback] = await page.locator(".message").evaluateAll(rows => [rows[0], rows[1], rows[2], rows[3]].map(row => {
+        const body = getComputedStyle(row.querySelector(".body"));
+        const face = getComputedStyle(row.querySelector(".face"));
+        return {
+          ground: body.backgroundColor,
+          corners: [parseFloat(body.borderTopLeftRadius), parseFloat(body.borderTopRightRadius)],
+          picture: face.backgroundImage,
+        };
+      }));
+      const label = `${scheme} at ${width}px`;
+      assert.notEqual(own.ground, outside.ground, label);
+      assert.equal(outside.ground, agent.ground, label);
+      assert.ok(own.corners[0] > own.corners[1], label);
+      assert.ok(outside.corners[0] < outside.corners[1], label);
+      assert.deepEqual(outside.corners, agent.corners, label);
+      assert.match(own.picture, /face-curls\.png/, label);
+      assert.match(outside.picture, /face-fox\.png/, label);
+      assert.match(fallback.picture, /face-blank\.png/, label);
+      const shape = { corners: outside.corners, picture: outside.picture };
+      if (width === 1400) wide.set(scheme, shape);
+      else assert.deepEqual(shape, wide.get(scheme), label);
+      await page.close();
+    }
   } finally {
     await browser.close();
   }

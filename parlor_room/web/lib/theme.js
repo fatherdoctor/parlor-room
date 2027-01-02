@@ -9,7 +9,7 @@ export function resolveScheme(theme, prefersDark) {
   return prefersDark ? "dark" : "light";
 }
 
-// Wires the Theme dialog and keeps the page's scheme current. Returns the hook for the site default.
+// Keeps the page's scheme current. Returns the hook for the site default.
 export function initTheme(doc, win) {
   const chooser = doc.getElementById("theme");
   const media = win.matchMedia("(prefers-color-scheme: dark)");
@@ -29,7 +29,6 @@ export function initTheme(doc, win) {
     current = { value: chooser.value, source: "device" };
     render();
   });
-  doc.getElementById("open-theme").addEventListener("click", () => doc.getElementById("theme-dialog").showModal());
   render();
   return {
     // The site default applies only where this device has made no choice of its own.

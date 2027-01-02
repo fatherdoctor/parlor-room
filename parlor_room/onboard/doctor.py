@@ -23,7 +23,7 @@ from typing import NamedTuple
 from .. import link_health, passkeys_command, registry, sessions
 from ..config_store import ConfigError, read_served_config, validated
 from ..site_config import NO_PASSKEY_NAME, openssl_is_fit, passkeys_missing
-from . import find, member_files, units
+from . import find, member_files, permission_rule, units
 from .paths import own_folder, site_file
 from .words import say, short
 
@@ -31,7 +31,10 @@ from .words import say, short
 DEFAULT_CONFIG = "~/.config/parlor-room/config.json"
 SERVICE_FILE = "~/.config/systemd/user/parlor-room.service"
 ANSWER_SECONDS = 2
-FREE, OURS, OTHER = "free", "ours", "other"
+FREE, OURS, OTHER, UNVERIFIED = "free", "ours", "other", "unverified"
+# A listener at the site's port that the site could not ask: it may belong to another program, so the person checks.
+UNCHECKED_PORT = ("Port {port} is held by a program that Parlor Room cannot check. "
+                  "To see which one holds it, run: ss -ltnp")
 # The answers of `Links.helper`, beside the words of `link_health.SENTENCES`. UNSEEN: it runs, and no gate answers us.
 RUNS, UNSEEN, RESTARTED, FAILED, STRANGE_SCREEN = "runs", "unseen", "restarted", "failed", "strange_screen"
 # Beside the powers in the answers of `Links.powers`: the owner's stop file for messages, and the states of an agent that
@@ -108,6 +111,12 @@ class Links:
         if told.get(units.MARK) == units.NOTHING:
             return [say("nothing_keeps")]
         return units.advice(units.USER, record) if units.is_enabled(record.id) else []
+
+    def rule(self, agent):
+        """The sentence when the helper cannot add the rule for the member command of a Claude Code agent, else None."""
+        record = self.records.get(agent.pid)
+        # The folder of the record: there the helper adds it.
+        return None if record is None or record.program != "claude" else permission_rule.fault(record.work)
 
     def answer(self, record):
         """The answer of the page, asked once: a second question could get another one."""
@@ -186,8 +195,8 @@ def add_arguments(commands):
 
 
 def ask_port(settings, address):
-    """Who holds the site's port at one address. The question carries no token; our server refuses it in words of
-    its own."""
+    """Who holds the site's port at one address: FREE, OURS, OTHER or UNVERIFIED. The question carries no token; our
+    server refuses it in words of its own."""
     try:
         channel = socket.create_connection((str(address), settings.port), timeout=ANSWER_SECONDS)
     except OSError:
@@ -195,7 +204,8 @@ def ask_port(settings, address):
     try:
         own = ipaddress.ip_address(channel.getsockname()[0])
         if not any(own in network for network in settings.clients):
-            return OURS  # The site does not answer its own computer, so nothing more can be asked.
+            # The answer would not come from a client network, so the listener cannot be asked and stays unverified.
+            return UNVERIFIED
         if settings.certificate:
             # Only who answers is asked and nothing secret is sent, so the certificate needs no check.
             context = ssl.create_default_context()
@@ -221,6 +231,9 @@ def server_down(site, *, implicit):
 
 def port_lines(settings, path, site, *, implicit):
     answers = {ask_port(settings, address) for address in settings.binds}
+    if UNVERIFIED in answers:
+        # A listener that was not verified counts as another program's port, and no running room is reported.
+        return [Line("port", UNCHECKED_PORT.format(port=settings.port))]
     if OTHER in answers:
         return [Line("port", say("port_taken", path=shlex.quote(str(path)), port=settings.port))]
     down = server_down(site, implicit=implicit) if FREE in answers else None
@@ -386,6 +399,10 @@ def agent_lines(agent, links):
             lines.append(Line(check, say("stopped", name=name, short=short(name))))
         elif not waits:  # Before "Allow" the switches say nothing.
             lines.append(Line(check, None if "write" in powers else say("no_messages", name=name)))
+        # Without the rule a wake can wait at a permission question in the terminal.
+        rule = links.rule(agent) if "wake" in powers and not waits else None
+        if rule is not None:
+            lines.append(Line(f"{name}, rule", rule, fault=False))
     reason = links.member(agent)
     if reason is not None:
         sentence = say("no_member", name=name, reason=" ".join(reason.split()).rstrip(".")) if reason else None

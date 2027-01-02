@@ -4,10 +4,11 @@ The rules are those of the room design, section 6.3. One row of `wake_state` bel
 
     no row -> deferred -> sending -> sent -> repeated -> stopped
                               \\-> uncertain            (never sent again for this trigger)
-    outside                                             (a handoff in a room whose waker is a mailbox)
+    outside                                             (an automatic ask in a room whose waker is a mailbox)
     cancelled                                           (`triggers.py` writes it when the trigger ends)
 
-One attempt is one member and all of its triggers that wait for a wake. Its gate order is
+One attempt is one member and all of its triggers that wait for a wake; of a runner, the oldest ones that one call
+can answer (`RUNNER_ASKS`). Its gate order is
 `pipeline.wake_attempt`; this module plans the attempt and gives the pipeline the record, the request and the
 outcome. `sending` is committed before the endpoint is asked, so a room that stops in between finds the row at
 its next start, records `uncertain` and asks nobody. Idea only, no code taken: agent-outbox, `store.py` (MIT), a
@@ -24,6 +25,21 @@ What this module reads outside its own table, each a table for which section 4.7
 (the acknowledgement of a member), `deliveries` (whether a member read since a wake), `reply_triggers.asked_seq`
 (the newest operator mention that joined a trigger) and `rate_buckets` (the room cap, for the `allowance` key).
 A table that its module does not create yet counts as empty. This module sends the word `wake` and never `stop`.
+
+**An ask of the other site** (exchange design, sections 3.8 and 3.11) is a trigger with the source `external`. Its
+wake is automatic in every respect: the cause `auto`, the member's automatic numbers, the room cap, the times of an
+automatic look, and in a room whose waker is a mailbox no request of the room at all. Only a trigger of the source
+`mention` gives the cause `operator`, and only this site's operator opens one. In a room with an exchange each pass,
+and each attempt before recording `sending` and again before the endpoint request, reads the state of the key file
+(`Cut`): a pairing that is
+not confirmed has no ask open, so every open `external` trigger is cancelled there, and a state that nobody can read
+wakes nobody for such a trigger. A confirmed pairing can wake only asks recorded for its pair in `exchange_seen`.
+So a cut from the terminal, which writes the key file and nothing else, ends the
+asks of the other site with the next pass, or at the final check of an attempt that has yet to reach it.
+
+The table reads (`Tables`), the rows of `wake_state` (`Rows`), the pairing check (`Cut`) and the table of the next
+look (`Look`) live in `wake_parts.py`, and one pass of a room (`Pass`) lives in `wake_more.py`. Both are parts of
+this module split for the size of the files; every name of this module can still be imported from here.
 """
 
 import math
@@ -31,30 +47,33 @@ import secrets
 import threading
 import time
 
+from ..exchange import records as exchange_records
 from . import endpoint, in_order, pipeline
 from .pipeline import Decision, Message, Principal, Refusal, WakeAnswer, WakeContext
+from .wake_more import Pass
+# `wake_parts.py` holds the table reads, the rows, the pairing check and the look table of this module, split for
+# the size of the files. The names this file does not use itself stay here too, so that every name of this module
+# can still be imported from it.
+from .wake_parts import (BUSY_LOOK, BUSY_LOOKS, CUT_REASON, EXTERNAL_SOURCE, OFF_FIRST, OFF_FIRST_LOOK, OFF_LOOK,
+                         PAIR_CONFIRMED, Cut, Look, Rows, Tables)
 
 
 # The clock of the waits of the controller thread. A time in a table comes from `tx.now`. Tests replace it.
 MONOTONIC = time.monotonic
 
 # The fallback timer of a room, and how often it prunes the store.
-TIMER_SECONDS = 5
+TIMER_SECONDS = exchange_records.CUT_READ_SECONDS
 PRUNE_SECONDS = 3600
 # An `idle` note is honored once in this time for a member.
 NOTE_SECONDS = 5
 # A wake is open until the member reads, and for this long at most. A `sending` row that is older has no
 # attempt behind it any more.
 OPEN_SECONDS = 60
+# One call of a runner answers so many asks, the oldest first (`runner.MAX_TRIGGERS`).
+RUNNER_ASKS = 8
 # One repeat, then the stop. A runner gets no repeat.
 REPEAT_AFTER = 30 * 60
 STOP_AFTER = 15 * 60
-# The next look after `busy` or `unknown`: for a wake that the operator caused, then for every other.
-BUSY_LOOKS = (5, 10, 20)
-BUSY_LOOK = 30
-# After `off`, `unavailable` or no wake socket: for a wake that the operator caused, every OFF_FIRST_LOOK seconds
-# in the first OFF_FIRST seconds; then, and for every other wake, every OFF_LOOK seconds.
-OFF_FIRST, OFF_FIRST_LOOK, OFF_LOOK = 60, 15, 300
 # A gate that says "no" and names no time, and a member whose wakes are stopped.
 DEFAULT_LOOK = 300
 
@@ -92,137 +111,6 @@ SCHEMA = (
 )
 
 
-class Tables:
-    """Reads of the tables that other modules own."""
-
-    @staticmethod
-    def rows(tx, table, sql, params=()):
-        """The rows of a query that needs `table`; none while the owner of the table is a stub."""
-        known = tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
-        return tx.execute(sql, params).fetchall() if known else []
-
-    @classmethod
-    def acked(cls, tx):
-        """Member ID -> the `seq` that its acknowledgement covers."""
-        return {row["member_id"]: row["acked_through"] for row in cls.rows(
-            tx, "delivery_marks", "SELECT member_id, acked_through FROM delivery_marks")}
-
-    @classmethod
-    def asked(cls, tx):
-        """Trigger ID -> the `seq` of the newest operator mention that joined the open trigger."""
-        return {row["trigger_id"]: row["asked_seq"] for row in cls.rows(
-            tx, "reply_triggers",
-            "SELECT trigger_id, asked_seq FROM reply_triggers WHERE state = 'open' AND asked_seq IS NOT NULL")}
-
-    @classmethod
-    def unread(cls, tx, member_id, seq):
-        """No `read` of the member has returned this message yet."""
-        rows = cls.rows(tx, "deliveries", "SELECT state FROM deliveries WHERE member_id = ? AND seq = ?",
-                        (member_id, seq))
-        return not rows or rows[0]["state"] == "staged"
-
-    @classmethod
-    def asked_again(cls, tx, member_id, seq):
-        """The step of a turn opened after the member had acknowledged this message, and it did not acknowledge since."""
-        return bool(cls.rows(tx, "deliveries", "SELECT 1 FROM deliveries WHERE member_id = ? AND seq = ?"
-                             " AND state IN ('staged', 'fetched')", (member_id, seq)))
-
-    @classmethod
-    def room_wakes(cls, tx, window):
-        """The automatic wakes that the room cap counts now."""
-        rows = cls.rows(tx, "rate_buckets", "SELECT COUNT(*) FROM rate_buckets WHERE bucket = ? AND at > ?",
-                        (f"room_wake:{tx.room.id}", tx.now - window))
-        return rows[0][0] if rows else 0
-
-
-class Rows:
-    """The rows of `wake_state`."""
-
-    @staticmethod
-    def get(tx, trigger_id):
-        return tx.execute("SELECT * FROM wake_state WHERE trigger_id = ?", (trigger_id,)).fetchone()
-
-    @staticmethod
-    def put(tx, trigger, state, **fields):
-        """Write the row of a trigger. A column that is not named keeps its value."""
-        fields = {"state": state, "member_id": trigger["member_id"], "trigger_seq": trigger["trigger_seq"],
-                  **fields}
-        tx.execute("INSERT OR IGNORE INTO wake_state (trigger_id, state) VALUES (?, ?)",
-                   (trigger["trigger_id"], state))
-        # The names are those of this file, never a value of a request.
-        assignments = ", ".join(f"{name} = ?" for name in fields)
-        tx.execute(f"UPDATE wake_state SET {assignments} WHERE trigger_id = ?",
-                   (*fields.values(), trigger["trigger_id"]))
-
-    @staticmethod
-    def drop(tx, trigger_id):
-        """Back to "no row"."""
-        tx.execute("DELETE FROM wake_state WHERE trigger_id = ?", (trigger_id,))
-
-    @staticmethod
-    def at(row, now):
-        """The time of the state of a row; now for a row that has none."""
-        return now if row["at"] is None else row["at"]
-
-    @staticmethod
-    def correct(tx):
-        """A time that is later than the clock becomes the clock's time, and a look keeps its wait from there.
-        So a clock that was set back delays a wake by one window and no more."""
-        tx.execute("UPDATE wake_state SET earliest = MIN(earliest, :now + (earliest - at)), at = :now"
-                   " WHERE at > :now", {"now": tx.now})
-        tx.execute("UPDATE wake_state SET since = :now WHERE since > :now", {"now": tx.now})
-
-    @staticmethod
-    def unclear(tx, attempt_id):
-        """The attempt ended and nobody knows how: the rows it was made for are `uncertain` for good. A row that
-        borrowed the attempt goes back to "no row", so its trigger gets a wake of its own after the floor."""
-        tx.execute("UPDATE wake_state SET state = 'uncertain', woken = 1, repeating = 0, earliest = NULL, at = ?"
-                   " WHERE state = 'sending' AND attempt_id IS ?", (tx.now, attempt_id))
-        tx.execute("DELETE FROM wake_state WHERE state = 'sent' AND borrowed = 1 AND attempt_id IS ?",
-                   (attempt_id,))
-
-    @classmethod
-    def lost(cls, tx, before=None):
-        """End the attempts that are still `sending` with nothing behind them: every one at the start of the
-        room, and later those from before `before`. The room cannot tell whether the request left."""
-        if before is None:
-            found = tx.execute("SELECT DISTINCT attempt_id FROM wake_state WHERE state = 'sending'").fetchall()
-        else:
-            found = tx.execute("SELECT DISTINCT attempt_id FROM wake_state WHERE state = 'sending' AND at <= ?",
-                               (before,)).fetchall()
-        for row in found:
-            cls.unclear(tx, row["attempt_id"])
-
-
-class Look:
-    """The time of the next look after a "no" (the table of the design, section 6.3)."""
-
-    GROUPS = {"busy": "busy", "unknown": "busy", "floor": "floor"}
-
-    @classmethod
-    def group(cls, reason):
-        """`busy`, `floor` or `off`. Every other word waits like `off`, which is the longest."""
-        return cls.GROUPS.get(reason, "off")
-
-    @staticmethod
-    def delay(value, default):
-        """A wait in seconds as a gate or an endpoint gave it; `default` for what is not a usable number."""
-        # The comparison is false for NaN.
-        if type(value) in (int, float) and 0 <= value < float("inf"):
-            return max(1.0, float(value))
-        return default
-
-    @classmethod
-    def after(cls, group, by_operator, looks, waited, retry_after):
-        """Seconds until the next look, after the answer number `looks` of this group in a row, `waited`
-        seconds after the first of them."""
-        if group == "floor":
-            return cls.delay(retry_after, BUSY_LOOK)
-        if group == "busy":
-            return BUSY_LOOKS[looks - 1] if by_operator and looks <= len(BUSY_LOOKS) else BUSY_LOOK
-        return OFF_FIRST_LOOK if by_operator and waited < OFF_FIRST else OFF_LOOK
-
-
 class Plan:
     """What one attempt covers, and its cause."""
 
@@ -240,8 +128,9 @@ class Plan:
 
     @staticmethod
     def cause(cover):
-        """`operator` when an operator message opened one of the triggers and no wake was sent for it yet. A
-        handoff, the repeat and every later wake of a trigger are automatic."""
+        """`operator` when a message of this site's operator opened one of the triggers and no wake was sent for it
+        yet. A handoff, an ask of the other site (`external`), a source that this file does not know, the repeat
+        and every later wake of a trigger are automatic."""
         for trigger, row in cover:
             if trigger["source"] == OPERATOR_SOURCE and (row is None or not row["woken"]):
                 return "operator"
@@ -267,176 +156,6 @@ class Plan:
             seq = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
             pairs.append((ctx.room_id, trigger["trigger_id"], seq))
         return tuple(pairs)
-
-
-class Pass:
-    """One look at the wake work of one room, in one transaction."""
-
-    def __init__(self, gates, tx, nudged=()):
-        self.gates, self.tx, self.now = gates, tx, tx.now
-        self.nudged = set(nudged)  # the members whose `idle` note arrived
-        self.roster = {member.member_id: member for member in gates.members.roster(tx)}
-
-    def clear(self):
-        """Before any wake: a mute that became active cancels what it hides, a trigger past its life ends, and
-        the next member of a turn is asked."""
-        gates, tx = self.gates, self.tx
-        for trigger in gates.triggers.pending(tx):
-            message = gates.store.get(tx, trigger["trigger_seq"])
-            if message is not None and gates.mutes.hides(tx, trigger["member_id"], message) is True:
-                gates.triggers.cancel(tx, {"trigger": trigger["trigger_id"]}, "muted")
-        gates.triggers.expire(tx)
-        in_order.advance(tx)
-
-    def waiting(self):
-        """Member ID -> its open triggers that still have wake work, each as `(trigger, row)`.
-
-        An `ack` that covers the message of a trigger ends the wake work for it; a `read` alone does not. A
-        handoff in a room whose waker is a mailbox gets the row `outside` here, and nothing is sent for it.
-        """
-        tx = self.tx
-        acked, asked = Tables.acked(tx), Tables.asked(tx)
-        outside = getattr(tx.room, "waker", "room") == "outside"
-        found = {}
-        for trigger in self.gates.triggers.pending(tx):
-            row = Rows.get(tx, trigger["trigger_id"])
-            covered = max(trigger["trigger_seq"], asked.get(trigger["trigger_id"]) or 0)
-            if (acked.get(trigger["member_id"], 0) >= covered
-                    and not Tables.asked_again(tx, trigger["member_id"], trigger["trigger_seq"])):
-                # The member acknowledged: its wakes are no longer stopped.
-                if row is not None and row["state"] == "stopped":
-                    Rows.drop(tx, trigger["trigger_id"])
-                continue
-            if row is None and outside and trigger["source"] == "handoff":
-                Rows.put(tx, trigger, "outside", at=self.now)
-                row = Rows.get(tx, trigger["trigger_id"])
-            found.setdefault(trigger["member_id"], []).append((trigger, row))
-        return found
-
-    def cover(self, member_id):
-        """What an attempt for this member covers now."""
-        record = self.roster.get(member_id)
-        if record is None:
-            return []
-        live = Plan.kind(record) == "live"
-        return [(trigger, row) for trigger, row in self.waiting().get(member_id, ())
-                if Plan.covers(row, live, self.now)]
-
-    def stopped(self):
-        """A member got its repeat and did not answer: the room stopped waking it."""
-        return any(row is not None and row["state"] == "stopped" and row["reason"] is None
-                   for mine in self.waiting().values() for _, row in mine)
-
-    def asleep(self):
-        """The members with an ask that no wake reached, and that only their owner can make wakeable again.
-
-        The last answer of an endpoint is the one that `agents.state` shows as `no_wake`. An ask without a row is new:
-        its first wake can still arrive, so it says nothing of a member that has a wake socket."""
-        from . import agents
-        found = []
-        for member_id, mine in self.waiting().items():
-            record = self.roster.get(member_id)
-            if record is None:
-                continue
-            states = {None if row is None else row["state"] for _, row in mine}
-            if not record.wake_socket:
-                sleeps = bool(states & {None, "deferred", "sending"})
-            else:
-                # `sending` counts, or the word would go for a moment at each new look.
-                sleeps = (bool(states & {"deferred", "sending"})
-                          and Controller.answers.get(member_id) in agents.NO_WAKE)
-            if sleeps:
-                found.append(member_id)
-        return found
-
-    def notice(self, record):
-        """The one notice of a stop, for the operator and for the feeds."""
-        stored = self.gates.store.append(self.tx, Message(
-            "room", "system", secrets.token_hex(16), f"Wakes stopped for @{record.handle}: no response.",
-            kind="notice"))
-        self.gates.fanout.stage(self.tx, stored, Principal("room", "system"))
-
-    def ends(self, record, mine):
-        """Stop the wake work that got no acknowledgement: 15 minutes after the repeat, and for a runner, which
-        gets no repeat, 30 minutes after the wake. Returns the triggers with their rows as they are now."""
-        live = Plan.kind(record) == "live"
-        stopped = False
-        for trigger, row in mine:
-            if row is None:
-                continue
-            age = self.now - Rows.at(row, self.now)
-            if ((row["state"] == "repeated" and age >= STOP_AFTER)
-                    or (row["state"] == "sent" and not live and age >= REPEAT_AFTER)):
-                Rows.put(self.tx, trigger, "stopped", reason=None, earliest=None, at=self.now)
-                stopped = True
-        if not stopped:
-            return mine
-        self.notice(record)
-        return [(trigger, Rows.get(self.tx, trigger["trigger_id"])) for trigger, _ in mine]
-
-    def open_wake(self, member_id, mine):
-        """The attempt ID of the member's open wake, or None. A wake is open from `sending` until the member's
-        next `read`, and for 60 seconds at most: that `read` returns every open trigger."""
-        for trigger, row in mine:
-            if (row is not None and row["state"] in ("sending", "sent", "repeated") and not row["borrowed"]
-                    and row["attempt_id"] and self.now - Rows.at(row, self.now) < OPEN_SECONDS
-                    and Tables.unread(self.tx, member_id, trigger["trigger_seq"])):
-                return row["attempt_id"]
-        return None
-
-    def open_seconds(self, member_id, mine):
-        """How long the member's open wake stays open when nobody reads; 0 without an open wake."""
-        opened = self.open_wake(member_id, mine)
-        return max((OPEN_SECONDS - (self.now - Rows.at(row, self.now)) for _, row in mine
-                    if opened is not None and row is not None and row["attempt_id"] == opened
-                    and not row["borrowed"]), default=0)
-
-    def due(self, member_id, row):
-        """This trigger is a reason to look now. An `idle` note makes a waiting wake due, whatever its time."""
-        if row is None or row["state"] != "deferred" or row["earliest"] is None:
-            return True
-        return row["earliest"] <= self.now or member_id in self.nudged
-
-    def plan(self, member_id, mine):
-        """The attempt to make for one member now, as a `WakeContext`, or None."""
-        tx = self.tx
-        record = self.roster.get(member_id)
-        if record is None:
-            return None
-        live = Plan.kind(record) == "live"
-        mine = self.ends(record, mine)
-        cover = [(trigger, row) for trigger, row in mine if Plan.covers(row, live, self.now)]
-        if not any(self.due(member_id, row) for _, row in cover):
-            return None
-        opened = self.open_wake(member_id, mine)
-        if opened is not None:
-            # No second request: the read that the open wake causes returns the new trigger too.
-            for trigger, row in cover:
-                if row is None:
-                    Rows.put(tx, trigger, "sent", attempt_id=opened, borrowed=1, woken=1, at=self.now)
-            return None
-        cause = Plan.cause(cover)
-        halted = [(trigger, row) for trigger, row in mine
-                  if row is not None and row["state"] == "stopped" and row["reason"] is None]
-        if cause == "operator":
-            # The operator mentions the member again: its wakes are no longer stopped.
-            for trigger, _ in halted:
-                Rows.put(tx, trigger, "stopped", reason="lifted")
-        elif halted:
-            for trigger, row in cover:
-                if row is None or row["state"] == "deferred":
-                    Rows.put(tx, trigger, "deferred", reason="stopped", earliest=self.now + DEFAULT_LOOK,
-                             at=self.now)
-            return None
-        messages = (self.gates.store.get(tx, trigger["trigger_seq"]) for trigger, _ in cover)
-        return WakeContext(tx.room.id, member_id, secrets.token_hex(16),
-                           tuple(message for message in messages if message is not None), cause,
-                           Plan.kind(record))
-
-    def plans(self):
-        """At most one attempt for each member."""
-        found = (self.plan(member_id, mine) for member_id, mine in self.waiting().items())
-        return [ctx for ctx in found if ctx is not None]
 
 
 class Nudge:
@@ -669,7 +388,8 @@ class Controller:
         """The member is busy with the wake of another room: look again as after that answer. Nothing was asked, so no wake
         is charged."""
         with gates.store.transaction(ctx.room_id) as tx:
-            for trigger, row in Pass(gates, tx).cover(ctx.member_id):
+            room = Pass(gates, tx, asks=Cut.checked(gates, tx))
+            for trigger, row in room.cover(ctx.member_id, ctx.cause):
                 same = row is not None and row["looks"] and Look.group(row["reason"]) == "busy"
                 looks, since = (row["looks"] + 1, row["since"]) if same else (1, tx.now)
                 delay = Look.after("busy", ctx.cause == "operator", looks, 0, None)
@@ -701,10 +421,12 @@ class Controller:
         gates = pipeline.real_gates()
         with self.passing:
             with gates.store.transaction(self.room_id) as tx:
+                # Before anything else, in the start pass too: after a cut no ask of the other site stays open.
+                asks = Cut.checked(gates, tx)
                 # Before anything is asked: a row that is `sending` with no attempt behind it is `uncertain`.
                 Rows.lost(tx, tx.now - OPEN_SECONDS if self.recovered else None)
                 Rows.correct(tx)
-                room = Pass(gates, tx, nudged)
+                room = Pass(gates, tx, nudged, asks)
                 room.clear()
                 plans = room.plans()
             self.recovered = True
@@ -744,13 +466,13 @@ def consider(room_id, seq):
 
 def nudge(room_id, member_id, by_operator=False):
     """An `idle` note arrived: look at that member's waiting wake now. A member with no waiting wake gets
-    nothing.
+    nothing, except a runner with an ask that was `sent` and that it did not read (`Pass.missed`).
 
     With `by_operator` the operator asks for one more wake (`Nudge`), and the answer says what happens, before any
     endpoint is asked: `{"state": "sent"}` when the controller was asked for a wake, `{"state": "busy"}`,
     `{"state": "nothing"}` when no ask is unread, or `{"state": "later", "retry_after": seconds}`. A mute or a pause
     refuses with 409 and its word, and a member that cannot be woken with `503 unavailable`. An `idle` note never
-    sets it: a member must not cause a second wake for itself.
+    sets it: a member must not cause a second wake with the operator's cause for itself.
     """
     if by_operator:
         return Nudge.press(room_id, member_id)
@@ -762,15 +484,20 @@ def record(tx, ctx, decision):
     allowed, else `deferred` with the reason and the time of the next look.
 
     The triggers are read here again, in the transaction of the gates. When they are gone, or the operator's
-    trigger that gave the attempt its cause is, nothing becomes `sending`, and `ask` then asks nobody.
+    trigger that gave the attempt its cause is, nothing becomes `sending`, and `ask` then asks nobody. The state of
+    the pairing is read here again too (`Cut`), so a cut that came after the pass ends the asks of the other site
+    before any wake for them.
     """
-    cover = Pass(pipeline.real_gates(), tx).cover(ctx.member_id)
+    gates = pipeline.real_gates()
+    room = Pass(gates, tx, asks=Cut.checked(gates, tx))
+    cover = room.cover(ctx.member_id, ctx.cause)
     if not cover:
         return
     repeats = {trigger["trigger_id"]: int(row is not None and (row["state"] == "sent" or bool(row["repeating"])))
                for trigger, row in cover}
     if decision.allowed is True:
-        if ctx.cause == "operator" and Plan.cause(cover) != "operator":
+        waiting = room.wakeable(room.roster[ctx.member_id], room.waiting()[ctx.member_id])
+        if ctx.cause == "operator" and Plan.cause(waiting) != "operator":
             return
         for trigger, _ in cover:
             Rows.put(tx, trigger, "sending", attempt_id=ctx.attempt_id, cause=ctx.cause, borrowed=0,
@@ -779,7 +506,7 @@ def record(tx, ctx, decision):
     earliest = tx.now + Look.delay(decision.earliest, DEFAULT_LOOK)
     for trigger, _ in cover:
         Rows.put(tx, trigger, "deferred", reason=decision.reason, earliest=earliest, attempt_id=None, borrowed=0,
-                 repeating=repeats[trigger["trigger_id"]], looks=0, since=None, at=tx.now)
+                 cause=ctx.cause, repeating=repeats[trigger["trigger_id"]], looks=0, since=None, at=tx.now)
 
 
 def ask(ctx):
@@ -794,8 +521,14 @@ def ask(ctx):
     gates = pipeline.real_gates()
     try:
         with gates.store.transaction(ctx.room_id) as tx:
-            sending = tx.execute("SELECT COUNT(*) FROM wake_state WHERE attempt_id = ? AND state = 'sending'",
-                                 (ctx.attempt_id,)).fetchone()[0]
+            # A terminal cut can land after the sending rows commit.
+            asks = Cut.checked(gates, tx)
+            sending = tx.execute(
+                "SELECT reply_triggers.source FROM wake_state JOIN reply_triggers USING (trigger_id)"
+                " WHERE wake_state.attempt_id = ? AND wake_state.state = 'sending'",
+                (ctx.attempt_id,)).fetchall()
+            if not asks and any(row["source"] == EXTERNAL_SOURCE for row in sending):
+                return WakeAnswer("refused", "unavailable")
             member = next((item for item in gates.members.roster(tx) if item.member_id == ctx.member_id), None)
             owner_uid = gates.members.owner_uid(tx, ctx.member_id)
             try:

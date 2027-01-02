@@ -18,6 +18,7 @@ import stat
 import threading
 import time
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from urllib.parse import quote
@@ -25,7 +26,7 @@ from urllib.parse import quote
 from ..messages import MAX_MESSAGE
 from ..site_config import OPERATOR_ID
 from . import MODULES
-from .pipeline import Refusal, Stored
+from .pipeline import Refusal, Stored, outside_id
 
 
 # The clock of this file. Tests replace it.
@@ -42,8 +43,10 @@ PRUNED_MODULES = ("images", "fanout", "triggers", "wake")
 SNAPSHOT_MESSAGES = 80
 
 # A note is a line of an agent that asks nobody (design notes-between-members.md). It takes no place of a message: a
-# page holds its number of messages and at most so many notes between them. The oldest notes over the limit go.
-PAGE_NOTES, KEEP_NOTES = 60, 200
+# page holds its number of messages and all the notes between them. The oldest notes over the limit go. A page takes as
+# many notes as the room keeps: the next page starts below its oldest line, so a note that is left out is on no page.
+KEEP_NOTES = 200
+PAGE_NOTES = KEEP_NOTES
 # How long the hourly numbers of `Notes.count` stay.
 COUNT_HOURS = 24
 # They wait in memory for the next note, or for so many seconds, so that a read writes nothing for them.
@@ -392,8 +395,9 @@ class Notes:
 
     @staticmethod
     def older(tx, seq):
-        """Whether a message that is no note lies before `seq`: what "Earlier messages" can still bring."""
-        return tx.execute("SELECT 1 FROM messages WHERE kind <> 'note' AND seq < ? LIMIT 1", (seq,)).fetchone() is not None
+        """Whether a line lies before `seq` that "Earlier messages" can still bring. A note counts while notes are on."""
+        return tx.execute("SELECT 1 FROM messages WHERE seq < :seq AND (:notes OR kind <> 'note') LIMIT 1",
+                          {"seq": seq, "notes": Notes.on(tx)}).fetchone() is not None
 
     @staticmethod
     def page(tx, before_seq, limit):
@@ -474,6 +478,38 @@ class Notes:
                 f"{(total['characters'] - total['of_notes']) / reads:,.0f} without the notes")
 
 
+class Exchange:
+    """The seam to the exchange family for a room that has an `exchange` block (exchange design, section 3.4). A
+    local room never comes past `on`, so a site without such a room loads no module of the family."""
+
+    UNAVAILABLE = "exchange_unavailable"
+
+    @staticmethod
+    def on(room):
+        return getattr(room, "exchange", None) is not None
+
+    @classmethod
+    def ensure_schema(cls, tx):
+        """Run the `ensure_schema` of every module of the family that owns a table, in the order of the family.
+        A module that is not built, or that cannot create its tables, refuses the transaction: a room with an
+        exchange never runs on half of its tables."""
+        if not cls.on(tx.room):
+            return
+        from .. import exchange
+        from ..exchange import records
+        owners = {table.owner for table in records.TABLES.values()}
+        for name in exchange.MODULES:
+            if name not in owners:
+                continue
+            try:
+                ensure = getattr(exchange.module(name), "ensure_schema", None)
+            except exchange.NotBuilt as error:
+                raise Refusal(records.ERRORS[cls.UNAVAILABLE], cls.UNAVAILABLE) from error
+            if not callable(ensure):
+                raise Refusal(records.ERRORS[cls.UNAVAILABLE], cls.UNAVAILABLE)
+            ensure(tx)
+
+
 def configure(rooms):
     """Keep the records of the configured rooms by their `id`. No file is opened yet."""
     Database.configured = {room.id: Database(room) for room in rooms}
@@ -481,7 +517,8 @@ def configure(rooms):
 
 def ensure_schema(tx):
     """Create this module's tables and name the room in a new file, then run the `ensure_schema` of every other
-    module in the order of `room.MODULES`."""
+    module in the order of `room.MODULES`. For a room with an `exchange` block, and for no other, the modules of
+    the exchange family follow."""
     for statement in SCHEMA:
         tx.execute(statement)
     tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('store', 1)")
@@ -491,6 +528,7 @@ def ensure_schema(tx):
         ensure = getattr(import_module(f"{__package__}.{name}"), "ensure_schema", None)
         if name != "store" and ensure is not None:
             ensure(tx)
+    Exchange.ensure_schema(tx)
 
 
 @contextmanager
@@ -528,6 +566,14 @@ def append(tx, message):
     named = [] if message.to is None else [message.to]
     if message.kind == "message":
         roster = import_module(f"{__package__}.members").roster(tx)
+        if getattr(getattr(tx, "room", None), "exchange", None) is not None:
+            from .roster import ExchangeRoster
+
+            if ExchangeRoster.pairing(tx.room)[0] == ExchangeRoster.PAIRED:
+                if outside_id(tx.room, message.sender_id):
+                    # The other site knows only the present names. An old one still names our agent for our own people.
+                    roster = tuple(replace(member, former=()) for member in roster)
+                roster = tuple(roster) + ExchangeRoster.people(tx)
         others = [member for member in roster
                   if (getattr(member, "member_id", None) or member.session) != message.sender_id]
         named = import_module(f"{__package__}.mentions").parse(message.body, others)

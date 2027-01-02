@@ -21,6 +21,7 @@ from parlor_room.room import api, fanout, members, pipeline, rate, store
 from parlor_room.room.pipeline import Message, Refusal
 from parlor_room.routes import Device, Request, Stream
 from parlor_room.sessions import Settings
+from parlor_room.site_config import RoomExchange
 
 from room_fakes import NOW, FakeRoom
 from v03_fakes import FakeAccess
@@ -219,6 +220,21 @@ class AccountTests(ApiCase):
             self.assertEqual(self.next_snapshot(response)["people"], {"moss": "Moss", "kite": "Kite"})
             page = self.call("GET", "/api/room/history?room=desk&before=4")[1]
             self.assertEqual(page["people"], {"moss": "Moss"})
+
+    def test_only_a_shared_room_has_the_key_of_the_persons(self):
+        with store.transaction("desk") as tx:
+            store.append(tx, Message("moss", "operator", f"{1:032x}", "Hello."))
+        block = RoomExchange("north", "shared", str(self.folder / "pair"), str(self.folder / "carrier.sock"), 4250,
+                             "North desk")
+        self.gates.exchange_snapshot = lambda tx: {"state": "invited"}
+        for shared in (False, True):
+            if shared:
+                store.configure((replace(self.settings.room, kind="shared", exchange=block),))
+            for role in ("owner", "viewer"):
+                with self.subTest(shared=shared, role=role):
+                    shown = json.loads(api.snapshot(self.gates, "desk", role, self.access))
+                    self.assertEqual("persons" in shown, shared)
+                    self.assertEqual(shown["people"], {"moss": "Moss"})
 
     def test_stream_fields_and_offers_by_role(self):
         self.give_summaries()
@@ -583,8 +599,7 @@ class SummaryTests(ApiCase):
 
     def test_the_row_of_an_empty_room(self):
         self.assertEqual(self.summary(), {"room_generation": self.snapshot()["room_generation"], "last_seq": 0,
-                                          "last_note": 0, "last_at": None, "member_count": 2, "paused": False,
-                                          "muted": False})
+                                          "last_note": 0, "last_at": None, "member_count": 2, "paused": False})
 
     def test_the_time_is_the_one_of_the_newest_message_and_no_other_line_moves_it(self):
         lines = (("note", None), ("message", NOW + 60), ("note", NOW + 60), ("notice", NOW + 60), ("message", NOW + 240))
@@ -603,14 +618,11 @@ class SummaryTests(ApiCase):
         self.append(90)
         self.assertEqual(self.summary()["last_seq"], 90)
 
-    def test_paused_and_muted_are_those_of_the_room(self):
+    def test_paused_is_that_of_the_room(self):
         self.give_summaries()
-        # The fixture has a mute of one member.
-        self.assertEqual((self.summary()["paused"], self.summary()["muted"]), (False, False))
+        self.assertIs(self.summary()["paused"], False)
         self.gates.policy.summary = lambda tx: {**FIXTURE["policy"], "paused": True}
-        self.gates.mutes.summary = lambda tx: {"active": [{"id": "m2", "scope": "room", "member": None,
-                                                           "until": 1797728400, "suppressed": 0}]}
-        self.assertEqual((self.summary()["paused"], self.summary()["muted"]), (True, True))
+        self.assertIs(self.summary()["paused"], True)
 
 
 if __name__ == "__main__":

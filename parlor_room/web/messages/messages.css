@@ -51,6 +51,8 @@
   padding-block: .8rem var(--events-end);
 }
 .empty { margin-top: 1.75rem; color: var(--muted); }
+.ask-owner { white-space: pre-line; }
+.ask-owner > a { display: block; }
 .activity-body .copy { font-size: .875rem; line-height: 1.55; }
 .activity-body {
   background: var(--bubble);
@@ -128,9 +130,20 @@
 }
 .receipt .says { display: block; padding: 3px calc(.75rem + 26px) 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.35; text-align: end; }
 .receipt .again::after { content: ""; position: absolute; inset: min(0px, (100% - 44px) / 2) 0; }
+.receipt .more { text-decoration: underline; }
+/* The head of the menu of a message that was not sent (not-sent.js). The rest of it is the menu of a face (room-feed/room-feed.css). */
+.menu-why { padding-block: .5rem; font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
+.menu-why > strong { display: block; color: var(--error); }
 .copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
-/* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid. row.js sets the ratio and
-   the width from the stored size, so the place is there before the picture is and stays when it does not come. */
+/* The most height that a picture has in a conversation, in a room too (room-feed/image.css). A taller one is cut from its
+   middle and keeps its width; a tap opens it whole. */
+.conversation { --picture-height: 12rem; }
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  .conversation { --picture-height: calc(100vw / 3); }
+}
+/* The pictures of a message, over its text: one in its own shape, two to four as squares in a grid, both up to the limit of
+   the height. row.js sets the ratio and the width from the stored size, so the place is there before the picture is and stays
+   when it does not come. */
 /* A bubble is as wide as what is in it, and a picture lies in its place without a width of its own. So the place has a fixed
    width, and only its limit is a part of the bubble. */
 .pictures { max-inline-size: 100%; }
@@ -143,6 +156,7 @@
   min-height: 44px;
   inline-size: 100%;
   max-inline-size: 100%;
+  max-block-size: var(--picture-height);
   padding: 0;
   overflow: hidden;
   border: 0;
@@ -158,6 +172,36 @@
 .picture-open > :is(img, canvas) { position: absolute; inset: 0; display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
 .picture-missing { display: grid; position: absolute; inset: 0; place-items: center; padding: .25rem; font-size: .75rem; font-weight: 500; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
 .picture-gone { margin: 0; align-self: center; font-size: .8125rem; }
+/* The file of a message, below its text. Its colors are mixed from the one of the text, so it fits the ground of every
+   bubble. */
+.file-box {
+  min-width: min(16rem, 100%);
+  max-inline-size: 42rem;
+  margin-block-start: .5rem;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: .6rem;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: .875rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.file-head { min-height: 44px; padding: .5rem .75rem; align-content: center; }
+.file-facts { font-size: .8125rem; opacity: .85; }
+.file-box summary { cursor: pointer; list-style: none; }
+.file-box summary::-webkit-details-marker { display: none; }
+.file-box summary::before { content: "▸ "; }
+.file-box[open] > summary::before { content: "▾ "; }
+.file-box summary:focus-visible, .file-box pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: .6rem; }
+.file-box pre {
+  max-height: 20rem;
+  margin: 0;
+  padding: .25rem .75rem .6rem;
+  overflow: auto;
+  font-size: .8125rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.file-box p { margin: 0; padding: 0 .75rem .6rem; font-size: .8125rem; opacity: .85; }
 .image-scroll canvas { display: block; }
 /* One quiet line between two bubbles, 4px from each: the gap of the list is taken back. */
 .activity { min-width: 0; margin-block: calc(4px - .7rem); }
@@ -224,7 +268,7 @@
   font-variant-numeric: tabular-nums;
 }
 .diff-file + .diff-file { margin-block-start: .25rem; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .turn-diff { margin-block: calc(.5rem - 1.375rem) 0; }
 }
 
@@ -233,7 +277,7 @@
    the keyboard and while the line is open. On a phone it waits for a swipe (below). */
 .activity summary .row-time { visibility: hidden; order: 1; margin-inline-start: .6rem; color: var(--muted); font-size: .6875rem; font-variant-numeric: tabular-nums; }
 .activity[open] > summary .row-time, .activity summary:is(:hover, :focus-visible) .row-time { visibility: visible; }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .message { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
   .message > .body { grid-area: 1 / 1; }
   .message > .receipt { grid-area: 2 / 1; }
@@ -244,7 +288,7 @@
   .activity { margin-block: calc(.5rem - 1.375rem); }
   .pictures:not(:has(+ .copy:empty)) { margin-block-end: .75rem; }
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   .events { touch-action: pan-y pinch-zoom; overflow-x: clip; }
   .events pre { overflow: auto; }
   .events .activity > summary .row-time {
@@ -255,4 +299,26 @@
   }
   .events[data-times] .activity summary { transform: translateX(-4.5rem); }
   .events[data-times] .activity > summary .row-time { visibility: visible; }
+}
+
+/* Match the upright bubble when a short touch screen also meets the wide bubble rules. */
+@media (min-width: 44.0625rem) and (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  html .message[data-kind="message"] > .body {
+    padding: .5rem .625rem;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    background: var(--raised);
+  }
+  html .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { max-inline-size: none; }
+  :root:not([data-look]) .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    padding: .5rem .625rem;
+    border-radius: .5rem;
+    background: var(--bubble);
+  }
+  :root .message[data-role="operator"]:not([data-other]) .copy { padding-block-end: 0; }
+  :root .message .copy { line-height: 1.4; }
+  .message .stamp { inset-block-end: .5rem; inset-inline-end: .625rem; }
+  :root .message[data-role="operator"]:not(:has(> .receipt)) .stamp { inset-inline-end: .625rem; }
+  :root .message .stamp[data-place="tap"] { inset-block-end: -.55rem; border-color: var(--line); background: var(--panel); }
+  :root .message .stamp[data-place="line"] { visibility: visible; }
 }

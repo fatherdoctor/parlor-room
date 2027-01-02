@@ -7,6 +7,7 @@ image routes are in a file of their own.
 
 import json
 import re
+from contextlib import ExitStack
 from copy import copy
 from dataclasses import replace
 from functools import wraps
@@ -24,6 +25,9 @@ CALL_HISTORY_MESSAGES = 200
 
 VIEWER_KEYS = ("room_generation", "room", "messages", "earlier", "images", "members", "removed", "policy",
                "mute", "people", "offers")
+# The two keys that only a room with an exchange has, for every role: its state, and the people of both sites.
+# `people` is another key, of each room: the names of the writers of the messages.
+EXCHANGE_KEY, PERSONS_KEY = "exchange", "persons"
 
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 # A `seq`, short enough for an integer of the database.
@@ -90,16 +94,50 @@ def people(access, messages):
 
 
 def called_members(tx):
-    """Member IDs from the latest operator messages, in message and mention order."""
+    """Member IDs from the latest messages of this site's operators, in message and mention order. A message of
+    the other site's operator is not among them: it never speaks for a person of this site."""
+    from ..exchange import records
+    outside = records.OUTSIDE_PREFIX
     rows = tx.execute("SELECT mentions FROM messages WHERE sender_role = 'operator' AND kind = 'message'"
-                      " ORDER BY seq DESC LIMIT ?", (CALL_HISTORY_MESSAGES,))
+                      " AND substr(sender_id, 1, ?) <> ? ORDER BY seq DESC LIMIT ?",
+                      (len(outside), outside, CALL_HISTORY_MESSAGES))
     return list(dict.fromkeys(member for row in rows for member in json.loads(row["mentions"])))
+
+
+def exchange_key(gates, tx, locks):
+    """The snapshot key `exchange` of a room that has an `exchange` block (exchange design, section 3.12), read in
+    the transaction of the snapshot. `exchange/receipts.py` owns it; gates that hold `exchange_snapshot` give their
+    own. A local room has no such key, and nothing of the exchange family is read for it. Before the first invitation
+    the key says that there is no pairing. A state that cannot be read refuses the snapshot: nothing is assumed about
+    the other site."""
+    from .. import exchange
+    from ..exchange import records
+    from . import store
+    word = "exchange_unavailable"
+    read = getattr(gates, "exchange_snapshot", None)
+    if read is not None:
+        value = read(tx) if callable(read) else None
+    else:
+        try:
+            api = exchange.module("api")
+            site = api.running(tx.room.id)
+            if site is None:
+                raise Refusal(records.ERRORS[word], word)
+            if api.unpaired(site):
+                return api.UNPAIRED
+            locks.enter_context(site.keys.locked())
+            value = api.snapshot(tx, site.keys.record(), site.reports)
+        except (exchange.NotBuilt, *store.DATABASE_ERRORS, RecursionError) as error:
+            raise Refusal(records.ERRORS[word], word) from error
+    if not isinstance(value, dict):
+        raise Refusal(records.ERRORS[word], word)
+    return value
 
 
 def snapshot(gates, room_id, role="owner", access=None):
     """One stream snapshot in bytes."""
     from . import fanout
-    with gates.store.transaction(room_id) as tx:
+    with ExitStack() as locks, gates.store.transaction(room_id) as tx:
         writer = routes.permitted(role, "operator")
         # No name is needed where a message that names nobody asks somebody (`fanout.Audience.unnamed`).
         room = {**describe_room(tx.room), "needs_mention": not fanout.Audience.unnamed(tx)}
@@ -112,6 +150,12 @@ def snapshot(gates, room_id, role="owner", access=None):
         for key, module, empty in SUMMARY_KEYS:
             value = getattr(gates, module).summary(tx)
             data[key] = empty() if value is None else value
+        # Only a room with an exchange has these keys. They are absent in a local room, never empty.
+        shared = getattr(tx.room, "exchange", None) is not None
+        if shared:
+            from .roster import ExchangeRoster
+            data[EXCHANGE_KEY] = exchange_key(gates, tx, locks)
+            data[PERSONS_KEY] = ExchangeRoster.persons(tx)
     data["people"] = people(access, data["messages"])
     # The formal name of each member streams here too, so a change of it shows on every open device without a reload.
     # Outside the room transaction, beside `people`, to keep the lock order. Imported here: the top package reaches
@@ -128,7 +172,8 @@ def snapshot(gates, room_id, role="owner", access=None):
             chosen = None
         member["list_name"] = chosen or member["label"]
     if not writer:
-        data = {key: data[key] for key in VIEWER_KEYS}
+        # A viewer reads the state of the exchange too (`GET /api/exchange/status` is a viewer's route).
+        data = {key: data[key] for key in VIEWER_KEYS + ((EXCHANGE_KEY, PERSONS_KEY) if shared else ())}
     return json.dumps(data, ensure_ascii=True, separators=(",", ":")).encode()
 
 
@@ -227,16 +272,13 @@ def summary(request):
         raise Refusal(422, "invalid_cursor")
     gates = pipeline.real_gates()
     with gates.store.transaction(room.id) as tx:
-        stored = gates.store.summary(tx)
+        # Only this value: the summary of the store reads a page of messages too, and the list asks again and again.
+        generation = tx.execute("SELECT value FROM room_meta WHERE key = 'room_generation'").fetchone()["value"]
         policy = gates.policy.summary(tx) or {}
-        mutes = (gates.mutes.summary(tx) or {}).get("active", [])
         members = len(gates.members.roster(tx))
         news = gates.store.Notes.news(tx, None if after is None else int(after))
-    return Response(200, {"room_generation": stored["room_generation"],
-                          **news, "member_count": members,
-                          "paused": policy.get("paused") is True,
-                          # A mute that names a member leaves the rest of the room as it is.
-                          "muted": any(mute.get("member") is None for mute in mutes)})
+    return Response(200, {"room_generation": generation, **news, "member_count": members,
+                          "paused": policy.get("paused") is True})
 
 
 ROUTES = {

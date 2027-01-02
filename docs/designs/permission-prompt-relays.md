@@ -574,9 +574,15 @@ menu open on screen and responsive to the terminal's "Yes".
 | `agy acp` | A terminal ACP client that Parlor ships, with the pictures, the queue, the wakes and the readiness checks built again on it; opt-in, beside the linked `agy` | A feature of its own, larger than this batch. The owner decides whether to plan it. T11 measures it first |
 | `gemini` | Qualify the separate build with T0 and T12. A relay would need a live request with stable identity, the complete ordered choices, and acknowledged answers | Provider support for a relay |
 
-Nothing here needs a CLI fork, and nothing here may be reached by terminal keys: the checks of `at_question` and
-`on_question` can discard a doubtful look, but they cannot tell two equal prompts apart or take back a key that the
-CLI already holds.
+Nothing here needs a CLI fork. Nothing here may be reached by terminal keys, with one exception: the checks of
+`at_question` and `on_question` can discard a doubtful look, but they cannot tell two equal prompts apart or take
+back a key that the CLI already holds.
+
+**Changed on 2026-12-27 (owner's decision for 0.5):** for `agy` alone, the page may answer the permission menu by
+the number of one row, "Allow once" or "Deny", inside the limits of
+[Answer Gemini's permission menu from the page](gemini-permission-menu.md). That design says how it bounds the two
+weaknesses named above: a fingerprint of the question, one number for each question, and a look before and after
+it. The holds of `agy` in sections 1 and 5 are about a native relay and stand; Claude Code keeps its hook.
 
 ## 9. Sources
 

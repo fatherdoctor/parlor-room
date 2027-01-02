@@ -5,6 +5,68 @@
 .passkey-line[data-error] { color: var(--error); }
 .passkey-help { color: var(--muted); font-size: .8125rem; }
 
+/* The naming step right after a new passkey signs in. */
+.sign-in.nameit {
+  max-inline-size: 26rem;
+  inline-size: min(100%, 26rem);
+  margin: 2.2rem auto 0;
+  text-align: center;
+  display: grid;
+  gap: .8rem;
+  justify-items: center;
+}
+.nameit .tile {
+  inline-size: 4rem;
+  block-size: 4rem;
+  border-radius: 1rem;
+  display: grid;
+  place-items: center;
+  background: var(--who, var(--accent));
+  color: var(--panel);
+}
+.nameit .tile svg {
+  inline-size: 2.2rem;
+  block-size: 2.2rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nameit h3 { margin: 0; font-size: 1.25rem; }
+.nameit p { margin: 0; color: var(--muted); font-size: .9rem; }
+.nameit form { inline-size: 100%; box-sizing: border-box; padding-inline: .25rem; display: grid; gap: .8rem; justify-items: center; }
+.nameit input {
+  inline-size: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: max(1.05rem, 16px);
+  padding: .6rem .75rem;
+  border-radius: .6rem;
+  border: 2px solid var(--accent);
+  background: var(--page);
+  color: var(--text);
+  text-align: center;
+}
+.nameit input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.nameit .chips { display: flex; gap: .45rem; flex-wrap: wrap; justify-content: center; }
+.nameit .chips button {
+  min-inline-size: 0;
+  min-block-size: 2.25rem;
+  padding: .35rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background-color: var(--raised);
+  background-clip: border-box;
+  color: var(--text);
+  font-size: .875rem;
+  font-weight: 500;
+}
+.nameit .nameit-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: center; inline-size: 100%; }
+@media (width < 44.0625rem) {
+  .nameit .chips button, .nameit .nameit-actions button { min-block-size: 2.75rem; min-inline-size: 2.75rem; }
+}
+
 /* One line under the whole page, for a person who still has no passkey. The views above it keep their own places. */
 .workspace:has(> .passkey-note) { grid-template-rows: minmax(0, 1fr) auto; }
 .passkey-note {

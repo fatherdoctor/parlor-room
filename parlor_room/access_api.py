@@ -8,8 +8,13 @@
     POST /api/accounts/update {account, revision} and one or more of label, role, enabled and mail
     POST /api/devices/revoke  {device}
 
-A device is `{id, issued, last_used_day, this, this_device}`: the public ID, the time of issue in seconds, of which the
-page shows the day, the last day of use, and whether it is the one that asks. Both last keys say the same.
+A device is `{id, issued, last_used_day, name, kind, passkey, this, this_device}`: the public ID, the time of issue in
+seconds, of which the page shows the day, the last day of use, and whether it is the one that asks. Both last keys say
+the same. `name` is one of seven fixed names of the device that signed in ("Windows PC", "iPhone"), `kind` is
+`computer`, `phone` or `tablet`, and both are null for an unknown browser and for a sign-in from before they existed.
+`passkey` is the public ID of the passkey that made the sign-in, as the list of passkeys names it, or null for a
+sign-in with a link, which has no passkey. A sign-in that a passkey made names it too, also when it is from before
+the device names. A passkey of `/api/me` has the same `kind`, of the browser that made it; its name is its label.
 
 Every answer is made from `access.accounts()`, which holds no digest, and names its keys one by one. Every change goes
 through `access.change`: the person who asks is looked up again in the record that the change is made on, under the lock,
@@ -25,7 +30,7 @@ as before: it reads no file and its answer holds no data.
 import time
 
 from . import access_history, passkeys_command
-from .access import public_id
+from .access import MAX_PASSKEYS, public_id
 from .challenges import LINK_SECONDS
 from .routes import PERMISSIONS, ROLES, Response, Route, capabilities, permission_role, permitted
 
@@ -108,6 +113,7 @@ def caller(record, device, key):
 def shown(device, here, **more):
     this = device["id"] == here
     return {"id": device["id"], "issued": device.get("issued"), "last_used_day": device.get("last_used_day"),
+            "name": device.get("name"), "kind": device.get("kind"), "passkey": device.get("passkey"),
             "this": this, "this_device": this, **more}
 
 
@@ -146,6 +152,7 @@ def me(request, audit):
                 "last_used_day": row["last_used_day"],
                 "backup_eligible": row["backup_eligible"], "backed_up": row["backed_up"],
                 "syncs": bool(row["backup_eligible"]),
+                "kind": row.get("kind"),
                 "this": row["id"] == session_passkey,
             }
             for row in listing.get("passkeys", ()) if row["account"] == account["id"]
@@ -304,7 +311,10 @@ def passkey_link(request, audit, key, wanted):
         by = request.device.maker()
         if by is None:
             raise Refused(403, "passkey_needed")
-        # The use of the link is an act, so a link that could not be used is not made.
+        # A link that could not be used is not made: the account has room for one more passkey, and the history for
+        # the act of its use.
+        if sum(row["account"] == account["id"] for row in listing["passkeys"]) >= MAX_PASSKEYS:
+            raise Refused(409, "passkeys_full")
         if not access_history.has_room(access.read(), by["account"], time.time()):
             raise Refused(409, "history_full")
         try:

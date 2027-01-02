@@ -41,5 +41,5 @@ The steps of a release, in order.
    go back ([Try a beta, and go back](setup-and-recovery.md#try-a-beta-and-go-back)). A program that looks for the newest tag must
    leave out every tag with a `-`: `sort -V` puts a beta after its release.
 
-7. **Keep a record.** Write `docs/reviews/VERSION.md` (with the version in place of `VERSION`). It holds the commit,
+7. **Keep a record.** Write `docs/reviews/vVERSION.md` (with the version in place of `VERSION`). It holds the commit,
    the number of findings for each level, and the open mediums.

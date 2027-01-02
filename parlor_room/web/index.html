@@ -27,9 +27,12 @@
   <link rel="stylesheet" href="/access/people.css">
   <link rel="stylesheet" href="/access/devices.css">
   <link rel="stylesheet" href="/access/sign-in.css">
+  <link rel="stylesheet" href="/hosts/hosts.css">
   <link rel="stylesheet" href="/mail/mail.css">
   <link rel="stylesheet" href="/onboard/onboard.css">
   <link rel="stylesheet" href="/search/search.css">
+  <link rel="stylesheet" href="/trophies/trophies.css">
+  <link rel="stylesheet" href="/exchange/exchange.css">
   <!-- The default look. The script after it sets the look of this device before the first paint. -->
   <link rel="stylesheet" id="default-look" href="/look-clubhouse/look.css">
   <script src="/look-start.js"></script>
@@ -49,7 +52,7 @@
         <div id="rail-person" class="rail-person"></div>
         <span id="rail-usage"></span>
         <button type="button" id="rail-settings" class="icon-button" title="Settings" aria-label="Settings" aria-haspopup="dialog"
-                aria-controls="settings-dialog"><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" stroke-width="2.5"></circle><circle cx="12" cy="12" r="8.6" stroke-width="3" pathLength="16" stroke-dasharray="1"></circle></svg></button>
+                aria-controls="settings-dialog"><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" stroke-width="2.5"></circle><circle cx="12" cy="12" r="8.6" stroke-width="3" pathLength="16" stroke-dasharray="1"></circle></svg><span>Settings</span></button>
       </div>
     </aside>
     <main class="conversation">
@@ -58,15 +61,12 @@
                 aria-expanded="false" aria-controls="session-drawer"><span class="menu-bars" aria-hidden="true"></span></button>
         <span id="status-dot" class="status-dot" data-state="connecting" role="img" title="Connecting…"></span>
         <h1 id="session-title">Parlor Room</h1>
+        <span id="title-trophies"></span>
         <span id="usage"></span>
         <div class="menu-anchor">
           <button type="button" id="open-menu" class="icon-button" title="More" aria-label="More" aria-haspopup="menu"
                   aria-expanded="false" aria-controls="app-menu"><span class="menu-dots" aria-hidden="true"></span></button>
           <div id="app-menu" class="app-menu" role="menu" hidden>
-            <button type="button" id="open-text-size" role="menuitem" aria-haspopup="dialog"
-                    aria-controls="text-size-dialog">Text size</button>
-            <button type="button" id="open-theme" role="menuitem" aria-haspopup="dialog"
-                    aria-controls="theme-dialog">Theme</button>
             <button type="button" id="open-details" role="menuitem" aria-haspopup="dialog"
                     aria-controls="details-dialog">Connection details</button>
           </div>
@@ -74,7 +74,7 @@
       </header>
       <section class="history" id="history" aria-label="Conversation" tabindex="0">
         <div id="events" class="events">
-          <p class="empty">Choose a chat</p>
+          <p class="empty">Choose an agent or a room</p>
         </div>
         <p id="session-status" class="status-row" data-state="connecting">
           <span id="working-dots" class="working-dots" aria-hidden="true" hidden>

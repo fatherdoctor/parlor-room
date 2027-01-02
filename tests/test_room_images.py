@@ -398,6 +398,35 @@ class StartTests(ImageCase):
         # The upload that no message used can come again.
         self.assertNotEqual(self.upload(2)["image_id"], waiting["image_id"])
 
+    def test_a_missing_folder_changes_nothing_and_its_return_brings_the_images_back(self):
+        (record, stored), waiting = self.both(1), self.upload(2)
+        self.deliver(stored.seq)
+        ids, files, aside = self.ids(), self.files(), self.rooms.parent / "aside"
+        self.assertEqual(len(files), 2)
+        for folder in (self.folder, self.folder.parent):
+            with self.subTest(missing=folder.name):
+                folder.rename(aside)
+                self.start()
+                self.assertEqual(self.call(images.describe, [stored.seq]), {stored.seq: record})
+                self.assertEqual(self.ids(), ids)
+                self.assert_refused(410, "image_gone", self.call, images.open_for_member, "claude-a", stored.seq)
+                aside.rename(folder)
+                self.start()
+                self.assertEqual(self.call(images.describe, [stored.seq]), {stored.seq: record})
+                self.assertEqual((self.ids(), self.files()), (ids, files))
+                _, path = self.call(images.open_for_member, "claude-a", stored.seq)
+                self.assertEqual(Path(path).read_bytes(), png(1))
+        self.assertEqual(self.upload(2), waiting)
+
+    def test_without_a_picture_of_a_message_a_missing_folder_is_an_empty_one(self):
+        waiting = self.upload()
+        (self.folder / f"{waiting['image_id']}.png").unlink()
+        self.folder.rmdir()
+        self.start()
+        self.assertEqual(self.ids(), set())
+        self.assertEqual(self.files(), set())
+        self.assertNotEqual(self.upload()["image_id"], waiting["image_id"])
+
     def test_a_room_never_removes_the_files_of_another_room_beside_it(self):
         self.both()
         self.start()

@@ -76,7 +76,8 @@ const serve = route => route.fulfill({ contentType: "image/png", body: png(80, 6
 const delivered = route => route.fulfill({ json: { ok: true, state: "delivered" } });
 const silent = () => new Promise(() => {});
 
-async function withChat(run, { upload = accept, picture = serve, send = delivered, ...options } = {}) {
+// `agents` is the list that the server gives, and a test can change it. Null: the server refuses this browser.
+async function withChat(run, { upload = accept, picture = serve, send = delivered, agents = sessions, ...options } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, ...options });
@@ -124,7 +125,9 @@ async function withChat(run, { upload = accept, picture = serve, send = delivere
         return route.fulfill({ path: path.join(web, "index.html"), contentType: "text/html",
           headers: { "Content-Security-Policy": policy } });
       }
-      if (url.pathname === "/api/sessions") return route.fulfill({ json: { sessions } });
+      if (url.pathname === "/api/sessions") {
+        return route.fulfill(agents ? { json: { sessions: agents } } : { status: 401, json: { error: "unauthorized" } });
+      }
       if (url.pathname === "/api/picture" && request.method() === "POST") {
         calls.push(["upload", Object.fromEntries(url.searchParams)]);
         return upload(route, count("upload"));
@@ -141,7 +144,7 @@ async function withChat(run, { upload = accept, picture = serve, send = delivere
       window.testStream.dispatchEvent(new MessageEvent("snapshot", { data: JSON.stringify(value) }));
     }, data);
     await page.goto(`${origin}/#s=rivet`);
-    await ready("rivet");
+    if (agents?.length) await ready("rivet");
     await until(() => page.evaluate(() => Boolean(document.documentElement.dataset.look)), "the look");
     await run({ page, emit, ready, calls, count, sent: () => calls.filter(([name]) => name === "send").map(([, body]) => body) });
     assert.deepEqual(problems, []);
@@ -295,7 +298,7 @@ test("a large photo goes out turned, small and without its place", async () => {
 
 // --- What became of the message ---
 
-test("a message that was not sent says why, and one press sends it again", async () => {
+test("a message that was not sent says why, and the menu can send it again", async () => {
   const unsent = more => route => route.fulfill({ json: { ok: true, state: "unsent", ...more } });
   const refused = (status, error) => route => route.fulfill({ status, json: { error } });
   for (const [name, handlers, words, uploads] of [
@@ -304,11 +307,16 @@ test("a message that was not sent says why, and one press sends it again", async
     ["the picture was not taken", { send: unsent() }, ["The picture did not reach the agent. Nothing was sent."], 1],
     ["a draft", { send: unsent({ reason: "draft" }) }, ["The terminal has a draft."], 1],
     ["a draft that is aside", { send: unsent({ reason: "draft", aside: true }) },
-      ["The terminal has a draft.", "Your draft is put aside there. Ctrl+S brings it back."], 1],
+      ["The terminal has a draft.", "Your terminal draft was saved. Restore it in the terminal."], 1],
     ["a picture that is still in the terminal", { send: unsent({ reason: "attached" }) },
       ["A picture is still in the box of the terminal. Remove it there."], 1],
-    ["a step without pictures", { send: unsent({ reason: "picture_later" }) },
-      ["Codex takes no picture in this step. Send it again in a moment."], 1],
+    ["pictures that need a text", { send: unsent({ reason: "text_needed" }) },
+      ["This agent takes no picture without a text."], 1],
+    ...[["codex", "Codex"], ["gemini", "Gemini"]].map(([provider, label]) =>
+      [`a step without pictures in ${label}`, {
+        send: unsent({ reason: "picture_later" }),
+        agents: sessions.map(agent => ({ ...agent, provider })),
+      }, [label], 1]),
     ["an upload that is gone", { send: refused(409, "picture_unavailable") }, ["The picture did not reach the agent. Nothing was sent."], 2],
   ]) {
     await withChat(async ({ page, emit, count, sent }) => {
@@ -317,14 +325,15 @@ test("a message that was not sent says why, and one press sends it again", async
       await field(page).fill("Look at this");
       await press(page);
       await again(page).waitFor();
-      const line = await again(page).textContent();
-      for (const part of words) assert.ok(line.includes(part), `${name}: ${line}`);
       assert.equal(await mine(page).locator("canvas").count(), 1, `${name}: the picture stays in the row`);
       const asked = [count("upload"), count("send")];
       await emit(snapshot({ status: "Working" }));
       await pause(200);
       assert.deepEqual([count("upload"), count("send")], asked, `${name}: nothing goes out by itself`);
       await again(page).click();
+      const menu = page.getByRole("dialog", { name: "Not sent" });
+      for (const part of words) await menu.getByText(part, { exact: false }).waitFor();
+      await menu.getByRole("menuitem", { name: "Send again" }).click();
       await until(() => count("upload") + count("send") > asked[0] + asked[1], `${name}: the second try`);
       await again(page).waitFor();
       assert.equal(count("upload"), uploads, name);
@@ -334,16 +343,20 @@ test("a message that was not sent says why, and one press sends it again", async
   }
 });
 
-test("a draft that was put aside for a message that arrived is named under the conversation", async () => {
-  await withChat(async ({ page, emit }) => {
-    await emit(snapshot());
-    await add(page, 1);
-    await press(page);
-    await page.locator("#notice").getByText("Your draft is put aside there. Ctrl+S brings it back.").waitFor();
-  }, { send: route => route.fulfill({ json: { ok: true, state: "delivered", aside: true } }) });
-});
+const VIEWS = [{ width: 390, height: 844 }, { width: 1280, height: 720 }];
 
-test("a lost answer is uncertain, and only two presses send the message once more", async () => {
+for (const viewport of VIEWS) {
+  test(`a draft that was put aside for a message that arrived is named under the conversation: ${viewport.width} px`, async () => {
+    await withChat(async ({ page, emit }) => {
+      await emit(snapshot());
+      await add(page, 1);
+      await press(page);
+      await page.locator("#notice").getByText("Your terminal draft was saved. Restore it in the terminal.").waitFor();
+    }, { viewport, send: route => route.fulfill({ json: { ok: true, state: "delivered", aside: true } }) });
+  });
+}
+
+test("a lost answer is uncertain, and Send again sends the message once more", async () => {
   await withChat(async ({ page, emit, count, sent }) => {
     await emit(snapshot());
     await add(page, 1);
@@ -356,9 +369,10 @@ test("a lost answer is uncertain, and only two presses send the message once mor
     await pause(300);
     assert.equal(count("send"), 1, "no second request by itself");
     await again(page).click();
-    await pause(200);
-    assert.equal(count("send"), 1, "the first press only asks");
-    await again(page).click();
+    const menu = page.getByRole("dialog", { name: "Not sure it arrived" });
+    await menu.waitFor();
+    assert.equal(count("send"), 1, "opening the menu sends nothing");
+    await menu.getByRole("menuitem", { name: "Send again" }).click();
     await until(() => count("send") === 2, "the second send");
     await word(page, "Received").waitFor({ state: "attached" });
     const second = sent()[1];
@@ -425,6 +439,7 @@ test("a reload during the upload keeps the text, and a press brings it back into
     await ready("rivet");
     await emit(snapshot());
     await again(page).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     assert.equal(await field(page).inputValue(), "Look at this");
     assert.equal(await mine(page).count(), 0);
     assert.equal(count("send"), 0);
@@ -438,14 +453,14 @@ test("bubbles with one, three and a removed picture, and a picture of the agent 
   const step = id => ({ id, kind: "tool", role: "system", text: "Read a file", summary: "Read", timestamp: 1797724800 });
   await withChat(async ({ page, emit }) => {
     await emit(snapshot({ events: [first,
-      event("e2", "user", "One", { pictures: [shown(1, 1600, 800)] }),
+      event("e2", "user", "One", { pictures: [shown(1, 1600, 640)] }),
       event("e3", "user", "Three", { pictures: [shown(2), shown(3), shown(4)] }),
       event("e4", "user", "Gone", { pictures: [{ ...shown(5), removed: true }] }),
       step("s1"), step("s2"),
       { id: "p1", kind: "picture", role: "system", text: caption, timestamp: 1797724800, pictures: [shown(6, 400, 300)] },
       step("s3")] }));
     const wide = await page.locator('[data-message-id="e2"] .picture-open').boundingBox();
-    assert.ok(Math.abs(wide.width / wide.height - 2) < 0.05, "one picture has its own shape");
+    assert.ok(Math.abs(wide.width / wide.height - 2.5) < 0.05, "one picture below the limit has its own shape");
     assert.equal(await page.locator('[data-message-id="e3"] .picture-open').count(), 3);
     const gone = page.locator('[data-message-id="e4"]');
     assert.equal(await gone.locator(".picture-gone").textContent(), "Picture removed");
@@ -461,6 +476,54 @@ test("bubbles with one, three and a removed picture, and a picture of the agent 
     assert.equal(await page.getByText("[Image #").count(), 0);
   });
 });
+
+// `width` is the one that the picture had before its height got a limit; without it the bubble decides.
+const SHAPES = [
+  { name: "a tall screenshot", size: [390, 844], width: 22 * 16 * 390 / 844 },
+  { name: "a wide photo", size: [1600, 400] },
+  { name: "a tiny picture", size: [60, 48], width: 60 },
+];
+
+for (const [viewport, limit] of [[{ width: 390, height: 844 }, 130], [{ width: 1280, height: 800 }, 192]]) {
+  test(`a picture has a low height and its full width, and a tap opens it whole: ${viewport.width} px`, async () => {
+    const near = (value, expected, words) => assert.ok(Math.abs(value - expected) <= 1, `${words}: ${value}, not ${expected}`);
+    await withChat(async ({ page, emit }) => {
+      const four = [0, 1, 2, 3].map(index => shown(index + 10, ...SHAPES[index % 3].size));
+      const events = ["user", "assistant"].flatMap(role => [
+        ...SHAPES.map(({ size }, index) => event(`${role}-${index}`, role, "One", { pictures: [shown(index + 10, ...size)] })),
+        event(`${role}-four`, role, "Four", { pictures: four })]);
+      await emit(snapshot({ events: [first, ...events] }));
+      const places = id => page.locator(`[data-message-id="${id}"] .picture-open`);
+      for (const role of ["user", "assistant"]) {
+        for (const [index, { name, size: [width, height], width: kept }] of SHAPES.entries()) {
+          const box = await places(`${role}-${index}`).boundingBox();
+          const words = `${name}, ${role}`;
+          if (kept) near(box.width, kept, `${words}, the width`);
+          else assert.ok(box.width > viewport.width / 4 && box.width <= 26 * 16 + 1, `${words}, the width: ${box.width}`);
+          near(box.height, Math.min(limit, box.width * height / width), `${words}, the height`);
+        }
+        const grid = await places(`${role}-four`).evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+        assert.equal(grid.length, 4);
+        for (const box of grid) near(box.height, Math.min(limit, box.width), `four, ${role}, the height`);
+        assert.ok(grid[0].top === grid[1].top && grid[2].top > grid[0].top && grid[3].left === grid[1].left, "two columns");
+      }
+      const tall = places("assistant-0");
+      assert.equal(await tall.locator("img").evaluate(node => getComputedStyle(node).objectFit), "cover", "it is cut, not pressed");
+      await tall.click();
+      const whole = page.locator("dialog.image-view[open] img");
+      await until(() => whole.evaluate(node => node.naturalWidth > 0).catch(() => false), "the whole picture");
+      const box = await whole.boundingBox();
+      // tests/test_large_picture.js has the rest of the large view.
+      const [width, height] = SHAPES[0].size;
+      const part = Math.min(1, viewport.width / width, viewport.height / height);
+      near(box.width, width * part, "the whole picture, the width");
+      near(box.height, height * part, "the whole picture, the height");
+    }, { viewport, picture: (route, query) => {
+      const [width, height] = SHAPES[(Number(query.get("id").slice(2)) - 10) % 3].size;
+      return route.fulfill({ contentType: "image/png", body: png(width, height, COLORS[0]) });
+    } });
+  });
+}
 
 test("a picture that is refused says so in its place, and nothing else changes", async () => {
   let refuse = false;
@@ -516,6 +579,40 @@ test("a tap opens the large view; the button, Escape and the back key close it a
 
 // --- The chats and the sign-in ---
 
+for (const viewport of VIEWS) {
+  test(`the box and its arrow show with an agent and not without one: ${viewport.width} px`, async () => {
+    const agents = [];
+    await withChat(async ({ page, emit, ready }) => {
+      const box = page.locator("#composer");
+      const status = page.locator("#session-status-text");
+      // The page asks for the list again when it comes into view.
+      const relist = (check, words) => until(async () => {
+        await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+        return check();
+      }, words);
+      const empty = async words => {
+        assert.deepEqual([await box.isVisible(), await page.locator("#send").isVisible()], [false, false], words);
+        assert.equal(await page.locator("#events").isVisible(), true, `${words}: the empty view`);
+      };
+      await until(async () => await status.textContent() === "No agents yet", "the empty view");
+      await empty("no agent at the start");
+      agents.push(sessions[0]);
+      await relist(() => box.isVisible(), "the box of the first agent");
+      await ready("rivet");
+      await emit(snapshot());
+      await until(async () => await field(page).getAttribute("placeholder") === "Message Rivet", "the words of the box");
+      assert.deepEqual([await field(page).isEnabled(), await page.locator("#send").isVisible()], [true, true]);
+      agents.pop();
+      await relist(async () => await status.textContent() === "No agents yet", "the last agent is gone");
+      await empty("the last agent is gone");
+    }, { agents, viewport });
+    await withChat(async ({ page }) => {
+      await page.locator("#events").getByText("Ask the owner for a sign-in link.").waitFor();
+      assert.equal(await page.locator("#composer").isVisible(), false, "a browser that is not signed in");
+    }, { agents: null, viewport });
+  });
+}
+
 test("each chat keeps its own pictures, and a session that takes none has no +", async () => {
   await withChat(async ({ page, emit, ready, calls, sent }) => {
     const open = async id => {
@@ -552,7 +649,7 @@ test("no picture stays in sight when the sign-in has ended", async () => {
     await field(page).fill("Look at this");
     await press(page);
     await until(() => count("upload") === 1, "the upload");
-    await page.locator("#events").getByText("access link").waitFor();
+    await page.locator("#events").getByText("Ask the owner for a sign-in link.").waitFor();
     assert.equal(await page.locator("#events :is(img, canvas), .composer-pictures, dialog.image-view").count(), 0);
     assert.equal(await page.locator("#recovered-drafts li").textContent(), "Look at this", "the text is not lost");
     assert.equal(count("send"), 0);
@@ -564,7 +661,7 @@ test("a text that was refused because the sign-in has ended leaves no copy in th
     await emit(snapshot());
     await field(page).fill("Only words");
     await press(page);
-    await page.locator("#events").getByText("access link").waitFor();
+    await page.locator("#events").getByText("Ask the owner for a sign-in link.").waitFor();
     assert.equal(await page.locator("#recovered-drafts li").textContent(), "Only words");
     assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:outbox:rivet")), null);
   }, { send: route => route.fulfill({ status: 401, json: { error: "unauthorized" } }) });

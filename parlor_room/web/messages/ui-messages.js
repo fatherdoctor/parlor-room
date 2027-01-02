@@ -1,10 +1,11 @@
 // The conversation: the list of rows, the working row under it, and the touch gestures. The rows are Preact components
 // (row.js, rows.js); what their buttons do is in ui-actions.js.
+import { PHONE, keepPhonePlace } from "../lib/phone.js";
 import { holdAnswered } from "../approvals/answered.js";
 import { request } from "../core/api.js";
 import { conversationHistory, element, events, followSessions, setNotice, textElement, upcalls } from "../core/legacy-dom.js";
 import { eventRows } from "./rows.js";
-import { outboxRows, reconcileOutbox } from "./ui-outbox.js";
+import { didNotArrive, reconcileOutbox, rowsInOrder } from "./ui-outbox.js";
 import { elapsedLabel, hasPeerResultChanges, helperCount, isStep, shownChips } from "./transcript-view.js";
 
 
@@ -69,16 +70,24 @@ function showWork() {
 
 export function sessionStatus(state, label) {
   if (state.connection === "connecting") return ["connecting", "Connecting…"];
+  if (state.connection === "limited") return ["offline", "Too many windows are open. Close one to reconnect."];
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
   if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
-  if (state.status === "Terminal status is slow.") return ["connecting", state.status];
+  // The words of parlor_room/sessions.py and of parlor_room/transcript.py for a read that did not come in time. The
+  // conversation stays on the page, so the dot is not green.
+  if (state.status === "Terminal status is slow." || state.status === "Provider is slow.") {
+    return ["connecting", `Waiting for ${label}…`];
+  }
   // The words of parlor_room/link_health.py for a session that is away. The longer one starts with the session's name, so
   // it is read first: a name can hold any word.
   if (state.status?.includes("did not come back")) return ["offline", state.status];
-  if (state.status?.startsWith("Reconnecting")) return ["connecting", state.status];
   if (state.status?.includes("unavailable") || state.status?.startsWith("Session moved")) {
     return ["offline", `${label} is unreachable`];
   }
+  if (state.status?.startsWith("Reconnecting")) return ["connecting", state.status];
+  // The words of parlor_room/remote/adapter.py for a chat whose computer is not connected. Without this line the last
+  // line of the function would take it for a ready chat, and the dot in the top bar would stay green.
+  if (state.status === "Remote host disconnected") return ["offline", state.status];
   if ((state.pendingCount ?? state.pending?.length) > 0) return ["approval", "Waiting for approval"];
   if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
     return ["working", "Working"];
@@ -153,11 +162,12 @@ function saveMessageSelection(selection, next) {
   return () => selection.setBaseAndExtent(anchor, anchorOffset, focus, focusOffset);
 }
 
-// The rows of `next` with a picture that did not change are those of the page: a new one would load its picture again.
+// The rows of `next` with a picture or a file that did not change are those of the page: a new one would load its picture
+// again, and would close the fold of its file.
 function keepPictureRows(next, previous, rows) {
   const old = new Map([...events.children].map(row => [row.dataset.messageId, row]));
   const before = new Map(previous.map(item => [item.id, item]));
-  const same = new Set(rows.filter(item => item.pictures?.length && before.has(item.id)
+  const same = new Set(rows.filter(item => (item.pictures?.length || item.file) && before.has(item.id)
     && sameTranscriptEvent(before.get(item.id), item)).map(item => String(item.id)));
   return next.map(row => {
     const kept = same.has(row.dataset.messageId) && old.get(row.dataset.messageId);
@@ -165,6 +175,30 @@ function keepPictureRows(next, previous, rows) {
     kept.dataset.currentTurn = row.dataset.currentTurn;
     return kept;
   });
+}
+
+// Call it before the list is built again. The result puts the first row in sight back to its height on the screen, because a
+// message that did not arrive can come or go above it. When that row is gone, the next one that is still there counts.
+function readingPlace() {
+  if (typeof conversationHistory.getBoundingClientRect !== "function") return null;
+  const places = () => {
+    const found = new Map();
+    for (const node of events.querySelectorAll(".message, .activity:not([open]), .activity[open] .activity-item")) {
+      // A closed line of steps stands for each of its steps: it can be cut in two, or become one again.
+      const ids = node.classList.contains("activity")
+        ? Array.from(node.querySelectorAll("[data-activity-id]"), step => step.dataset.activityId)
+        : [node.dataset.messageId ?? node.dataset.activityId];
+      for (const id of ids) if (id !== undefined) found.set(id, node);
+    }
+    return found;
+  };
+  const edge = conversationHistory.getBoundingClientRect().top;
+  const seen = [...places()].map(([id, node]) => ({ id, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > edge);
+  return () => {
+    const now = places();
+    const kept = seen.find(({ id }) => now.has(id));
+    if (kept) conversationHistory.scrollTop += now.get(kept.id).getBoundingClientRect().top - kept.box.top;
+  };
 }
 
 export function renderEvents(state, resetScroll = false) {
@@ -187,7 +221,7 @@ export function renderEvents(state, resetScroll = false) {
     if (item.kind === "picture") return { ...shown, session: state.id, role: "assistant" };
     return item.pictures?.length ? { ...shown, session: state.id } : shown;
   });
-  const rows = found ? transcript : [...transcript, ...outboxRows(state, sendAgain)];
+  const rows = found ? transcript : rowsInOrder(transcript, state, sendAgain);
   const sameView = drawnBefore !== null && drawnBefore.generation === state.generation && drawnBefore.found === found;
   const previous = sameView ? displayedActivity.rows : [];
   let append = !resetScroll && previous.length > 0 && previous.length <= rows.length
@@ -205,11 +239,17 @@ export function renderEvents(state, resetScroll = false) {
   // A chip of a row that stays can come, go or move with a new row, a late result or the status alone. The number of
   // helpers on the last line can change with the status alone. The whole list is then drawn again, as after a change
   // that is no append.
-  const chips = shownChips(view, transcript);
+  // A chip is found by the place of its row, so a message that did not arrive counts where it stands. Only the messages on
+  // their way are left out: they are the last rows.
+  const placed = { ...view, openChips: state.openChips ??= new Set(), outbox: view.outbox?.filter(copy => !didNotArrive(copy)) };
+  const chips = shownChips(view, rows.slice(0, rows.length - (placed.outbox?.length ?? 0)));
   const helpers = rows.length && isStep(rows.at(-1)) ? helperCount(view) : 0;
   const kept = all => JSON.stringify([...all].filter(([index]) => index < from));
   if (append && (kept(displayedActivity.chips) !== kept(chips)
       || (rows.length === previous.length && displayedActivity.helpers !== helpers))) append = false;
+  const toEnd = resetScroll || (nearBottom && !selecting && !found);
+  const backToPlace = !append && sameView && !toEnd && [...previous, ...rows].some(didNotArrive)
+    && typeof readingPlace === "function" ? readingPlace() : null;
   const tail = append && from < previous.length && events.lastElementChild.classList.contains("activity") ? events.lastElementChild : null;
   // The message of a search result keeps its mark, and the focus, when its row is built again (search/open.js).
   const marked = sameView ? events.querySelector("[data-found]") : null;
@@ -217,6 +257,7 @@ export function renderEvents(state, resetScroll = false) {
   const activityStates = new Map();
   let focusedActivityId;
   let focusedChipId;
+  let focusedFileId;
   if (tail || (sameView && !append)) {
     for (const disclosure of tail ? [tail] : events.querySelectorAll("details.activity")) {
       const items = disclosure.querySelectorAll("[data-activity-id]");
@@ -226,6 +267,7 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     if (!append && document.activeElement) {
+      focusedFileId = document.activeElement.closest?.("details.file-box > summary")?.parentElement.dataset.file;
       for (const chip of events.querySelectorAll("details.turn-diff")) {
         if (document.activeElement === chip.firstElementChild) focusedChipId = chip.dataset.replyId;
       }
@@ -245,10 +287,10 @@ export function renderEvents(state, resetScroll = false) {
       }
     }
     tail?.remove();
-    events.append(...eventRows(rows, activityStates, from, view));
+    events.append(...eventRows(rows, activityStates, from, placed));
   } else if (rows.length) {
-    const drawn = eventRows(rows, activityStates, 0, view);
-    const next = previous.some(item => item.pictures?.length) ? keepPictureRows(drawn, previous, rows) : drawn;
+    const drawn = eventRows(rows, activityStates, 0, placed);
+    const next = previous.some(item => item.pictures?.length || item.file) ? keepPictureRows(drawn, previous, rows) : drawn;
     // A regrouped tool or reconciled send can rebuild the list around a selected reply.
     // Keep the endpoints only when both messages and their markup are unchanged.
     const restore = selecting && saveMessageSelection(selection, next);
@@ -279,10 +321,11 @@ export function renderEvents(state, resetScroll = false) {
     events.append(button);
     events.dataset.window = "true";
   } else if (events.dataset) delete events.dataset.window;
-  placeAnswered?.([...transcript, ...rows.slice(transcript.length)], view.answered, Boolean(view.earlier));
+  placeAnswered?.(rows, view.answered, Boolean(view.earlier));
   // The page tests run this function without the working line.
   if (typeof showWork === "function") showWork();
-  conversationHistory.scrollTop = resetScroll || (nearBottom && !selecting && !found) ? conversationHistory.scrollHeight : previousScroll;
+  conversationHistory.scrollTop = toEnd ? conversationHistory.scrollHeight : previousScroll;
+  backToPlace?.();
   if (focusedActivityId !== undefined) {
     for (const item of events.querySelectorAll("[data-activity-id]")) {
       if (item.dataset.activityId === focusedActivityId) {
@@ -301,6 +344,14 @@ export function renderEvents(state, resetScroll = false) {
       break;
     }
   }
+  if (focusedFileId !== undefined) {
+    for (const box of events.querySelectorAll("details.file-box")) {
+      if (box.dataset.file === focusedFileId) {
+        box.firstElementChild.focus({ preventScroll: true });
+        break;
+      }
+    }
+  }
   if (focusedChipId !== undefined) {
     for (const chip of events.querySelectorAll("details.turn-diff")) {
       if (chip.dataset.replyId === focusedChipId) {
@@ -312,11 +363,12 @@ export function renderEvents(state, resetScroll = false) {
 }
 
 function sameTranscriptEvent(previous, current) {
-  // Stream objects are recreated for each snapshot; all displayed fields but the lists of pictures and changes are primitives.
+  // Stream objects are recreated for each snapshot; all displayed fields but the file and the lists of pictures and changes are
+  // primitives.
   const keys = Object.keys(previous);
   return keys.length === Object.keys(current).length
     && keys.every(key => Object.hasOwn(current, key) && (previous[key] === current[key]
-      || ((key === "pictures" || key === "changes") && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
+      || ((key === "file" || key === "pictures" || key === "changes") && JSON.stringify(previous[key]) === JSON.stringify(current[key]))));
 }
 
 async function loadEarlier(state) {
@@ -355,7 +407,8 @@ async function loadEarlier(state) {
 }
 
 export function initReplyActions() {
-  const phone = window.matchMedia?.("(max-width: 44rem)") ?? { matches: false };
+  const phone = window.matchMedia?.(PHONE) ?? { matches: false };
+  if (window.addEventListener) keepPhonePlace(phone);
   let drag;
   let suppressTap = false;
   const finish = event => {

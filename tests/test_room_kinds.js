@@ -390,15 +390,14 @@ for (const viewport of VIEWS) {
         assert.equal(await focused(), null);
         assert.equal(await page.locator("#composer").isVisible(), false);
         const rail = await page.locator("#session-rail").boundingBox();
-        assert.equal(await page.locator("#events").getByText("Choose a chat").isVisible(), !phone);
+        assert.equal(await page.locator("#events").getByText("Choose an agent or a room").isVisible(), !phone);
         if (phone) assert.deepEqual([rail.x, rail.width], [0, viewport.width], "the list is the page");
         await page.keyboard.press("Tab");
         assert.equal(await focused(), "rail-search-field", "the search field stands above the list");
         await page.keyboard.press("Tab");
         assert.equal(await focused(), "demo", "the next Tab is in the list");
 
-        await page.locator("#open-menu").click();
-        await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+        await page.locator("#rail-settings").click();
         const settings = page.locator("#settings-dialog[open]");
         await settings.waitFor();
         await settings.evaluate(dialog => {
@@ -426,7 +425,7 @@ for (const viewport of VIEWS) {
       await opened();
       await page.locator("#message").fill("Half a thought");
       await page.goBack();
-      const choice = phone ? page.locator("#session-rail") : page.locator("#events").getByText("Choose a chat");
+      const choice = phone ? page.locator("#session-rail") : page.locator("#events").getByText("Choose an agent or a room");
       await choice.waitFor();
       assert.equal(new URL(page.url()).hash, "");
       assert.equal(await page.locator('#session-list [aria-current="true"]').count(), 0);
@@ -496,6 +495,11 @@ for (const viewport of VIEWS) {
   });
 }
 
+// The markup of index.html stands before any script runs, so it says what the view of the choice says.
+test("the empty view of the markup says an agent or a room", () => {
+  assert.match(fs.readFileSync(path.join(web, "index.html"), "utf8"), /<p class="empty">Choose an agent or a room<\/p>/);
+});
+
 // --- The head of the view ---
 
 test("the head follows the room key of the snapshot", async () => {
@@ -506,8 +510,10 @@ test("the head follows the room key of the snapshot", async () => {
     await page.locator(".room .message").first().waitFor();
     assert.equal(await page.locator(".room-title").textContent(), "Desk", "a local room has only its name in the head");
     assert.equal(await page.getByText("count as typed").count(), 0, "the sentence is behind the word in the menu");
-    await openKind(page, "Local room");
+    await openKind(page, "About this room");
     await page.locator("dialog[open]").getByText("Your messages here count as typed in each agent's terminal.").waitFor();
+    // Only the menu item changed: the dialog behind it still says the kind.
+    assert.equal(await page.locator("dialog[open] dd").first().textContent(), "Local room");
     await page.keyboard.press("Escape");
     await page.locator("dialog[open]").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
@@ -560,7 +566,7 @@ test("a direct room has its member's label, its kind, and needs no handle", asyn
     assert.equal(await page.locator(".room-title h1").textContent(), "Planner");
     await rowOf(page, direct.id).getByRole("img", { name: "Connected", exact: true }).waitFor();
     assert.match(await page.locator(`#mobile-session-list [data-session="${direct.id}"]`).textContent(), /^\s*Planner\s*Connected/);
-    await openKind(page, "Local chat");
+    await openKind(page, "About this chat");
     await page.keyboard.press("Escape");
     await emit({ ...directSnapshot, room: { ...directSnapshot.room, kind: "shared" } });
     await page.locator(".room-kind", { hasText: "Shared chat" }).waitFor();

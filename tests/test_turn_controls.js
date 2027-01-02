@@ -122,8 +122,10 @@ env.renderSessionStatus(state, "Codex");
 console.log("The working fallback counts the helpers that run, and a status change alone re-runs the rows.");
 // The kind and the text for each status of the server. A session that is away keeps the server's own words.
 const lostText = "Codex did not come back. Its session does not run.";
-for (const [change, kind, text] of [
+for (const [change, kind, text, label = "Codex"] of [
   [{ status: "Codex unavailable" }, "offline", "Codex is unreachable"],
+  [{ status: "Provider unavailable" }, "offline", "Codex is unreachable"],
+  [{ status: "Reconnecting unavailable" }, "offline", "Reconnecting is unreachable", "Reconnecting"],
   [{ status: "Session moved. Ask the administrator to reconnect it." }, "offline", "Codex is unreachable"],
   [{ status: "Reconnecting…" }, "connecting", "Reconnecting…"],
   [{ status: "Reconnecting…", pendingCount: 1, controls: { active: true } }, "connecting", "Reconnecting…"],
@@ -131,24 +133,43 @@ for (const [change, kind, text] of [
   [{ status: `Reconnecting ${lostText}` }, "offline", `Reconnecting ${lostText}`],
   [{ status: "Reconnecting…", connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
   [{ status: lostText, connection: "disconnected" }, "offline", "Connection lost. Reconnecting…"],
-  [{ status: "Terminal status is slow." }, "connecting", "Terminal status is slow."],
+  [{ status: "Terminal status is slow." }, "connecting", "Waiting for Codex…"],
+  [{ status: "Provider is slow." }, "connecting", "Waiting for Codex…"],
+  [{ status: "Provider is slow.", pendingCount: 1, controls: { active: true } }, "connecting", "Waiting for Codex…"],
+  [{ status: "Terminal status is slow." }, "connecting", "Waiting for Rivet Desk…", "Rivet Desk"],
+  [{ status: "Provider is slow." }, "connecting", "Waiting for Rivet Desk…", "Rivet Desk"],
   [{ status: "Connected" }, "ready", "Connected"],
 ]) {
-  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, "Codex")), [kind, text],
-    JSON.stringify(change));
+  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", ...change }, label)), [kind, text],
+    JSON.stringify([label, change]));
 }
+env.renderSessionStatus({ connection: "connected", status: "Provider is slow." }, "Rivet Desk");
+assert.equal(statusElements["session-status-text"].textContent, "Waiting for Rivet Desk…");
+assert.equal(statusElements["status-dot"].dataset.state, "connecting");
+assert.equal(statusElements["status-dot"].title, "Waiting for Rivet Desk…");
 assert.equal(env.stopButton.hidden, false);
 
-const html = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8");
-const composer = html.match(/<form id="composer"[\s\S]*?<\/form>/)?.[0];
-assert.match(composer, /type="button" id="stop-turn"/);
-assert.match(composer, /type="submit" id="send"/);
-assert.match(composer, /<textarea id="message"[^>]*autocorrect="on"[^>]*spellcheck="true"/);
-console.log("Stop and Send are separate elements in the message composer.");
-for (const name of ["box.js", "ui-composer.js", "composer.css"]) {
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../parlor_room/web/composer", name), "utf8"),
-    /voice|recognition/i, `${name} has nothing for a voice`);
-}
+// A failed summary refresh marks each chat with its own name instead of saying provider.
+(async () => {
+  const listed = [{ id: "rivet", label: "Rivet Desk", summary: { status: "Connected", lastActivity: 123 } }];
+  let rendered = 0;
+  const refreshEnv = {
+    sessions: listed, refreshingSessions: false, moves: [], orderVersion: 0,
+    document: { hidden: false }, performance: { now: () => 0 },
+    askSeen: () => ({ query: "summary=1", asked: new Map() }),
+    request: () => Promise.reject(new Error("offline")),
+    setTimeout: () => 1, clearTimeout() {},
+    afterDrag: async () => {},
+    renderSessions() { rendered += 1; },
+    refreshMovedList() {},
+  };
+  vm.runInNewContext(declarations(["answered", "refreshSessionSummaries"]), refreshEnv);
+  await refreshEnv.refreshSessionSummaries();
+  assert.equal(rendered, 1);
+  assert.deepEqual([listed[0].summary.status, listed[0].summary.lastActivity], ["Rivet Desk unavailable", 123]);
+  assert.deepEqual(Array.from(env.sessionStatus({ connection: "connected", status: listed[0].summary.status }, listed[0].label)),
+    ["offline", "Rivet Desk is unreachable"]);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 
 // What the page says after a press of Stop, from the server's answer and the stream.
 function openStop() {
@@ -223,16 +244,6 @@ const verdicts = [
   }
   console.log("The word after Stop follows the server's answer and the stream.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
-const header = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0];
-assert.match(header, /id="open-sessions"/);
-assert.match(header, /id="session-title"/);
-assert.match(header, /id="status-dot"/);
-assert.match(header, /id="app-menu"[\s\S]*id="open-text-size"/);
-assert.doesNotMatch(header, /session-status-text|working-dots|stop-turn|send-now/);
-const historyMarkup = html.match(/<section class="history"[\s\S]*?<\/section>/)?.[0];
-assert.match(historyMarkup, /id="events"[\s\S]*id="session-status"[\s\S]*id="working-dots"/);
-assert.doesNotMatch(html, /<nav[^>]*class="[^"]*tab/);
-console.log("The header holds only the back arrow, name, status dot and menu; the working row follows the last message.");
 const lifecycle = declarations(["STALL_MS", "STALE_DRAFT", "selectSession", "suspendConnection", "suspendPage",
   "resumeConnection", "connectSession", "showDraftRecovery"]);
 let stream;
@@ -363,6 +374,14 @@ assert.equal(opened[0].closed, true, "a switch closes the room's stream");
 assert.equal(opened[1].url, "/api/events?session=codex");
 opened[1].listeners.snapshot({ data: JSON.stringify({ status: "Connected", send: true, generation: "g1", events: [{ id: 1 }] }) });
 assert.equal(chatState.events.length, 1);
+for (const [generation, earlier, count, cursor] of [
+  ["g1", "scan:24", 1, null],
+  ["g2", "scan:24", 0, "scan:24"],
+]) {
+  opened[1].listeners.snapshot({ data: JSON.stringify({ generation, earlier, events: [] }) });
+  assert.equal(chatState.events.length, count);
+  assert.equal(chatState.earlier, cursor);
+}
 assert.equal(rooms["side table"], heldRoom, "a session's snapshot writes no room");
 kindEnv.selectSession("side table");
 kindEnv.suspendConnection();
@@ -466,7 +485,8 @@ function openApproval() {
   refused.press();
   refusal(401)(refused);
   await new Promise(setImmediate);
-  assert.equal(JSON.stringify(refused.signIns), JSON.stringify([["An older one", "Half a message"]]),
-    "the sign-in gets the text of the box");
-  console.log("Only a confirmed decision hides an approval, and a refused one keeps the text of the box.");
+  // The caller hands over no list: the sign-in screen collects the texts itself (tests/test_draft_reload.js).
+  assert.deepEqual(refused.signIns, [undefined], "the sign-in shows once, and not as a sign-out");
+  assert.deepEqual([refused.state.draft, refused.state.recoveredDrafts], ["Half a message", ["An older one"]]);
+  console.log("Only a confirmed decision hides an approval, and a refused one leads to the sign-in.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

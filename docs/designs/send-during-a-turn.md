@@ -5,17 +5,15 @@
 > section 3.6. What stays of use here: the table of screens (section 1) and the tries (section 2). The rest of the
 > page records the proposal.
 
-Design for issue #22. No code changes with this document. The build is a later card (section 6).
-
 Each claim has its ground: **[code]** read in this repository, **[doc]** read in the provider's documents on 2026-12-21 (list at the end), **[3rd]** read on a page that is not the provider's, **[NOT KNOWN → Tn]** needs try `Tn` of section 2 in a real session. "Gemini" means both programs of the `gemini` provider: `gemini` (Gemini CLI) and `agy` (Antigravity CLI) [code: `terminal_owner.py` `PROVIDER_COMMANDS`].
 
 ## 0. What the code does today, and where it differs from the documents
 
 - **The registered send gate does not read the screen before a send.** `Gate.inspect(for_send=True)` compares 4 pane fields, the program in front and the owner process, and answers `ready` [code: `terminal_gate.py` 231-238]. `Gate.paste` then types the text and Enter in one tmux command. So a browser message is typed today on a busy screen, on an open question, over a draft and on a screen that the gate cannot read. Tests hold this in place: `test_screen_content_does_not_block_send` (`tests/test_claude_terminal.py`) and `tests/test_menu_open.py` ("a message still sends"). `status()` reports `ready: true` for each of these screens, with the reason as a word [code: `terminal_gate.py` 287].
 - **Only a wake has the strict check**: all 11 pane fields, the screen hash at two looks, paste without Enter, a read of the composer, then Enter alone [code: `room/wake_paste.py`]. The rule "Idle / state check" in `docs/architecture.md` describes the Windows and Antigravity gates and the wake, not the registered gate.
-- **Parlor's own queue is not in the tree this design was written from.** `docs/using-the-page.md` and `AGENTS.md` describe it (`held_queue.py`); the file is absent, and `tests/test_held_queue.py` tests immediate delivery. The card says that the release branch has the queue. Section 6 makes this a condition of the build.
+- **Parlor has no queue of its own.** `tests/test_held_queue.py` tests immediate delivery. This design counts on such a queue for each message that it refuses, so it could not be built without one.
 
-So the build does not add a second way in beside a safe one. It replaces a send that looks at nothing by a send that proves one of two states, **idle** or **open**, and refuses every other screen.
+So this design does not add a second way in beside a safe one. It replaces a send that looks at nothing by a send that proves one of two states, **idle** or **open**, and refuses every other screen.
 
 ## 1. Which screens take plain text
 
@@ -36,7 +34,7 @@ So the build does not add a second way in beside a safe one. It replaces a send 
 
 1. The pane flags, the program in front and the owner process are as for a send today.
 2. The owner turned it on: `automatic.queues_while_busy: true`. The key is checked today and used nowhere [code: `terminal_gate.py` 77]. It also states: vim mode is off, and the provider queues and does not interrupt.
-3. A reviewed profile with `phase: "busy"` matches: the rows above and below the composer (`above`, `below`, `band`), as `classify()` checks them for idle today [code: `terminal_readiness.py` 198]. A menu that replaces the composer fails here, whatever its words.
+3. A reviewed profile with `phase: "busy"` matches: the rows above and below the composer (`above`, `below`, `band`), as `classify()` checks them for idle today [code: `terminal_readiness.py` 198]. The profile names the provider's version; a version that was not tried is not open. A menu that replaces the composer fails here, whatever its words.
 4. The cursor is on the composer row, that row is exactly an empty prompt of the profile, and the column is the profile's `cursor_x`.
 5. No modal marker in the band, also none of the vim badges (`-- INSERT --`, `-- VISUAL --`, `-- V-LINE --`).
 6. A turn marker of the profile is drawn ("esc to interrupt" or the spinner row), and no row says "compacting".
@@ -46,7 +44,7 @@ Any doubt is "not open". `validate_message` already refuses a text that starts a
 
 ## 2. The tries
 
-Use a scratch session in a scratch directory, with invented text only (for example `parlor try 7 blue kettle`). Write the provider, its version and each result into this file before the build starts. For each step look at the screen (`tmux capture-pane -e -p`, with `cursor_x`, `cursor_y`, `pane_current_command`) and at the new transcript rows.
+Use a scratch session in a scratch directory, with invented text only (for example `parlor try 7 blue kettle`). Write the provider, its version and each result into this file. For each step look at the screen (`tmux capture-pane -e -p`, with `cursor_x`, `cursor_y`, `pane_current_command`) and at the new transcript rows.
 
 | Try | What to do | What to look at | What the result means |
 |---|---|---|---|
@@ -131,7 +129,7 @@ The gate's answer gains one field: `{"accepted": true, "absorbed": "turn" | "pro
 | clean refusal, or not open | "Queued. Parlor sends it when the agent is idle." with Edit and Remove, as the queue has them |
 | no row after the turn and the margins | "Not confirmed" (as today); nothing is sent again |
 
-The snapshot gains `open` (bool) beside `phase`, and `absorbed` beside `delivery`, which keeps its three words. This changes the shape in `snapshot.py`. The repository has no `docs/interfaces/`.
+The snapshot gains `open` (bool) beside `phase`, and `absorbed` beside `delivery`, which keeps its three words. This changes the shape in `snapshot.py`.
 
 ## 5. What the room needs from it
 
@@ -142,26 +140,10 @@ Nothing changes for a wake. A wake stays at idle.
 - An in-turn send holds `input_lock`. A wake that meets the lock is refused as `busy`, not queued [code: `wake_paste.py` 254]. The wake line itself is never an in-turn send.
 - `phase` keeps its two words, so `sessions.is_working`, the `working` sign on a face and the `idle` note of `wake_watch.py` read what they read today. Codex keeps `turn/steer` and its native queue.
 
-## 6. The build card
-
-**Files.** `parlor_room/terminal_readiness.py` (`open_for_text`); `parlor_room/terminal_gate.py` (the registered send: two looks, paste, composer read, Enter; `open` in `status()`); `parlor_room/claude_terminal.py` and `parlor_room/gemini_terminal.py` (the answer with `absorbed`); `parlor_room/transcript.py` (one open receipt, `absorbed`, `open` in the snapshot); `parlor_room/snapshot.py`; the queue module and `sessions.py` (the fall back with one id); `parlor_room/web/composer/` and `parlor_room/web/messages/` (the words); `probes/readiness.py` (prints `open_for_text` for a capture, for the tries); `docs/using-the-page.md`, `docs/security-model.md`, `docs/linking-agents.md`, `docs/architecture.md`.
-
-**Tests**, each promise once, like cases in one table (new `tests/test_send_in_turn.py`, over the synthetic panes of `tests/test_claude_terminal.py` and `tests/test_gemini_terminal.py`):
-
-1. Screens: open and idle get the text; permission menu, question, editor in front, pager, picker, vim badge, draft, shell mode, compacting, unreadable row, owner key off and a text too long get nothing and a clean refusal.
-2. Races: a change between the looks; `stale` at the paste; a menu after the paste (no Enter, `unconfirmed`); the turn ends at each of the three points of section 3.
-3. Receipts: `turn`, `prompt`, a late match in a long turn, no match; no second paste in any case; a clean refusal is in the queue once and is sent once at idle; a second message during an open receipt waits in the queue.
-4. `tests/test_room_wake_paste.py` and `tests/test_room_wake_owner.py` pass unchanged.
-
-Tests that state today's behavior and must change by decision, not by accident: `tests/test_menu_open.py`, and in both terminal test files `test_screen_content_does_not_block_send`, `test_busy_spinner_and_markers_allow_send` and `test_moving_screen_does_not_change_the_paste_guard`.
-
-**Before the build starts, all of this must be true:**
-
-1. The tries T1 to T6 and T9 are done for Claude Code, with the version written here, and a busy profile exists. Gemini is built queue-only until T7 and T8 are done; its in-turn send is a card of its own.
-2. A decision of the project's owner on section 0: the registered gate refuses a question, a draft and an unknown screen from now on (this design assumes yes), and the queue takes those messages.
-3. Parlor's queue of `docs/using-the-page.md` is in the build branch with its tests, or the build card names it as its first step.
-4. The open state is tied to a provider version in the owner's profile. A version that was not tried is not open.
-5. `PARLOR_NO_TERMS=1 python3 -m unittest discover -s tests` passes before the first change.
+The proposed send behavior requires the owner's approval to refuse questions, drafts and unknown screens, and a
+working queue that holds those messages. The trials T1 to T6 and T9 must be completed for Claude Code with the
+provider version recorded here and a busy profile available. Gemini remains queue-only until T7 and T8 are complete.
+The open state must be tied to a provider version in the owner's profile; an untried version is not open.
 
 ## Sources
 

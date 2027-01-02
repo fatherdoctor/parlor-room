@@ -1,12 +1,16 @@
+"""The synthetic Claude terminal fixture, shared gate setup, and core Claude gate tests.
+
+Additional Claude gate tests live in tests/test_claude_terminal_more.py so each file stays at 600 working lines
+or fewer.
+"""
+
 import json
 import os
 import re
 import secrets
 import socket
-import socketserver
 import subprocess
 import tempfile
-import threading
 import unittest
 from contextlib import redirect_stderr
 from datetime import datetime, timezone
@@ -14,12 +18,9 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from parlor_room import sessions
-from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
-from parlor_room.messages import MessageError
-from parlor_room.terminal_gate import FIELDS, AgentEnded, DeliveryUnconfirmed
-from parlor_room.terminal_owner import process_stat
-from parlor_room.transcript import TranscriptAdapter, process_start
+from parlor_room.claude_terminal import ClaudeGate
+from parlor_room.terminal_gate import AgentEnded, DeliveryUnconfirmed, FIELDS
+from parlor_room.transcript import process_start
 
 
 COMPOSER = {"cursor_x": 2, "empty_rows": ["> "], "above": ["────"], "below": ["────"],
@@ -100,6 +101,7 @@ class FakeTerminal:
         self.pane_id = "%1"
         self.dead = False
         self.width = 4
+        self.history = 0
         self.above_line = None
         self.status_line = "Ready"
         self.draft = ""
@@ -150,7 +152,7 @@ class FakeTerminal:
         cursor = self.cursor or (2 + len(self.draft), 2 if self.above_line is not None else 1)
         values.update(pane_pid=self.pid, pane_dead=1 if self.dead else 0,
                       session_attached=1, server_sessions=1, session_windows=1,
-                      window_panes=1, cursor_x=cursor[0], cursor_y=cursor[1])
+                      window_panes=1, history_size=self.history, cursor_x=cursor[0], cursor_y=cursor[1])
         return values
 
     def marker(self):
@@ -233,8 +235,7 @@ class FakeTerminal:
         raise AssertionError(f"unexpected tmux command {command}")
 
 
-@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
-class ClaudeGateTests(unittest.TestCase):
+class ClaudeGateFixture:
     def setUp(self):
         self.enterContext(patch("parlor_room.terminal_owner.foreground_in_pane", return_value=True))
         directory = tempfile.TemporaryDirectory(prefix="parlor-room-claude-test-")
@@ -293,6 +294,9 @@ class ClaudeGateTests(unittest.TestCase):
     def rows(self):
         return [json.loads(line) for line in self.transcript.read_text().splitlines()]
 
+
+@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
+class ClaudeGateTests(ClaudeGateFixture, unittest.TestCase):
     def test_registration_needs_claude_and_valid_stop_config(self):
         with self.assertRaises(ValueError):
             ClaudeGate(self.config(provider="gemini"))
@@ -440,19 +444,23 @@ class ClaudeGateTests(unittest.TestCase):
 
     def test_moving_screen_does_not_change_the_paste_guard(self):
         original = self.gate.call
+        conditions = []
 
         def move(command, *args, **kwargs):
-            self.terminal.draft += "x"
-            self.assertNotEqual(command, "capture-pane")
+            # Scrolling output in a busy turn moves history_size, while the cursor stays on the composer.
+            self.terminal.history += 1
             if command == "if-shell":
-                self.assertNotIn("cursor", args[3])
+                conditions.append((args[3], args[4]))
                 self.assertNotIn("history_size", args[3])
-                self.assertIn("pane_pid", args[3])
+                # The paste and Enter both name the cursor, so a menu that opens after the look gets neither.
+                for field in ("pane_pid", "cursor_x", "cursor_y"):
+                    self.assertIn(field, args[3])
             return original(command, *args, **kwargs)
 
         with patch.object(self.gate, "call", side_effect=move):
             self.assertTrue(self.send("moving"))
         self.assertEqual(self.terminal.pasted, ["moving"])
+        self.assertEqual(len(conditions), 2)
 
     def test_changed_width_and_background_counts_allow_idle_send(self):
         for width, footer in (
@@ -533,6 +541,62 @@ class ClaudeGateTests(unittest.TestCase):
         self.terminal.record(INTERRUPT)
         self.assertIsNone(self.gate.status()["turn"])
 
+    def test_stop_refuses_after_an_interruption_with_escaped_user_fields(self):
+        turn = self.start_turn()
+        self.gate.last_escape -= 5
+        self.assertEqual(self.gate.status()["turn"], turn)
+        row = {"type": "user", "message": {"role": "user", "content": INTERRUPT}}
+        with self.transcript.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(row).replace('"user"', r'"\u0075ser"') + "\n")
+        self.assertIsNone(self.gate.status()["turn"])
+        with redirect_stderr(StringIO()):
+            answer = self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                     "owner_generation": self.gate.generation}, os.geteuid())
+        self.assertEqual((answer["accepted"], self.terminal.keys), (False, []))
+
+    def test_stop_refuses_a_rewritten_turn_after_new_results(self):
+        turn = self.start_turn()
+        self.gate.last_escape -= 5
+        result = [{"type": "tool_result", "tool_use_id": "tool", "content": "word " * 1000}]
+        self.terminal.record(result)
+        self.assertEqual(self.gate.status()["turn"], turn)
+        self.transcript.write_bytes(self.transcript.read_bytes().replace(turn.encode(), b"turn-0009-ffff"))
+        self.terminal.record(result)
+        with redirect_stderr(StringIO()):
+            answer = self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                     "owner_generation": self.gate.generation}, os.geteuid())
+        self.assertEqual((answer["accepted"], self.terminal.keys), (False, []))
+
+    def test_stop_in_a_turn_with_many_tool_results(self):
+        def press(turn):
+            with redirect_stderr(StringIO()):
+                return self.gate.stop({"type": "stop", "turn": turn, "transcript": self.identity(),
+                                       "owner_generation": self.gate.generation}, os.geteuid())["accepted"]
+
+        picture = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "x" * 900_000}},
+                   {"type": "text", "text": "what is this?"}]
+        # name, the prompt, how many results stand behind it, the words of one result.
+        for name, content, count, words in (
+                ("1 MB", "the long prompt", 10, 20_000),
+                ("20 MB", "the long prompt", 200, 20_000),
+                ("a prompt with a picture", picture, 10, 20_000),
+                ("a prompt that is a very long row", "word " * 100_000, 10, 20_000),
+                ("very long rows behind it", "the long prompt", 4, 150_000)):
+            with self.subTest(name):
+                self.fresh()
+                self.gate.last_escape -= 5
+                self.gate.clear_wait = 0
+                older = self.start_turn()
+                turn = "turn-0002-bbbb"
+                self.terminal.record(content, turn)
+                result = [{"type": "tool_result", "tool_use_id": "tool", "content": "word " * words}]
+                for _ in range(count):
+                    self.terminal.record(result)
+                status = self.gate.status()
+                self.assertEqual((status["turn"], status["controls"]["stop"]), (turn, True))
+                self.assertEqual([press(older), press(turn), press(turn)], [False, True, False])
+                self.assertEqual(self.terminal.keys, ["Escape"])
+
     def test_screen_content_does_not_block_send(self):
         cases = (("draft", lambda t: setattr(t, "draft", "a local draft")),
                  ("dialog", lambda t: setattr(t, "dialog", True)),
@@ -548,232 +612,6 @@ class ClaudeGateTests(unittest.TestCase):
         self.terminal.stale = True
         self.assertFalse(self.send("changed at the last check"))
         self.assertEqual(self.terminal.pasted, [reason for reason, _ in cases])
-
-    def test_a_program_that_ended_gets_no_text(self):
-        def end():
-            self.terminal.program = "bash"
-
-        for name, when in (("before the look", end), ("after the look", None)):
-            with self.subTest(name):
-                self.terminal.program = "claude"
-                self.terminal.before_paste = None if when else end
-                if when:
-                    when()
-                with self.assertRaises(AgentEnded):
-                    self.send("echo must not run")
-                self.assertEqual((self.terminal.pasted, self.rows()), ([], []))
-
-    def test_a_change_between_the_paste_and_enter_gets_no_enter(self):
-        alive = True
-
-        def another_program():
-            self.terminal.program = "vim"
-
-        def process_gone():
-            nonlocal alive
-            alive = False
-
-        def other_ticks():
-            self.gate.owner_ticks += 1
-
-        def other_tag():
-            self.terminal.tag = "0" * 32
-
-        def no_answer():
-            self.terminal.silent = True
-
-        # tmux itself sees a change of the program and of the tag, so these also stop an Enter after the look.
-        cases = (
-            ("another program", "claude", "after_paste", another_program, AgentEnded),
-            ("the shell's name, no process", "bash", "after_paste", process_gone, AgentEnded),
-            ("other start ticks", "claude", "after_paste", other_ticks, DeliveryUnconfirmed),
-            ("another owner tag", "claude", "after_paste", other_tag, DeliveryUnconfirmed),
-            ("no answer of tmux", "claude", "after_paste", no_answer, DeliveryUnconfirmed),
-            ("another program", "claude", "before_enter", another_program, AgentEnded),
-            ("another owner tag", "claude", "before_enter", other_tag, DeliveryUnconfirmed),
-            ("no answer of tmux", "claude", "before_enter", no_answer, DeliveryUnconfirmed),
-        )
-        with redirect_stderr(StringIO()), \
-                patch("parlor_room.terminal_owner.process_command",
-                      side_effect=lambda pid, uid: ("claude", ["claude"]) if alive else None), \
-                patch("parlor_room.terminal_owner.process_stat",
-                      side_effect=lambda pid, uid: process_stat(pid, uid) if alive else None):
-            for name, program, moment, change, error in cases:
-                with self.subTest(name, moment=moment):
-                    alive = True
-                    self.terminal = FakeTerminal(os.getpid(), self.tag, self.transcript)
-                    self.gate = self.make_gate()
-                    self.terminal.program = program
-                    setattr(self.terminal, moment, change)
-                    with self.assertRaises(error):
-                        self.send("echo must not run")
-                    self.assertEqual((self.terminal.pasted, self.terminal.entered, self.rows()),
-                                     (["echo must not run"], [], []))
-
-    def test_the_name_of_an_interpreter_counts_only_for_the_provider(self):
-        for program, command, accepted in (
-            ("Claude", None, True),
-            ("node", ("node", ["node", "--no-warnings", "/opt/bin/claude"]), True),
-            ("node", ("claude", ["node", "/opt/cli.js"]), True),
-            ("node", ("node", ["node", "/opt/server.js"]), False),
-            ("node", None, False),
-            # A script that started the provider and waits for it shows as its shell.
-            ("bash", ("claude", ["claude"]), True),
-            ("bash", ("bash", ["bash"]), False),
-            ("fish", ("claude", ["claude"]), False),
-            ("", ("claude", ["claude"]), False),
-        ):
-            with self.subTest(program=program, command=command), patch(
-                    "parlor_room.terminal_owner.process_command", return_value=command):
-                self.assertIs(self.gate.program_accepted(program), accepted)
-
-    def test_a_shell_in_front_of_a_stopped_provider_does_not_count(self):
-        with patch("parlor_room.terminal_owner.process_command", return_value=("claude", ["claude"])), patch(
-                "parlor_room.terminal_owner.foreground_in_pane", return_value=False):
-            self.assertFalse(self.gate.program_accepted("bash"))
-
-    def test_a_program_name_with_tmux_format_characters_is_never_compared(self):
-        self.gate.owner_commands = ("claude", "x}},1")
-        self.terminal.program = "x}},1"
-        self.assertEqual(self.gate.program(), "")
-        with self.assertRaises(AgentEnded):
-            self.send("must not be typed")
-        self.assertEqual(self.terminal.pasted, [])
-
-    def test_the_handler_names_an_ended_agent_and_the_page_keeps_the_text(self):
-        server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
-        server.gate = self.gate
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(server.shutdown)
-        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
-                                    input_uid=os.geteuid())
-        generation = adapter.snapshot()["generation"]
-        self.terminal.before_paste = lambda: setattr(self.terminal, "program", "bash")
-        with redirect_stderr(StringIO()) as log:
-            reply = adapter.exchange({"type": "send", "transcript": self.identity(), "text": "echo must not run",
-                                      "owner_generation": self.gate.generation}, timeout=3)
-            self.assertEqual((reply["accepted"], reply["reason"]), (False, "ended"))
-            # The server answers a MessageError with its own words, and the page shows them beside the text.
-            with self.assertRaisesRegex(MessageError, r"^The agent has ended\.$"):
-                adapter.send("echo must not run", generation)
-        self.assertIn('"action":"gate_send","result":"refused"', log.getvalue())
-        self.assertIsNone(adapter.receipt)
-        self.assertEqual(self.terminal.pasted, [])
-
-    def test_a_process_that_ended_before_the_send_has_the_same_words(self):
-        pid = os.getpid()
-        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
-                                    input_uid=os.geteuid(),
-                                    owner_process={"pid": pid, "start_ticks": process_start(pid) + 1})
-        with patch.object(adapter, "exchange") as exchange, \
-                self.assertRaisesRegex(MessageError, "The agent has ended"):
-            adapter.send("echo must not run", "0" * 32)
-        exchange.assert_not_called()
-
-    def test_claude_read_and_send_before_and_after_restart(self):
-        self.gate = self.make_gate(session_name="claude-desk", session_id="claude-01")
-        sock_server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
-        sock_server.gate = self.gate
-        self.addCleanup(sock_server.server_close)
-        thread = threading.Thread(target=sock_server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, 2)
-        self.addCleanup(sock_server.shutdown)
-
-        adapter = TranscriptAdapter(self.transcript, str(self.gate.endpoint), provider="claude",
-                                    input_uid=os.geteuid())
-        with patch.dict(sessions.ADAPTERS, {"claude": lambda cfg: adapter}):
-            session = sessions.Session({"id": "claude-1", "provider": "claude", "label": "Claude", "send": True})
-
-        # Before restart: read and send.
-        before = json.loads(session.snapshot())
-        self.assertTrue(before["send"])
-        session.send("before restart", before["generation"])
-        self.terminal.finish_turn()
-        session.refreshed = 0
-        after_first = json.loads(session.snapshot())
-        self.assertEqual([ev["text"] for ev in after_first["events"]], ["before restart"])
-
-        # Restart: old pane dies, new pane %2 starts alongside unrelated bash pane %3.
-        pid = os.getpid()
-        ticks = process_start(pid)
-        self.terminal.pane_id = "%2"
-        self.terminal.panes = [
-            f"%1\t{pid}\t1\tclaude-desk\tclaude-01\tclaude",
-            f"%2\t{pid}\t0\tclaude-desk\tclaude-01\tclaude",
-            f"%3\t{pid + 100}\t0\tother\tother-01\tbash",
-        ]
-        self.gate.owner_ticks = ticks + 1
-
-        with patch("parlor_room.terminal_owner.pane_descendants", return_value=[(pid, ticks, 0)]), \
-                patch("parlor_room.terminal_owner.process_command", return_value=("claude", ["claude"])):
-            session.refreshed = 0
-            restarted = json.loads(session.snapshot())
-            self.assertTrue(restarted["send"])
-            self.assertEqual(self.gate.pane, "%2")
-            self.assertNotEqual(restarted["generation"], before["generation"])
-            with self.assertRaises(ValueError):
-                session.send("stale draft", before["generation"])
-            session.send("after restart", restarted["generation"])
-        self.terminal.finish_turn()
-        session.refreshed = 0
-        final = json.loads(session.snapshot())
-        self.assertEqual([ev["text"] for ev in final["events"]], ["before restart", "after restart"])
-
-    def test_foreground_loss_and_stale_generation_block_input(self):
-        with patch("parlor_room.terminal_owner.foreground_in_pane", return_value=False):
-            self.assertFalse(self.send("wrong foreground"))
-        self.assertFalse(self.gate.send({"type": "send", "text": "old draft", "transcript": self.identity(),
-                                        "owner_generation": "stale"}, os.geteuid()))
-        self.assertEqual(self.terminal.pasted, [])
-
-    def test_stale_process_refuses_send(self):
-        self.start_turn()
-        self.gate.owner_ticks += 1
-        self.assertEqual(self.gate.status()["reason"], "unavailable")
-        self.assertFalse(self.send("stale provider"))
-        self.gate.owner_ticks -= 1
-        self.terminal.pid += 1
-        self.assertEqual(self.gate.status()["reason"], "unavailable")
-        self.assertFalse(self.send("stale pane"))
-        self.assertEqual(self.terminal.pasted, [])
-
-    def test_owner_switch_off_refuses(self):
-        self.start_turn()
-        self.switch.write_text("disabled\n")
-        self.assertEqual(self.gate.status()["reason"], "off")
-        self.assertFalse(self.send("disabled"))
-
-    def test_handler_refuses_edit_delete_run_and_steer_without_terminal_input(self):
-        # Stop has its own tests in test_stop_turn.py.
-        server = socketserver.UnixStreamServer(str(self.gate.endpoint), ClaudeHandler)
-        server.gate = self.gate
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(server.shutdown)
-
-        def ask(request):
-            with socket.socket(socket.AF_UNIX) as client:
-                client.connect(str(self.gate.endpoint))
-                client.sendall(json.dumps({"id": secrets.token_hex(16), **request}).encode() + b"\n")
-                return json.loads(client.makefile("rb").readline())
-
-        turn = self.start_turn()
-        with redirect_stderr(StringIO()) as log:
-            status = ask({"type": "status"})
-            with patch.object(self.gate, "call") as terminal_call:
-                for action in ("edit", "delete", "run", "steer"):
-                    reply = ask({"type": action, "turn": turn, "transcript": self.identity(), "text": "x",
-                                 "owner_generation": self.gate.generation})
-                    self.assertEqual((reply["accepted"], reply["reason"]), (False, "unsupported"))
-                    self.assertIn(f'"action":"gate_{action}","result":"unsupported"', log.getvalue())
-                terminal_call.assert_not_called()
-        self.assertEqual(status["turn"], turn)
-        self.assertFalse(any(status["controls"][key] for key in ("edit", "delete", "run", "steer")))
-        self.assertEqual((self.terminal.pasted, self.terminal.keys), ([], []))
 
 
 if __name__ == "__main__":

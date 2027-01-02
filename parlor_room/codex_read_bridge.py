@@ -3,7 +3,7 @@
 The bridge also answers the room's wake (room design, section 4.4, "The Codex wake in the bridge"): one request
 `{"type": "wake", "id": "<32 hex>", "cause": "operator" or "auto"}` that holds no text. The bridge itself supplies
 the one fixed line and adds it to the thread's native queue. A wake has its own owner switch (`wake_enable_file`)
-and its own adapter flag (`allow_wake`); neither turns on `allow_send` or a queue control, and the send switch
+and its own adapter flag (`allow_wake`); neither turns on `allow_send` or Stop, and the send switch
 does not turn on a wake. The owner's limits by cause are those of `room/wake_stamp.py`, in the same stamp file
 form as the wake endpoint of a terminal session.
 
@@ -37,9 +37,14 @@ import uuid
 from bisect import bisect_right
 from pathlib import Path
 
-from . import pictures
+from . import files, pictures
 from .audit import audit
 from .codex_adapter import TOO_LARGE_ID, CodexAdapter, CodexRejected
+# The size limit of a snapshot line and the small checks lie in the parts module; this module still gives each name.
+from .codex_read_bridge_parts import (CUT_MARK, SIZE_NOTICE, check_endpoint, checked_events, cut_text, input_enabled,
+                                      recent_rows, server_at, snapshot_bytes, stamped_before, stamped_since, wire_json)
+# The client of the bridge lies in the more module; this module still gives each of its names.
+from .codex_read_bridge_more import CodexBridgeAdapter
 from .local_socket import clear_socket, peer_identity, peer_uid, unix_server
 from .masking import mask_text
 from .messages import MAX_JSON, validate_message
@@ -58,9 +63,6 @@ except ImportError:
 REQUEST = b"snapshot\n"
 HEALTH_REQUEST = b"health\n"
 MAX_SNAPSHOT = 8 * 1024 * 1024
-SIZE_NOTICE = {"id": "history-size-limit", "kind": "notice", "role": "system",
-               "text": "Older turns trimmed (size limit)"}
-CUT_MARK = f"\n{SHORTENED}"
 
 CLOCK = time.time
 
@@ -87,118 +89,6 @@ FLOOR_SECONDS = 10
 # A line that is added to the queue of a loaded, idle thread starts one turn by itself; during a turn it runs in the
 # next one. Seen on a scratch thread with app-server 0.179.0. In a thread that is not loaded it would only wait, so such
 # a thread is `unavailable`. The wake never calls `thread/queue/start`: the server has taken the line by then.
-
-
-def wire_json(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-
-
-def stamped_since(event, cutoff):
-    stamp = event.get("timestamp")
-    return isinstance(stamp, (float, int)) and stamp >= cutoff
-
-
-def recent_rows(events, sizes, budget, now):
-    """The items of the last two hours, or their newest whole turns; `(notice, indexes)`."""
-    recent = [i for i, event in enumerate(events) if stamped_since(event, now - 7200)]
-    if sum(sizes[i] for i in recent) <= budget:
-        return [], recent
-    budget -= len(wire_json(SIZE_NOTICE)) + 1
-    # Notifications can interleave. Charge the entire turn before keeping any item.
-    turns = {}
-    for i in recent:
-        key = events[i].get("turn_id") or i
-        turns[key] = turns.get(key, 0) + sizes[i]
-    selected = set()
-    for key, size in reversed(turns.items()):
-        if size > budget:
-            break
-        selected.add(key)
-        budget -= size
-    return [SIZE_NOTICE], [i for i in recent if (events[i].get("turn_id") or i) in selected]
-
-
-def cut_text(event, room):
-    """The event with its text cut so that its JSON takes at most `room` bytes, or None if no cut is enough."""
-    text = event.get("text")
-    if not isinstance(text, str):
-        return None
-
-    def shortened(length):
-        return dict(event, text=text[:length] + CUT_MARK)
-
-    # A character takes one byte or more, so no longer cut can fit. Escapes and UTF-8 make the size of a cut
-    # differ from its length, but a longer cut is never smaller.
-    lengths = range(min(len(text), max(room, 0)) + 1)
-    fitting = bisect_right(lengths, room, key=lambda length: len(wire_json(shortened(length))))
-    return shortened(fitting - 1) if fitting else None
-
-
-def snapshot_bytes(data, limit, page=False):
-    """The line of a snapshot or a history page, in at most `limit` bytes when the envelope itself fits.
-
-    A snapshot over the limit keeps its recent whole turns if the newest item is one of them. Otherwise, and
-    always for a page, the newest items that fit stay without a gap: a page cursor can reach only items that
-    are older than the oldest kept one.
-    """
-    events = data["events"]
-    envelope_size = len(wire_json(dict(data, events=[]))) + 1
-    # Charge each row one separator. The first row has no leading comma.
-    budget = limit - envelope_size + 1
-    sizes = [len(wire_json(event)) + 1 for event in events]
-    if not events or sum(sizes) <= budget:
-        return wire_json(data) + b"\n"
-
-    # A truncated snapshot pages from its oldest visible item. Reserve room for its ID.
-    cursor_sizes = [len(wire_json({"earlier": event["id"]})) for event in events
-                    if isinstance(event.get("id"), str)]
-    budget -= max(cursor_sizes, default=0)
-    now = time.time()
-    newest = len(events) - 1
-    notice, rows = ([], []) if page else recent_rows(events, sizes, budget, now)
-    kept = [events[i] for i in rows]
-    if newest not in rows:
-        notice = [SIZE_NOTICE]
-        budget -= len(wire_json(SIZE_NOTICE)) + 1
-        room, start = budget, len(events)
-        while start and sizes[start - 1] <= room:
-            start -= 1
-            room -= sizes[start]
-        rows, kept = range(start, len(events)), events[start:]
-        if not kept:
-            short = cut_text(events[newest], budget - 1)
-            if short is not None:
-                rows, kept = [newest], [short]
-            elif budget < 0:
-                notice = []
-    trimmed = dict(data, events=notice + kept)
-    # With no older item dropped, the adapter's own cursor is still the right one. The line of an item whose ID is not
-    # known is no position the adapter can page from, so the cursor is then the oldest kept item that is one.
-    if rows and rows[0] > 0:
-        first = next((events[i] for i in rows if not str(events[i].get("id")).startswith(TOO_LARGE_ID)), None)
-        if first is not None and isinstance(first.get("id"), str) and (page or stamped_since(first, now - 7 * 86400)):
-            trimmed["earlier"] = first["id"]
-    return wire_json(trimmed) + b"\n"
-
-
-def check_endpoint(path, uid):
-    if not Path(path).is_absolute() or type(uid) is not int or uid <= 0:
-        raise ValueError("Configure an absolute endpoint and an unprivileged peer UID")
-
-
-def server_at(path):
-    """`(whether something answers at this socket path, its process)`. The process is None when it is not known."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1)
-        try:
-            probe.connect(path)
-            pid, _ = peer_identity(probe)
-        except (BlockingIOError, TimeoutError):
-            return True, None  # It listens, and its queue of callers is full.
-        except (OSError, ValueError):
-            return False, None
-    seen = member_files.read_stat(pid)
-    return True, None if seen is None else {"pid": pid, "start_ticks": seen[1]}
 
 
 class HealthCodexAdapter(CodexAdapter):
@@ -434,157 +324,8 @@ def wake_request(request):
             and isinstance(cause, str) and cause in WAKE_CAUSES)
 
 
-def mask_tools(events):
-    """The events with the text of each tool step masked: a bridge from before does not mask. The rest stays as it is."""
-    return [dict(event, text=mask_text(event["text"]))
-            if isinstance(event, dict) and event.get("kind") == "tool" and "text" in event else event
-            for event in events]
-
-
-class CodexBridgeAdapter:
-    multiline = True
-    queued_input = True
-    supports_approvals = False
-    supports_settings = False
-
-    def __init__(self, path, owner_uid):
-        check_endpoint(path, owner_uid)
-        self.path = str(path)
-        self.owner_uid = owner_uid
-        self.pictures = False
-        self.picture_evidence = {}
-        self.generated = {}
-
-    def round_trip(self, request, limit):
-        """Send one request and return at most `limit` bytes of the reply line."""
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-            channel.settimeout(10)
-            channel.connect(self.path)
-            if peer_uid(channel) != self.owner_uid:
-                raise RuntimeError("The Codex snapshot socket belongs to a different user")
-            channel.sendall(request)
-            with channel.makefile("rb") as stream:
-                return stream.readline(limit)
-
-    def exchange(self, request, limit):
-        raw = self.round_trip(request, limit + 1)
-        if len(raw) > limit or not raw.endswith(b"\n"):
-            raise RuntimeError("The Codex connection did not confirm its response")
-        try:
-            data = json.loads(raw)
-        except (ValueError, RecursionError) as exc:
-            raise RuntimeError("The Codex connection returned an invalid response") from exc
-        if not isinstance(data, dict):
-            raise RuntimeError("The Codex connection returned an invalid response")
-        return data
-
-    def snapshot(self) -> Snapshot:
-        self.pictures = False
-        data = self.exchange(REQUEST, MAX_SNAPSHOT)
-        if (not isinstance(data.get("events"), list)
-                or not isinstance(data.get("status"), str)
-                or (data.get("generation") is not None and not isinstance(data["generation"], str))):
-            raise ValueError("The Codex snapshot is invalid")
-        result = Snapshot(events=mask_tools(data["events"]), pending=[], status=data["status"],
-                          send=data.get("send") is True, generation=data.get("generation"), delivery=None)
-        self.pictures = data.get("pictures") is True and result["send"] and hasattr(self, "owner_uid")
-        if self.pictures:
-            result["pictures"] = True
-        self.read_pictures(data)
-        if isinstance(data.get("earlier"), str):
-            result["earlier"] = data["earlier"]
-        if type(data.get("turn_started_at")) is int and data["turn_started_at"] > 0:
-            result["turn_started_at"] = data["turn_started_at"]
-        if isinstance(data.get("controls"), dict):
-            result["controls"] = data["controls"]
-        # A bridge from before sends none.
-        if context := session_context(data.get("context")):
-            result["context"] = context
-        return result
-
-    def earlier_page(self, generation, before):
-        request = {"type": "history", "generation": generation, "before": before}
-        page = self.exchange(wire_json(request) + b"\n", MAX_SNAPSHOT)
-        if not isinstance(page.get("events"), list):
-            raise ValueError("History unavailable")
-        page["events"] = mask_tools(page["events"])
-        self.read_pictures(page)
-        return page
-
-    def read_pictures(self, data):
-        self.picture_evidence = data.pop("picture_evidence", {})
-        self.generated = data.pop("generated", {})
-        if not isinstance(self.picture_evidence, dict) or not isinstance(self.generated, dict):
-            raise ValueError
-        self.generated = {k: v for k, v in self.generated.items() if pictures.is_id(v)}
-
-    def picture(self, receipt, call):
-        value = uuid.uuid4().hex
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-            channel.settimeout(3)
-            channel.connect(self.path)
-            if peer_uid(channel) != self.owner_uid:
-                raise ValueError
-            channel.sendall(wire_json({"type": "picture", "id": value, "picture": receipt, "call": call}) + b"\n")
-            reply = pictures.read_reply(channel, value)
-            return reply["data"], reply["caption"]
-
-    def send_pictures(self, message, generation, submission, records):
-        if not self.pictures:
-            return {"state": "unsent"}
-        headers, body = pictures.packet(records)
-        request = {"type": "send_pictures", "generation": generation, "text": message,
-                   "submission": submission, "pictures": headers}
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-            channel.settimeout(10)
-            try:
-                channel.connect(self.path)
-                if peer_uid(channel) != self.owner_uid:
-                    return {"state": "unsent"}
-            except OSError:
-                return {"state": "unsent"}
-            channel.sendall(wire_json(request) + b"\n" + body)
-            channel.shutdown(socket.SHUT_WR)
-            with channel.makefile("rb") as stream:
-                reply = json.loads(stream.readline(1024))
-            return reply if isinstance(reply, dict) else {"state": "unsure"}
-
-    def send(self, message, generation, message_id=None):
-        """The word of `CodexAdapter.send`. An older bridge does not say that a message waits, so its word is "turn"."""
-        validate_message(message, multiline=self.multiline)
-        data = self.submit({"type": "send", "text": message, "generation": generation})
-        return "queue" if data.get("queued") is True else "turn"
-
-    def control(self, action, token, generation, message=None):
-        request = {"type": action, "token": token, "generation": generation}
-        if action in ("edit", "steer"):
-            validate_message(message, multiline=self.multiline)
-            request["text"] = message
-        self.submit(request)
-
-    def submit(self, request):
-        data = self.exchange(json.dumps(request).encode() + b"\n", 1024)
-        if data.get("unconfirmed") is True:
-            raise RuntimeError("Codex delivery is unconfirmed")
-        if data.get("accepted") is not True:
-            raise ValueError("Codex did not accept this message")
-        return data
-
-    def decide(self, approval_id, decision):
-        raise ValueError("Answer in the terminal")
-
-
-def input_enabled(path):
-    if path is None:
-        return False
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        with os.fdopen(os.open(path, flags), "rb") as switch:
-            info = os.fstat(switch.fileno())
-            return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
-                    and stat.S_IMODE(info.st_mode) == 0o600 and switch.read(9) == b"enabled\n")
-    except OSError:
-        return False
+# The longest answer to `put_file`, which holds a path.
+MAX_FILE_REPLY = 16 * 1024
 
 
 class SnapshotRequest(socketserver.BaseRequestHandler):
@@ -616,6 +357,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                 data["send"] = state["send"] is True and self.send_on()
                 if data["send"] and state.get("pictures") is True:
                     data["pictures"] = True
+                if data["send"] and state.get("files"):
+                    data["files"] = True
                 if data["send"] and "controls" in state:
                     data["controls"] = state["controls"]
             elif len(request) <= MAX_JSON and request.endswith(b"\n"):
@@ -629,6 +372,8 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     if self.send_on() and pictures.is_id(payload.get("generation")):
                         data = self.server.adapter.send_pictures(payload.get("text"), payload["generation"],
                                                                  payload.get("submission"), records, self.send_on)
+                elif isinstance(payload, dict) and payload.get("type") == "put_file":
+                    data = self.put_file(payload, files.receive(stream, payload.get("file")))
                 elif isinstance(payload, dict) and payload.get("type") == "picture":
                     adapter = self.server.adapter
                     value, call = payload.get("picture"), payload.get("call")
@@ -725,7 +470,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
 
     def send_on(self):
         """The send switch now: the enable file, or the answer of the server's function, where only True means yes.
-        It also stands before every queue control and before Stop."""
+        It also stands before Stop."""
         switch = getattr(self.server, "send_switch", None)
         if switch is None:
             return input_enabled(self.server.enable_file)
@@ -735,6 +480,19 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
         """Right before the adapter is told to write: a function is asked again, and its first answer is not kept. An
         enable file was read at the start of the request, as before."""
         return getattr(self.server, "send_switch", None) is None or self.send_on()
+
+    def put_file(self, request, body):
+        """Keep one file while input is on. It adds nothing to the thread."""
+        reply, outcome = {"accepted": False}, "refused"
+        try:
+            if self.send_on() and pictures.is_id(request.get("generation")):
+                header = request["file"]
+                reply = {"accepted": True, "path": self.server.adapter.put_file(request["generation"], header, body)}
+                outcome = "accepted"
+        except (OSError, ValueError, pictures.Refusal):
+            outcome = "error"
+        audit("gate_file", outcome)
+        return reply
 
     def submit(self, request):
         if not isinstance(request, dict) or not self.send_on():
@@ -749,21 +507,13 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
                     return {"accepted": False}
                 if self.server.adapter.send(request["text"], generation) == "queue":
                     return {"accepted": True, "queued": True}
-            elif action in ("stop", "run", "delete", "edit", "steer"):
-                keys = {"type", "token", "generation"}
-                token = request.get("token")
-                if action in ("edit", "steer"):
-                    keys.add("text")
-                if set(request) != keys or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
+            elif action == "stop" and set(request) == {"type", "token", "generation"}:
+                token = request["token"]
+                if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
                     return {"accepted": False}
-                if action in ("edit", "steer"):
-                    validate_message(request["text"], multiline=True)
                 if not self.still_on():
                     return {"accepted": False}
-                if action in ("edit", "steer"):
-                    self.server.adapter.control(action, token, generation, request["text"])
-                else:
-                    self.server.adapter.control(action, token, generation)
+                self.server.adapter.control(action, token, generation)
             else:
                 return {"accepted": False}
         except (ValueError, CodexRejected):
@@ -774,7 +524,7 @@ class SnapshotRequest(socketserver.BaseRequestHandler):
 
 
 def bridge_adapter(config, enable_file, wake, send_switch=None):
-    """The owner's adapter. Sends and queue controls follow the send switch only, and wakes the wake switch only. A
+    """The owner's adapter. Sends and Stop follow the send switch only, and wakes the wake switch only. A
     send switch is the enable file or a function."""
     sends = enable_file is not None or send_switch is not None
     return HealthCodexAdapter(config["app_socket"], config["thread"], allow_send=sends,
@@ -810,14 +560,22 @@ def open_bridge(config, send_switch=None, wake_switch=None):
     server.send_switch = send_switch
     server.wake = wake
     server.adapter = adapter
+    # The bridge writes pictures and files for Codex as this account, and no gate has to run beside it.
+    server.service_actions = pictures.owner_sweeps()
     return server
 
 
 def main():
+    # Here and not at the top: `terminal_owner` needs `fcntl`, and the Windows read link imports this module.
+    from .terminal_owner import read_registration
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     args = parser.parse_args()
-    config = json.loads(args.config.read_text(encoding="utf-8"))
+    try:
+        config = read_registration(args.config)
+    except (OSError, ValueError) as error:
+        parser.error(f"The bridge file is refused: {error}")
     try:
         server = open_bridge(config)
     except ValueError as error:

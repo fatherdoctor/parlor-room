@@ -25,8 +25,8 @@ from ..audit import audit
 from ..config_store import ConfigError, read_config, save_config, validated, write_atomic
 from ..first_setup import DEFAULT_PORT, apply_site, hosts_line, new_config, prepare_access_folder, run_setup
 from ..registry import MAX_SESSIONS, at_terminal, suggestion, unique_label
-from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, parse_site, valid_time_zone
-from . import browser_place, doctor, find, join, member_files, start_agent
+from ..site_config import DEFAULT_SITE, DISPLAY_CHOICES, MAX_NAME, ROOM_DATA_NAME, handle_from, parse_site, valid_time_zone
+from . import attend, browser_place, doctor, find, join, member_files, start_agent, units
 from .paths import config_folder, link_folder, own_folder, socket_folder
 from .person import NoPerson, need_person
 from .words import say
@@ -35,7 +35,7 @@ from .words import say
 WORDS = {
     # The questions.
     "name": "Name of your site [{name}]: ",
-    "start": "Start Parlor Room now, and each time you sign in to this computer? [Y/n] ",
+    "start": "Start Parlor Room now, and each time you sign in to this Linux system? [Y/n] ",
     "agent": 'Found: {title} in {folder}. Show it on the page as "{name}"{handle}? [Y/n/other name] ',
     "yes_or_no": "Answer y or n.",
     "bad_name": f"A name is 1 to {MAX_NAME} printable characters.",
@@ -47,10 +47,16 @@ WORDS = {
     "runs": "Parlor Room runs at {address}",
     "no_door": "The member socket {path} cannot be opened, so the page can read the agents that setup links, but it cannot "
                "write to them or wake them, and rooms do not work.",
-    "service": "It starts each time you sign in, by the file {path}\n"
+    "service": "It starts each time you sign in to this Linux system, by the file {path}\n"
                "To take that away: systemctl --user disable --now parlor-room && rm {path}",
-    "no_service": "This computer has no user service that can start it. After a restart, run: parlor-room serve{site}",
-    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run: parlor-room serve{site}",
+    "rollback_failed": "The change to the user service could not be taken back, so its file, its start at the sign-in "
+                       "and any start of it may not be as they were. Check it: systemctl --user status parlor-room",
+    "no_linger": "The page ends when a user signs out of the last session for this account. "
+                 "To keep it while this Linux system runs, and to start it with the system, run:\nloginctl enable-linger",
+    "no_service": "This Linux system has no user service that can start it. After a restart, run this and leave its "
+                  "terminal open: parlor-room serve{site}",
+    "foreign_service": "{path} is a file of yours, so it stays as it is. After a restart, run this and leave its "
+                       "terminal open: parlor-room serve{site}",
     "more": "Not asked for: {count} more. To link one, run: parlor-room join",
     "no_agent": "No agent runs yet. In the folder of your work, run: parlor-room start-agent {program}",
     "other_account": "Agents of another account: see docs/linking-agents.md",
@@ -74,13 +80,12 @@ WORDS = {
 # `main` knows the functions of the new commands by their names, and `setup` is one of before. So the parser of `setup`
 # gives this name, which is also a second way to write it.
 OTHER_NAME = "set-up"
-VERBS = "setup|serve|check|key|enroll-device|join|leave|stop|start-agent|doctor"
+VERBS = "setup|serve|check|key|enroll-device|join|leave|stop|start-agent|doctor|passkeys"
 LAST_PORT = DEFAULT_PORT + 10
 MAX_QUESTIONS = 8
 SERVICE = "parlor-room"
 MARK = "# Made by parlor-room setup."
 START_SECONDS = 20
-SYSTEM_SECONDS = 30
 SHELL_SECONDS = 5
 OPTIONS = ("config", "name", "time_zone", *DISPLAY_CHOICES, "port", "access_file")
 
@@ -132,13 +137,6 @@ def is_free(port):
         except (OSError, OverflowError):
             return False
     return True
-
-
-def succeeds(*words):
-    try:
-        return subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, timeout=SYSTEM_SECONDS).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
 
 
 def own_grant():
@@ -215,6 +213,11 @@ def service_text(words, environ):
 
 def service_place():
     return Path(doctor.SERVICE_FILE).expanduser()
+
+
+def service_enabled_link():
+    """The link that `systemctl --user enable` makes, which starts the service when the person signs in."""
+    return units.user_folder() / "default.target.wants" / f"{SERVICE}.service"
 
 
 def is_ours(path):
@@ -423,9 +426,15 @@ class Setup:
         if not self.serves():
             if self.asks and not self.confirm(WORDS["start"]):
                 return False
-            if self.holders() != {doctor.FREE}:
+            held = self.holders()
+            if held != {doctor.FREE}:
+                if doctor.UNVERIFIED in held:
+                    # A listener that was not verified: no running room is reported, and the person checks the port.
+                    raise join.Stop(doctor.UNCHECKED_PORT.format(port=self.settings.port))
                 raise join.Stop(WORDS["port_held"].format(port=self.settings.port))
             self.start_server()
+            if units.on_wsl():
+                self.tell(units.WSL_NOTE)
         self.tell(WORDS["runs"].format(address=self.address() or f"port {self.settings.port}"))
         return True
 
@@ -446,10 +455,17 @@ class Setup:
         if not self.second and not foreign and self.start_service(service, service_text(words, environ)):
             self.wait_for_server(WORDS["service_silent"])
             self.tell(WORDS["service"].format(path=shlex.quote(str(service))))
+            # The same look as in `units.advice`, which speaks of a helper.
+            answer = units.call("loginctl", "show-user", str(os.geteuid()), "--property=Linger")
+            if answer is not None and "Linger=yes" not in answer.stdout:
+                self.tell(WORDS["no_linger"])
             return
         log = config_folder() / "server.log"
         descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         try:
+            # Only here: the server writes to the file directly, so a log can grow over this while one server runs.
+            if os.fstat(descriptor).st_size > attend.MAX_LOG:
+                os.ftruncate(descriptor, 0)
             subprocess.Popen(words, cwd="/", env=environ, stdin=subprocess.DEVNULL, stdout=descriptor, stderr=descriptor,
                              start_new_session=True)
         finally:
@@ -459,23 +475,41 @@ class Setup:
 
     @staticmethod
     def start_service(service, text):
-        """Write the file and start it. False when the system has no user services or this one cannot start; a file that was
-        made for it is then away again."""
-        if not shutil.which("systemctl") or not succeeds("systemctl", "--user", "show-environment"):
+        """Write the file and start it. False when the system has no user services or this one cannot start; the change
+        is then taken back: a file that was made for it is away again, a failed update puts the old text back, the unit
+        starts at the sign-in again or stays off as it was, and the start that failed is ended, so the process in the
+        background can take the port. When the taking back itself fails, that is said."""
+        if not shutil.which("systemctl") or not units.succeeds("systemctl", "--user", "show-environment"):
             return False
         new = not service.exists()
-        if new or service.read_text(encoding="utf-8") != text:
+        before = None if new else service.read_text(encoding="utf-8")
+        # Whether the unit started at the sign-in, taken note of before any change is made.
+        enabled = os.path.lexists(service_enabled_link())
+        if new or before != text:
             service.parent.mkdir(parents=True, exist_ok=True)
             write_atomic(service, text, mode=0o600)
         # `restart` also starts one that does not run, and gives a running one the new file.
-        if all(succeeds("systemctl", "--user", *words)
+        if all(units.succeeds("systemctl", "--user", *words)
                for words in (("daemon-reload",), ("enable", SERVICE), ("restart", SERVICE))):
             return True
         # Not half a start: the process in the background and this one would want the same port.
-        succeeds("systemctl", "--user", "disable", "--now", SERVICE)
-        if new:
-            service.unlink(missing_ok=True)
-            succeeds("systemctl", "--user", "daemon-reload")
+        taken = units.succeeds("systemctl", "--user", "disable", "--now", SERVICE)
+        try:
+            if new:
+                service.unlink(missing_ok=True)
+            elif before != text:
+                # The update failed, so the unit goes back to the text it had.
+                write_atomic(service, before, mode=0o600)
+        except OSError:
+            taken = False
+        if enabled and not units.succeeds("systemctl", "--user", "enable", SERVICE):
+            # It started at the sign-in before this run, so it does again. This does not start it now.
+            taken = False
+        # The last reload gives systemd the state taken back; without it the manager can still hold the failed run.
+        if not units.succeeds("systemctl", "--user", "daemon-reload"):
+            taken = False
+        if not taken:
+            print(WORDS["rollback_failed"], file=sys.stderr)
         return False
 
     def wait_for_server(self, sentence):
@@ -496,7 +530,12 @@ class Setup:
                   and any(agent.pid == pid and record.process == member_files.process_of(agent) for agent in found)}
         new = [agent for agent in found if agent.pid not in linked]
         for agent in new[:MAX_QUESTIONS]:
-            name = self.ask_agent(agent) if self.asks else agent.name
+            # Looked up for each agent anew: the name of the one before can be this one's.
+            own = known.get(agent.pid)
+            used = {record.name.casefold() for record in member_files.records() if own is None or record.id != own.id}
+            others = {other.name.casefold() for other in found if other.pid != agent.pid and other.pid not in linked}
+            agent = replace(agent, name=unique_label(agent.name, used | others))
+            name = self.ask_agent(agent, used, None if own is None else own.id) if self.asks else agent.name
             if name is None:
                 continue
             try:
@@ -520,9 +559,12 @@ class Setup:
         if any(process.program and process.uid not in (None, os.geteuid()) for process in find.read_processes("/proc").values()):
             self.tell(WORDS["other_account"])
 
-    def ask_agent(self, agent):
-        """The name for the page, or None for a no."""
-        handle = suggestion(agent.name)
+    def ask_agent(self, agent, used, identifier=None):
+        """The name for the page, or None for a no. The name of `agent` is free; another one is made free of `used`. The @
+        name in the question comes from this name, with the agent ID (`Join.new_record`) as a fallback."""
+        base = find.suggested_name(agent.folder, agent.program)
+        fallback = identifier or f"{agent.program}-{handle_from(base) or 'agent'}"
+        handle = suggestion(agent.name, fallback)
         question = WORDS["agent"].format(title=find.PROGRAMS[agent.program], folder=join.shown_folder(agent.folder),
                                          name=agent.name, handle=f", @{handle}" if handle else "")
         while True:
@@ -532,7 +574,6 @@ class Setup:
             if answer.lower() in ("n", "no"):
                 return None
             if len(answer) <= MAX_NAME and answer.isprintable():
-                used = {record.name.casefold() for record in member_files.records()} - {agent.name.casefold()}
                 return unique_label(answer, used)
             print(WORDS["bad_name"])
 

@@ -14,6 +14,10 @@ was not there; `leave` takes away a noted rule and no other.
 
 An agent of another account is linked by its own owner with `--site`. `--write` and `--wake` are the owner's yes, so
 they need a person at a terminal (`person.py`), and that helper is not told that the page decides.
+
+The processes of the helper and the taking back of `leave` stand in `join_parts.py`, split out of this file so that
+each file stays at most 600 working lines. This module imports each of them back, so every name can still be
+imported from here.
 """
 
 import contextlib
@@ -24,8 +28,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -34,37 +36,48 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .. import registry, sessions
-from ..config_store import ConfigError, read_served_config, validated, write_atomic
+from ..config_store import ConfigError, read_served_config, validated
+from ..permission_relay import separated
 from ..registry import at_terminal, suggestion, unique_label
 from ..room import cli
 from ..site_config import handle_from
 from ..terminal_owner import RegisteredGate
 from ..transcript import new_place
-from . import find, member_files, units
+# `permission_rule` is used only in `join_parts.py` now. It stays here, so every name can still be imported from
+# this module.
+from . import find, member_files, permission_rule, units
 from .claude_permissions import MARK as PERMISSIONS_MARK
 from .member_files import POWERS, Record, as_text, make_once, process_of, processes_above, put, records
+# `own_folder` is used only in `join_parts.py` now. It stays here: that file reads it from this module, so a name
+# that is set here counts there too.
 from .paths import own_folder, owner_folder, socket_folder
 from .person import NoPerson, agent_above, need_person
 from .powers import ANSWERS
 from .words import say, short
+# The helper of one agent and the taking back of `leave` stand in `join_parts.py`. These names stay importable from
+# this module: `join_parts.py` reads what it calls from here at the time of the call, so a name that is set here
+# counts there too.
+from .join_parts import (asks_anew, end_helper, end_running, helper_environment, helpers, listens, open_log, parents,
+                         remove_rule, running, start_helper, take_back_link, take_back_rule, take_back_sockets,
+                         take_back_tag)
 
 
 PROVIDERS = {"claude": "claude", "codex": "codex", "agy": "gemini", "gemini": "gemini"}
 TAG_OPTION = RegisteredGate.tag_option
 TAG = re.compile(r"[a-f0-9]{32}")
-RULE = "Bash(parlor-room member:*)"
 SWITCHES = {"write": "You can write to it", "wake": "The room can wake it"}
 STOPPED = {"write": "messages", "wake": "wakes"}
 UNKNOWN = "unknown"  # beside ANSWERS: the server answers and does not know the link
 KEEP_VALUE = "keep-token"
+REFUSED = "refused"  # the note that the last answer of the page of this account was a refusal
 ASK_SECONDS = 5
 LEAVE_SECONDS = 2
 HELPER_SECONDS = 10
 END_SECONDS = 5
-WORD_SECONDS = 20
 SEARCH_SECONDS = 5
 MAX_LOGS = 5000
 MAX_SOCKET = 107  # The longest path that a Unix socket takes.
+WORD_PROMPT = "Press Enter here after sending the phrase there, or Ctrl-D to cancel: "
 # What the helper gets of this environment. An agent can have keys of other services in its own.
 KEPT = ("PATH", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "TMUX_TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
 
@@ -282,7 +295,8 @@ def logs(folders):
 
 
 def with_conversation(agent, found, roots):
-    """The agent with its conversation: the one that is known, else the file that grows when the person types a word."""
+    """The agent with its conversation: the one that is known, else the file that holds the word the person typed in
+    the session of this very agent. A file that only grew is no evidence: another agent at work makes its own longer."""
     path = agent.conversation or linked_before(agent, member_files.matched(found).get(agent.pid))
     if path is None:
         if agent.program == "codex" or under_agent() or not at_terminal():
@@ -294,12 +308,20 @@ def with_conversation(agent, found, roots):
         elif not roots:
             # With `--site` no grant can be read here. Antigravity and Gemini keep their files below this folder.
             roots = [Path.home() / ".gemini"]
-        others ={os.path.realpath(other.conversation) for other in found if other.conversation}
-        candidates = [log for log in logs(roots) if os.path.realpath(log) not in others]
-        print(say("type_word", name=agent.name), flush=True)
-        path = find.grows(candidates, WORD_SECONDS)
+        # A fresh phrase prevents an older message in another session from serving as proof.
+        phrase = "link-" + secrets.token_hex(8)
+        print(f"Send this phrase in the session of {agent.name}: {phrase}", flush=True)
+        try:
+            input(WORD_PROMPT)
+        except EOFError:
+            raise Stop(f"Linking {agent.name} canceled.") from None
+        others = {os.path.realpath(other.conversation) for other in found if other.conversation}
+        # Walk logs after the prompt so a chat created by the message is seen too.
+        candidates = (log for log in logs(roots) if os.path.realpath(log) not in others)
+        path = find.said(candidates, phrase)
         if path is None:
-            raise Stop(say("no_word", name=agent.name, short=short(agent.name)))
+            raise Stop(f"No unique conversation of {agent.name} contained the phrase. "
+                       f"Run again: parlor-room join {short(agent.name)}")
     if agent.program == "codex":
         return agent
     path = os.path.realpath(path)
@@ -309,90 +331,11 @@ def with_conversation(agent, found, roots):
     return replace(agent, conversation=path)
 
 
-# The helper.
+# The helper. `helper_command` stays here; the rest of it (`helper_environment` through `listens`) stands in
+# `join_parts.py`, and this module imports it back above.
 
 def helper_command(identifier):
     return units.own_command("attend", identifier)
-
-
-def helper_environment():
-    environ = {key: os.environ[key] for key in KEPT if os.environ.get(key)}
-    root = str(Path(__file__).resolve().parents[2])
-    environ.update(HOME=str(Path.home()), PYTHONPATH=":".join(filter(None, (root, os.environ.get("PYTHONPATH")))))
-    own = own_folder()
-    if own is not None:
-        environ["PARLOR_ROOM_HOME"] = str(own)
-    return environ
-
-
-def running(command):
-    """The processes of this account that run this command for this copy. A second copy can have an agent with the same ID;
-    its helper is not ours."""
-    words, environ = tuple(command[1:]), helper_environment()
-    found = []
-    for process in find.read_processes("/proc").values():
-        if process.uid == os.geteuid() and process.argv[1:] == words:
-            theirs = find.environment("/proc", process.pid) or {}
-            if all(theirs.get(key, "") == environ.get(key, "") for key in ("HOME", "PARLOR_ROOM_HOME")):
-                found.append(process)
-    return found
-
-
-def helpers(identifier):
-    return running(helper_command(identifier))
-
-
-def parents(identifier):
-    """The small parents that keep a helper in the background."""
-    return running(units.parent_command(identifier))
-
-
-def end_running(identifier):
-    """End the small parent and the helper of this agent. The parent first: it would start the helper again."""
-    for look in (parents, helpers):
-        for word in (signal.SIGTERM, signal.SIGKILL):
-            left = look(identifier)
-            for process in left:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(process.pid, word)
-            end = time.monotonic() + END_SECONDS
-            while left and time.monotonic() < end:
-                time.sleep(0.05)
-                left = look(identifier)
-            if not left:
-                break
-
-
-def end_helper(identifier, for_good=False):
-    """End the helper of this agent. A user unit is stopped, and with `for_good` disabled too."""
-    units.end_user_unit(identifier, for_good)
-    end_running(identifier)
-
-
-def open_log(record):
-    """The log of the helper. Made here, so that it is private whoever writes it."""
-    return os.open(record.path("helper.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-
-
-def start_helper(record):
-    """Start the helper in the background under its small parent, away from this terminal and from the agent that may run
-    this command."""
-    log = open_log(record)
-    try:
-        subprocess.Popen(units.parent_command(record.id), cwd="/", env=helper_environment(), stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True)
-    finally:
-        os.close(log)
-
-
-def listens(path):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1)
-        try:
-            probe.connect(path)
-        except (OSError, ValueError):
-            return False
-    return True
 
 
 # tmux.
@@ -481,9 +424,20 @@ class Join:
     def make_files(self):
         """The token, and the member file with the process of today. What else the owner put there stays."""
         record = self.record
+        member = record.read("member.json")
+        link = str(self.place.links / f"{record.id}.json")
+        if (record.read("helper.json").get("link"), member.get("socket"), member.get("console_uid")) != (
+                link, self.place.socket, self.place.uid):
+            # Revoke consent before changing the site. Retire any pending answers before consent can be given again.
+            try:
+                record.path(PERMISSIONS_MARK).unlink()
+            except FileNotFoundError:
+                pass
+            else:
+                end_helper(record.id)
         make_once(record.path("token"), secrets.token_hex(32) + "\n")
         self.write("member.json", {
-            "id": record.id, "kind": "local", "token_file": str(record.path("token")), **record.read("member.json"),
+            "id": record.id, "kind": "local", "token_file": str(record.path("token")), **member,
             "socket": self.place.socket, "console_uid": self.place.uid, "owner_process": process_of(self.agent)})
 
     def write(self, name, value, *, helper=False):
@@ -509,14 +463,36 @@ class Join:
             self.sockets = {power: str(folder / f"{record.id}-{power}") for power in POWERS}
         self.write("session.json", self.bridge() if self.codex else self.terminal(), helper=True)
 
+    def offers_permissions(self):
+        """True when this link can have the private producer socket of the page answers: Claude Code, and the page of
+        another account. Its path is the longest of the sockets of the link."""
+        return self.agent.program == "claude" and separated(self.place.uid, os.geteuid())
+
+    def site_folder(self):
+        """The folder of a `--site` link: the person named it, and no grant gives a shorter one to fall back on. It must
+        hold the sockets that the link uses. The producer socket is one of them only while the page answers are on:
+        without it the helper still serves the messages, and `permissions on` looks at its path by itself."""
+        answers = self.offers_permissions() and os.path.lexists(self.record.path(PERMISSIONS_MARK))
+        name = f"{self.record.id}-{'read' if self.codex else 'write'}" + ("-permission" if answers else "")
+        path = self.place.links / name
+        if len(os.fsencode(path)) > MAX_SOCKET:
+            cure = f", or first run: parlor-room permissions off {short(self.record.name)}" if answers else ""
+            raise Stop(f"{path} is too long for a Unix socket, which takes at most {MAX_SOCKET} bytes. "
+                       f"Choose a shorter folder for the site, and run join again{cure}")
+        return self.place.links
+
     def sockets_folder(self):
         """A folder of this account that the grant covers. The one with the conversations comes last."""
         grant, links = self.place.grant, self.place.links
         if grant is None:
-            return links
+            return self.site_folder()
+        # A link that can offer page permissions needs the room for the producer socket of the hook as well, and
+        # that path is the longest of the link. The folder must hold the whole of it.
+        longest = f"{self.record.id}-write" + ("-permission" if self.offers_permissions() else "")
         first = socket_folder()
         roots = sorted(map(Path, grant.roots), key=lambda root: not self.codex
                        and Path(self.agent.conversation).is_relative_to(os.path.realpath(root)))
+        shown = None
         for folder in (first, links, *roots):
             if not grant.inside(str(folder)):
                 continue
@@ -526,11 +502,15 @@ class Join:
                 info = folder.stat()
             except OSError:
                 continue
-            if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o027
-                    and len(os.fsencode(folder / f"{self.record.id}-write")) <= MAX_SOCKET):
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o027):
+                continue
+            shown = shown or folder / longest
+            if len(os.fsencode(folder / longest)) <= MAX_SOCKET:
                 return folder
-        raise Stop(say("no_grant", name=self.record.name,
-                       reason="no folder of its grant can hold the sockets of the helper"))
+        reason = "no folder of its grant can hold the sockets of the helper" if shown is None else (
+            f"{shown} is too long for a Unix socket, which takes at most {MAX_SOCKET} bytes. "
+            f"Choose a shorter folder of the grant for the sockets of the helper, and run join again")
+        raise Stop(say("no_grant", name=self.record.name, reason=reason))
 
     def bridge(self):
         """The settings of `codex_read_bridge` for this thread."""
@@ -658,6 +638,8 @@ class Join:
         return False
 
     def write_link(self):
+        # The @ name of this record: the screen name that a person gave, and the ID of the program and the folder only when
+        # that name gives none. `suggestion` folds it as `default_handle` does, with no "-".
         record, agent, place = self.record, self.agent, self.place
         send = self.types and place.write
         where = {"read_socket": self.sockets["write"]} if self.codex else {
@@ -696,9 +678,21 @@ def ask(record, seconds=ASK_SECONDS):
     return {"answer": UNKNOWN} if heard else None
 
 
+def note_refusal(record, answer):
+    """Note in the folder of the agent whether the page refused it, for a `leave` that gets no answer. With no answer, or
+    one that does not know the link, the note stays as it is."""
+    word = None if answer is None else answer["answer"]
+    if word in ("not_now", "taken_back"):
+        make_once(record.path(REFUSED), "refused\n")
+    elif word in ANSWERS:
+        record.path(REFUSED).unlink(missing_ok=True)
+
+
 def report(record, agent, place):
     """Print the line for the state on the page (section 4.3) and return the exit status."""
     answer = ask(record)
+    if place.page_decides:
+        note_refusal(record, answer)
     plain = agent.program != "codex" and agent.pane is None
     state = None if answer is None else answer["answer"]
     print(say("server_down", site=place.site) if state is None else say(f"join_{state}", name=record.name))
@@ -730,97 +724,8 @@ def run_join(args):
     return report(record, agent, place)
 
 
-# leave.
-
-def take_back_link(record):
-    path = record.link
-    if path is None:
-        return
-    try:
-        digest = digest_of(record)
-    except ValueError:
-        digest = None  # The token is gone, so only the ID says whose link it is.
-    row = read_link(path)
-    if row.get("id") == record.id and digest in (None, row.get("token_sha256")):
-        path.unlink(missing_ok=True)
-
-
-def take_back_sockets(record):
-    """The sockets that an ended helper left behind."""
-    session = record.read("session.json")
-    wake = record.read("helper.json").get("wake")
-    for path in (session.get("gate_socket"), session.get("read_socket"),
-                 wake.get("wake_socket") if isinstance(wake, dict) else None):
-        if isinstance(path, str) and os.path.basename(path).startswith(f"{record.id}-"):
-            with contextlib.suppress(OSError):
-                info = os.lstat(path)
-                if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid():
-                    os.unlink(path)
-
-
-def take_back_tag(record):
-    """Our owner tag goes with the last linked agent of its tmux server."""
-    note = record.read("tag.json")
-    where, tag = note.get("tmux_socket"), note.get("tag")
-    if note.get("made") is True and isinstance(where, str) and isinstance(tag, str):
-        others = [other.read("tag.json") for other in records() if other.id != record.id and other.link is not None]
-        if not any((other.get("tmux_socket"), other.get("tag")) == (where, tag) for other in others):
-            # A server that ended took its options along.
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                if present_tag(where) == tag:
-                    tmux(where, "set-option", "-s", "-u", TAG_OPTION)
-    record.path("tag.json").unlink(missing_ok=True)
-
-
-def take_back_rule(record):
-    """The rule that the helper added and noted. Without a note the rule is the person's own."""
-    note = record.read("rule.json")
-    path = os.path.join(record.work, ".claude", "settings.local.json")
-    if (note.get("file"), note.get("rule")) != (path, RULE):
-        return
-    other = next((other for other in records() if other.id != record.id and other.link is not None
-                  and (other.program, other.work) == (record.program, record.work)), None)
-    if other is not None:
-        # The other agent of this folder needs it still, and takes it back when it leaves.
-        put(other.path("rule.json"), note)
-    else:
-        try:
-            real = os.path.realpath(path)
-            settings = json.loads(Path(real).read_text(encoding="utf-8"))
-            allowed = settings["permissions"]["allow"]
-            if RULE in allowed:
-                allowed.remove(RULE)
-                write_atomic(real, json.dumps(settings, indent=2, ensure_ascii=False) + "\n",
-                             mode=stat.S_IMODE(os.stat(real).st_mode))
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            print(say("rule_stays", path=path))
-            return
-    record.path("rule.json").unlink(missing_ok=True)
-
-
-def asks_anew(record):
-    """Whether the token goes with the link, so that the next `join` asks again. Only a refusal of the page keeps it: with a
-    new token an agent could bring that card back again and again."""
-    # Save the keep decision before removing the link, so a repeated leave can use it until join writes a new link.
-    note = record.path(KEEP_VALUE)
-    told = record.read("helper.json")
-    if told and "page_decides" not in told:
-        make_once(note, "keep\n")
-        return False  # The page of another account.
-    if record.link is None:
-        return not os.path.lexists(note)
-    try:
-        answer = ask(record, LEAVE_SECONDS)
-    except (ValueError, OSError):
-        answer = None
-    if answer is not None and answer["answer"] in ("not_now", "taken_back"):
-        make_once(note, "keep\n")
-        return False
-    note.unlink(missing_ok=True)
-    return True
-
+# leave. `run_leave` stays here; the functions it calls to take back (`take_back_link` through `asks_anew`) stand in
+# `join_parts.py`, and this module imports them back above.
 
 def run_leave(args):
     record = choose_record(args.name, "leave", own_only=True)

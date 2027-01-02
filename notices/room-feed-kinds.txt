@@ -8,6 +8,6 @@ describes it (docs/sources/projects/thelounge.md, "Room badge"). No line of it w
   the entry is, its state and its unread count together.
 
 The two headings, the words of a room's kind and the direct room follow Parlor Room's own design
-(docs/designs/card-171.md, section 9.3).
+(docs/designs/shared-room-v02.md, section 9.3).
 
 A later change that takes code from the source adds its copyright lines and its license here.

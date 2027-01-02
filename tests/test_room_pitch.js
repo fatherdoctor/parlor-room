@@ -113,15 +113,17 @@ test("only a reply of an agent in the room gets a card, and it names the real ag
   });
 });
 
-test("Use sends the sender of the message once, a refusal shows on the card, and the real agent stays named", async () => {
+test("Use sends only the name and the color once, as the card says, a refusal shows on the card, and the real agent stays named", async () => {
   await withRoom(async ({ page, emit, sends, card, button }) => {
     const members = [claude, { ...planner, profile: { ...NONE, face: "owl" } }];
     await emit(snapshotOf([message(1)], members));
     const status = card.getByRole("status");
+    assert.match(await card.innerText(), /only\b.*\bname\b.*\bcolor/i);
     await button("Use Gruff").dblclick();
     await status.filter({ hasText: /\S/ }).waitFor();
     assert.doesNotMatch(await status.textContent(), /is now used/);
-    const body = { room: "desk", member: "planner-b", name: "Gruff", look: "rose", face: "owl" };
+    // No face, although this page knows one: it can be older than the stored one.
+    const body = { room: "desk", member: "planner-b", name: "Gruff", look: "rose" };
     assert.deepEqual(sends, [["/api/room/profile", body]]);
 
     // Longer than the time in which the browser counts a double click.

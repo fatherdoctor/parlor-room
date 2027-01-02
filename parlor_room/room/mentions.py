@@ -3,6 +3,9 @@
 A mention is `@` and the present or a former handle of a roster member, matched without regard to case. Text in code or in a block
 quote and an escaped `\\@handle` name nobody. Code and escapes are read as the page draws them (web/markdown.js).
 `@everyone` and `@all` follow the same rules and ask every member; they name no single one.
+
+In a room that two sites share, each member has one short `@` name across both sites. `@handle` names the member with
+that handle on either site and for a sender of either site.
 """
 
 # Adapted from Zulip, zerver/lib/mention.py (the mention pattern and the name lookup).
@@ -43,14 +46,17 @@ def parse(body, roster):
     A present handle comes before a former one. That a former handle names only the member that held it last, and nobody
     while anybody has it, is the work of `members.Handles`, which also knows the members that the caller left out.
     """
-    known = [member for member in roster if isinstance(member, RoomMember)]
-    members = {former.lower(): member.member_id for member in known for former in member.former}
-    members.update({member.handle.lower(): member.member_id for member in known})
+    known = [member for member in roster if isinstance(member, RoomMember) and isinstance(member.handle, str)]
+    handles = {}
+    # The former handles first, so that a present one replaces them.
+    for member, handle in ([(member, former) for member in known for former in member.former]
+                           + [(member, member.handle) for member in known]):
+        handles[handle.lower()] = member.member_id
     named = []
     for block in Block.split(body):
         for handle in block.handles():
             word = handle.lower()
-            member_id = None if word in WHOLE_ROOM else members.get(word)
+            member_id = None if word in WHOLE_ROOM else handles.get(word)
             if not member_id or member_id in named:
                 continue
             named.append(member_id)

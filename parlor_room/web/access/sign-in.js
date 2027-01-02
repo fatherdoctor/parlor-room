@@ -6,17 +6,27 @@
 //   POST /api/passkey/sign-in   {key?, credential}   -> the cookie
 //
 // The options and the credentials are the JSON forms of the W3C's Web Authentication: each buffer is base64url.
-import { request } from "../core/api.js";
+import { answered, request } from "../core/api.js";
 import { events, textElement } from "../core/legacy-dom.js";
 import { me, signedIn } from "../core/me.js";
 import { getState } from "../core/store.js";
 import { setSessionStatus } from "../messages/ui-messages.js";
+import { ANSWER_MS } from "./link-once.js";
 
 const CHALLENGE_MS = 120000;
 const MAKE = "Make a passkey";
 const SIGN_IN = "Sign in with a passkey";
 const UNKNOWN = "That passkey is not known here.";
-const LINK_OVER = "This link does not work any more. For a new one, run parlor-room key on the computer of Parlor Room, or ask an owner.";
+// The page of the guide that holds the command of the terminal for a new sign-in link.
+const GUIDE = "https://github.com/fatherdoctor/parlor-room/blob/main/docs/sign-in.md";
+const KIND_COLOR = { computer: "blue", phone: "violet", tablet: "teal" };
+const SUGGESTIONS = {
+  computer: ["Office PC", "Home PC", "Laptop"],
+  phone: ["My phone", "Work phone"],
+  tablet: ["My tablet"],
+  unknown: ["Laptop", "My phone", "My tablet"],
+};
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 // --- The JSON forms and the buffers. A browser may lack parseCreationOptionsFromJSON. ---
 
@@ -84,8 +94,21 @@ function show(view) {
 }
 
 function say({ line }, text, error = false) {
-  line.textContent = text;
+  // No words clear the line with no child at all, so that `.passkey-line:empty` hides it again.
+  line.replaceChildren(...(text ? [text] : []));
   line.toggleAttribute("data-error", error);
+}
+
+// The words of a link that is over: a sign-in link is the one way in, so the command leaves the page and one plain
+// sentence stays, with a link to the page of the guide that has the command.
+function linkOver() {
+  const words = textElement("span", "This link no longer works.\nAsk the owner for a new one.", "ask-owner");
+  const link = textElement("a", "How to make a sign-in link");
+  link.href = GUIDE;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  words.append(link);
+  return words;
 }
 
 function sayFailure(view, error) {
@@ -138,6 +161,101 @@ function pressed(view, work) {
   });
 }
 
+function deviceTile(kind) {
+  const tile = textElement("div", "", "tile");
+  tile.setAttribute("aria-hidden", "true");
+  tile.dataset.kind = kind || "unknown";
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  const shape = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    return node;
+  };
+  if (kind === "computer") {
+    svg.append(shape("rect", { x: "3", y: "4", width: "18", height: "12", rx: "2" }),
+      shape("path", { d: "M8 20h8M12 16v4" }));
+  } else if (kind === "phone") {
+    svg.append(shape("rect", { x: "6", y: "2.5", width: "12", height: "19", rx: "2.5" }),
+      shape("path", { d: "M10.5 18h3" }));
+  } else if (kind === "tablet") {
+    svg.append(shape("rect", { x: "4", y: "3", width: "16", height: "18", rx: "2" }),
+      shape("path", { d: "M10.5 17.5h3" }));
+  } else {
+    svg.append(shape("rect", { x: "5", y: "6", width: "14", height: "12", rx: "2.5" }),
+      shape("circle", { cx: "12", cy: "12", r: "1.5" }));
+  }
+  tile.append(svg);
+  return tile;
+}
+
+// Asks what to call the new device right after "Make a passkey" succeeded. Closing it or a rename failure keeps the
+// server's name and never blocks the sign-in.
+function nameDevice({ id, label, kind }) {
+  const knownKind = Object.hasOwn(KIND_COLOR, kind) ? kind : null;
+  const serverName = typeof label === "string" ? label : "";
+  const box = textElement("div", "", "sign-in passkey nameit");
+  box.dataset.color = KIND_COLOR[knownKind] ?? "slate";
+  const heading = textElement("h3", "Your passkey is ready.");
+  const prompt = textElement("p", "What do you call this device? You see this name in Settings.");
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 60;
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", "Name of this device");
+  input.value = serverName;
+  const chips = textElement("div", "", "chips");
+  for (const word of SUGGESTIONS[knownKind ?? "unknown"]) {
+    const chip = textElement("button", word, "chip");
+    chip.type = "button";
+    chip.addEventListener("click", () => {
+      input.value = word;
+      input.focus();
+    });
+    chips.append(chip);
+  }
+  const actions = textElement("div", "", "nameit-actions");
+  const close = textElement("button", "Close", "secondary");
+  close.type = "button";
+  const save = textElement("button", "Save", "primary");
+  save.type = "submit";
+  actions.append(close, save);
+  form.append(input, chips, actions);
+  box.append(deviceTile(knownKind), heading, prompt, form);
+  events.replaceChildren(box);
+  input.focus();
+
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey);
+      resolve();
+    };
+    const onKey = event => {
+      if (event.key === "Escape") finish();
+    };
+    document.addEventListener("keydown", onKey);
+    close.addEventListener("click", finish);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (done || save.disabled) return;
+      const next = input.value.trim();
+      save.disabled = true;
+      if (next && next !== serverName) {
+        try {
+          await answered(request("/api/passkeys/label", { passkey: id, label: next }), ANSWER_MS);
+        } catch {
+          // A failure keeps the name of the server and never blocks the sign-in.
+        }
+      }
+      finish();
+    });
+  });
+}
+
 // The page behind a link with `#passkey=`. It ends when the new passkey has signed in once. A look sends nothing.
 export function firstPasskey(key, fragment) {
   const view = makeView(MAKE,
@@ -152,7 +270,7 @@ export function firstPasskey(key, fragment) {
     view.button.textContent = proof ? SIGN_IN : MAKE;
   };
   return pressed(view, async () => {
-    view.unauthorized = LINK_OVER;
+    view.unauthorized = linkOver();
     if (!proof || isOld(proof)) {
       setProof(null);
       const answer = await askOptions({ key });
@@ -170,6 +288,14 @@ export function firstPasskey(key, fragment) {
     view.unauthorized = UNKNOWN;
     await request("/api/passkey/sign-in", { key, credential: credentialJson(credential) });
     say(view, "Done.");
+    let current = null;
+    try {
+      const answer = await answered(request("/api/me"), ANSWER_MS);
+      current = Array.isArray(answer?.passkeys) ? answer.passkeys.find(item => item.this) ?? null : null;
+    } catch {
+      // Keep the name of the server and never block the sign-in.
+    }
+    if (current) await nameDevice(current);
     return true;
   });
 }

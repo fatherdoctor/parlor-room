@@ -26,7 +26,9 @@ from parlor_room import permission_relay as relay_module
 from parlor_room.claude_terminal import ClaudeGate, ClaudeHandler
 from parlor_room.gemini_terminal import GeminiGate, GeminiHandler
 from parlor_room.local_socket import unix_server
-from parlor_room.permission_relay import MAX_ENTRIES, MAX_ENTRY, PermissionRelay, ProducerHandler, separated
+from parlor_room.permission_relay import (
+    MAX_ENTRIES, MAX_ENTRY, InnerProducer, PermissionRelay, ProducerHandler, separated,
+)
 from parlor_room.transcript import MAX_GATE_REPLY, MAX_PERMISSION_LIST, TranscriptAdapter, process_start
 
 
@@ -37,6 +39,7 @@ CONTEXT = {"tool": "Shell", "command": "touch notes-of-rivet"}
 CHOICES = [{"id": "yes", "label": "Yes"},
            {"id": "always", "label": "Yes, and do not ask again", "scope": "This folder"},
            {"id": "no", "label": "No"}]
+INNER = {"context": CONTEXT, "choices": CHOICES}
 
 
 class Provider:
@@ -429,6 +432,127 @@ class RelayTests(unittest.TestCase):
         for kind in KINDS:
             with self.subTest(provider=kind), self.gate_of(kind, caller=self.agent) as (_, gate):
                 self.assertRaises(ValueError, PermissionRelay, gate)
+
+    # The producer without a socket, in the helper of Gemini.
+
+    @contextlib.contextmanager
+    def inner(self, carry=lambda request, choice: "applied", wanted=None):
+        """One gate with its relay, and a producer in the helper with one open request."""
+        self.peer = self.server
+        with self.gate_of("gemini") as (root, gate):
+            relay = gate.permissions = PermissionRelay(gate, wanted)
+            world = SimpleNamespace(root=root, gate=gate, relay=relay, handler=GeminiHandler, kind="gemini", carried=[])
+
+            def carried(request, choice):
+                world.carried.append((request, choice))
+                return carry(request, choice)
+
+            world.producer = InnerProducer(carried)
+            self.assertTrue(relay.attach(world.producer))
+            self.assertTrue(relay.offer(world.producer, "r1", INNER))
+            try:
+                yield world
+            finally:
+                relay.close()
+
+    def test_an_answer_for_a_producer_without_a_socket_is_carried_out_once_at_most(self):
+        def fault(request, choice):
+            raise OSError("invented")
+
+        def off(world):
+            (world.root / "enable").unlink()
+
+        def generation(world):
+            world.gate.generation = secrets.token_hex(16)
+
+        def terminal_first(world):
+            world.relay.withdraw(world.producer, "r1", answered=True)
+
+        # What the producer says, what happens before the answer, what differs in it, its word, the word of the same
+        # answer once more, and how many times the producer was asked in all.
+        cases = {
+            "applied": (lambda *_: "applied", None, {}, "applied", "uncertain", 1),
+            "gone": (lambda *_: "gone", None, {}, "gone", "uncertain", 1),
+            "not sure": (lambda *_: "uncertain", None, {}, "uncertain", "uncertain", 1),
+            "a word that nobody knows": (lambda *_: "maybe", None, {}, "uncertain", "uncertain", 1),
+            "a fault": (fault, None, {}, "uncertain", "uncertain", 1),
+            "the terminal is first": (lambda *_: "applied", terminal_first, {}, "gone", "gone", 0),
+            "a choice that was not offered": (lambda *_: "applied", None, {"choice": "maybe"}, "refused", "refused", 0),
+            "an ID that nobody gave": (lambda *_: "applied", None, {"identifier": "0" * 32}, "unavailable",
+                                       "unavailable", 0),
+            "the messages are off": (lambda *_: "applied", off, {}, "off", "off", 0),
+            "another generation": (lambda *_: "applied", generation, {"generation": "0" * 32}, "stale", "stale", 0),
+            "the agent's own account": (lambda *_: "applied", lambda world: setattr(self, "peer", self.agent), {},
+                                        None, None, 0),
+        }
+        for name, (carry, before, changes, word, again, times) in cases.items():
+            with self.subTest(name), self.inner(carry) as world:
+                entry, = self.listed(world)
+                self.assertEqual({**entry, "id": None}, {"id": None, **INNER})
+                if before is not None:
+                    before(world)
+                asked = {"identifier": entry["id"], **changes}
+                self.assertEqual([self.answer(world, **asked) for _ in range(2)], [word, again])
+                self.assertEqual(world.carried, [("r1", "yes")] * times)
+                if times:
+                    self.assertFalse(world.relay.offer(world.producer, "r1", INNER), "an answered request came again")
+                    self.assertEqual(self.listed(world), [])
+
+    def test_a_second_answer_for_a_producer_without_a_socket_waits_for_nothing(self):
+        asked, go_on = threading.Event(), threading.Event()
+
+        def slow(request, choice):
+            asked.set()
+            go_on.wait(WAIT)
+            return "applied"
+
+        with self.inner(slow) as world, ThreadPoolExecutor(1) as pool:
+            entry, = self.listed(world)
+            first = pool.submit(self.answer, world, entry["id"])
+            try:
+                self.assertTrue(asked.wait(WAIT))
+                self.assertEqual(self.listed(world), [])
+                self.assertEqual(self.answer(world, entry["id"], "no"), "uncertain")
+            finally:
+                go_on.set()
+            self.assertEqual(first.result(WAIT), "applied")
+            self.assertEqual((world.carried, self.closed(world)), ([("r1", "yes")], {entry["id"]: "applied"}))
+
+    def test_a_producer_without_a_socket_keeps_the_rules_of_the_ids(self):
+        with self.inner() as world:
+            relay, producer = world.relay, world.producer
+            first, = self.listed(world)
+            self.assertTrue(relay.offer(producer, "r1", INNER))
+            self.assertEqual(self.listed(world), [first], "the same content keeps its ID")
+            self.assertTrue(relay.offer(producer, "r1", {**INNER, "choices": CHOICES[::-1]}))
+            second, = self.listed(world)
+            self.assertNotEqual(second["id"], first["id"])
+            other = InnerProducer(lambda request, choice: "applied")
+            self.assertFalse(relay.attach(other), "one producer at a time")
+            self.assertFalse(relay.offer(other, "r2", INNER))
+            relay.withdraw(other, "r1", answered=True)
+            self.assertEqual(self.listed(world), [second], "another producer closes nothing")
+            relay.withdraw(producer, "r1", answered=False)
+            self.assertEqual(self.closed(world), {first["id"]: "ended", second["id"]: "ended"})
+            self.assertTrue(relay.offer(producer, "r1", INNER))
+            third, = self.listed(world)
+            world.gate.generation = secrets.token_hex(16)
+            self.assertTrue(relay.attach(producer), "a new generation starts with nothing")
+            self.assertEqual((self.listed(world), self.closed(world)[third["id"]]), ([], "ended"))
+
+        for answered, word in ((True, "gone"), (False, "uncertain")):
+            with self.subTest(answered=answered), self.inner(lambda *_: "uncertain") as world:
+                entry, = self.listed(world)
+                self.answer(world, entry["id"])
+                self.assertEqual(self.closed(world), {})
+                world.relay.withdraw(world.producer, "r1", answered=answered)
+                self.assertEqual(self.closed(world), {entry["id"]: word})
+
+        switch = [True]
+        with self.inner(wanted=lambda: switch[0]) as world:
+            switch[0] = False
+            self.assertFalse(world.relay.attach(world.producer))
+            self.assertEqual(self.reply(world).get("reason"), "unavailable")
 
     def full(self, more=0):
         """The changes that make an entry exactly as large as the limit, and `more` bytes."""

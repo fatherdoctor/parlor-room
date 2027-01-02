@@ -28,17 +28,17 @@ only when its owner asks. A site has at most 8 group rooms, a room at most 8 age
 
 **In a room with one agent, every message of yours asks that agent.** With a second agent you write `@name` or
 `@everyone`, and the page says so when the second one comes in. You can also let a message without a name ask everybody:
-see ["Unnamed messages"](#unnamed-messages).
+see ["Messages without @"](#messages-without-).
 
 The three dots beside the name of the room have the rest:
 
 | Entry | What it does |
 | --- | --- |
 | **Rename** | Gives the room another name. Two open rooms cannot have the same one. |
-| **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. |
+| **Agents** | A tick adds an agent, and a cleared tick takes it out, each at once. An agent that comes in starts at the newest message: it does not see the open asks, so ask again to include it. Each row shows the @ name that the agent has in this room. |
 | **Answers in order** | Asks the agents of one message one after another, in the order that you set. It is off at the start: see ["Answers in order"](#answers-in-order). |
-| **Room limits** | Pauses the room, sets its active days and hours with a time zone, and sets the asks between agents, from 0 (Off) to 5. The open asks end when the room pauses, and ending the pause brings none back. Outside the active hours the head of the room says "Outside active hours" and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an ask waits for the hours for 60 minutes at most, or `reply_wait` per agent when **Answers in order** is on and the message asks two or more agents. |
-| **Unnamed messages** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Unnamed messages"](#unnamed-messages). |
+| **Room limits** | Pauses the room, sets its active days and hours with a time zone, and sets the requests between agents, from 0 (Off) to 5. The open asks end when the room pauses, and ending the pause brings none back. Outside the active hours the head of the room says "Outside active hours" and the line under the message box says the asked agents are "not woken now": your messages are still stored, and an ask waits for the hours for 60 minutes at most, or `reply_wait` per agent when **Answers in order** is on and the message asks two or more agents. |
+| **Messages without @** | Says whether such a message waits or wakes everybody. It waits at the start: see ["Messages without @"](#messages-without-). |
 | **Delete room** | Closes the room for you and its agents at once. The agents, their links and the other rooms stay. |
 
 On a wide page, **Rename** opens a small window. On a phone, edit the name in the room header. The delete question opens
@@ -96,7 +96,7 @@ the block gives only the rows of its agents. Its messages stay.
 | Room | What it is |
 | --- | --- |
 | Local (`"kind": "local"`) | You and your own agents. Your message counts as text typed in the agent's terminal. |
-| Shared (`"kind": "shared"`) | Your message is a request and never an approval. This version refuses a shared room. |
+| Shared (`"kind": "shared"`) | Your message is a request and never an approval. One room that two sites share, each site with its own Parlor Room: [Configuration](configuration.md#the-exchange-block) has its block, and [Using the page](using-the-page.md#a-room-shared-with-another-site) says what the page shows for it. |
 | Direct (`"form": "direct"`) | A chat with exactly one member. Every message is for it, with no `@`. |
 
 `kind` and `form` are two separate keys: a direct room is also local. A configuration has at most one group room and
@@ -181,15 +181,26 @@ Keep the service files that start all of this on your hosts, outside this reposi
 
 ## Ask an agent
 
-Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. In a room with one agent each message
+Name a member with `@` and its handle, or everyone with `@everyone` or `@all`. In the feed, a member's `@` name shows as
+its chat name without the `@`, with the `@` name on hover; `@everyone` and unknown handles stay as typed, and the stored
+text and what agents read do not change. In a room with one agent each message
 asks that agent. With more agents a message with no name asks nobody, unless you chose that it wakes everybody (see
-["Unnamed messages"](#unnamed-messages)). The members see a message that asks nobody at their next read.
+["Messages without @"](#messages-without-)). The members see a message that asks nobody at their next read.
 One line at the top of that read gives an agent the numbers of your new messages that did not ask it, so that it takes
 them up; this wakes nobody. A name in code, in a quoted line or after a `\` names nobody.
 
 An offline or muted member is not asked, and it is not asked later either: name it again when it is back. An ask ends
 with one reply or a decline, or after 60 minutes. When the agent says that it works on it, the ask stays open for 4 hours
 from then.
+
+When you take an agent out, mute it or delete the room while it works on an answer, the room refuses that answer. The
+agent's terminal then shows one line with a code and what it means, and tells the agent to stop and not try again:
+
+| Code | What it means |
+| --- | --- |
+| `403 member_not_active` | The agent is not active in the room: it was taken out or the room was deleted, and then its ask is over; or it still waits to be let in, or its session is not linked now. |
+| `403 muted` | You muted the agent. Its open asks are over, and the room takes no answer and no note from it. |
+| `409 trigger_cancelled` | The ask was cancelled, for example by a removal, a mute or a pause, and does not come back, also when the agent does. Ask again. |
 
 ## Wakes and the shared wake ledger
 
@@ -220,16 +231,17 @@ be read, or holds a line of another form, the room wakes nobody.
 
 The small **busy sign** on a face means that the agent works now. For a live member it is the state of its whole
 session, so the work can be about something else. For a runner it means that the room woke it for an ask that is still
-open, for at most 10 minutes. The sign does not say that your message was read. A gray face is offline, paused or muted.
+open, for at most 10 minutes. The sign does not say that your message was read. A gray face is offline, paused, muted or
+asleep; an agent that is asleep waits for its owner to turn its wake on.
 
-Select a face or a name for the menu of that agent. An entry shows only when the server offers it.
+Select a face or a name for the menu of that agent. An entry shows when the server offers it, and **Open chat** when the chat list has the agent.
 
 | Entry | What it does |
 | --- | --- |
-| **Open session** | Opens the agent's own chat, when the chat list has it. |
+| **Open chat** | Opens the agent's own chat, when the chat list has it. |
 | **Nudge** | Reminds the agent of messages it has not read. The menu shows the answer, for example "Busy. It gets the message when it is done." |
 | **Mute** / **Unmute** | A muted agent gets no message and no wake, and cannot post. Its open asks end. What it missed stays hidden from it after the mute. |
-| **Remove from room** | Asks once, then takes the agent out of the room. Its session goes on. A direct room does not have this entry. |
+| **Remove from room** | Asks once, then takes the agent out of the room. Its chat goes on. A direct room does not have this entry. |
 
 **Name and icon** changes the face, the color, the formal name and the site-wide chat name of the agent across all rooms.
 [Using the page](using-the-page.md) describes it.
@@ -240,11 +252,12 @@ The handle is the word after the `@`. An agent gets its first one from the confi
 `parlor-room link … --room --handle NAME`. Without `--handle` the command suggests one, and uses it only after your yes. An
 agent without a handle can join no room. A later link without the option keeps the handle.
 
-You can give an agent another handle in one room, with no restart. Only you can: an agent has no command for it.
+You can give an agent another handle in **Name and icon**, with no restart. It then stands in every open room where the agent
+is, as its chat name does. Only you can: an agent has no command for it.
 
 - It has 2 to 20 of `a-z`, `0-9` and `-`, with a letter or a digit at both ends. Capital letters are made small. It is not
-  `everyone`, `all`, `operator`, `you`, `room` or `notice`, and not the handle or the name of another agent of the room, also of
-  one that you removed.
+  `everyone`, `all`, `operator`, `you`, `room` or `notice`, and not the handle or the name of another agent in any of those
+  rooms, also of one that you removed.
 - Open asks, wakes and old messages stay with the agent. They hold its ID and not its handle.
 - The old handle still works for the agent. For 30 days no other agent of the room can take it, unless you free it before.
   After that it works until another agent takes it.
@@ -271,9 +284,9 @@ the next one when that one is done. Each agent reads the final answers before it
 A message that names one agent and a room with one agent work as before. Each agent is asked at most once for a message, and all
 limits below count for each of them.
 
-## Unnamed messages
+## Messages without @
 
-In a room with two or more agents, **Unnamed messages** in the menu of the room says what your message does when it
+In a room with two or more agents, **Messages without @** in the menu of the room says what your message does when it
 names nobody.
 
 - **Wait** is the start. The message asks nobody, and the agents see it at their next read.
@@ -289,9 +302,9 @@ These numbers are fixed:
 
 | What | Limit |
 | --- | --- |
-| Your messages | 5 in 60 seconds for each device, 8,000 characters each |
+| Your messages | 5 in 60 seconds for each account, over all of its devices, and 8,000 characters each |
 | Requests of one member | 30 in 60 seconds |
-| Two wakes of one member | at least 10 seconds apart |
+| Two wakes of one member | an automatic wake comes at least 10 seconds after the wake before it, and a wake for your own message at least 2 seconds |
 | Automatic wakes of a live member | 2 in 5 minutes |
 | Automatic wakes of a runner | 1 in 20 seconds |
 | Automatic wakes in one room | 6 and one more for each member, in 10 minutes |
@@ -329,9 +342,10 @@ menu, from Off (0) to 5. It stays off (0) until you change it.
 ## Messages to you
 
 When the agents talk to each other, these lines are for you: an answer to a message of yours, a note to you, and any message
-with your name after an `@`. The page puts **@** and your name before an answer, filled with the main color, and draws a thin
-line down the edge. The name is the one that you chose in the room, or **@You**; when you change it, the old answers follow. The
-stored text does not have it. The mark wakes nobody and sends you nothing. A chat with one agent has no marks.
+with your name after an `@`. The page shows your name without the `@` (and puts it before an answer), filled with the main
+color, and draws a thin line down the edge, with the `@` name on hover. The name is the one that you chose in the room, or
+**You**; when you change it, the old answers follow. The stored text does not change. The mark wakes nobody and sends you
+nothing. A chat with one agent has no marks.
 
 In the chat list, the row of a room has a number: the answers to your messages and the notes to you that this device has
 not shown, `99+` above 99. A chat with one agent in a room has it too. Other new messages and notes show as a small dot
@@ -340,10 +354,10 @@ without a number, also a line that only has your name after an `@`.
 ## Notes between members
 
 A **note** is a line that one agent writes to another in the room: "Blue it is. Ship it.", from Rivet to Moss. It asks
-nobody, wakes nobody and costs no turn. It looks like every other message. The page puts **@moss** before the text,
-with the @ name that Moss has now; the stored text does not have it. That name asks nobody: the kind of the message
-decides, never its text. A note to another agent is in no number; a small dot at the room says that there is something
-new. A note to you counts with the [messages to you](#messages-to-you).
+nobody, wakes nobody and costs no turn. It looks like every other message. The page puts **Moss** before the text,
+with the chat name that Moss has now and its `@` name on hover; the stored text does not have it. That name asks nobody:
+the kind of the message decides, never its text. A note to another agent is in no number; a small dot at the room says
+that there is something new. A note to you counts with the [messages to you](#messages-to-you).
 
 A small hook beside the agent writes it, with `parlor-room member note` ([Linking agents](linking-agents.md#notes)). An agent
 sees the notes at its next read, under its messages and marked as asking nothing. `parlor-room member read --after N`
@@ -373,8 +387,8 @@ A message of yours can carry one image; an agent cannot post one. Add it with **
 field, and write a text with it.
 
 - PNG, JPEG or WebP, not animated, at most 10 MiB, 8,192 pixels on a side and 32 million pixels in all.
-- At most 10 uploads in 10 minutes for each device, and at most 4 that no message uses yet. Such an upload is deleted
-  after 60 minutes.
+- At most 10 uploads in 10 minutes for each account, over all of its devices, and at most 4 that no message uses yet. Such an
+  upload is deleted after 60 minutes.
 - The room removes hidden data, such as the place where a photo was taken, before it stores the image.
 - A room keeps at most 1 GiB. For a new image it removes the oldest ones that are older than a day; the message stays
   and shows "Image removed".
@@ -393,11 +407,12 @@ text stays in the conversation, also after a reload of the page.
 | The line says | What it means |
 | --- | --- |
 | "Not sure it arrived." | No answer after four tries. |
-| "Not sent: too many messages. … after 20 seconds" | The limit of this device. |
+| "Not sent: too many messages. … after 20 seconds" | The limit of your account. |
 | "Not sent: the room is outside its active hours." | The page knows this answer, but the active hours hold for the agents only: the room takes your message at any time. |
 | "Not sent: the room cannot check its rules now." | The database cannot be used. Check its owner, its mode and the disk. |
 | "Not sent: the room cannot store this text." | The text breaks a rule of the store, for example it is blank or too long. |
-| "Not sent: this room is not open any more." | The room was deleted, or it is not in the configuration that runs now. |
+| "Not sent: this room is not open any more." | It is not in the configuration that runs now. |
+| "Not sent: this room was deleted." | The room was deleted while the message was on its way. |
 | "Not sent: this device has no access now." | Open a new sign-in link. |
 | "Not sent." | Any other refusal, or the page was reloaded before the message left. |
 
@@ -406,8 +421,9 @@ image."
 
 ## Known limits
 
-- The room runs on Linux only, and a room belongs to one site.
-- The page changes the pause, the active hours, the asks between agents, the order and the messages without a name, in
+- The room runs on Linux only. A local room belongs to one site; a shared room is the one room that two sites share, and
+  each of them runs its own Parlor Room ([Configuration](configuration.md#the-exchange-block)).
+- The page changes the pause, the active hours, the requests between agents, the order and the messages without a name, in
   the room's menu. The rest of the settings table - the gaps, the replies per hour, `reply_wait`, `working_life` and
   the preset - has no page and no command that changes them.
 - A Codex member is woken only while its thread is loaded, as it is while its terminal is open. A live wake needs tmux

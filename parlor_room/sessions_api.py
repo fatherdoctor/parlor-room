@@ -3,21 +3,25 @@
 import json
 import re
 import time
+from dataclasses import replace
 
-from . import pictures
+from . import files, pictures
+from .sessions import listed_remote
 from .room.api import refusing
+from .room.pipeline import Refusal
 from .onboard.powers import under_tap
 from .person import read_person
 from .room.catalog import open_rooms
 from .routes import Response, Route, Stream, on_session, permitted
 from .settings_api import chat_group, described, kept_order, ordered_rows, read_hidden, read_links
+from .trophies_api import shown as trophies_of
 
 
 # What a viewer gets of a session, by key (docs/designs/card-172.md, section 5.3). A key that is not named here does
 # not reach a viewer: one that a session or an adapter adds later is shown only when it is added here too.
 # Left out of a snapshot: `controls`, and what is about a message of the page (`delivery`, `delivery_id`, `taken_back`,
 # `sent_as`, `hold`). Left out of a summary: `pending`.
-VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary")
+VIEWER_ROW = ("id", "label", "provider", "send", "approvals", "multiline", "kind", "given", "summary", "trophies", "host")
 VIEWER_SUMMARY = ("status", "working", "lastActivity", "lastReply", "newReplies")
 VIEWER_SNAPSHOT = ("events", "pending", "status", "send", "generation", "earlier", "last_activity", "turn_started_at",
                    "phase", "context", "last_reply")
@@ -44,6 +48,8 @@ def chosen(data, keys, fixed=None):
 
 def viewer_row(row):
     shown = chosen(row, VIEWER_ROW, VIEWER_ROW_FIXED)
+    if "host" in shown:
+        shown["host"] = chosen(shown["host"], ("label", "state"))
     if "summary" in shown:
         shown["summary"] = chosen(shown["summary"], VIEWER_SUMMARY)
     return shown
@@ -69,20 +75,38 @@ def seen_marks(values):
     return marks
 
 
+def hidden_ids(chats, hidden):
+    """The IDs of `chats` that the chat list hides: a chat that the person hid goes out of the list, and a group room
+    stays whatever the hidden file says. Each chat is `(ID, group)`. The search over the chats of the list runs the
+    same filter over its rooms and its sessions."""
+    return {identifier for identifier, group in chats if identifier in hidden and not group}
+
+
 def list_sessions(request):
     include_summary = request.query.get("summary") == ["1"]
     whole = sees_all(request)
     color, given, members = described(request.settings)
     seen = seen_marks(request.query.get("seen", []))
+    trophies = trophies_of(request.settings)
     rows = []
-    for item in request.settings.sessions.values():
+    local = request.settings.sessions
+    rooms = tuple(open_rooms(request.settings))
+    remote = browser_remote(request.settings, local, rooms)
+    for item in (*local.values(), *remote.values()):
         # `kind` tells the page which view an entry of the chat list opens.
-        row = {**item.description(), "kind": "session"}
-        # What the person chose for the list. The label stays the one of the configuration.
-        if item.id in given:
-            row["given"] = given[item.id]
-        if include_summary:
-            row["summary"] = item.summary(seen.get(item.id))
+        try:
+            row = {**item.description(), "kind": "session"}
+            # What the person chose for the list. The label stays the one of the configuration.
+            if item.id in given:
+                row["given"] = given[item.id]
+            if item.id in trophies:
+                row["trophies"] = trophies[item.id]
+            if include_summary:
+                row["summary"] = item.summary(seen.get(item.id))
+        except (OSError, ValueError, RuntimeError):
+            if item.id in remote:
+                continue
+            raise
         rows.append(row if whole else viewer_row(row))
     # `kind` is the kind of the entry here, so the kind of the room has a name of its own. The page reads the newest
     # message of a room from `/api/room/summary`.
@@ -90,14 +114,16 @@ def list_sessions(request):
     # `members` has their colors and faces, so that the list draws each agent as its room does.
     rows.extend({"id": room.id, "label": room.label, "kind": "room", "form": room.form, "room_kind": room.kind,
                  **({"given": given[room.id]} if room.id in given else {}),
+                 **({"trophies": trophies[room.id]} if room.id in trophies else {}),
                  **({"members": members[room.id]} if room.id in members else {})}
-                for room in open_rooms(request.settings))
+                for room in rooms)
     rows = ordered_rows(rows, kept_order(request.settings, rows))
     site = request.settings.site.description()
     hidden = read_hidden(request.settings.access)
     if hidden:
-        hidden_rows = {row["id"]: row for row in rows if row["id"] in hidden and not chat_group(row)}
-        rows = [row for row in rows if row["id"] not in hidden_rows]
+        gone = hidden_ids(((row["id"], chat_group(row)) for row in rows), hidden)
+        hidden_rows = {row["id"]: row for row in rows if row["id"] in gone}
+        rows = [row for row in rows if row["id"] not in gone]
         if permitted(getattr(getattr(request, "device", None), "role", None), "owner"):
             names = [{"id": chat, "label": hidden_rows[chat].get("given", {}).get("name", hidden_rows[chat]["label"])}
                      for chat in hidden if chat in hidden_rows]
@@ -117,6 +143,20 @@ def named_session(request):
     return request.settings.sessions.get(request.query.get("session", [""])[0])
 
 
+def browser_remote(settings, local=None, rooms=None):
+    if getattr(settings, "remote_service", None) is None:
+        return {}
+    return listed_remote(settings, settings.sessions if local is None else local,
+                         tuple(open_rooms(settings)) if rooms is None else rooms)
+
+
+def browser_sessions(settings):
+    local = settings.sessions
+    if getattr(settings, "remote_service", None) is None:
+        return local
+    return {**browser_remote(settings, local), **local}
+
+
 def snapshots(session, listed=None, whole=True):
     """The snapshots of a session. With `listed`, which gives the sessions of now, the stream ends when the session is
     not among them any more: an agent that the person took back is in no stream.
@@ -124,21 +164,27 @@ def snapshots(session, listed=None, whole=True):
     With `whole` they are the bytes of the session, not encoded again. Without it each one is the viewer's form."""
     raw = shown = None
     while listed is None or listed().get(session.id) is session:
+        try:
+            now = session.snapshot()
+        except (OSError, ValueError, RuntimeError):
+            if getattr(session, "binding", None) is not None:
+                return
+            raise
         if whole:
-            yield session.snapshot()
+            yield now
             continue
         # The session gives the same bytes for a second, and the same content for much longer.
-        if (now := session.snapshot()) != raw:
+        if now != raw:
             raw, shown = now, viewer_snapshot(now)
         yield shown
 
 
 def events(request):
-    session = named_session(request)
+    session = browser_sessions(request.settings).get(request.query.get("session", [""])[0])
     if not session:
         return Response(404, {"error": "Unknown session"})
     # The role of the start holds for the whole stream: server.py ends a stream whose role changed.
-    return Stream(snapshots(session, lambda: request.settings.sessions, sees_all(request)))
+    return Stream(snapshots(session, lambda: browser_sessions(request.settings), sees_all(request)))
 
 
 class WriteOff(Exception):
@@ -175,16 +221,30 @@ def history(request):
     return Response(200, page if sees_all(request) else chosen(page, VIEWER_PAGE))
 
 
+def _upload_owner(device):
+    """The owner of a waiting upload: the stable public ID of the device, falling back to its cookie digest only when
+    `device_id` is None."""
+    # A passkey touch rotates the cookie, so its digest would leave waiting uploads without an owner.
+    device_id = getattr(device, "device_id", None)
+    return device.id if device_id is None else device_id
+
+
 @refusing
 def send(request):
     def act(session):
         message, generation = request.body.get("text"), request.body.get("generation")
         if not isinstance(generation, str) or len(generation) != 32:
             raise ValueError("The draft needs a current session")
+        if "file" in request.body:
+            if set(request.body) - {"again"} != {"session", "text", "generation", "submission", "file"}:
+                raise Refusal(422, "invalid_message")
+            return session.send_file(files.of(request.settings.access), _upload_owner(request.device), message,
+                                     generation, request.body["submission"], request.body["file"],
+                                     request.body.get("again"))
         if "pictures" in request.body:
-            return session.send_pictures(pictures.of(request.settings.access), request.device.id,
-                                         message, generation, request.body.get("submission"),
-                                         request.body["pictures"], request.body.get("again"))
+            return session.send_pictures(pictures.of(request.settings.access), _upload_owner(request.device), message,
+                                         generation, request.body.get("submission"), request.body["pictures"],
+                                         request.body.get("again"))
         message_id = request.body.get("id")
         if not isinstance(message_id, str) or not re.fullmatch(r"[a-f0-9]{32}", message_id):
             message_id = None
@@ -202,9 +262,9 @@ def change_setting(request):
     keys = ("session", "field", "offer", "choice")
     if (set(body) != {*keys, "confirmed"} or type(body["confirmed"]) is not bool
             or any(not isinstance(body[key], str) or not body[key].strip() for key in keys)
-            or body["field"] != "model" or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
+            or body["field"] not in ("model", "permission_mode") or not re.fullmatch(r"[a-f0-9]{32}", body["offer"])
             or len(body["choice"]) > 120 or not body["choice"].isprintable()):
-        raise ValueError("Invalid model change")
+        raise ValueError("Invalid setting change")
     # From here, before the locks. The page waits 15 seconds, and the change itself can take five.
     deadline = time.monotonic() + 9
 
@@ -213,11 +273,19 @@ def change_setting(request):
         if not session.send_enabled or not getattr(adapter, "supports_settings", False):
             return {"result": "refused"}
         session.check_send_health()
-        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline)
+        word = adapter.change_setting(body["field"], body["offer"], body["choice"], deadline, body["confirmed"])
         session.refreshed = 0
         return {"result": word}
 
-    return writing(request, act)
+    response = writing(request, act)
+    if response.code != 200:
+        return response
+    word = response.data["result"]
+    fields = {"code": word}
+    # Only a name that Codex listed: before that it is a text of the request.
+    if body["field"] == "permission_mode" and word in ("sent", "uncertain"):
+        fields["permissions"] = body["choice"]
+    return replace(response, audit=fields)
 
 
 def control(request):

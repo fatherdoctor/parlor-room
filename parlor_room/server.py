@@ -12,20 +12,24 @@ import sys
 import threading
 import time
 from collections import deque
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakKeyDictionary
 
-from . import assets, link_health, logout_api, pictures, touch
+from . import assets, files, link_health, logout_api, pictures, touch
 from .access import COOKIE, SESSION_SECONDS, Access
 from .audit import audit
 from .enroll_limit import Limit
 from .logout_api import LOGOUT
 from .messages import MAX_JSON
 from .room.pipeline import Refusal
-from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
+from .routes import (CEREMONIES, ENROLL, FAILURES, PERMISSIONS, REMOTE_PERMISSIONS, ROLES, Blob, Device, Request, Response, Stream,
                      build_table, check_permissions, failure, load_table, permission_role, permission_touch, permitted)
+from .server_parts import (HISTORY_SCANS, HISTORY_WINDOW_SECONDS, STREAMS_PER_ACCOUNT, AccountStreams,
+                           HistoryLimits, _limits, _limits_guard, limits_of)
+from .server_more import ANONYMOUS, SignIn
 from .sessions_api import named_session
 
 
@@ -47,14 +51,7 @@ UPLOAD_PIECE = 64 * 1024
 UPLOADS_AT_ONCE = 2
 # Below the shared limit of 16, so one address cannot take every slot.
 PER_CLIENT_CONNECTIONS = 12
-# The scans of earlier messages one session allows in a window, for all devices together.
 HISTORY = "/api/history"
-HISTORY_SCANS = 4
-HISTORY_WINDOW_SECONDS = 2
-# The streams of one account, out of the eight of the site, for all its devices and all listeners together.
-STREAMS_PER_ACCOUNT = 3
-# The actor of a sign-in that failed: nobody is known yet.
-ANONYMOUS = "anonymous"
 UNAUTHORIZED = {"error": "Open a one-time Parlor Room link"}
 
 
@@ -66,9 +63,13 @@ def close_quietly(request):
         pass
 
 
-def api_table():
-    """The table of routes.py with the sign-out, whose cookie check and cookie are handled here as for ENROLL."""
-    return build_table([SimpleNamespace(__name__="routes.py", ROUTES=load_table()), logout_api])
+def api_table(remote=False):
+    """The primary route table, plus host management for a running remote service."""
+    modules = [SimpleNamespace(__name__="routes.py", ROUTES=load_table()), logout_api]
+    if remote:
+        from .remote import api
+        modules.append(api)
+    return build_table(modules)
 
 
 class ClientSlots:
@@ -126,62 +127,6 @@ class ClientSlots:
                 del self.counts[client]
 
 
-class HistoryLimits:
-    """Limit the history scans of each session: one scan reads up to 1 MiB under the lock its stream and sends need."""
-
-    def __init__(self):
-        # Not session.lock: a refusal must not wait for the scan that filled the window.
-        self.lock = threading.Lock()
-        self.scans = {}
-
-    def charge(self, session_id):
-        """Count one scan and return 0, or return the whole seconds to wait when the window is full."""
-        with self.lock:
-            now = time.monotonic()
-            scans = self.scans.setdefault(session_id, deque())
-            while scans and now - scans[0] >= HISTORY_WINDOW_SECONDS:
-                scans.popleft()
-            if len(scans) >= HISTORY_SCANS:
-                return max(1, math.ceil(HISTORY_WINDOW_SECONDS - (now - scans[0])))
-            scans.append(now)
-            return 0
-
-
-class AccountStreams:
-    """Count the open streams of each account, so that one person cannot hold every stream of the site."""
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.counts = {}
-
-    def acquire(self, account_id):
-        """Count one stream; False when the account has all of its own open."""
-        with self.lock:
-            count = self.counts.get(account_id, 0)
-            if count >= STREAMS_PER_ACCOUNT:
-                return False
-            self.counts[account_id] = count + 1
-            return True
-
-    def release(self, account_id):
-        with self.lock:
-            self.counts[account_id] -= 1
-            if not self.counts[account_id]:
-                del self.counts[account_id]
-
-
-_limits, _limits_guard = WeakKeyDictionary(), threading.Lock()
-
-
-def limits_of(access):
-    """The stream counts of the accounts and the counter of failed sign-ins of this access file. All listeners of a
-    site share them, as they share the list of `pictures.of`: a second address is no second set of tries."""
-    with _limits_guard:
-        if access not in _limits:
-            _limits[access] = SimpleNamespace(account_streams=AccountStreams(), enroll_limit=Limit())
-        return _limits[access]
-
-
 class Server(ThreadingHTTPServer):
     # A cold page opens a burst of short connections for separate assets.
     request_queue_size = 32
@@ -192,8 +137,10 @@ class Server(ThreadingHTTPServer):
                  history_limits=None, uploads=None, account_streams=None, enroll_limit=None):
         self.settings = settings
         # Before the socket opens: a table with a path named twice, or a route without a role, must stop the start.
-        self.routes = api_table()
-        check_permissions(self.routes)
+        remote = getattr(settings, "remote_service", None) is not None
+        self.routes = api_table(remote)
+        self.permissions = {**PERMISSIONS, **REMOTE_PERMISSIONS} if remote else PERMISSIONS
+        check_permissions(self.routes, self.permissions)
         shared = limits_of(settings.access)
         self.account_streams = account_streams or shared.account_streams
         self.enroll_limit = enroll_limit or shared.enroll_limit
@@ -209,6 +156,9 @@ class Server(ThreadingHTTPServer):
         # After the bind: a second server that cannot have the port must not end the open sends of the first.
         self.swept = time.monotonic()
         self.keep_pictures(pictures.of(settings.access).start)
+        self.keep_files(files.of(settings.access).start)
+        # A direct Codex connection writes its copies as this account, and no gate has to run there.
+        pictures.owner_sweeps()()
 
     def service_actions(self):
         """`serve_forever` calls this about twice a second."""
@@ -221,6 +171,9 @@ class Server(ThreadingHTTPServer):
             self.swept = time.monotonic()
             # On a thread of its own, because this one accepts the connections.
             threading.Thread(target=self.keep_pictures, args=(pictures.of(self.settings.access).sweep,), daemon=True).start()
+            threading.Thread(target=self.keep_files, args=(files.of(self.settings.access).sweep,), daemon=True).start()
+            # A new step sweeps at its first call.
+            threading.Thread(target=pictures.owner_sweeps(), daemon=True).start()
 
     def server_close(self):
         # A server that could not bind closes too, before it has looked.
@@ -235,6 +188,14 @@ class Server(ThreadingHTTPServer):
             step()
         except Refusal:
             print("Parlor Room cannot use its list of pictures", file=sys.stderr)
+
+    @staticmethod
+    def keep_files(step):
+        """The same for the list of the files, which has a line of its own."""
+        try:
+            step()
+        except Refusal:
+            print("Parlor Room cannot use its list of files", file=sys.stderr)
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
@@ -348,7 +309,7 @@ class Server(ThreadingHTTPServer):
         print(f"Parlor Room connection failed ({reason})", file=sys.stderr)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(SignIn, BaseHTTPRequestHandler):
     # The action word of the audit record that this request still owes, and who asked. A handler serves one request.
     post_audit = None
     actor = {}
@@ -468,7 +429,7 @@ class Handler(BaseHTTPRequestHandler):
         """Whether the role reaches the route. The row has the key under which the route itself was found, so no other
         method, query or body finds a row with a lower role."""
         # Only a table that a test replaced by hand can hold a route without a row: it asks for the highest role.
-        minimum = permission_role(PERMISSIONS.get((self.command, url.path))) or ROLES[-1]
+        minimum = permission_role(self.server.permissions.get((self.command, url.path))) or ROLES[-1]
         if permitted(principal.role, minimum):
             return True
         self.answer(self.not_allowed(route))
@@ -538,15 +499,31 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(429, {"error": "Too many history requests", "retry_after": wait}, retry_after=wait)
         return not wait
 
+    def wants_event_stream(self):
+        """Whether the request asked for an event stream, as browser EventSource does."""
+        accepted = ",".join(self.headers.get_all("Accept", [])).split(",")
+        return any(part.split(";", 1)[0].strip().lower() == "text/event-stream" for part in accepted)
+
+    def stream_limit(self):
+        """Tell a browser EventSource that no stream slot is free, without holding one; other clients keep 503."""
+        if not self.wants_event_stream():
+            self.json_response(503, {"error": "Too many streams"})
+            return
+        self.headers_for(200, "text/event-stream; charset=utf-8")
+        self.end_headers()
+        try:
+            self.wfile.write(b"retry: 2000\n\nevent: too_many_streams\ndata: {}\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
     def events(self, snapshots, principal):
         # The account first: a person at their own limit takes no stream of the site, not even for a moment.
         if not self.server.account_streams.acquire(principal.account_id):
-            self.json_response(503, {"error": "Too many streams"})
-            return
+            return self.stream_limit()
         try:
             if not self.server.streams.acquire(blocking=False):
-                self.json_response(503, {"error": "Too many streams"})
-                return
+                return self.stream_limit()
             try:
                 self.stream(snapshots, lambda: self.stands_for(self.principal(), principal))
             except OSError:
@@ -607,7 +584,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def upload(self, url, route, principal):
         """Check, read and handle the body of a bytes route. The length, the type and a free slot are checked before the read."""
-        length = self.declared_length(route.max_bytes)
+        length = self.declared_length(route.max_line + route.max_bytes)
         if length is None:
             return Response(413, {"error": "body_too_large"}, audit={"code": "body_too_large"})
         content_type = self.headers.get_content_type()
@@ -617,7 +594,10 @@ class Handler(BaseHTTPRequestHandler):
             return Response(503, {"error": "Too many uploads"}, audit={"code": "too_many_uploads"})
         # Held until the handler is done with the bytes, not only while they arrive.
         try:
-            request = self.checked_request(url, raw=self.raw_body(length), content_type=content_type)
+            raw = self.raw_body(length, route)
+            if raw is None:
+                return Response(413, {"error": "body_too_large"}, audit={"code": "body_too_large"})
+            request = self.checked_request(url, raw=raw, content_type=content_type)
             # The read can take long enough for the device to be revoked or its role to change. The device was
             # made after the read, so its fields are the look of now.
             refusal = self.moved(principal, request.device, route)
@@ -641,7 +621,8 @@ class Handler(BaseHTTPRequestHandler):
         length = int(lengths[0])
         return length if 0 < length <= limit else None
 
-    def raw_body(self, length):
+    def raw_body(self, length, route):
+        """The bytes of the body, or None when its first line shows that the content after it is over the limit."""
         # A signed-in upload that holds one of the upload slots is past the read phase: no new connection closes it.
         if not self.server.cancel_deadline():
             raise ValueError("The request body is incomplete")
@@ -649,6 +630,12 @@ class Handler(BaseHTTPRequestHandler):
         pieces = []
         left = length
         try:
+            if route.max_line:
+                pieces.append(self.rfile.readline(min(route.max_line, left)))
+                left -= len(pieces[0])
+                # The declared length holds the line too, so only now the size of the content is known.
+                if left > route.max_bytes:
+                    return None
             while left:
                 piece = self.rfile.read(min(UPLOAD_PIECE, left))
                 if not piece:
@@ -720,7 +707,7 @@ class Handler(BaseHTTPRequestHandler):
                     if refusal:
                         self.answer(refusal)
                         return
-                    if permission_touch(PERMISSIONS.get((self.command, url.path))):
+                    if permission_touch(self.server.permissions.get((self.command, url.path))):
                         response = touch.authorize(
                             request, route, url.path, self.json_bytes, actor=principal, token=self.session_token(),
                             proofs=self.headers.get_all(touch.HEADER, []), peer=self.client_address[0],
@@ -731,48 +718,3 @@ class Handler(BaseHTTPRequestHandler):
                         self.answer(route.handler(request))
         except FAILURES as exc:
             self.answer(failure(exc))
-
-    def place_taken(self, peer):
-        """Take the place of a sign-in try in the two throttles, of the peer and of the site. False: the answer 429
-        is sent. The peer is the address of the connection: no header names it."""
-        wait = self.server.enroll_limit.reserve(peer)
-        if wait:
-            self.json_response(429, {"error": "Too many sign-in attempts", "retry_after": wait}, retry_after=wait,
-                               result="throttled")
-        return not wait
-
-    def ceremony(self, url, route):
-        """One step of a passkey ceremony, without a cookie. As for the enrollment, a try takes its place before the
-        key or the passkey is looked at, and a refusal (401) keeps it: guesses at the same moment cannot all pass."""
-        self.actor = {"actor_id": ANONYMOUS}
-        body = self.body(route.max_bytes)
-        peer = self.client_address[0]
-        if not self.place_taken(peer):
-            return
-        response = route.handler(self.checked_request(url, body, peer=peer))
-        if response.code != 401:
-            self.server.enroll_limit.give_back(peer)
-        if response.token:
-            # The person who signed in, by the IDs of the access file.
-            self.name_actor(self.settings.access.principal(response.token))
-        self.json_response(response.code, response.data, token=response.token, fields=response.audit,
-                           result="throttled" if response.code == 429 else None)
-
-    def enroll(self):
-        """Redeem a sign-in key. A try takes its place before the key is looked at, and only a success gives it back,
-        so guesses at the same moment cannot all pass."""
-        self.actor = {"actor_id": ANONYMOUS}
-        offered = self.body().get("key")
-        peer = self.client_address[0]
-        if not self.place_taken(peer):
-            return
-        # The cookie of this browser goes too: a link for another account ends the old session in the same write.
-        token = self.settings.access.redeem(offered, previous=self.session_token())
-        if not token:
-            # One body for a key that is unknown, used, expired or of a disabled account: a guess learns nothing.
-            self.json_response(401, {"error": "Enrollment link expired or was already used"})
-            return
-        self.server.enroll_limit.give_back(peer)
-        # The new device made no request yet: the record of a success names no actor.
-        self.actor = {}
-        self.json_response(200, {"ok": True}, token)

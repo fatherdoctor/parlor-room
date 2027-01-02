@@ -5,6 +5,10 @@ from here, with the open transaction `tx` of `store.transaction(room_id)`. Each 
 `gates`, a namespace with one attribute per module, so a test runs the real order over a fake of every gate
 (tests/room_fakes.py). `real_gates()` gives the modules of this package.
 
+`external_post` is the one order that opens no transaction: it is a part of the inbox's transaction for one
+envelope of the other site (docs/designs/v05-exchange-room.md, section 3.8). Its words come from the records of
+the exchange, which hold names and numbers and no logic.
+
 This file imports no other room module at load time, so every module can import `Refusal` and the shared records
 from here. The records are those of the design, section 4.7: a new field has a default and stands last, so code
 that builds a record by position still works.
@@ -15,6 +19,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from types import SimpleNamespace
 
+from ..exchange import records as exchange_records
 from ..site_config import OPERATOR_ID
 
 
@@ -31,6 +36,8 @@ HUMAN_POST_LIMIT, HUMAN_POST_WINDOW = 5, 60
 ROOM_WAKE_LIMIT, ROOM_WAKE_WINDOW = 6, 600
 # Notes of one member, and how long the same words to the same member are one note.
 NOTE_LIMIT, NOTE_WINDOW = 30, 3600
+# The `site` of a `Principal` of the other site of an exchange room; every other one is "local".
+OUTSIDE_SITE = exchange_records.MEMBER_SITES[1]
 
 
 class Refusal(Exception):
@@ -121,6 +128,26 @@ class PostContext:
     ref_id: str | None = None
     reason: str | None = None
     to: str | None = None
+
+
+@dataclass(frozen=True)
+class ExternalContext:
+    """One message of the other site on its way into an exchange room, after the inbox allowed its envelope.
+
+    `sender` is the confirmed outside member: its ID is `out.<crossing ID>` and its site is "outside", both from
+    the pairing and the roster of this site, never from the envelope. `msg_id`, `kind`, `body` and the reference
+    are those of the envelope, and `sent` is the sender's clock, which only the freshness of an ask reads. There is
+    no field for a standing, a trigger, an image, an outcome or a mention list: such a message has none.
+    """
+
+    room_id: str
+    sender: Principal
+    msg_id: str
+    body: str
+    kind: str = "message"
+    sent: int | None = None
+    ref_kind: str | None = None
+    ref_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -318,6 +345,97 @@ def member_note(gates, ctx):
         gates.store.Notes.trim(tx)
         gates.store.Notes.count(tx, notes=1)
     return stored
+
+
+def outside_id(room, member_id):
+    """Only exchange rooms reserve the crossing ID form. Local session IDs may share its prefix."""
+    prefix = exchange_records.OUTSIDE_PREFIX
+    return (getattr(room, "exchange", None) is not None and isinstance(member_id, str)
+            and member_id.startswith(prefix) and exchange_records.CROSSING_ID.fullmatch(member_id[len(prefix):]) is not None)
+
+
+def external_asks(gates, tx, ctx, stored, deliveries):
+    """Step 3 of `external_post`: open the triggers of the source `external` that this message may open; return
+    their IDs. Everything that is not a clear yes opens nothing, and the message stays text.
+
+    Only a final message of an outside operator can ask, and only while its `sent` is at most 15 minutes from this
+    site's clock, in either direction. Who is asked is the answer of the exchange gate `gates.exchange_asks(tx,
+    stored, sender, sent)`: the IDs of the local members whose owner allowed asks, that the body names as
+    `@<this site>/<handle>` (or with `@everyone` where the room allows that from outside), and for which the
+    external-ask numbers have room. That gate reads the grant in this transaction, and it is the only place that
+    knows it. Gates without it open nothing. `triggers.open` then checks the stored message and the member again.
+    """
+    sender = ctx.sender
+    if sender.role != "operator" or ctx.kind != "message":
+        return []
+    sent = ctx.sent
+    fresh = exchange_records.ASK_FRESH_SECONDS
+    # Only a comparison that holds is a yes: NaN fails it, and a number of any size is compared without arithmetic.
+    if type(sent) not in (int, float) or not tx.now - fresh <= sent <= tx.now + fresh:
+        return []
+    asks = getattr(gates, "exchange_asks", None)
+    if not callable(asks):
+        return []
+    asked = asks(tx, stored, sender, sent)
+    if not isinstance(asked, (list, tuple)):
+        return []
+    # A grant cannot override a mute or an unclear delivery decision.
+    visible = {row.member_id for row in deliveries if row.state == "staged" and not row.offline}
+    opened = []
+    for member_id in dict.fromkeys(value for value in asked if isinstance(value, str)):
+        if member_id not in visible or outside_id(tx.room, member_id):
+            continue
+        trigger_id = gates.triggers.open(tx, member_id, stored.seq, sender.member_id,
+                                         exchange_records.TRIGGER_SOURCE)
+        if trigger_id is not None:
+            opened.append(trigger_id)
+    return opened
+
+
+def external_post(gates, tx, ctx):
+    """Store one message of the other site in an exchange room; return its `Stored` (exchange design, section 3.8).
+
+    It runs inside the transaction `tx` of `inbox.take`, after the inbox checked the envelope, the sender and the
+    border, so the message, its deliveries, its trigger and the inbox's own rows commit or roll back together.
+    The order:
+
+    1. `store.append`, with the sender `out.<crossing ID>`, its role, no standing, and the envelope's kind, body
+       and reference. A repeat of the same sender and `msg_id` returns the stored message and stops before it;
+       the same `msg_id` with another body refuses, as for every post.
+    2. `fanout.stage`, with the sender whose site is "outside": one delivery row for each local member.
+    3. `external_asks`: at most the triggers of the source `external`.
+    4. The caller commits, and only then calls `external_wake`.
+
+    What this order does not have is the point of it. No `rate.charge` of `human_post`: the border counted the
+    message, and it is no post of a person of this site. No `images.attach`: no image crosses. No
+    `triggers.consume`: the sender holds no trigger here and answers none. No `triggers.handoff`: a name in the
+    text hands nothing on. No standing: the message is information and never the word of this site's operator.
+    """
+    sender = ctx.sender
+    # Before anything is read or written: only a member of the other site enters here, and only in a room that
+    # has an exchange. A local sender has its own order, with its own gates.
+    if (not isinstance(sender, Principal) or sender.site != OUTSIDE_SITE
+            or sender.role not in exchange_records.MEMBER_ROLES
+            or not outside_id(tx.room, sender.member_id)
+            or ctx.kind not in exchange_records.MESSAGE_KINDS
+            or tx.room.id != ctx.room_id):
+        raise Refusal(403, "member_auth_refused")
+    duplicate = gates.store.find_duplicate(tx, sender.member_id, ctx.msg_id, ctx.body)
+    if duplicate is not None:
+        return duplicate
+    # 1.
+    stored = gates.store.append(tx, Message(sender.member_id, sender.role, ctx.msg_id, ctx.body, kind=ctx.kind,
+                                            standing=None, ref_kind=ctx.ref_kind, ref_id=ctx.ref_id))
+    # 2.
+    deliveries = gates.fanout.stage(tx, stored, sender)
+    # 3.
+    external_asks(gates, tx, ctx, stored, deliveries)
+    return stored
+
+
+def external_wake(gates, ctx, stored):
+    """Step 4 of `external_post`, after the commit of the inbox and outside any transaction."""
+    signal_wake(gates, ctx.room_id, stored.seq)
 
 
 def member_decline(gates, ctx):

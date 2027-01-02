@@ -97,6 +97,19 @@ test("the picker finds a handle with a hyphen, a label and a chat name, and leav
   assert.deepEqual(found("@agy-c", near), ["agy-c1", "agy-c"], "a longer handle can still follow");
 });
 
+test("the picker offers the local member and not the one of the other site with the same handle", async () => {
+  const { choicesFor, mentionAt } = await picker();
+  const local = { ...agy, id: "rivet", handle: "rivet", label: "Rivet", site: "local" };
+  const outside = { ...local, id: "out.3b7a0e94d1c5", site: "outside" };
+  const ids = (text, members) => choicesFor(mentionAt(text, text.length), { ...three, members })
+    .map(({ handle, member }) => [handle, member?.id]);
+  for (const members of [[local, outside], [outside, local]]) {
+    assert.deepEqual(ids("@rive", members), [["rivet", "rivet"]]);
+    assert.deepEqual(ids("@", members), [["rivet", "rivet"], ["everyone", undefined]]);
+  }
+  assert.deepEqual(ids("@rive", [outside]), [], "nobody here has the handle");
+});
+
 test("the picker finds a member by the formal name of the chat list", async () => {
   const { choicesFor, mentionAt } = await picker();
   const named = withMember("claude-a", { list_name: "Review desk" });
@@ -164,7 +177,7 @@ test("a row shows both names when the chat name and the formal name differ", asy
     await open();
     assert.equal(await rows.first().locator(".name").textContent(), "Reviewer", "the chat name on the first line");
     assert.equal(await rows.first().locator(".provider").textContent(), "Formal desk", "the formal name on the second");
-    assert.equal(await rows.nth(1).locator(".provider").textContent(), "Codex agent", "the provider words when they agree");
+    assert.equal(await rows.nth(1).locator(".provider").textContent(), "Agent", "the kind word when they agree");
   }, { snapshot: withMember("claude-a", { list_name: "Formal desk" }) });
 });
 
