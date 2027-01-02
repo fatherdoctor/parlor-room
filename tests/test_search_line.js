@@ -23,6 +23,8 @@ test("the preview drops the pipes of table rows and keeps the pipes of a command
       "name size tide 12 then run ls | sort"],
     ["a table whose divider was cut off", "…ebb | 10 | | flow | 11 | | ", "tide", " | 12 | Then run ls | mytool",
       "…ebb 10 flow 11 tide 12 Then run ls | mytool"],
+    ["two complete rows without a divider", "| ebb | 10 | | ", "tide", " | 12 | Then run foo | bar",
+      " ebb 10 tide 12 Then run foo | bar"],
     ["a table cut inside its divider", "Run ls | wc on the ", "tide", ": | name | size | | --- | ---…",
       "Run ls | wc on the tide: name size …"],
   ];

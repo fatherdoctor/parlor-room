@@ -92,7 +92,10 @@ function tables(text) {
     // Text can stand in front of a header only, and then the divider is what the cut left behind the boundary.
     const begin = /^\|[\s:|-]*…$/.test(text.slice(starts[0])) ? guessStart(from, starts[0], 0) : from;
     if (text.slice(from, to).trimEnd().endsWith("|")) return [[begin, to]];
-    if (starts.length === 1) return [[begin, guessEnd(starts[0], to, counts[0])]];
+    if (starts.length === 1) {
+      const complete = /^\s*\|/.test(text.slice(from, starts[0]));
+      return [[begin, complete ? Math.min(rowsEnd(starts[0], counts[0]), to) : guessEnd(starts[0], to, counts[0])]];
+    }
     // A row between two boundaries is whole. An empty cell looks like a boundary too, so the longest row counts.
     const size = Math.max(...counts);
     let end = starts[0];
