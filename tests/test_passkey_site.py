@@ -201,5 +201,55 @@ class PasskeyStoryTests(Agents):
         self.assertEqual((status, states()["wren"]), (200, "allowed"), body)
 
 
+@unittest.skipUnless(shutil.which(DEFAULT_OPENSSL), "requires openssl")
+class OptionsWhereTheFileCannotSay(PasskeySite):
+    """What the options of a sign-in answer where the site has no mode to say: the access file is damaged, or it is
+    not private, so that no word of it is trusted.
+
+    The page offers the passkey sign-in only where the site says `passkey`: it reads 409 `link_mode` as "no passkey
+    here" and keeps the words of a link (parlor_room/web/access/sign-in.js, `isPassing`). Neither may answer as a
+    refusal of a passkey, which the page would draw as "That passkey is not known here."."""
+
+    def record_of_the_last(self):
+        """The audit record of the last request of the options."""
+        return next(row for row in reversed(self.records()) if row["action"] == "passkey_options")
+
+    def test_no_passkey_is_offered_where_the_mode_cannot_be_had(self):
+        # A new site is in link mode, and the file says so.
+        self.assertEqual((self.access.mode(), self.access.private()), ("link", True))
+        status, body = self.call(OPTIONS, {})[:2]
+        self.assertEqual((status, body), (409, {"error": "link_mode"}))
+        record = self.record_of_the_last()
+        self.assertEqual((record["result"], record["code"]), ("refused", "link_mode"))
+
+        self.turn_on()
+        status, body = self.call(OPTIONS, {})[:2]
+        self.assertEqual((status, body["purpose"]), (200, "sign-in"))
+
+        whole = self.access.path.read_bytes()
+        for name, content in (("half of the JSON", whole[:len(whole) // 2]),
+                              ("not JSON at all", b'{"accounts": ['),
+                              ("a record with no mode", b'{"schema": 3}')):
+            with self.subTest(name):
+                self.access.path.write_bytes(content)
+                self.assertIsNone(self.access.mode())
+                status, body = self.call(OPTIONS, {})[:2]
+                self.assertEqual((status, body), (409, {"error": "link_mode"}), name)
+                record = self.record_of_the_last()
+                self.assertEqual((record["result"], record["code"]), ("refused", "mode"), name)
+                # The answer reads the file and writes no byte of it: only `parlor-room key` repairs it.
+                self.assertEqual(self.access.path.read_bytes(), content, name)
+
+        # The other cause of a mode that cannot be had: a folder that others can write admits nobody, so the mode is
+        # never asked for. The answer is the same, and the file is the one the site cannot trust.
+        self.access.path.parent.chmod(0o777)
+        self.addCleanup(self.access.path.parent.chmod, 0o700)
+        self.assertIs(self.access.private(), False)
+        status, body = self.call(OPTIONS, {})[:2]
+        self.assertEqual((status, body), (409, {"error": "link_mode"}))
+        record = self.record_of_the_last()
+        self.assertEqual((record["result"], record["code"]), ("refused", "mode"))
+
+
 if __name__ == "__main__":
     unittest.main()
