@@ -467,22 +467,31 @@ class Join:
         self.write("session.json", self.bridge() if self.codex else self.terminal(), helper=True)
 
     def offers_permissions(self):
-        """True while the helper of this link binds the private producer socket of the page answers: Claude Code, and
-        the page of another account. Its path is the longest of the sockets of the link."""
+        """True when this link can have the private producer socket of the page answers: Claude Code, and the page of
+        another account. Its path is the longest of the sockets of the link."""
         return self.agent.program == "claude" and separated(self.place.uid, os.geteuid())
+
+    def site_folder(self):
+        """The folder of a `--site` link: the person named it, and no grant gives a shorter one to fall back on. It must
+        hold the sockets that the link uses. The producer socket is one of them only while the page answers are on:
+        without it the helper still serves the messages, and `permissions on` looks at its path by itself."""
+        answers = self.offers_permissions() and os.path.lexists(self.record.path(PERMISSIONS_MARK))
+        name = f"{self.record.id}-{'read' if self.codex else 'write'}" + ("-permission" if answers else "")
+        path = self.place.links / name
+        if len(os.fsencode(path)) > MAX_SOCKET:
+            cure = f", or first run: parlor-room permissions off {short(self.record.name)}" if answers else ""
+            raise Stop(f"{path} is too long for a Unix socket, which takes at most {MAX_SOCKET} bytes. "
+                       f"Choose a shorter folder for the site, and run join again{cure}")
+        return self.place.links
 
     def sockets_folder(self):
         """A folder of this account that the grant covers. The one with the conversations comes last."""
         grant, links = self.place.grant, self.place.links
+        if grant is None:
+            return self.site_folder()
         # A link that can offer page permissions needs the room for the producer socket of the hook as well, and
         # that path is the longest of the link. The folder must hold the whole of it.
         longest = f"{self.record.id}-write" + ("-permission" if self.offers_permissions() else "")
-        if grant is None:
-            # The `--site` link: the person named its folder, and no grant gives a shorter one to fall back on.
-            if self.offers_permissions() and len(os.fsencode(links / longest)) > MAX_SOCKET:
-                raise Stop(f"{links / longest} is too long for a Unix socket, which takes at most {MAX_SOCKET} "
-                           f"bytes. Choose a shorter folder for the site, and run join again")
-            return links
         first = socket_folder()
         roots = sorted(map(Path, grant.roots), key=lambda root: not self.codex
                        and Path(self.agent.conversation).is_relative_to(os.path.realpath(root)))
