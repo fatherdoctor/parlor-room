@@ -120,6 +120,8 @@ class ValueTests(unittest.TestCase):
             ("ASCII control", "a\nb", False),
             ("C1 control", "a\u0085b", False),
             ("bidi override", "one\u202etwo", False),
+            ("one joiner in a Persian word", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", True),
+            ("two joiners in a row", "\u0645\u06cc\u200c\u200c\u062e\u0648\u0627\u0647\u0645", False),
             ("lone joiner", "\u200d", False),
             ("blank", "\u00a0\u3000", False),
         )
