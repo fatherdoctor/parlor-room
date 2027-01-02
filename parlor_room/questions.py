@@ -55,7 +55,10 @@ OPTION_KEYS = frozenset(("value", "label", "description"))
 LINK_KEYS = frozenset(("address", "host"))
 # A host as an entry names it: lower case, no scheme, no port and no user part.
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
-SUBDIVISION_FLAG = re.compile(r"(\U0001f3f4)[\U000e0061-\U000e007a]+\U000e007f")
+# The three subdivision flags that Unicode recommends (gbeng, gbsct, gbwls). Any other tag run could hide text.
+SUBDIVISION_FLAG = re.compile(
+    r"(\U0001f3f4)\U000e0067\U000e0062(?:\U000e0065\U000e006e\U000e0067|\U000e0073\U000e0063\U000e0074"
+    r"|\U000e0077\U000e006c\U000e0073)\U000e007f")
 
 
 # Every function above `_is_number` is written for this repository: the limits, the buttons of each kind, the shape of
