@@ -17,6 +17,7 @@ import test_touch_acts
 from parlor_room import registry
 from parlor_room.link_health import Seen
 from parlor_room.onboard import find, join, member_files, powers, start_agent, units
+from parlor_room.room.wake_first import FirstNote
 from parlor_room.transcript import process_start
 from passkey_site import PasskeySite
 from test_registry import Room
@@ -199,6 +200,43 @@ class RepairTests(PasskeySite):
                 with patch.object(find, "read_process", return_value=process):
                     row = self.row()
                 self.assertEqual((row.get("can_repair"), row.get("repair")), (True, "connect") if known else (False, None))
+
+    def test_a_repair_proves_no_transcript_that_was_not_proven(self):
+        self.register()
+        self.allow()
+        transcript, session = Path(self.agent.conversation), self.record.path("session.json")
+        transcript.write_text(json.dumps({"sessionId": self.identifier, "timestamp": "2020-01-01T00:00:00.000Z"}) + "\n")
+        again = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(again.wait)
+        self.addCleanup(again.kill)
+        agents = [self.agent, replace(self.agent, pid=again.pid, start_ticks=process_start(again.pid))]
+
+        def note():
+            return FirstNote(session, self.record.path("wake.stamp"), transcript)
+
+        def proven():
+            with transcript.open("rb") as source:
+                info = os.fstat(source.fileno())
+                return note().pin(source.fileno(), (info.st_dev, info.st_ino), self.identifier) is not None
+
+        # The time of the registration, its note, and whether the file counts: before the repair and after it.
+        for saved, state, proof, known in ((time.time(), None, {}, True), (1, None, {}, False),
+                                           (time.time(), "open", {}, False),
+                                           (time.time(), "proven", {"file": [1, 1]}, False)):
+            for error, end in ((join.Stop("no helper"), "refused"), (None, "done")):
+                with self.subTest(saved=saved, state=state, end=end):
+                    os.utime(session, (saved, saved))
+                    Path(note().path).unlink(missing_ok=True)
+                    if state:
+                        note().write(state, **proof)
+                    self.assertEqual(proven(), known)
+                    process, file = json.loads(self.path.read_bytes())["owner_process"], session.stat().st_ino
+                    self.found = [agent for agent in agents if member_files.process_of(agent) != process]
+                    self.helper.side_effect = error
+                    self.assertEqual(self.post("connect")[0], 200)
+                    self.finish(end)
+                    self.assertNotEqual((session.stat().st_ino, session.stat().st_mtime), (file, saved))
+                    self.assertEqual(proven(), known)
 
     def test_choice_is_bound_to_live_process(self):
         self.register()

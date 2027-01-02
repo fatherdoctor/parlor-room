@@ -15,6 +15,7 @@ from .. import registry
 from ..config_store import write_atomic
 from ..link_health import REPAIRED, SENTENCES
 from ..room.pipeline import Refusal
+from ..room.wake_first import FirstNote
 from ..routes import Response
 from . import find, join, member_files, powers, start_agent, units
 
@@ -354,6 +355,52 @@ def launch(link, check):
     return fits[0]
 
 
+def first_note(link):
+    return FirstNote(link.record.path("session.json"), link.record.path("wake.stamp"), link.transcript)
+
+
+def first_proof(link):
+    """What the registration of now proves of its transcript (`room/wake_first.py`), without the names of the two, or
+    None when there is nothing to keep. The helper has ended, so nobody else writes the note."""
+    first = first_note(link)
+    note = first.read()
+    if note is None:
+        # A helper that ended between its note and its registration left the note from before in the new one.
+        before = (member_files.read_private(first.path) or {}).get("before")
+        if isinstance(before, dict) and all(before.get(key) == value for key, value in first.about.items()):
+            note = before
+    if note is not None:
+        return {key: value for key, value in note.items() if key not in (*first.about, "before")}
+    if link.record.program != "claude":
+        return None
+    try:
+        fd = os.open(link.transcript, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        identity, session = (info.st_dev, info.st_ino), Path(link.transcript).stem
+        if first.pin(fd, identity, session) is None:
+            return {"state": "open"}
+        return {"state": "proven", "session": session, "file": list(identity)}
+    finally:
+        os.close(fd)
+
+
+def put_session(link, value, proof):
+    """Write `session.json` and let the note of the first wake name the new file. Else the repair would make a
+    transcript proven only because the registration is newer now."""
+    def ready(info):
+        first = first_note(link)
+        before = first.read()
+        first.about["registration"] = [info.st_dev, info.st_ino, info.st_mtime_ns]
+        if before is not None:
+            before.pop("before", None)
+        first.write(**proof, **({} if before is None else {"before": before}))
+
+    member_files.put(link.record.path("session.json"), value, None if proof is None else ready)
+
+
 def reconnect(link, agent, check):
     """Use Join's terminal registration and keeper, never its enrollment or grant paths."""
     task = join.Join(agent, [agent], link.place)
@@ -363,8 +410,13 @@ def reconnect(link, agent, check):
     session = task.terminal()
     before = {name: record.read(name) for name in ("member.json", "session.json", "helper.json")}
     check()
+    proof, replaced = None, False
     try:
-        task.write("session.json", session, helper=True)
+        if before["session.json"] != session:
+            join.end_helper(record.id)
+            proof = first_proof(link)
+            replaced = True
+            put_session(link, session, proof)
         task.write("member.json", {**before["member.json"], "owner_process": process})
         task.mark()
         check()
@@ -375,6 +427,8 @@ def reconnect(link, agent, check):
     except Exception:
         # A keeper left running with a provisional pin could write it later on its own.
         join.end_helper(record.id)
-        for name, old in before.items():
-            member_files.put(record.path(name), old)
+        if replaced:
+            put_session(link, before["session.json"], proof)
+        for name in ("member.json", "helper.json"):
+            member_files.put(record.path(name), before[name])
         raise
