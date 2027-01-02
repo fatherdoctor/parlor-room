@@ -183,7 +183,7 @@ class StatusTests(ApiCase):
                 with self.subTest(route=route, removed=removed):
                     self.assertEqual({seq: (row["sender_site"], row["origin_n"], row["crossed"])
                                       for seq, row in shown["external"].items()},
-                                     {str(older): ("south", 3, 0), str(newer): ("west", 3, 0)})
+                                     {str(older): ("south", 3, 0), str(newer): ("west", 3, 1)})
                     self.assertEqual(shown["external"][str(older)], mark)
                     self.assertEqual(shown["partner"]["slug"], "west")
                     self.assertEqual(shown["outbound"], {str(own["seq"]): {"state": "published"}})

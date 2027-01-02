@@ -51,11 +51,13 @@ class Arrival:
         result = self.site.inbox.take(fakes.ROOM, *offer, pair=self.site.pair)
         if result in records.VERDICTS_SETTLING:
             row = self.site.seen[offer.origin, offer.epoch, offer.n]
+            seen = {}
             if result == "taken" and row["type"] == "message":
                 message = Message(records.OUTSIDE_PREFIX + row["sender"], "agent", secrets.token_hex(16),
                                   self.payload["body"])
                 row["seq"] = store.append(self.tx, message).seq
-            self.save("exchange_seen", row)
+                seen = self.payload["seen"]
+            self.save("exchange_seen", dict(row, seen_epoch=seen.get("epoch"), seen_n=seen.get("n")))
         return result
 
     def send(self, name="message", **fields):

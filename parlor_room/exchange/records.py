@@ -130,7 +130,7 @@ TABLES = {
     "exchange_partner": Table("roster", ("pair", "confirmed", "release", "formats", "features", "takes"),
                               ("pair",)),
     "exchange_seen": Table("inbox", ("pair", "origin", "epoch", "n", "digest", "type", "sender", "sender_site",
-                                     "hop", "verdict", "seq", "sent", "taken_at"),
+                                     "hop", "verdict", "seq", "sent", "taken_at", "seen_epoch", "seen_n"),
                            ("pair", "origin", "epoch", "n")),
     "exchange_streams": Table("inbox", ("pair", "origin", "epoch", "need", "newest_verified", "state",
                                         "held_why", "held_n", "oldest_offered", "newer"), ("pair", "origin", "epoch")),
