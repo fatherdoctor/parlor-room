@@ -83,7 +83,7 @@ class TranscriptPatchTests(unittest.TestCase):
 
 class ClockStepBackReceiptTests(unittest.TestCase):
     def test_a_clock_that_steps_back_still_proves_the_send(self):
-        base = time.time()
+        base = 5_000_000.0
 
         def row_at(seconds):
             """A Claude user row for "Kite" with its timestamp `seconds` from the clock now."""
@@ -99,9 +99,10 @@ class ClockStepBackReceiptTests(unittest.TestCase):
             #                     # than the margin after the record, and the jump the record shows opens the floor
             (0.0, -10.0, False),   # no jump to see: a record from well before the send stays refused
             (100.0, -50.0, False),  # a record more than RECEIPT_CLOCK_STEP below the send proves nothing, even so
+            (300.0, 300.0, False), # a matching row cannot excuse a five-minute rollback
         )
         for sent, recorded, proves in cases:
-            with self.subTest(sent=sent, recorded=recorded):
+            with self.subTest(sent=sent, recorded=recorded), patch.object(time, "time", return_value=base):
                 self.assertIs(transcript.matches_receipt(row_at(recorded), "claude", "Kite", base + sent), proves)
         # A row with no readable timestamp proves the send by its text alone, as the old reading did.
         plain = {"type": "user", "message": {"role": "user", "content": "Kite"}}

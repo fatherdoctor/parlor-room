@@ -640,6 +640,8 @@ def matches_receipt(row, provider, message, sent_at):
     if recorded is None:
         return True
     now = time.time()
+    if sent_at - now > RECEIPT_CLOCK_STEP:
+        return False
     # A wall clock that steps back between the send and the record makes `recorded` read as before `sent_at`. While
     # the clock at the look is behind the send, the jump is observable: the record may then read behind the send by
     # at most `RECEIPT_CLOCK_STEP`. Once the stepped clock catches up with the send, the jump is no longer observable
