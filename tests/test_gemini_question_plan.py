@@ -1,5 +1,6 @@
 """Synthetic agy screens through the gate, the relay and the transcript adapter."""
 
+import json
 import os
 import select
 import signal
@@ -150,6 +151,7 @@ class GeminiQuestions(unittest.TestCase):
                              "  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip", rows[-1]]),
             "write in": screen([*rows[:7], "> 4. Write-in...", "  Your answer:", "  enter Submit · esc Back", rows[-1]]),
             "clipped": screen(rows[2:]),
+            "clipped hint and header": screen([*rows[3:-2], "  ↑/↓ Navi", rows[-1]]),
             "edge": menus.changed(question(), rows[5], "  2. " + "x" * 75),
             "masked": menus.changed(question(), rows[5], "  2. " + value),
             "two digits": menus.changed(question(), rows[6], "  10. Green"),
@@ -163,6 +165,8 @@ class GeminiQuestions(unittest.TestCase):
                 _, view = self.view(panel)
                 self.assertFalse(view["pending"])
                 self.assertFalse(view["send"])
+                if name == "clipped hint and header":
+                    self.assertTrue(view["status"].startswith("Gemini waits"))
                 self.assertFalse(self.terminal.keys)
         self.version.return_value = "1.5.31"
         self.assertFalse(self.view(question())[1]["pending"])
@@ -176,6 +180,15 @@ class GeminiQuestions(unittest.TestCase):
             self.assertTrue(view["send"])
 
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "needs process handles")
+    def test_no_end_offer_without_a_transcript_record(self):
+        self.enterContext(patch("parlor_room.terminal_owner.process_command", return_value=("agy", ["agy"])))
+        self.enterContext(patch("parlor_room.gemini_terminal.os.readlink", return_value="agy"))
+        self.transcript.write_text("")
+        _, view = self.view(overlay(80))
+        self.assertTrue(view["status"].startswith("Gemini waits"))
+        self.assertNotIn("controls", view)
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "needs process handles")
     def test_confirmed_end_checks_the_live_offer_and_waits_for_exit(self):
         # No signal leaves this stand-in. The registered process in this fixture is the test runner.
         send = self.enterContext(patch.object(signal, "pidfd_send_signal"))
@@ -183,14 +196,21 @@ class GeminiQuestions(unittest.TestCase):
         poll = self.enterContext(patch.object(select, "poll")).return_value
         command = self.enterContext(patch("parlor_room.terminal_owner.process_command"))
         self.enterContext(patch("parlor_room.gemini_terminal.os.readlink", return_value="agy"))
-        for case in ("exit", "timeout", "screen", "process", "off", "disabled", "transcript", "generation", "lock"):
+        record = {"type": "USER_INPUT", "step_index": 1, "status": "DONE",
+                  "content": "<USER_REQUEST>Pick a color?</USER_REQUEST>"}
+        for case in ("exit", "clipped", "timeout", "screen", "process", "off", "disabled", "transcript", "generation", "lock"):
             with self.subTest(case):
+                self.transcript.write_text(json.dumps(record) + "\n")
                 send.reset_mock()
-                poll.poll.side_effect = [[], [(1, select.POLLIN)] if case == "exit" else []]
+                exited = case in ("exit", "clipped")
+                poll.poll.side_effect = [[], [(1, select.POLLIN)] if exited else []]
                 command.return_value = ("agy", ["agy"])
-                panel = question() if case == "timeout" else overlay(80)
+                panel = overlay(80)
                 if case == "timeout":
-                    panel = menus.changed(panel, "  3. Green", "  3. Green…")
+                    panel = menus.changed(question(), "  3. Green", "  3. Green…")
+                elif case == "clipped":
+                    rows = question().rows
+                    panel = screen([*rows[3:-2], "  ↑/↓ Navi", rows[-1]])
                 adapter, view = self.view(panel)
                 self.gate.last_escape = 0
                 value = view["controls"]["stop"]
@@ -212,7 +232,7 @@ class GeminiQuestions(unittest.TestCase):
                 elif case == "generation":
                     self.gate.generation = "changed"
                 args = ("stop", "!" + value[1:], view["generation"])
-                if case == "exit":
+                if exited:
                     adapter.control(*args)
                     self.assertEqual(opened.call_args.args, (self.gate.owner_pid,))
                     with self.assertRaises(ValueError):
@@ -220,7 +240,7 @@ class GeminiQuestions(unittest.TestCase):
                 else:
                     with self.assertRaises(MessageError):
                         adapter.control(*args)
-                if case in ("exit", "timeout"):
+                if exited or case == "timeout":
                     send.assert_called_once_with(poll.register.call_args.args[0], signal.SIGTERM)
                 else:
                     self.assertFalse(send.called)

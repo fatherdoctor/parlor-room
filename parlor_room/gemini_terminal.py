@@ -449,6 +449,8 @@ def menu_identity(gate, request=None):
         return None
     with source:
         info = os.fstat(source.fileno())
+    if not info.st_size:
+        return None
     return (instance, gate.tmux_identity, gate.probe_tag, gate.pane, gate.pane_pid, gate.pane_ticks, size,
             info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
             hashlib.sha256(json.dumps(look).encode()).digest())

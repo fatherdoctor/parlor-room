@@ -251,7 +251,14 @@ def waiting_menu(lines):
     rule = next((i for i in range(len(rows) - 1, 0, -1) if not rows[i].strip(RULE)), None)
     hint = rows[-2].startswith(("  ↑/↓ Navigate", "  enter Submit · esc Back"))
     question = rule is not None and rows[rule - 1] == "Question"
-    return (question or hint) and (rows[-1].startswith("esc to cancel") or hint and question)
+    if rows[-1].startswith("esc to cancel"):
+        start = rule + 1 if rule is not None else 0
+        body = rows[start:-1]
+        # A clipped panel can lose its header and key hint while leaving the prompt and write-in row.
+        clipped = (any(re.match(r"Question [1-9][0-9]*/[1-9][0-9]*: ", row) for row in body)
+                   and any(re.fullmatch(r"(?:> |  )[1-9][0-9]*\. Write-in\.\.\.", row) for row in body))
+        return question or hint or clipped
+    return hint and question
 
 
 def read_question(lines, columns, version):
