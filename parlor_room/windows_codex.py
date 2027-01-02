@@ -54,6 +54,7 @@ FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 IO_REPARSE_TAG_AF_UNIX = 0x80000023
 ATTRIBUTE_TAG_INFO, REMOTE_PROTOCOL_INFO = 9, 13
+ERROR_ACCESS_DENIED = 5
 ERROR_INVALID_PARAMETER = 87
 DRIVE_FIXED = 3
 DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
@@ -86,7 +87,9 @@ WINSOCK = load_winsock() if windows_pipe.WINDOWS else None
 def unix_address(path):
     raw = path.encode()
     if len(raw) >= SOCKET_PATH_BYTES:
-        raise ValueError("The Codex socket path is too long for Windows")
+        raise ValueError(f"The Codex socket path is too long for Windows: it takes {len(raw)} bytes in UTF-8, and at "
+                         f"most {SOCKET_PATH_BYTES - 1} fit. Let Codex use a socket with a shorter path on a local "
+                         "disk, and set app_socket to that path")
     if b"\0" in raw:
         raise ValueError("The Codex socket path holds a zero byte")
     return UnixAddress(AF_UNIX, raw)
@@ -312,6 +315,21 @@ def open_socket(path, deadline):
             raise
 
 
+def check_address(path):
+    """Refuse a path that cannot fit into a socket address, before the bridge serves. Loading Codex cannot repair that.
+
+    The address holds the real path, as in `open_socket`, and that can be longer or shorter than the path as written.
+    Codex may make the folder later, and its other faults can be repaired while the bridge runs. So a folder that does
+    not open now is no reason to stop: the path then counts as written, and each connection checks it again.
+    """
+    path = Path(path)
+    real = LITERAL + str(path)
+    with contextlib.suppress(OSError, ValueError):
+        with private_folder(path.parent, windows_pipe.process_identity(os.getpid()).sid) as folder:
+            real = str(folder / path.name)
+    unix_address(socket_paths(real)[0])
+
+
 class ReadOnlyWebSocket(UnixWebSocket):
     """The app-server transport, limited to READ_METHODS whatever its caller asks for."""
 
@@ -444,6 +462,16 @@ def check_config(config):
     return config
 
 
+def pipe_advice(error):
+    """What the owner can do when Windows does not create the pipe."""
+    problem = f"Could not create the pipe of the bridge: {error}. "
+    # Windows reports a taken name as one of these, but it can deny access for other reasons too.
+    if getattr(error, "winerror", None) in (ERROR_ACCESS_DENIED, windows_pipe.ERROR_PIPE_BUSY):
+        return problem + ("The name may be in use. Check whether another copy of the bridge already runs. If you need "
+                          "both, set another read_pipe here and the same one in the console session")
+    return problem + "Correct the problem that Windows reports, and start the bridge again"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Share one Codex conversation, read-only, on a named pipe.")
     parser.add_argument("config", type=Path)
@@ -452,14 +480,20 @@ def main():
         config = check_config(json.loads(args.config.read_text(encoding="utf-8")))
         check_name(config["read_pipe"])
         check_local(config["app_socket"])
+        check_address(config["app_socket"])
         adapter = WindowsCodexAdapter(config["app_socket"], config["thread"])
     except (OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     if ctypes.windll.shell32.IsUserAnAdmin():
         parser.error("Run the bridge without administrator rights")
-    with contextlib.closing(adapter), PipeServer(config["read_pipe"]) as server:
-        while True:
-            serve_one(server, adapter)
+    with contextlib.closing(adapter):
+        try:
+            pipe = PipeServer(config["read_pipe"])
+        except OSError as exc:
+            parser.error(pipe_advice(exc))
+        with pipe as server:
+            while True:
+                serve_one(server, adapter)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@ import { currentLook } from "../looks.js";
 import { isDirect } from "../room-feed/direct.js";
 import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
 import { html, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
-import { AgentList, FAILED, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal, roomsState } from "./new-room.js";
+import { AgentList, FAILED, NOT_READ, RoomsDialog, ask, change, deletedHere, loadRooms, refreshUntil, refusal,
+  roomsState } from "./new-room.js";
 
 // The menu stands outside the view of the room, so the open part is in the store.
 const actSlice = createSlice("ui.room-act", { roomId: null, act: null });
@@ -235,31 +236,41 @@ export function RoomEntries() {
 
 // --- Agents ---
 
-// `alone` is true when one agent was in the room before: only then the rule of the @ is new.
+// `alone` is true when one agent was in the room before: only then the rule of the @ is new. The answer has a `handle` only
+// when the agent has another @ name in this room than its usual one.
 function joined(name, answer, alone) {
+  const handle = text(answer?.handle) ? ` Its @ name in this room is @${answer.handle}.` : "";
   const open = answer?.open_asks;
   const asks = open > 0 ? ` and will not answer the ${open} ${open === 1 ? "ask that is" : "asks that are"} open. Ask again to include it.` : ".";
   const both = alone && answer?.needs_mention === true ? " Two agents are here now. Write @name or @everyone to ask." : "";
-  return `${name} joined. It starts at the newest message${asks}${both}`;
+  return `${name} joined.${handle} It starts at the newest message${asks}${both}`;
 }
 
 function Agents({ roomId, members, snapshot, onClose }) {
-  const { sessions, read } = useStore(roomsState);
+  const { sessions, read, state, line } = useStore(roomsState);
   const dialog = useRef(null);
+  const [failed, setFailed] = useState(false);
   // What the person ticked and the stream does not show yet, and the words under a row. Both have one value for each ID.
   const [wanted, setWanted] = useState({});
   const [notes, setNotes] = useState({});
   const sent = useRef(new Set());
-  useLayoutEffect(() => { void loadRooms(); }, []);
+  useLayoutEffect(() => { void loadRooms().then(answer => setFailed(answer === null)); }, []);
+  // The list is missing and should be there. An older server ("none") has no list, and an earlier list stays in use.
+  const unread = !read && (state === "off" || (failed && state !== "none"));
 
   const inRoom = new Map(members.map(member => [member.id, member]));
   const listed = new Set(sessions.map(({ id }) => id));
+  const out = Array.isArray(snapshot.removed) ? snapshot.removed.filter(agent => typeof agent?.id === "string") : [];
   // A runner is no session, and an older server has no list: then the room itself says who was taken out.
-  const removed = !read && Array.isArray(snapshot.removed) ? snapshot.removed.filter(agent => typeof agent?.id === "string") : [];
+  const removed = read ? [] : out;
+  // The list has the usual @ name of an agent. The room has the one that counts here, also for an agent that was taken out,
+  // and until the stream shows a new agent the answer of its add has it.
+  const here = new Map([...out, ...members].map(({ id, handle }) => [id, handle]));
+  const handleOf = ({ id, handle }) => text(here.get(id)) ?? text(notes[id]?.handle) ?? handle;
   const all = [...sessions, ...members.filter(({ id }) => !listed.has(id)).map(member => ({ ...member, state: "ready" })),
     ...removed.filter(({ id }) => !inRoom.has(id))];
   // A member looks here as it does in the room.
-  const rows = useMembers({ members: all.map(row => ({ ...row, profile: inRoom.get(row.id)?.profile ?? row.profile })) })
+  const rows = useMembers({ members: all.map(row => ({ ...row, handle: handleOf(row), profile: inRoom.get(row.id)?.profile ?? row.profile })) })
     .map(row => inRoom.has(row.id) ? { ...row, face: inRoom.get(row.id).face, color: inRoom.get(row.id).color } : row);
   const isIn = id => wanted[id] ?? inRoom.has(id);
 
@@ -275,14 +286,14 @@ function Agents({ roomId, members, snapshot, onClose }) {
     if (sent.current.has(id)) return setNotes(current => ({ ...current }));
     const name = memberName(row);
     const alone = rows.filter(other => other.id !== id && isIn(other.id)).length === 1;
-    const note = (words, refused = false) => setNotes(current => ({ ...current, [id]: { words, refused } }));
+    const note = (words, refused = false, handle = null) => setNotes(current => ({ ...current, [id]: { words, refused, handle } }));
     sent.current.add(id);
     setWanted(current => ({ ...current, [id]: on }));
     note("");
     try {
       const answer = await ask(`/api/room/${on ? "add" : "remove"}`, { room: roomId, member: id });
       sent.current.delete(id);
-      note(on ? joined(name, answer, alone) : `${name} left the room.`);
+      note(on ? joined(name, answer, alone) : `${name} left the room.`, false, on ? answer?.handle : null);
     } catch (error) {
       sent.current.delete(id);
       settle(id);
@@ -292,8 +303,10 @@ function Agents({ roomId, members, snapshot, onClose }) {
 
   return html`
     <${RoomsDialog} dialog=${dialog} title="Agents" onClose=${onClose}>
-      <${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))} notes=${notes} onTick=${tick}
-        locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />
+      ${unread && html`<p role="alert">${NOT_READ}${state === "off" && line ? ` ${line}` : ""}</p>`}
+      ${(rows.length > 0 || !unread) && html`<${AgentList} rows=${rows} ticked=${new Set(rows.map(({ id }) => id).filter(isIn))}
+        notes=${notes} onTick=${tick}
+        locked=${new Set(members.filter(({ kind }) => kind === "runner").map(({ id }) => id))} />`}
       <div class="actions"><button type="button" class="secondary" onClick=${() => dialog.current.close()}>Close</button></div>
     </${RoomsDialog}>
   `;

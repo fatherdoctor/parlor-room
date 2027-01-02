@@ -2,9 +2,13 @@
 // No typed text is lost when the sign-in ends or when a chat leaves the list, and a held sending key presses once. Every
 // route is answered here, and no request leaves the test. Every name and every text is invented.
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
-const { serveApp } = require("./web_source.js");
+const vm = require("node:vm");
+const { pathToFileURL } = require("node:url");
+const { declarations, moduleScript, serveApp, web } = require("./web_source.js");
 
 const origin = "http://localhost";
 const POST = "parlor-room:room-post:desk";
@@ -22,6 +26,7 @@ const roomSnapshot = (extra = {}) => ({
 
 // `server.signedIn` false refuses every request. Until then a message to a chat or to a room is not taken unless `acceptSend` is set.
 async function withPage(run, touch = false) {
+  const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   try {
     const context = await browser.newContext({
@@ -51,7 +56,8 @@ async function withPage(run, touch = false) {
     await context.route(`${origin}/**`, route => {
       const { pathname } = new URL(route.request().url());
       if (!pathname.startsWith("/api/")) return serveApp(route, pathname);
-      // A site without passkeys and without the route of the person.
+      if (pathname === "/api/me" && server.me && server.signedIn) return route.fulfill({ json: server.me });
+      // By default the site has no passkeys and no route for the person.
       if (pathname === "/api/me" || pathname.startsWith("/api/passkey/")) return route.fulfill({ status: 404, json: { error: "none" } });
       if (!server.signedIn) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
       if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions: server.sessions } });
@@ -101,6 +107,291 @@ async function withPage(run, touch = false) {
   } finally {
     await browser.close();
   }
+}
+
+// Each opening gets its own session map and stream. Only browser storage survives.
+function openChat(localStorage, generation) {
+  const sent = [];
+  const listeners = {};
+  const env = {
+    localStorage, crypto, active: rivet, states: new Map(), message: { focus() {} },
+    document: {}, source: null, setTimeout() {}, clearTimeout() {},
+    renderFooter() {}, renderSessions() {}, renderEvents() {}, showOwnMessage() {}, emptyOutbox() {},
+    addToOutbox: (_, text) => sent.push(text),
+    EventSource: class { addEventListener(name, fn) { listeners[name] = fn; } },
+  };
+  vm.runInNewContext(moduleScript("lib/device-prefs.js") + "\n" + declarations([
+    "newSessionState", "connectSession", "STALL_MS", "editDraft", "sendMessage", "sendBlockReason",
+    "keepStaleDraft", "STALE_DRAFT", "STALE_DRAFT_KEPT",
+  ]), env);
+  const state = env.newSessionState(rivet.id);
+  env.states.set(rivet.id, state);
+  env.message.value = state.draft;
+  env.connectSession();
+  if (generation) listeners.snapshot({ data: JSON.stringify(snapshot({ generation, events: [{ ...first, id: generation }] })) });
+  return {
+    type(text) { env.message.value = text; env.editDraft(); },
+    send: env.sendMessage, field: env.message, sent,
+  };
+}
+
+// A browser store this Node process can stand in for: the page reads the two stores by their global names.
+const memoryStorage = (entries = []) => {
+  const values = new Map(entries);
+  return {
+    get length() { return values.size; },
+    key: index => [...values.keys()][index] ?? null,
+    getItem: name => values.has(name) ? values.get(name) : null,
+    setItem: (name, value) => values.set(name, String(value)),
+    removeItem: name => values.delete(name),
+    clear: () => values.clear(),
+  };
+};
+
+// The identity page, loaded from its own files: the tab draft moves to the browser store only when both stores name
+// the person. A missing import or a reversed condition stops the move, and the answer below shows it.
+test("the page moves the tab draft into the browser store when it loads", async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "parlor-room-me-"));
+  fs.writeFileSync(path.join(folder, "package.json"), '{"type": "module"}');
+  for (const name of ["core", "lib", "vendor"]) fs.cpSync(path.join(web, name), path.join(folder, name), { recursive: true });
+  const WHO = JSON.stringify(["kite", "owner", 1]);
+  const local = memoryStorage();
+  const session = memoryStorage([["parlor-room-whose", WHO], ["parlor-room:draft:rivet", "First"]]);
+  globalThis.localStorage = local;
+  globalThis.sessionStorage = session;
+  const ask = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, status: 200,
+    json: async () => ({ account: "kite", role: "owner", revision: 1, capabilities: ["read", "write", "administer"] }) });
+  try {
+    const { loadMe } = await import(pathToFileURL(path.join(folder, "core/me.js")).href);
+    await loadMe();
+    assert.equal(local.getItem("parlor-room:draft:rivet"), "First", "the tab draft moves to the browser store");
+    assert.equal(session.getItem("parlor-room:draft:rivet"), null);
+    assert.equal(session.getItem("parlor-room-whose"), WHO);
+    assert.equal(local.getItem("parlor-room-whose"), WHO);
+  } finally {
+    globalThis.fetch = ask;
+    delete globalThis.localStorage;
+    delete globalThis.sessionStorage;
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// The two page modules call the draft helpers by name: the session list reads and saves chat drafts, the identity page
+// moves the tab copies. An import that loses one of them breaks the page at its first load.
+test("the page modules import the draft helpers they call", () => {
+  const namesOf = (file, from) => {
+    const source = fs.readFileSync(path.join(web, file), "utf8");
+    const found = source.match(new RegExp(`import \\{([^}]*)\\} from "${from}";`));
+    return found ? found[1].split(",").map(name => name.trim()) : [];
+  };
+  const sessions = namesOf("sessions/ui-sessions.js", "../lib/device-prefs.js");
+  for (const name of ["clearDrafts", "readChatDraft", "saveChatDraft", "savedRoomDrafts"]) {
+    assert.ok(sessions.includes(name), `the session list imports ${name}`);
+  }
+  assert.ok(namesOf("core/me.js", "../lib/device-prefs.js").includes("moveChatDrafts"), "the identity page imports moveChatDrafts");
+});
+
+// The old names of the draft store keep their promise for chats: the text comes back as text, and the record stays
+// inside the storage. A broken record shows nothing. The real module, loaded as the page loads it.
+test("the old draft names keep the chat text, and the record stays out of the box", async () => {
+  const { readDraft, saveDraft } = await import(pathToFileURL(path.join(web, "lib/device-prefs.js")).href);
+  const storage = memoryStorage();
+  const words = '{"looks": "like JSON"}';
+  saveDraft("rivet", words, false, storage);
+  const raw = storage.getItem("parlor-room:draft:rivet");
+  assert.ok(raw.startsWith("\0draft:1:"), "the chat draft is saved as a record");
+  assert.equal(JSON.parse(raw.slice("\0draft:1:".length)).text, words);
+  assert.equal(readDraft("rivet", false, storage), words);
+  saveDraft("rivet", "", false, storage);
+  assert.equal(storage.getItem("parlor-room:draft:rivet"), null);
+  assert.equal(readDraft("rivet", false, storage), "");
+  // A record that is broken shows nothing: not its text, and not the metadata of the record.
+  storage.setItem("parlor-room:draft:rivet", "\0draft:1:{\"text\": 7}");
+  assert.equal(readDraft("rivet", false, storage), "", "a broken record leaves the box empty");
+});
+
+// A state of one chat, as the page makes it: the same environment the reload tests below run.
+const draftState = (storage, names) => {
+  const env = {
+    localStorage: storage, crypto, states: new Map(), active: rivet, message: { value: "" },
+    document: {}, source: null, setTimeout() {}, clearTimeout() {},
+    renderFooter() {}, renderSessions() {}, renderEvents() {}, showOwnMessage() {}, emptyOutbox() {},
+    addToOutbox() {}, EventSource: class { addEventListener() {} },
+  };
+  vm.runInNewContext(moduleScript("lib/device-prefs.js") + "\n" + declarations(names), env);
+  return env;
+};
+
+// A saved draft comes back with its text, and with the generation the record carries. Older pages saved plain text:
+// its generation stays unknown, so the normal Send check asks for confirmation.
+test("a saved draft restores its text, and its generation when the record carries one", () => {
+  const storage = memoryStorage();
+  const env = draftState(storage, ["newSessionState"]);
+  env.saveChatDraft("rivet", "Recorded words", "gen-9", undefined, storage);
+  const recorded = env.newSessionState("rivet");
+  assert.equal(recorded.draft, "Recorded words");
+  assert.equal(recorded.draftGeneration, "gen-9");
+  storage.setItem("parlor-room:draft:moss", "Old words");
+  const plain = env.newSessionState("moss");
+  assert.equal(plain.draft, "Old words");
+  assert.equal(plain.draftGeneration, undefined);
+});
+
+// One tab keeps the writes it owns and yields the others': a generation change re-saves only while it owns the write,
+// an emptied box removes only its own record, an edit takes the write again, and a state the sign-out dropped saves
+// nothing.
+test("the draft of one tab keeps the writes it owns, and yields the others'", () => {
+  const storage = memoryStorage();
+  const env = draftState(storage, ["newSessionState"]);
+  const state = env.newSessionState("rivet");
+  env.states.set("rivet", state);
+  state.generation = "gen-1";
+  state.draftGeneration = "gen-1";
+  state.draft = "Words";
+  const first = storage.getItem("parlor-room:draft:rivet");
+  assert.ok(first, "typing saves the draft");
+  assert.equal(state.draftSaved, true);
+  // A generation change re-saves the text with the new generation, while it owns the write.
+  state.draftGeneration = "gen-2";
+  const second = storage.getItem("parlor-room:draft:rivet");
+  assert.notEqual(second, first);
+  assert.equal(JSON.parse(second.slice("\0draft:1:".length)).generation, "gen-2");
+  // Another tab's write stays, also when the generation changes or the box empties.
+  env.saveChatDraft("rivet", "Other words", "gen-1", undefined, storage);
+  const other = storage.getItem("parlor-room:draft:rivet");
+  state.draftGeneration = "gen-3";
+  assert.equal(storage.getItem("parlor-room:draft:rivet"), other);
+  state.draft = "";
+  assert.equal(storage.getItem("parlor-room:draft:rivet"), other);
+  // An edit takes the write again.
+  state.draft = "Words again";
+  const held = storage.getItem("parlor-room:draft:rivet");
+  assert.ok(held);
+  // A state the sign-out dropped saves nothing.
+  env.states.delete("rivet");
+  state.draft = "Late words";
+  assert.equal(storage.getItem("parlor-room:draft:rivet"), held);
+});
+
+// A message the server refuses with a sentence comes back into the box. Its text becomes the draft of the conversation
+// it was sent to, and the box keeps it after a reload: without the draft write, only the visible field holds it.
+test("a message that comes back to the box becomes its draft with the conversation it was sent to", () => {
+  const storage = memoryStorage();
+  const env = draftState(storage, ["newSessionState", "backToBox"]);
+  const state = env.newSessionState("rivet");
+  env.states.set("rivet", state);
+  state.generation = "gen-1";
+  state.draftGeneration = "gen-1";
+  state.draft = "Words\nagain";
+  // The send took the text out of the box, and the server refused it.
+  env.message.value = "Words\nagain";
+  state.draft = "";
+  env.message.value = "";
+  const copy = { text: "Words\nagain", generation: "gen-2" };
+  state.outbox = [copy];
+  assert.equal(env.backToBox(rivet, state, copy, "The agent takes one line."), true);
+  assert.equal(state.draft, "Words\nagain");
+  assert.equal(env.message.value, "Words\nagain");
+  assert.deepEqual(state.outbox, []);
+  const raw = storage.getItem("parlor-room:draft:rivet");
+  assert.ok(raw, "the text comes back as the saved draft");
+  const record = JSON.parse(raw.slice("\0draft:1:".length));
+  assert.equal(record.text, "Words\nagain");
+  assert.equal(record.generation, "gen-2");
+});
+
+for (const [name, generation, newer, original = "first"] of [
+  ["same conversation", "first"],
+  ["changed conversation", "second"],
+  ["no original snapshot", "first", undefined, null],
+  ["another tab edits", "first", "New question"],
+  ["another tab rewrites the same text", "first", "Question"],
+  ["another tab edits before confirmation", "second", "New question"],
+]) {
+  test(`saved chat draft after reload with ${name}`, () => {
+    const data = new Map();
+    const storage = {
+      getItem: name => data.get(name) ?? null,
+      setItem: (name, value) => data.set(name, value),
+      removeItem: name => data.delete(name),
+    };
+    openChat(storage, original).type("Question");
+    const tab = openChat(storage, generation);
+    if (newer) {
+      const other = openChat(storage, generation);
+      other.type("Editing");
+      other.type(newer);
+    }
+    if (generation !== original) {
+      tab.send();
+      assert.deepEqual(tab.sent, []);
+      assert.equal(tab.field.value, "Question");
+    }
+    tab.send();
+    assert.deepEqual(tab.sent, ["Question"]);
+    assert.equal(openChat(storage, generation).field.value, newer ?? "");
+  });
+}
+
+const upgrades = [
+  { name: "matching tab", expected: "First" },
+  { name: "newer browser edit", edit: "Second", expected: "Second" },
+  { name: "missing tab owner", owner: null, expected: "" },
+  { name: "changed tab owner", owner: "moss", expected: "" },
+  { name: "failed write and retry", fail: true, expected: "First" },
+];
+
+for (const { name, owner = "kite", edit, fail, expected } of upgrades) {
+  test(`chat draft after an update with a ${name}`, async () => {
+    await withPage(async ({ server, open }) => {
+      server.me = { account: "kite", role: "owner", revision: 1, capabilities: ["read", "write", "administer"] };
+      const { page, field, ready, emit } = await open("rivet");
+      const reload = async () => {
+        await page.reload();
+        await ready("rivet");
+        await emit(snapshot());
+      };
+      if (edit) await field.fill(edit);
+      await page.evaluate(({ owner, edit, fail }) => {
+        if (!edit) localStorage.clear();
+        if (owner) sessionStorage.setItem("parlor-room-whose", JSON.stringify([owner, "owner", 1]));
+        else sessionStorage.removeItem("parlor-room-whose");
+        sessionStorage.setItem("parlor-room:draft:rivet", "First");
+        if (fail) sessionStorage.setItem("failOnce", "yes");
+      }, { owner, edit, fail });
+      if (fail) {
+        await page.addInitScript(() => {
+          if (!sessionStorage.getItem("failOnce")) return;
+          sessionStorage.removeItem("failOnce");
+          const save = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (name, value) {
+            if (this === localStorage && name === "parlor-room:draft:rivet") throw new DOMException("", "QuotaExceededError");
+            save.call(this, name, value);
+          };
+        });
+        await reload();
+        assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:draft:rivet")), "First");
+      }
+      await reload();
+      assert.equal(await field.inputValue(), expected);
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("parlor-room:draft:rivet")), null);
+      if (expected) {
+        if (!edit) {
+          // The old tab stored only text, so the first press must keep it for review.
+          await field.press("Enter");
+          assert.equal(await field.inputValue(), expected);
+        }
+        server.acceptSend = true;
+        const sent = page.waitForResponse(response => response.url() === `${origin}/api/send` && response.ok());
+        await field.press("Enter");
+        await sent;
+        await page.waitForFunction(() => document.getElementById("message").value === "");
+        await reload();
+        assert.equal(await field.inputValue(), "");
+      }
+    });
+  });
 }
 
 // Each way out of a page whose sign-in ended, with an empty box in the open chat. `more` is the text that the way adds.

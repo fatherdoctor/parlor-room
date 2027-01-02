@@ -1,0 +1,3 @@
+- Room outbox: choosing Edit on a failed photo message restores both the caption and the photo, and refuses to overwrite a draft text or photo already in the box.
+- Room outbox: reloading a room while a photo message may still have arrived shows "Not sure it arrived" instead of "Not sent", and keeps that status across reloads and retries.
+- Codex pictures: wait up to three seconds for a picture receipt before reporting the send as unsure, while letting snapshots run during the wait.

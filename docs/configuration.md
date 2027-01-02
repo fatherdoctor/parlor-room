@@ -163,8 +163,11 @@ state using a pin obtained from the console operator. Connector host keys rotate
 
 Codex connections verify the local socket peer UID. Set `owner_uid` in the session configuration when the app-server runs under a different user. Without `owner_uid`, the peer must run as the console user.
 
-On Windows, set `read_pipe` to the name of the read-only bridge's pipe instead. Such a session takes no `send` or
-`approvals`; see [Linking agents](linking-agents.md).
+On Windows, run the room, the agent and the join command in the same WSL distribution
+([Setup and recovery](setup-and-recovery.md)). Do not use `read_pipe` there: a site in WSL refuses it, because
+a named pipe opens only on native Windows. The key names the pipe of the read-only Codex bridge for a reader on native
+Windows, where the page has no supported setup or sign-in. Such a session takes no `send` or `approvals`; see
+[Linking agents](linking-agents.md#on-windows-read-only).
 
 Claude and Gemini sessions take input through an owner-side gate; its settings (`input_socket`, `input_uid`) are in
 [Security model](security-model.md).
@@ -291,6 +294,10 @@ makes up to 8 group rooms, the configured one included. No two rooms share an `i
 An exchange room is one group room that two sites share, each with its own Parlor Room. A site without this block has
 local rooms only. The owners pair the two sites at the terminal: one runs `parlor-room exchange invite CONFIG ROOM`, and
 the other `parlor-room exchange accept CONFIG ROOM` with that invitation. `ROOM` is the `id` of the room.
+
+The room opens on the page with this block in place, also before the pairing starts. The line above its chat and the
+**Exchange** entry of its menu then name `parlor-room exchange invite`, and no message of the other site stands in it
+until the pairing is confirmed at both sites.
 
 ```json
 {"id": "exchange", "label": "North and South", "kind": "shared",

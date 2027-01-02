@@ -6,6 +6,8 @@ import { ANSWER_MS } from "./link-once.js";
 const POLL_FIELD = "secret";
 const LINK_FIELD = "key";
 const POLL_MS = 2000;
+// One check that stalls counts as lost after this time. An approval stays 60 seconds on the server, so there is time to ask again.
+const CHECK_MS = 10000;
 // A poll that lost its way says nothing, so a couple of them are tried again before the screen ends.
 const LOST_POLLS = 2;
 const AGAIN = "Press Connect again.";
@@ -36,7 +38,8 @@ function showNumber(parent, number, seconds, body, signal) {
   parent.replaceChildren(box);
   return new Promise(resolve => {
     const deadline = Date.now() + seconds * 1000;
-    const cut = new AbortController();
+    let check = null; // Cuts off the poll that is on its way.
+    let over = false; // The countdown reached zero.
     let pollTimer;
     let clock;
     let shown;
@@ -45,7 +48,7 @@ function showNumber(parent, number, seconds, body, signal) {
       clearTimeout(pollTimer);
       clearInterval(clock);
       signal.removeEventListener("abort", leave);
-      cut.abort();
+      check?.abort();
       if (body) delete body[POLL_FIELD];
       body = null;
       resolve(result);
@@ -59,11 +62,12 @@ function showNumber(parent, number, seconds, body, signal) {
     };
     const tick = () => {
       const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      if (!left) return finish({ words: EXPIRED });
       if (left === shown) return;
       shown = left;
       // The live text changes at minute boundaries, while the timer updates visually.
       const minutes = Math.ceil(left / 60);
+      const status = left ? `Waiting for approval. ${minutes} ${minutes === 1 ? "minute" : "minutes"} or less left.`
+        : "Time is up. Checking once more for an approval.";
       render(html`
         <h2>Connect this computer</h2>
         <p>Open Parlor Room on a device that is signed in and tap this number there.</p>
@@ -72,21 +76,40 @@ function showNumber(parent, number, seconds, body, signal) {
           <div class="connect-time">
             <span role="timer" aria-live="off">${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left</span>
           </div>
-          <span class="visually-hidden" role="status">${`Waiting for approval. ${minutes} ${minutes === 1 ? "minute" : "minutes"} or less left.`}</span>
+          <span class="visually-hidden" role="status">${status}</span>
         </div>
         <button class="secondary" type="button" onClick=${stop}>Cancel</button>
       `, box);
+      if (left) return;
+      // The owner can have approved after the last answer, so the server is asked once more. A poll that is on its way
+      // can have been answered before the approval: it ends first, and then asks that last time itself.
+      over = true;
+      clearInterval(clock);
+      if (check) return;
+      clearTimeout(pollTimer);
+      poll();
     };
-    // The request is over on the server only when it says so, so a run of lost polls cancels it before the words.
+    // The request is over on the server only when it says so, so the screen cancels it when it ends without that answer.
     // The cancel is not awaited: a hanging one must not keep the frozen number on the screen.
-    const giveUp = error => {
+    const giveUp = words => {
       cancel({ ...body }).catch(() => {});
-      return finish({ words: failure(error) });
+      return finish({ words });
+    };
+    const ask = async () => {
+      const cut = check = new AbortController();
+      try {
+        return await answered(request("/api/connect/poll", body, undefined, cut.signal), CHECK_MS);
+      } finally {
+        // Lets go of the connection of a stalled poll. After an answer this does nothing.
+        cut.abort();
+        check = null;
+      }
     };
     const poll = async () => {
+      const last = over;
       let delay = POLL_MS;
       try {
-        const answer = await request("/api/connect/poll", body, undefined, cut.signal);
+        const answer = await ask();
         if (!body) return;
         // A successful POST with an unreadable body can be an interrupted response.
         if (answer === null) throw new Error("Missing poll response");
@@ -101,17 +124,15 @@ function showNumber(parent, number, seconds, body, signal) {
           missed = 0;
           if (Number.isFinite(error.retry_after) && error.retry_after > 0) delay = error.retry_after * 1000;
         } else if (error.status === undefined || error.status >= 500) {
-          // A drop carries no status, and a server fault is often only for a moment: ask again a couple of times.
-          if (++missed <= LOST_POLLS) {
-            pollTimer = setTimeout(poll, delay);
-            return;
-          }
-          return giveUp(error);
+          // A drop or a stall carries no status, and a server fault is often only for a moment: ask again a couple of times.
+          // After the countdown the last poll decides.
+          if (++missed > LOST_POLLS && !over) return giveUp(failure(error));
         } else {
           return finish({ words: failure(error) });
         }
       }
-      pollTimer = setTimeout(poll, delay);
+      if (last) return giveUp(EXPIRED);
+      pollTimer = setTimeout(poll, over ? 0 : delay);
     };
     signal.addEventListener("abort", leave, { once: true });
     clock = setInterval(tick, 250);

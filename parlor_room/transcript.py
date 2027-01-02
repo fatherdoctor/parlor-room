@@ -317,14 +317,9 @@ class TranscriptAdapter:
         if path == self.path and not renewed:
             return
         self.renewed = False
-        self.generation = None
-        self.view = None
+        self.end_view()
         self.context = {}
         self.stop_offer = None
-        self.stop_shown = False
-        if self.receipt:
-            self.finish_receipt("unconfirmed")
-        self.end_queue()
         if path == self.path:
             # The same file goes on: what was read of it stays, and a late look still finds its text there.
             return
@@ -338,13 +333,17 @@ class TranscriptAdapter:
         for sent in self.followed:
             sent.over = True
 
-    def moved(self) -> Snapshot:
+    def end_view(self):
+        """The conversation or its process is another one now: the view, its Stop, its receipt and its queue end."""
         self.generation = None
         self.view = None
         self.stop_shown = False
         if self.receipt:
             self.finish_receipt("unconfirmed")
         self.end_queue()
+
+    def moved(self) -> Snapshot:
+        self.end_view()
         return Snapshot(events=[], pending=[], status="Session moved. Ask the administrator to reconnect it.",
                         send=False, generation=None, delivery=self.delivery, **self.followed_words())
 
@@ -464,8 +463,12 @@ class TranscriptAdapter:
                 if isinstance(exc, GateUnreachable):
                     # Before update_owner, which would end the receipt without the late watch.
                     self.end_unreachable_receipt()
+                # A gate that is there and gave no answer to read (`gate` is still None: half a line, no JSON, the
+                # ID of another request) says nothing about the owner. The view, a draft and a receipt go on, as
+                # with a slow gate; the receipt still ends by the transcript or by its time limit at an idle gate.
+                if gate is not None or isinstance(exc, OSError):
+                    self.update_owner(None)
                 gate = None
-                self.update_owner(None)
                 status = "Terminal unavailable."
                 self.check_receipt_deadline(None)
         if not self.owner_current():

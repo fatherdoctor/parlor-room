@@ -14,7 +14,7 @@ import { Receipt } from "../messages/receipt.js";
 import { addCodeBar } from "../messages/row.js";
 import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { usePerson } from "../settings/person.js";
-import { html, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
+import { html, render, useLayoutEffect, useMemo, useRef, useState } from "../vendor/preact-htm.js";
 import { External, externalOrigin } from "./external.js";
 import { MessageImage, Preview } from "./image.js";
 import { markOf, sendPostAgain } from "./outbox.js";
@@ -284,6 +284,21 @@ export function Message(props) {
   return html`<${LocalMessage} ...${props} />`;
 }
 
+// A dialog that leaves the document for a moment is not modal any more, and a refresh of the feed can move a row. So the
+// menu is drawn outside of the feed, and drawn again with each draw of its row, which keeps its reason and entries current.
+function OutsideMenu(props) {
+  const host = useRef(null);
+  useLayoutEffect(() => {
+    const node = document.createElement("div");
+    node.style.display = "contents";
+    (props.opener.closest(".room") ?? document.body).append(node);
+    host.current = node;
+    return () => { render(null, node); node.remove(); };
+  }, []);
+  useLayoutEffect(() => { render(html`<${NotSentMenu} ...${props} />`, host.current); });
+  return null;
+}
+
 // `opens(member)` says whether the menu of a member has anything to offer. `onPerson` is null for a person who changes
 // nothing. A name that opens nothing is no button.
 function LocalMessage({ item, post, feed, follows, continuation, members, snapshot, roomId, direct, opens, onMember, onPerson }) {
@@ -352,7 +367,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
     setOptions(button);
   }
 
-  const optionsMenu = () => html`<${NotSentMenu} reason=${unsent.reason} opener=${options} onClose=${() => setOptions(null)} entries=${[
+  const optionsMenu = () => html`<${OutsideMenu} reason=${unsent.reason} opener=${options} onClose=${() => setOptions(null)} entries=${[
     unsent.edit && writes && { words: "Edit and send again", act: () => editAgain(roomId, source),
       then: () => options.closest(".room")?.querySelector(".composer textarea")?.focus() },
     administers && { words: "Remove", act: () => removeMessage(roomId, item.seq) },

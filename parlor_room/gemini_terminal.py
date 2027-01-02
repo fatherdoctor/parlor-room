@@ -56,6 +56,7 @@ from .permission_relay import APPLIED, GONE, UNCERTAIN, VERBS as PERMISSION_VERB
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
+from .terminal_gate_parts import menu_places
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import is_rule_line, picture_box, plain_rows, queued_messages
 from .transcript import (
@@ -120,6 +121,7 @@ class ShownMenu:
     name: str  # the fingerprint
     menu: Menu
     size: tuple
+    look: tuple  # the look that the places of the menu count in
 
 
 class MenuAnswers:
@@ -181,13 +183,14 @@ class MenuAnswers:
     def shown(self):
         """The menu that the last look shows, or None."""
         gate, listed = self.gate, self.listed()
-        if gate.look is None or not gate.look[4]:
+        look = gate.look
+        if look is None or not look[4]:
             return None
         size = gate.pane_size()
         if size is None:
             return None
         try:
-            rows = gate.look[1]
+            rows = look[1]
             menu = read_question(rows, size[0], self.version) if len(rows) <= size[1] else None
             menu = menu or read_menu(rows, size[0], listed)
         except (KeyError, TypeError, IndexError, AttributeError):
@@ -195,7 +198,8 @@ class MenuAnswers:
         if menu is None:
             return None
         pane = (gate.pane, gate.pane_fields(), gate.owner_pid, gate.owner_ticks, gate.generation)
-        return ShownMenu(fingerprint(menu, pane=pane, version=self.version, columns=size[0], height=size[1]), menu, size)
+        return ShownMenu(fingerprint(menu, pane=pane, version=self.version, columns=size[0], height=size[1]),
+                         menu, size, look)
 
     def same_record(self, name):
         """False when the record of the conversation has another size or file than at the first look at this menu."""
@@ -267,10 +271,8 @@ class MenuAnswers:
         if menu.text not in "\n".join(menu.rows):
             return False
         state = self.state()
-        if menu.kind == "question":
-            return state is not None and self.gate.menu_stands(state, shown.size, menu.places)
         return state is not None and self.gate.menu_stands(
-            state, shown.size, (*menu.places, menu.numbered[menu.allow], menu.numbered[menu.deny]))
+            state, shown.size, menu_places(menu), look=shown.look)
 
     @staticmethod
     def content(menu):
@@ -374,7 +376,7 @@ class MenuAnswers:
         self.sent, self.blocked = (request, number), True
         if number is None:
             # Escape skips only this complete single-choice menu. Never use the turn Stop path.
-            condition = gate.menu_condition(state, shown.size, menu.places)
+            condition = gate.menu_condition(state, shown.size, menu_places(menu), look=shown.look)
             if condition is None:
                 pressed = "stale"
             else:
@@ -384,9 +386,8 @@ class MenuAnswers:
                 pressed = result.decode()
         else:
             gate.digit_left = self.box if left is None else left
-            place = menu.numbered[number]
-            places = tuple(i for i in menu.places if i != place)
-            pressed = gate.press_number(state, shown.size, places, place, number, time.monotonic() + self.press_seconds)
+            pressed = gate.press_number(state, shown.size, menu_places(menu), menu.numbered[number], number,
+                                        time.monotonic() + self.press_seconds, look=shown.look)
         if pressed == "stale":
             self.sent, self.blocked, gate.digit_left = None, False, left
             return GONE

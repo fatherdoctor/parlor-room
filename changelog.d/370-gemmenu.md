@@ -1,0 +1,2 @@
+- Antigravity CLI: a permission menu can be answered from the page also when a declined menu of the same kind left its header higher on the screen.
+- Antigravity CLI: the row `▸ 📎 1 media attached` over the message box is read, so a message with pictures is sent under it.

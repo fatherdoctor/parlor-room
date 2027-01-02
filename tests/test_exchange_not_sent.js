@@ -79,6 +79,7 @@ for (const width of [390, 1280]) {
         const items = menu.locator("[role=menuitem]");
         assert.deepEqual(await items.allTextContents(), ["Edit and send again", "Remove"]);
         assert.equal(await hasFocus(items.nth(0)), true);
+        assert.equal(await menu.evaluate(node => node.closest(".feed") === null), true, "no refresh of the feed can move it");
         await page.keyboard.press("ArrowDown");
         assert.equal(await hasFocus(items.nth(1)), true);
         await page.keyboard.press("ArrowDown");
@@ -159,6 +160,40 @@ test("a menu closes for good when its message goes out by itself", async () => {
     await button.waitFor();
     assert.equal(await menu.count(), 0);
   }, { snapshot: waits });
+});
+
+test("an open menu follows the state of its message", async () => {
+  const at = entry => snapshotOf([own(1, TEXT)], { 1: entry });
+  await withRoom(async ({ emit, menu, button }) => {
+    await button.click();
+    await menu.waitFor();
+    await emit(at({ state: "not_sent", why: "secret" }));
+    await menu.getByText("It looks like a password or key.").waitFor();
+    assert.deepEqual(await menu.locator("[role=menuitem]").allTextContents(), ["Edit and send again", "Remove"]);
+  }, { snapshot: at({ state: "waiting", why: "access" }) });
+});
+
+test("a refresh that moves the row leaves the open menu modal and keeps its focus", async () => {
+  const first = own(1, "First line");
+  const unsent = own(2, TEXT);
+  const before = snapshotOf([first, unsent], { 2: { state: "not_sent", why: "unsupported" } });
+  const after = { ...snapshotOf([{ ...unsent, seq: 1 }, { ...first, seq: 2 }], { 1: { state: "not_sent", why: "unsupported" } }),
+    room_generation: "moved" };
+  await withRoom(async ({ page, emit, menu, button, hasFocus }) => {
+    await button.click();
+    await menu.waitFor();
+    const items = menu.locator("[role=menuitem]");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await hasFocus(items.nth(1)), true);
+    assert.equal(await menu.evaluate(node => node.matches(":modal") && node.closest(".feed") === null), true);
+    await emit(after);
+    await page.locator('.feed [data-seq="1"]', { hasText: TEXT }).waitFor();
+    assert.equal(await menu.evaluate(node => node.open && node.matches(":modal")), true);
+    assert.equal(await hasFocus(items.nth(1)), true);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+    assert.equal(await hasFocus(button), true);
+  }, { snapshot: before });
 });
 
 for (const width of [390, 1280]) {
