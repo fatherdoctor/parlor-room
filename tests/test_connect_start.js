@@ -200,6 +200,8 @@ test("a limited poll waits the named seconds before asking again", async () => {
 test("a lost poll is asked again, and only a run of them ends the screen with a cancellation", async t => {
   const cases = [
     { name: "one lost poll keeps the screen and the approval", script: ["drop", approval => approval], polls: 2 },
+    { name: "an unreadable approval response keeps the screen",
+      script: [{ contentType: "application/json", body: '{"status":' }, approval => approval], polls: 2 },
     { name: "two lost polls keep the screen and the approval", script: ["drop", "drop", approval => approval], polls: 3 },
     { name: "a run of lost polls ends the screen and cancels the request",
       script: ["drop", "drop", "drop"], words: [/could not connect/i, again], polls: 3, cancels: 1 },

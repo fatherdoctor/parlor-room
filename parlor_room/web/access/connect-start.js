@@ -88,6 +88,8 @@ function showNumber(parent, number, seconds, body, signal) {
       try {
         const answer = await request("/api/connect/poll", body, undefined, cut.signal);
         if (!body) return;
+        // A successful POST with an unreadable body can be an interrupted response.
+        if (answer === null) throw new Error("Missing poll response");
         missed = 0;
         if (answer?.status === "approved") return finish({ [LINK_FIELD]: answer[LINK_FIELD] });
         if (answer?.status === "denied") return finish({ words: DENIED });

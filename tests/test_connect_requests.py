@@ -100,6 +100,7 @@ class RequestTests(unittest.TestCase):
                         self.now += 0.5
                     elif answer == "approved":
                         self.assertEqual(self.poll(request), {"status": "approved", VALUE_FIELD: value})
+                        self.now += 0.5
                     else:
                         self.assertEqual(self.poll(request), {"status": "denied"})
                     self.gone(request)
@@ -135,7 +136,8 @@ class RequestTests(unittest.TestCase):
         value = secrets.token_hex(16)
         self.assertIsNone(self.table.finish(ticket, value))
         results = self.race(lambda i: self.poll(request))
-        self.assertCountEqual(results, [{"status": "approved", VALUE_FIELD: value}, "unknown_request"])
+        self.assertCountEqual(results, [{"status": "approved", VALUE_FIELD: value}] * 2)
+        self.assertIsNone(self.cancel(request))
         self.gone(request)
 
     def test_numbers_at_capacity(self):
