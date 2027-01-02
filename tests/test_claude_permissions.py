@@ -108,6 +108,7 @@ class HookTests(unittest.TestCase):
     setUp = relay_tests.RelayTests.setUp
     config = relay_tests.RelayTests.config
     gate_of = relay_tests.RelayTests.gate_of
+    attach = relay_tests.RelayTests.attach
     ask_gate = relay_tests.RelayTests.ask_gate
     reply = relay_tests.RelayTests.reply
     listed = relay_tests.RelayTests.listed
@@ -325,7 +326,7 @@ class HookTests(unittest.TestCase):
     def test_a_context_that_is_not_what_will_run_offers_only_deny(self):
         made = "ghp_" + secrets.token_hex(20)
         cases = {
-            "too long": ("Bash", {"command": "echo start\n" + "x" * 30000}, "Command", "echo start\n", "[shortened: 2"),
+            "too long": ("Bash", {"command": "echo start\n" + "x" * (48 * 1024)}, "Command", "echo start\n", "[shortened: 2"),
             "an invisible character": ("Bash", {"command": "echo \u202eabc"}, "Command", "\\u202e", "abc"),
             "a carriage return": ("Write", {"file_path": "a", "content": "one\rtwo"}, "New content", "\\x0d", "two"),
             "an unknown field": ("Bash", {"command": "ls", "Folder": "/srv/else"}, "Folder (field)", "/srv", "else"),
@@ -342,15 +343,28 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(self.answer(world, entry["id"], "allow"), "refused")
 
     def test_a_long_command_and_its_blanks_are_whole(self):
-        command = "  echo  two  blanks  \n" * 60 + "\t" + "y" * 3700
+        command = "  echo  two  blanks  \n" * 60 + "\t" + "y" * 47000
         given = {"command": command, "run_in_background": False, "timeout": 5000}
         with self.world() as world:
             self.start(world, self.data(world, given=given))
             entry = self.entry(world)
             self.assertNotIn("cut", entry)
+            self.assertEqual(entry["choices"], permissions.CHOICES)
             self.assertEqual(list(entry["context"].items()), [
                 ("Tool", "Bash"), ("Command", command), ("Time limit in milliseconds", "5000"),
                 ("Folder", "/srv/workshop")])
+
+    def test_a_second_large_tool_request_leaves_the_first_in_place(self):
+        with relay_tests.RelayTests.world(self, "claude") as world:
+            for request, result in (("first", None), ("second", "full")):
+                parts = {"Tool": "Bash", "Command": request + "x" * 40000}
+                message = permissions.opening(request, parts, False, 60)
+                world.provider.say(**message)
+                self.assertEqual(world.provider.hear("opened", "rejected").get("reason"), result)
+                if result is None:
+                    first, = self.listed(world)
+                    self.assertEqual(first["context"], parts)
+                self.assertEqual(self.listed(world), [first])
 
     def test_each_card_of_the_two_tools_comes_out_of_the_hook_input(self):
         """The card of each of the two tools, in the shape of `tests/fixtures/questions.json`: the buttons of its kind,

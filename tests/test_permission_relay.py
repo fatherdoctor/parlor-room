@@ -591,7 +591,7 @@ class RelayTests(unittest.TestCase):
             ("simultaneous answers", question, good, "race"),
             ("closed", question, good, "gone"),
             ("switch off", question, good, "off"),
-            ("oversize", {**question, "context": {**question["context"], "Question": "x" * MAX_ENTRY}},
+            ("oversize", {**question, "context": {**question["context"], "Question": "x" * 16 * 1024}},
              good, "unsupported"),
             ("longest answer", {**question, "fields": fields}, longest, "applied"),
         ]
@@ -650,6 +650,21 @@ class RelayTests(unittest.TestCase):
         size = len(json.dumps({"id": "0" * 32, "context": {"command": ""}, "choices": CHOICES}))
         return {"context": {"command": "x" * (MAX_ENTRY - size + more)}}
 
+    def test_closed_records_cannot_overflow_an_admitted_list(self):
+        with self.world("claude") as world:
+            self.assertIsNone(world.provider.ask("first", **self.full()))
+            # Leave little room for the second entry and subsequent closed records.
+            second = self.full(-24 * 1024 - 500)
+            result = world.provider.ask("second", **second)
+            self.assertIn(result, (None, "full"))
+            for number in range(relay_module.MAX_LISTED_CLOSED):
+                if world.provider.ask(f"short{number}") is None:
+                    world.provider.say(type="close", request=f"short{number}")
+                    world.provider.hear("closed")
+                reply = world.gate.permissions.list(self.server)
+                self.assertTrue(reply["accepted"])
+                self.assertTrue(any(entry["context"] == self.full()["context"] for entry in reply["permissions"]))
+
     def test_the_real_client_reads_the_largest_list(self):
         for kind in KINDS:
             with self.subTest(provider=kind), self.world(kind) as world:
@@ -658,8 +673,9 @@ class RelayTests(unittest.TestCase):
                     world.provider.say(type="close", request="short")
                     world.provider.hear("closed")
                 self.assertIsNotNone(world.provider.ask("too large", **self.full(1)))
-                for number in range(MAX_ENTRIES):
-                    self.assertIsNone(world.provider.ask(f"r{number}", **self.full()))
+                sizes = [self.full(), *[self.full(-41 * 1024) for _ in range(MAX_ENTRIES - 1)]]
+                for number, entry in enumerate(sizes):
+                    self.assertIsNone(world.provider.ask(f"r{number}", **entry))
                 self.assertIsNotNone(world.provider.ask("one too many"))
                 with unix_server(world.gate.endpoint, world.handler) as server:
                     server.gate = world.gate
@@ -673,7 +689,7 @@ class RelayTests(unittest.TestCase):
                         self.assertEqual(reply["closed_at"].keys(), reply["closed"].keys())
                         self.assertLessEqual(len(json.dumps(reply)) + 1, MAX_PERMISSION_LIST)
                         self.assertEqual([entry["context"] for entry in reply["permissions"]],
-                                         [self.full()["context"]] * MAX_ENTRIES)
+                                         [entry["context"] for entry in sizes])
                         # The gate checks the size too.
                         with patch.object(relay_module, "MAX_PERMISSION_LIST", MAX_ENTRY):
                             reply = client.exchange({"type": "permission_list"}, timeout=WAIT)

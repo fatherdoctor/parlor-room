@@ -4,12 +4,13 @@
 // diff chips, helpers, search) sees it. The rows of the chat are drawn first, and the lines go between them.
 import { textElement } from "../core/legacy-dom.js";
 import { isStep } from "../messages/transcript-view.js";
-import { partNodes } from "./ui-approvals.js";
+import { CHECKING, RECEIPT_WAIT_MS, UNKNOWN_DECISION, partNodes } from "./ui-approvals.js";
 
-const WORDS = { allowed: "Allowed once", denied: "Denied", expired: "Expired", unsure: "Not sure it arrived",
+const WORDS = { allowed: "Allowed once", denied: "Denied",
+  expired: "The time to answer is over. Nothing was allowed.", unsure: CHECKING,
   terminal: "Answered in the terminal", answered: "Answered", approved: "Plan approved", declined: "Declined" };
 const NOTES = {
-  expired: "Nobody answered here in time. The question was left to the terminal.", unsure: "Look in the terminal.",
+  unsure: "Look in the terminal.",
 };
 
 function whole(line) {
@@ -50,13 +51,21 @@ function lineNode(item) {
   node.dataset.word = item.word;
   const caret = textElement("span", "", "activity-caret");
   caret.setAttribute("aria-hidden", "true");
-  const words = textElement("span", `: ${item.short}`, "answered-line");
+  const outcome = ["expired", "unsure"].includes(item.word);
+  const words = outcome ? document.createElement("span") : textElement("span", `: ${item.short}`, "answered-line");
   const applied = item.word === "allowed" || item.word === "denied";
   const question = ["answered", "approved", "declined"].includes(item.word);
   const answer = question || (applied && (item.by || item.summary.startsWith("Gemini wants ")))
     ? `${WORDS[item.word]} on the page${typeof item.by === "string" && item.by ? ` (${item.by})` : ""}`
     : WORDS[item.word];
-  words.prepend(textElement("span", answer, "answered-word"));
+  const label = textElement("span", answer, "answered-word");
+  if (item.word === "unsure") {
+    const left = item.at * 1000 + RECEIPT_WAIT_MS - Date.now();
+    const unknown = () => { label.textContent = UNKNOWN_DECISION; };
+    if (left > 0) setTimeout(unknown, Math.min(left, RECEIPT_WAIT_MS));
+    else unknown();
+  }
+  words.prepend(label);
   const head = document.createElement("summary");
   head.append(caret, words);
   const body = document.createElement("div");
