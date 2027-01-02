@@ -637,17 +637,11 @@ def matches_receipt(row, provider, message, sent_at):
         return False
     margin = _at("RECEIPT_CLOCK_MARGIN", RECEIPT_CLOCK_MARGIN)
     recorded = _at("recorded_time", recorded_time)(row.get(TRANSCRIPT_FORMATS[provider].timestamp_key))
-    if recorded is None:
-        return True
     now = time.time()
-    if sent_at - now > RECEIPT_CLOCK_STEP:
-        return False
-    # A wall clock that steps back between the send and the record makes `recorded` read as before `sent_at`. While
-    # the clock at the look is behind the send, the jump is observable: the record may then read behind the send by
-    # at most `RECEIPT_CLOCK_STEP`. Once the stepped clock catches up with the send, the jump is no longer observable
-    # and the strict floor resumes. Without a step back, `step` is 0 and both bounds stay strict.
-    step = RECEIPT_CLOCK_STEP if now < sent_at else 0
-    return sent_at - margin - step <= recorded <= max(now, sent_at) + margin
+    # Only a clock that reads behind the send shows a step back. A small one moves both bounds; with a larger one, or
+    # once the clock has caught up with the send, both bounds stay strict.
+    step = RECEIPT_CLOCK_STEP if 0 < sent_at - now <= RECEIPT_CLOCK_STEP else 0
+    return recorded is None or sent_at - margin - step <= recorded <= (sent_at if step else now) + margin
 
 
 # The rows of a Codex rollout file. `transcript_more.codex_record` reads one record with them. The format is not in
