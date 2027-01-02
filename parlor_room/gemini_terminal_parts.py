@@ -649,12 +649,9 @@ class GeminiGate(ShowGate):
                 delivery = GeminiPictureSend(self, state, deadline, attempt, request)
                 if delivery.size() is None and request.get("transcript") != NEW:
                     return
-                try:
-                    with contextlib.suppress(subprocess.SubprocessError):
-                        if delivery.type_message(message):
-                            delivery.receipt()
-                finally:
-                    self.keep_left(request.get("submission"), attempt, delivery.ours)
+                with contextlib.suppress(subprocess.SubprocessError):
+                    if delivery.type_message(message):
+                        delivery.receipt()
 
         return pictures.attempt(request.get("submission"), records, submit)
 

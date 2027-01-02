@@ -10,6 +10,7 @@ import http.client
 import io
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -17,12 +18,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import test_picture_delivery_more as gemini_delivery
+import test_picture_delivery_third as claude_delivery
 from parlor_room import audit, sessions
 from parlor_room.access import COOKIE
-from parlor_room.gemini_terminal_parts import SIGN, GeminiGate
 from parlor_room.server import Server
 from parlor_room.sessions import Settings
 from parlor_room.terminal_gate import SIZE_FORMAT
+from picture_delivery_rig import DeliveryRig, batch
 from test_claude_terminal import QUESTIONS, ClaudeGateFixture, FakeTerminal
 
 DRAFT = "a note for Moss"
@@ -34,6 +37,13 @@ GENERATION = "a" * 32
 
 def value():
     return secrets.token_hex(16)
+
+
+def box_rows_stand(data, screen):
+    condition = re.sub(r'\\([\\"$])', r'\1', data.decode())
+    rows = re.findall(r"#\{C/r:(.+?)\},(\d+)\}", condition)
+    return rows and all(re.fullmatch(pattern.replace("##", "#").replace("#,", ",").replace("#}", "}"),
+                                    screen[int(position) - 1]) for pattern, position in rows)
 
 
 class BoxTerminal(FakeTerminal):
@@ -50,10 +60,10 @@ class BoxTerminal(FakeTerminal):
     def call(self, command, *args, data=None, timeout=0.6):
         if command == "display-message" and args[-1] == SIZE_FORMAT:
             return f"{self.columns}:40\n".encode()
-        if command == "if-shell" and " C-s ; " in args[4]:
+        if command == "source-file" and b" C-s ; " in data:
             if self.before_swap is not None:
                 self.before_swap()
-            if not self.condition_holds(args[3]):
+            if not box_rows_stand(data, self.screen()):
                 return b"stale\n"
             self.keys.append("C-s")
             if self.swaps:
@@ -190,25 +200,72 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
                 terminal.keys.clear()
                 seen = self.look()
                 if before:
-                    terminal.before_swap = lambda: setattr(terminal, "draft", DRAFT + " and Kite")
+                    terminal.before_swap = lambda: setattr(terminal, "draft", DRAFT.replace("Moss", "Kite"))
                 self.assertEqual(self.ask("box_clear", seen["fingerprint"]), {"accepted": False, "reason": word})
                 self.assertEqual(terminal.keys, keys)
+                self.assertEqual(terminal.draft, DRAFT.replace("Moss", "Kite") if before else DRAFT)
                 terminal.before_swap = None
 
 
-class AntigravityKeyTests(unittest.TestCase):
-    def test_the_key_for_each_part_of_the_box(self):
-        """Escape takes the attached media, and the text goes line by line. Ctrl+C is never the key."""
-        for name, box, key in (
-            ("a picture before a text", SIGN + "a note", "Escape"),
-            ("two pictures alone", SIGN * 2, "Escape"),
-            ("one line", "a note", "C-u"),
-            ("the last of two lines", "one\ntwo", "C-u"),
-            ("an empty last line", "one\n", "BSpace"),
-        ):
-            with self.subTest(name):
-                self.assertEqual(GeminiGate.box_key(None, box), key)
-        self.assertEqual(GeminiGate.box_parts(None, SIGN * 2 + "a note"), ("a note", 2))
+class MediaBoxTerminal(gemini_delivery.MediaBox):
+    def call(self, command, *args, data=None, timeout=0.6):
+        if command == "display-message" and args[-1] == SIZE_FORMAT:
+            return b"120:40\n"
+        if command != "source-file":
+            return super().call(command, *args, data=data, timeout=timeout)
+        screen = [re.sub(r"\x1b\[[0-9;]*m", "", row).rstrip() for row in self.screen()]
+        if not box_rows_stand(data, screen):
+            return b"stale"
+        if b" Escape ; " in data and self.count:
+            self.count = 0
+        elif b" C-u ; " in data and self.draft and not self.count:
+            head, separator, _ = self.draft.rpartition("\n")
+            self.draft = head + separator
+        elif b" BSpace ; " in data and self.draft.endswith("\n"):
+            self.draft = self.draft[:-1]
+        else:
+            raise AssertionError("Unexpected key in the box")
+        return b"pressed"
+
+
+@unittest.skipIf(os.geteuid() == 0, "the owner gate must run without root")
+class ProviderBoxTests(DeliveryRig):
+    def ask(self, gate, verb, mark):
+        info = gate.transcript.stat()
+        return gate.box({"type": verb, "mark": mark, "transcript": f"{info.st_dev}:{info.st_ino}",
+                         "owner_generation": gate.generation}, gate.caller_uid)
+
+    def test_antigravity_clears_text_and_media(self):
+        for draft, count in (("Kite", 0), ("Kite\nMoss\nRivet", 0), ("", 2), ("Kite\nMoss", 2)):
+            with self.subTest(draft=draft, count=count):
+                gate, _ = gemini_delivery.GeminiDelivery.gemini(self)
+                box = MediaBoxTerminal(gate, draft=draft, count=count)
+                gate.call = box.call
+                seen = self.ask(gate, "box_look", value())
+                self.assertEqual((seen.get("text"), seen.get("pictures")), (draft, count), seen)
+                self.assertNotIn("submission", seen)
+                result = self.ask(gate, "box_clear", seen["fingerprint"])
+                self.assertTrue(result["accepted"], result)
+                self.assertEqual((box.draft, box.count, box.entered), ("", 0, []))
+
+    def test_a_claude_picture_submission_is_bound_to_its_placement_and_generation(self):
+        for change in (None, "picture", "generation"):
+            with self.subTest(change=change):
+                gate, box = claude_delivery.BoxAndReceiptDelivery.gate(self, "cannot clear")
+                original_call = box.call
+                gate.call = lambda command, *args, **kw: (
+                    b"120:40\n" if command == "display-message" and args[-1] == SIZE_FORMAT
+                    else original_call(command, *args, **kw))
+                submission = value()
+                result = self.send(gate, batch(), "One two", submission)
+                self.assertEqual(result.get("reason"), "attached")
+                if change == "picture":
+                    box.draft = box.draft.replace("#1", "#2")
+                if change == "generation":
+                    gate.generation = value()
+                seen = self.ask(gate, "box_look", value())
+                self.assertEqual(seen.get("pictures"), 1, seen)
+                self.assertEqual(seen.get("submission"), None if change else submission)
 
 
 class BoxAdapter:
@@ -282,6 +339,8 @@ class ServerBoxTests(unittest.TestCase):
         for name, verb, gate, status, answer in (
             ("a look at a text", "box_look", seen, 200, {"ok": True, "box": {**shown, "text": DRAFT}}),
             ("a text that the masking would change", "box_look", {**seen, "text": hidden}, 200,
+             {"ok": True, "box": {**shown, "masked": True}}),
+            ("a wrapped access code", "box_look", {**seen, "text": hidden[:28] + "\n" + hidden[28:]}, 200,
              {"ok": True, "box": {**shown, "masked": True}}),
             ("a picture that no submission of this session left", "box_look",
              {**seen, "text": "", "pictures": 1, "submission": value()}, 200,

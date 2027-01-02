@@ -339,13 +339,16 @@ def box_shown(session, answer):
             or not BOX_ID.fullmatch(mark) or any(type(flag) is not bool for flag in flags)):
         return None
     shown = {"fingerprint": mark, "pictures": count, "aside": flags[0], "clear": flags[1], "restore": flags[2]}
-    if mask_text(text) != text:
+    if answer.get("reason") in ("narrow", "unreadable"):
+        shown["reason"] = answer["reason"]
+    joined = "".join(row.strip(" \t") for row in text.split("\n"))
+    if mask_text(text) != text or mask_text(joined) != joined:
         shown["masked"] = True
     else:
         shown["text"] = text
     submission = answer.get("submission")
     store = getattr(session, "picture_store", None)
-    if count and store is not None and pictures.is_id(submission):
+    if count and "text" in shown and store is not None and pictures.is_id(submission):
         with suppress(pictures.Refusal):
             if any(row["id"] == submission for row in store.visible(session.id, ())[0]):
                 shown["submission"] = submission

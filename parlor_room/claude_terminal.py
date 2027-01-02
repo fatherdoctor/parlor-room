@@ -35,7 +35,7 @@ from . import files, pictures
 from .audit import audit
 from .claude_terminal_parts import (
     LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
-    bare, claude_screen_for_send, drawn_row, last_number, shown_number,
+    bare, claude_screen_for_send, drawn_row, last_number, read_agent_box, shown_number,
 )
 from .latest_turn import NO_TURN, LatestTurn
 from .local_socket import clear_socket, peer_identity, unix_server
@@ -43,8 +43,9 @@ from .messages import MAX_JSON, typed_text, validate_message
 from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
 from .pictures import owner_sweeps
 from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_BADGES
+from .terminal_gate_parts import guarded_box_key
 from .terminal_owner import RegisteredGate, read_registration
-from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, screen_busy, shows
+from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
     BOX_VERBS, CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, NEW, claude_enqueued, claude_hidden,
     claude_user_text, complete_lines_backwards, is_written, matches_receipt, new_place, picture_record, proofs,
@@ -72,7 +73,7 @@ BOX_KEYS = 64
 BOX_MARK = re.compile(r"[a-f0-9]{32}")
 # Claude Code 2.1.358 ends the line over its box with these words while a draft is put aside. The trial read them in
 # a pane of 100 columns. A narrower pane cuts the line, and nobody tried how: there the gate presses no key.
-STASHED, STASH_COLUMNS = "draft stashed", 100
+STASH_COLUMNS = 100
 # The sign of a picture in the box of Claude Code. It holds no pixel, and its number names no picture.
 IMAGE_SIGN = re.compile(r"\[Image #[0-9]{1,6}\] ?")
 
@@ -128,6 +129,7 @@ class ShowGate(RegisteredGate):
         """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
         the socket of the new process."""
         super().relinked()
+        self.box_salt = self.box_left = None
         if getattr(self, "announced", False):
             self.announce()
 
@@ -218,38 +220,11 @@ class ShowGate(RegisteredGate):
         """The key that takes the next part out of a box that holds something."""
         return "C-s"
 
-    def keep_left(self, submission, attempt, box):
-        """Remember the box of a send that typed all of its pictures and could not take them out again. A look that
-        finds exactly this box names the submission, so the page can show the pictures that it still has."""
-        whole = attempt.state == "unsent" and attempt.reason == "attached" and isinstance(box, str)
-        self.box_left = (submission, box) if whole and self.box_parts(box)[1] == len(attempt.files) else None
+    def keep_left(self, submission, attempt, delivery):
+        self.box_left = delivery.leftover(submission) if attempt.state == "unsent" and attempt.reason == "attached" else None
 
-    def read_box(self, reader, salt):
-        """One verified look: `(box, fingerprint, aside, place)`. The fingerprint is of the pane, the generation, the
-        rows of the box with the two rows over it, and the cursor, with the value of the look. `aside` says that
-        Claude Code shows a draft that is put aside. `place` is what the tmux command of a key compares. A turn at
-        work, a menu and a box that cannot be read whole raise `ValueError`."""
-        box, state, x, y = reader.read_draft(min(reader.deadline, time.monotonic() + TEXT_WAIT))
-        rows = self.look[1]
-        top = box_top(rows, y)
-        # The draft can hold the words of a turn at work, so only the rows outside the box count.
-        if screen_busy([*rows[:top + 1], ">", *rows[y + 1:]], cursor_y=top + 1):
-            reader.attempt.reason = "picture_later"
-            raise ValueError
-        above = rows[max(0, top - 2):top]
-        aside = self.provider == "claude" and any(row.rstrip().endswith(STASHED) for row in above)
-        shown = json.dumps([salt, state[0], state[1], above, rows[top:y + 2], x, y])
-        return box, hashlib.sha256(shown.encode()).hexdigest()[:32], aside, (state, x, y)
-
-    def press_box(self, place, key, deadline):
-        """One key, in the tmux command that first compares the pane, the cursor, the program and the owner tag with
-        the look of `place`: `pressed`, `stale` (no key left) or any other answer (the key may have left). The draft
-        is in no argument of tmux, which other accounts can read."""
-        state, x, y = place
-        return self.call("if-shell", "-F", "-t", self.pane,
-                         self.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2]),
-                         f"send-keys -t {self.pane} {key} ; display-message -p pressed",
-                         "display-message -p stale", timeout=self.remaining(deadline)).strip()
+    def box_identity(self):
+        return self.pane, self.generation, self.owner_pid, self.owner_ticks
 
     def box_refusal(self, attempt):
         """The word of a look that gave no box."""
@@ -305,16 +280,21 @@ class ShowGate(RegisteredGate):
             return "unknown"
         reader = self.box_reader(state, deadline, attempt, request)
         salt = mark if verb == "box_look" else self.box_salt
-        box, fingerprint, aside, place = self.read_box(reader, salt)
-        wide = self.provider != "claude" or (self.pane_size() or (0, 0))[0] >= STASH_COLUMNS
+        box, fingerprint, aside, place = read_agent_box(self, reader, salt, TEXT_WAIT)
+        wide = self.provider != "claude" or (place[3] or (0, 0))[0] >= STASH_COLUMNS
         restore = verb == "box_restore"
         if verb == "box_look":
             self.box_salt = mark
             text, pictures = self.box_parts(box)
             left = self.box_left
+            if left and left[1:] != (self.box_identity(), box):
+                self.box_left = left = None
+            unavailable = "narrow" if not wide else "unreadable" if place[4] is None else None
             return {"text": text, "pictures": pictures, "fingerprint": fingerprint, "aside": aside,
-                    "clear": bool(box) and not aside and wide, "restore": not box and aside and wide,
-                    **({"submission": left[0]} if pictures and left and left[1] == box else {})}
+                    "clear": bool(box) and not aside and wide and place[4] is not None,
+                    "restore": not box and aside and wide and place[4] is not None,
+                    **({"reason": unavailable} if unavailable else {}),
+                    **({"submission": left[0]} if pictures and left else {})}
         if salt is None or not secrets.compare_digest(fingerprint, mark):
             return "stale"
         # A clear needs something in the box and nothing aside. A restore needs the empty box and the draft aside:
@@ -325,10 +305,12 @@ class ShowGate(RegisteredGate):
             return "empty" if restore else "aside"
         if not wide:
             return "narrow"
+        if place[4] is None:
+            return "unreadable"
         sent = 0
         while bool(box) != restore and sent < (1 if self.provider == "claude" else BOX_KEYS):
             attempt.armed = True
-            pressed = self.press_box(place, "C-s" if restore else self.box_key(box), deadline)
+            pressed = guarded_box_key(self, place, "C-s" if restore else self.box_key(box), deadline)
             if pressed == b"stale" and not sent:
                 attempt.armed = False
                 return "stale"
@@ -337,7 +319,7 @@ class ShowGate(RegisteredGate):
             sent += 1
             reader.ours = before = box
             reader.expect(lambda seen: seen != before, (before,))
-            box, fingerprint, aside, place = self.read_box(reader, salt)
+            box, fingerprint, aside, place = read_agent_box(self, reader, salt, TEXT_WAIT)
             # Each key of a clear only takes away: what is left stood at the start or at the end of the box before it.
             if not restore and not (bare(before).startswith(bare(box)) or bare(before).endswith(bare(box))):
                 return "unconfirmed"
@@ -671,7 +653,7 @@ class ClaudeGate(ShowGate):
                         if delivery.type_message(message):
                             delivery.receipt(request, start, sent_at, message)
                 finally:
-                    self.keep_left(request.get("submission"), attempt, delivery.ours)
+                    self.keep_left(request.get("submission"), attempt, delivery)
 
         return pictures.attempt(request.get("submission"), records, submit)
 
