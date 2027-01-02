@@ -190,7 +190,7 @@ class BoxAndReceiptDelivery(DeliveryRig):
                 ("aside", "", 1, "", "", "unsent", ""),
                 ("stuck", draft, 1, "", "save", "unsent", draft),
                 ("delay", "", 1, "", "path enter", "delivered", ""),
-                ("never", draft, 1, "", "save path save", "unsent", draft),
+                # A sign that never comes needs the whole time limit: tests/test_late_picture.py, with a clock of its own.
                 ("double", "", 1, "", "path", "unsent", sign + "[Image #2]"),
                 # Claude Code numbers the pictures of its whole session, so a number that this message did not reach
                 # is still the sign of its picture, and the box holds nothing else.

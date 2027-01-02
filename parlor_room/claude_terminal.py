@@ -61,6 +61,9 @@ PRESSED_TURNS = 64
 # How much of the end of the transcript `show` reads. The agent waits for this command, so its open call of the
 # command stands in the end; a history of gigabytes before it costs no read.
 SHOW_TAIL = 16 * 1024 * 1024
+# Claude Code can write the record of the call a moment after the command has started: how long `show` looks for it,
+# and the pause between two looks, in seconds.
+SHOW_WAIT, SHOW_PAUSE = 2, 0.1
 
 
 def record_text(row):
@@ -104,6 +107,8 @@ class ShowGate(AgentBox, RegisteredGate):
     """The command and its receipt are the same for both terminal programs, and so is the look into the box."""
 
     show_tried = True
+    # How long `show` looks for its call. A socket that serves one request at a time cannot wait: its status would too.
+    show_wait = 0
 
     def show_caller(self, pid, uid, process):
         from .room.members import Identity
@@ -114,7 +119,7 @@ class ShowGate(AgentBox, RegisteredGate):
         """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
         the socket of the new process."""
         super().relinked()
-        self.box_salt = self.box_left = None
+        self.box_salt = self.box_left = self.late_picture = None
         if getattr(self, "announced", False):
             self.announce()
 
@@ -153,6 +158,18 @@ class ShowGate(AgentBox, RegisteredGate):
                 raise ValueError("Incomplete or oversized transcript record")
             yield line
 
+    def show_look(self):
+        """The open calls of the `show` command in the end of the transcript, from one look. None when the file is
+        another account's, or a record in the end is cut or too long."""
+        with self.open_transcript(None) as source:
+            info = os.fstat(source.fileno())
+            if info.st_uid != self.uid:
+                return None
+            try:
+                return self.show_calls(self.show_lines(source, info), info)
+            except ValueError:
+                return None
+
     def show(self, request, stream, pid, uid):
         size = request.get("size")
         process = {"pid": self.owner_pid, "start_ticks": self.owner_ticks}
@@ -166,17 +183,23 @@ class ShowGate(AgentBox, RegisteredGate):
         if hasattr(self, "helper"):
             with getattr(self, "turnstile", contextlib.nullcontext()):
                 self.helper.keep_up()
-        with self.open_transcript(None) as source:
-            info = os.fstat(source.fileno())
-            if info.st_uid != self.uid:
-                return {"accepted": False}
-            try:
-                calls = self.show_calls(self.show_lines(source, info), info)
-            except ValueError:
-                return {"accepted": False}
-        if (len(calls) != 1 or (self.owner_pid, self.owner_ticks) != (process["pid"], process["start_ticks"])
+        # The turnstile is free from here on: a send of a person does not wait for these looks.
+        until = time.monotonic() + self.show_wait
+        calls = self.show_look()
+        while calls is not None and not calls and time.monotonic() + SHOW_PAUSE <= until:
+            time.sleep(SHOW_PAUSE)
+            if time.monotonic() > until:
+                break
+            calls = self.show_look()
+            if calls is not None and time.monotonic() > until:
+                calls = []
+        if calls is None:
+            return {"accepted": False}
+        if (len(calls) > 1 or (self.owner_pid, self.owner_ticks) != (process["pid"], process["start_ticks"])
                 or not self.owner_current() or not self.show_caller(pid, uid, process)):
             return {"accepted": False, "reason": "Run it alone"}
+        if not calls:
+            return {"accepted": False, "reason": "The call is not in the chat yet. Try again"}
         caption = pictures.one_line(request["caption"])
         try:
             value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
@@ -191,6 +214,7 @@ class ClaudeGate(ShowGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
     # The guards of a send name the cursor, and the output of a turn moves it.
     looks = 8
+    show_wait = SHOW_WAIT
     # The `PermissionRelay` that the helper attached, or None.
     permissions = None
 
