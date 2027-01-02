@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from parlor_room.exchange import (api, api_members, api_settings, envelope, inbox, keys, outbox, records,
                                   roster, running)
-from parlor_room.room import store
+from parlor_room.room import store, wake
 from parlor_room.room.pipeline import Refusal
 from parlor_room.routes import Request
 
@@ -57,9 +57,22 @@ class MembersCase(unittest.TestCase):
         self.registry = self.enterContext(ExitStack())
         self.addCleanup(store.configure, ())
 
+    @staticmethod
+    def stop_wake():
+        with wake.Controller.guard:
+            threads = [room.thread for room in wake.Controller.rooms.values() if room.thread is not None]
+        wake.Controller.stop()
+        for thread in threads:
+            thread.join()
+
     def invited(self):
         self.registry.close()
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
+        # A stored message of the room signals its wake controller, and the thread of the room writes into this
+        # folder. Clean-ups run last made first: made after the folder's own clean-up, this one ends the thread
+        # and joins it before the folder is removed. `Controller.stop` also empties the controller's in-memory
+        # tables, so the next test starts with none.
+        self.addCleanup(self.stop_wake)
         settings = configure(self.folder)
         self.room = settings.rooms[0]
         site = self.registry.enter_context(running.registered(self.room, settings))
@@ -416,6 +429,32 @@ class HandleTests(MembersCase):
         self.setting(2)
         self.assertEqual(self.deliver(north, members=[free, OPERATOR]), "taken")
         self.assertTrue(self.asked(north, free["id"]))
+
+    def test_the_folder_is_removed_only_after_the_room_wake_thread_has_stopped(self):
+        # A stored message signals the room's wake controller, and the thread of the room writes into the folder.
+        # The clean-up ends that thread before the folder goes, so a posted message or none end the same way.
+        for posted in (False, True):
+            with self.subTest(posted=posted):
+                wake.Controller.stop()
+                # `doCleanups` below consumes every clean-up, also the two of `setUp`; the next round makes its
+                # own, so its registered site still ends before the next test.
+                self.addCleanup(self.registry.close)
+                self.addCleanup(store.configure, ())
+                north = self.start()
+                self.local(north, {**LOCAL, "member_id": "ledger", "handle": "ledger", "name": "Ledger"})
+                self.assertEqual(self.deliver(north), "taken")
+                if posted:
+                    self.assertEqual(self.post(north), "taken")
+                thread = wake.Controller.of(ROOM).thread
+                self.assertEqual(thread is not None, posted)
+                # The promise is the order of the two clean-ups, not only their end: the stop of the thread is
+                # made last, right after the folder's own clean-up in `invited`, so last made first runs it
+                # before the folder is removed. The end states alone cannot tell a reversed order.
+                made = [func for func, _, _ in self._cleanups]
+                self.assertEqual(made[-1], self.stop_wake)
+                self.doCleanups()
+                self.assertTrue(thread is None or not thread.is_alive())
+                self.assertFalse(self.folder.exists())
 
     def test_revisions_admit_the_partner_and_keep_local_acknowledgments_revision_bound(self):
         north = self.start()
