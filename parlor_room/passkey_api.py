@@ -145,7 +145,8 @@ def _step(work):
 
 def options(request, access):
     """With the key of a link: the options that make a passkey for its account. With an empty object, in passkey
-    mode: the options of a sign-in with any passkey of this site."""
+    mode: the options of a sign-in with any passkey of this site. Elsewhere the answer is 409 `link_mode`, the word
+    the page reads to keep its words for a link."""
     body = request.body
     if "key" in body:
         site = _site(request)
@@ -167,10 +168,13 @@ def options(request, access):
     if body:
         raise ValueError("The options take a key or an empty object")
     mode = access.mode() if access.private() else None
+    # No passkey is offered where the mode is not `passkey`: in link mode, and where the mode cannot be had, because
+    # the file is not private or cannot be read. The page keeps the words of a link then, and never says that a
+    # passkey is unknown; the record says `mode`, for the site has no mode to say.
+    if mode is None:
+        return Response(409, {"error": "link_mode"}, audit={"code": "mode"})
     if mode == "link":
         return Response(409, {"error": "link_mode"}, audit={"code": "link_mode"})
-    if mode != "passkey":
-        raise _No("mode")
     site = _site(request)
     return _offer("sign-in", site, _asks(challenges_of(access).for_sign_in(request.peer), site, ()))
 
