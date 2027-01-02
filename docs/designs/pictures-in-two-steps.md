@@ -5,38 +5,41 @@ the build, and what follows from it.
 
 ## 1. Does a message that only names the file reach the picture?
 
-**Gate status: inconclusive.** The earlier trial did not establish the Parlor version or confirm that the staging
-folder was the agent folder selected by `pictures.attempt`. The wrong-name timing was not recorded. Repeat the trial
-on `release/v0.6` before choosing a delivery method.
+**Yes, for Claude Code.** Tried by hand on 2027-01-01 with Claude Code 2.1.358 in tmux and with the code of Parlor's branch
+`release/v0.6` at commit 88423d2 (its version line still says 0.5.0-beta.2).
 
-Tried by hand on 2027-01-01 with Claude Code 2.1.358 in tmux, with a small and with a large model. The pictures were two
-invented ones of the size of a phone screen (1170 by 2532), each with a word, a block of color and a number. The file names
-said nothing about them. The pictures were in a folder outside the working folder of the agent.
+How: `pictures.attempt` of that code checked each picture and wrote it into the folder that it chooses for the agent's
+account. For the trial, the variable that names this folder pointed to an empty one, so the pictures of a running Parlor
+stayed out of it. It is outside the agent's working folder, as the usual one is. Then the message went into the terminal as
+pasted text and Enter. The agent asked for everything (no permission was given before). Each case ran once with a small
+and once with a large model.
 
-The message was ordinary text in the form that Parlor already uses for a file, with a blank line before each reference:
+The pictures were invented: 1170 by 2532 points, each with a word, a block of color and a number of four digits. Neither
+the file name nor the message said anything about them. The message had the form that `files.reference` gives:
 
     [Ask for the word, block color, and number in each picture.]
 
     Attached file: @"FOLDER/ID.png" (sent from the chat)
 
+The times count from Enter, first for the small and then for the large model.
+
 | Case | Elapsed | Result |
 |---|---|---|
-| One picture, the agent waits | 1.5 and 2.1 seconds | Every detail matched |
-| Two pictures, the agent waits | 1.3 and 3.3 seconds | Every detail matched in order |
-| A name that does not exist | Unrecorded | No detail was invented. The agent tried to open the file. The large model then said that it is not there. |
-| One picture, **the agent works** | Unrecorded | The message waited. The picture was **not** attached: the agent opened the file itself afterward, and the details were right. |
+| One picture, the agent waits | answer after 0.8 and 1.1 seconds | Every detail matched. No permission question. |
+| Two pictures, the agent waits | answer after 0.9 and 1.3 seconds | Every detail matched, in order. No permission question. |
+| A name that does not exist | permission question after 1.3 and 1.9 seconds, answer after 4.2 and 7.2 seconds | No detail was invented. The agent tried to open the file, looked into the folder, and said that the picture is not there. |
+| One picture, the agent writes an answer | the message waited 4.0 and 7.9 seconds for the end, answer after 5.5 and 9.1 seconds | The picture came with the message. Every detail matched. No permission question. |
+| One picture, the agent runs a command | permission question after 5.1 and 5.7 seconds, answer after 6.5 and 7.1 seconds | The message went into the running work **without** the picture. The agent opened the file itself, after a yes to the question. Every detail matched. |
 
-Permissions: with an agent that waits, the picture came with the message. No tool ran and no permission question came, also
-in the mode that asks for everything. For the wrong name the agent asked for permission to read, because the folder is
-outside its working folder. A picture sent while the agent works takes that same way, so a question is to be expected there.
+The times of the wrong name and of the running command contain the yes, which came at once.
 
-**Answer 1.** The details matched for ordinary text in the earlier idle trial. Whether naming works with
-the required release and staging folder is unresolved.
+**Answer 1.** Naming the file is enough for Claude Code, so it is used there. The terminal has no picture to swap.
 
-**Answer 2.** In the earlier busy trial, the message waited and the agent opened the file afterward.
-That observation leaves the delivery design open.
+**Answer 2.** A message to an agent that works waits. When the agent only writes, the message comes after the answer, with
+the picture. When a tool runs, the message comes in the middle of the work, and the agent opens the file itself. In the
+mode that asks for everything, a permission question comes then. The page shows such a question, so a person can answer it.
 
-Other observations from the earlier trial:
+Seen in an earlier trial of the same day, where the version of Parlor was not written down:
 
 - Check that the file is in the folder before the message goes. A wrong name costs the person a question or a strange answer.
 - The message box shows one reference as it is. With two references it showed only `[Pasted text #1 +4 lines]`. A check of
