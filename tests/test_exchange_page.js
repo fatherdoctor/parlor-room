@@ -103,12 +103,13 @@ const ROOM = "annex";
 const PAIR = "7d1e0b9c4a2f5368";
 const partner = { site: "0c93e5d1a7b84f26", slug: "south", label: "South" };
 // The `exchange` key of the snapshot of the shared room (receipts.py snapshot): two rows of this site in `outbound`,
-// one of the partner in `external`, which crossed with two own messages.
+// three of the partner in `external`, which crossed with two, one and no own messages.
 const exchange = {
   pair: PAIR, state: "confirmed", site_slug: "north", partner, link: "current", link_reason: null,
   rewrite_supported: true, last_in: 1797724790, last_out: 1797724795, held: null,
   external: { 418: { origin_n: 97, sender_site: "south", sent: 1797724760, crossed: 2 },
-    420: { origin_n: 98, sender_site: "south", sent: 1797724770, crossed: 0 } },
+    420: { origin_n: 98, sender_site: "south", sent: 1797724770, crossed: 0 },
+    421: { origin_n: 99, sender_site: "south", sent: 1797724780, crossed: 1 } },
   outbound: { 417: { state: "published" }, 415: { state: "not_taken", why: "rate" } },
   not_taken_here: {}, removed: [],
 };
@@ -237,16 +238,13 @@ test("an own message in a shared room has the open mark, and no sentence stands 
   const feed = { people: {}, images: {} };
   const own = { id: "0".repeat(32), role: "user", sender_id: "kite", text: "A line of this site.",
     timestamp: 1797724790 };
-  const crossed = { id: "1".repeat(32), role: "assistant", sender_id: "out.5d2e9a41c07b",
-    text: "A line of the partner.", timestamp: 1797724760 };
   // One table: one row of the feed, and the words of its mark. The state of an own message comes from the `outbound` key
-  // of the snapshot by its sequence (design 3.10); tests/test_exchange_state_words.js has every state.
+  // of the snapshot by its sequence (design 3.10); tests/test_exchange_state_words.js has every state. No sentence of
+  // the exchange stands in the bubble of an own message, crossed or not.
   const rows = [
     ["an own message that was published", { ...own, seq: 417 }, ["Sent"]],
     ["an own message that was not taken over their limit", { ...own, seq: 415 }, ["Sent"]],
     ["an own message the snapshot holds no row of", { ...own, seq: 419 }, []],
-    ["a message of the partner that crossed with own ones", { ...crossed, seq: 418 }, []],
-    ["a message of the partner that crossed with none", { ...crossed, seq: 420 }, []],
   ];
   for (const [step, item, words] of rows) {
     const host = place();
@@ -255,6 +253,35 @@ test("an own message in a shared room has the open mark, and no sentence stands 
     await settle();
     assert.deepEqual(notes(host), [], step);
     assert.deepEqual(host.all(node => node.getAttribute("class") === "receipt").map(node => node.textContent), words, step);
+  }
+});
+
+test("a reply of the partner that crossed with own ones says so under it, and one that crossed with none says nothing", async () => {
+  const { setMe } = await load("core/me.js");
+  const { html, render } = await load("vendor/preact-htm.js");
+  const { Message } = await load("room-feed/message.js");
+  setMe(owner);
+  const snapshot = { room: { links: {} }, exchange, members: [] };
+  const feed = { people: {}, images: {} };
+  const crossed = { id: "1".repeat(32), role: "assistant", sender_id: "out.5d2e9a41c07b",
+    text: "A line of the partner.", timestamp: 1797724760 };
+  // One table: one reply of the partner, and the note under it when it crossed with own ones in transit
+  // (design 3.10, F23). A count of one drops the number, as the design's F23 row reads.
+  const rows = [
+    ["a reply that crossed with two own ones", { ...crossed, seq: 418 },
+      "Written before your last 2 messages arrived there"],
+    ["a reply that crossed with one own message", { ...crossed, seq: 421 },
+      "Written before your last message arrived there"],
+    ["a reply that crossed with none", { ...crossed, seq: 420 }, null],
+  ];
+  for (const [step, item, note] of rows) {
+    const host = place();
+    render(html`<${Message} item=${item} members=${[]} snapshot=${snapshot} roomId=${ROOM} feed=${feed}
+      follows=${false} continuation=${false} direct=${false} opens=${() => false} />`, host);
+    await settle();
+    assert.deepEqual(notes(host), note === null ? [] : [note], step);
+    // A reply of the partner carries no mark of its own: the note is the only sentence under it.
+    assert.deepEqual(host.all(node => node.getAttribute("class") === "receipt").map(node => node.textContent), [], step);
   }
 });
 
