@@ -531,12 +531,8 @@ class Session:
                     event["text"] = event["text"].removesuffix("Image not shown").removesuffix("\n")
                 if rows:
                     event["message_id"] = users[value]
-                    if event.get("role") == "user":
-                        # The message shows its own words and the pictures, and not the lines that name them. A text
-                        # that names no picture of this session stays the ordinary text that it is.
-                        words = event.get("text")
-                        if isinstance(words, str) and (found := files.attached(words.strip())):
-                            event["text"] = found[0]
+                    # The message shows its own words and the pictures, and not the lines that name them.
+                    files.hide_references(event, [store.file_name(row) for row in rows])
             elif value in calls:
                 call, receipt = calls[value]
                 step = self.provider == "codex" and is_step(event)

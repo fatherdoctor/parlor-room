@@ -14,6 +14,7 @@ from . import files
 from . import pictures as media
 from .masking import mask_text
 from .messages import display_text
+from .pictures import HiddenPaths, PicturePrompt, proofs  # noqa: F401 - `proofs` still imports from here
 from .snapshot import (SHORTENED, diff_counts, file_changes, line_count, session_context, shown_answer,
                        transcript_detail)
 
@@ -152,16 +153,21 @@ def claude_text_event(role, body):
     return []
 
 
-def picture_prompt(row):
+def prompt_content(row):
+    """`(content, paths)` of what the person wrote. `paths` are the pictures that a queued message names beside its
+    text, [] when it names none, and None for a message that is not a queued one."""
     queued = claude_queued(row)
-    if queued and queued[0] == "human" and row["attachment"].get("inlinedImagePaths"):
-        content = queued[1]
-        paths = row["attachment"]["inlinedImagePaths"]
-    elif (row.get("type") == "user" and not claude_peer(row) and isinstance(row.get("message"), dict)
-          and row["message"].get("role") == "user"):
-        content = row["message"].get("content")
-        paths = None
-    else:
+    if queued and queued[0] == "human":
+        return queued[1], row["attachment"].get("inlinedImagePaths") or []
+    if (row.get("type") == "user" and not claude_peer(row) and isinstance(row.get("message"), dict)
+            and row["message"].get("role") == "user"):
+        return row["message"].get("content"), None
+    return None, None
+
+
+def picture_prompt(row):
+    content, paths = prompt_content(row)
+    if paths == []:
         return None
     blocks = content if isinstance(content, list) else [{"type": "text", "text": content}]
     if not all(isinstance(b, dict) and b.get("type") in ("text", "image") for b in blocks):
@@ -184,47 +190,20 @@ def picture_prompt(row):
     return body, count, paths
 
 
-class HiddenPaths(NamedTuple):
-    prompt: str
-    names: list
-
-
 def named_prompt(row):
     """The words and the picture names of a user message that only names the pictures of the helper, or None.
 
     The record has no image block and no `[Image #N]` marker: the message is the text, and every line that names a
     picture of the helper is one of them, in the order in which they were attached. Claude Code puts line ends around
-    a text that it records as pasted, so the marks go away before the last line is read."""
-    queued = claude_queued(row)
-    if queued is not None and queued[0] == "human":
-        body = queued[1]
-    elif (row.get("type") == "user" and not claude_peer(row) and isinstance(row.get("message"), dict)
-          and row["message"].get("role") == "user"):
-        content = row["message"].get("content")
-        if isinstance(content, str):
-            body = content
-        elif isinstance(content, list):
-            body = "\n".join(block["text"] for block in content
-                             if isinstance(block, dict) and block.get("type") == "text"
-                             and isinstance(block.get("text"), str))
-        else:
-            return None
-    else:
-        return None
-    found = files.attached(claude_typed(body).strip()) if isinstance(body, str) else None
-    if found is None:
-        return None
-    question, names = found
-    return question, len(names), list(names)
-
-
-class PicturePrompt(NamedTuple):
-    prompt: str | None
-    names: list | None
-    message: str
-    hashed: str
-    count: int
-    recorded: float | None
+    a text that it records as pasted, so the marks go away before the last line is read. Only line ends go with them: a
+    space around the words is a part of the text that the send hashed."""
+    body, _ = prompt_content(row)
+    if isinstance(body, list):
+        body = "\n".join(block["text"] for block in body
+                         if isinstance(block, dict) and block.get("type") == "text"
+                         and isinstance(block.get("text"), str))
+    found = files.attached(claude_typed(body.strip("\n"))) if isinstance(body, str) else None
+    return (found[0], len(found[1]), found[1]) if found else None
 
 
 def picture_record(row):
@@ -254,21 +233,6 @@ def picture_record(row):
     if media.is_name(value):
         return PicturePrompt(prompt, None if paths is None else media.names(paths), value, media.digest(body), count,
                              _at("recorded_time", recorded_time)(row.get("timestamp")))
-
-
-def proofs(records):
-    """The hidden path record can be on either side of its visible prompt."""
-    hidden = {}
-    for record in records:
-        if isinstance(record, HiddenPaths):
-            hidden.setdefault(record.prompt, []).extend(record.names)
-    result = {}
-    for record in records:
-        if isinstance(record, PicturePrompt):
-            paths = hidden.get(record.prompt, []) if record.names is None else record.names
-            if paths and len(paths) == record.count and record.recorded is not None:
-                result[record.message] = {"names": paths, "hash": record.hashed, "time": record.recorded}
-    return result
 
 
 def claude_diff(row):

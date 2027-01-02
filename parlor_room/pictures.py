@@ -23,6 +23,7 @@ import time
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
 from .onboard.paths import NAME, own_folder  # noqa: F401
@@ -514,6 +515,38 @@ class Pictures:
                 work.execute("UPDATE pictures SET submission = NULL, place = NULL WHERE submission = ?", (submission_id,))
             work.execute("UPDATE submissions SET state = ?, message_id = ? WHERE id = ?", (state, message_id, submission_id))
             return state
+
+
+# What a transcript of Claude Code says of the pictures of a message: the evidence that `Pictures.reconcile` reads.
+
+
+class HiddenPaths(NamedTuple):
+    prompt: str
+    names: list
+
+
+class PicturePrompt(NamedTuple):
+    prompt: str | None
+    names: list | None
+    message: str
+    hashed: str
+    count: int
+    recorded: float | None
+
+
+def proofs(records):
+    """The hidden path record can be on either side of its visible prompt."""
+    hidden = {}
+    for record in records:
+        if isinstance(record, HiddenPaths):
+            hidden.setdefault(record.prompt, []).extend(record.names)
+    result = {}
+    for record in records:
+        if isinstance(record, PicturePrompt):
+            paths = hidden.get(record.prompt, []) if record.names is None else record.names
+            if paths and len(paths) == record.count and record.recorded is not None:
+                result[record.message] = {"names": paths, "hash": record.hashed, "time": record.recorded}
+    return result
 
 
 def without_notices(events, users, prompts, attached):

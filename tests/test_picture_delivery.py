@@ -23,7 +23,7 @@ from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.codex_read_bridge import SnapshotRequest
 from parlor_room.sessions import Session
 from parlor_room.terminal_readiness import cells
-from parlor_room.transcript import process_start
+from parlor_room.transcript import picture_record, process_start
 
 
 def end_child(child):
@@ -416,6 +416,43 @@ class Delivery(DeliveryRig):
             session.refreshed = 0
             event = [entry for entry in session.read()["events"] if entry["kind"] == "message"][-1]
             self.assertEqual((event["text"], event.get("pictures"), event.get("message_id")), (text, None, None))
+
+    def test_references_that_do_not_match_the_send_stay_text(self):
+        """The IDs in another order, or other words, are no receipt: the send stays unsure, no picture shows, and the
+        text keeps its lines."""
+        for what, words, step in (("another order", "Which shelf?", -1), ("other words", "Which box?", 1)):
+            with self.subTest(what):
+                session = self.claude()
+                ids = [self.store.save("rivet", "kite", value(), picture(number), "image/png")["id"] for number in (1, 2)]
+                paths = [str(self.owner / f"{picture_id}.png") for picture_id in ids]
+                submission = value()
+                self.store.begin(submission, "rivet", "kite", ids, "Which shelf?", None)
+                self.store.end(submission, "unsure")
+                self.named(files.references(words, paths[::step], "claude"), pasted=True)
+                view = session.read()
+                event = [entry for entry in view["events"] if entry["kind"] == "message"][-1]
+                self.assertNotIn("pictures", event)
+                self.assertTrue(all(path in event["text"] for path in paths))
+                self.assertEqual({row["id"]: row["state"] for row in view["submissions"]}[submission], "unsure")
+
+    def test_the_exact_words_come_back_from_a_record(self):
+        names = [f"{value()}.png", f"{value()}.webp"]
+        for words in ("Which shelf?", "  Two\n\nlines  ", ""):
+            for pasted in (False, True):
+                with self.subTest(words=words, pasted=pasted):
+                    self.named(files.references(words, [f"/owner/{name}" for name in names], "claude"), pasted)
+                    record = picture_record(json.loads(self.transcript.read_text().splitlines()[-1]))
+                    self.assertEqual((record.hashed, record.names), (pictures.digest(words), names))
+
+    def test_the_page_hides_only_the_references_of_the_message(self):
+        mine, other = f"{value()}.png", f"{value()}.png"
+        text = files.references("Which shelf?", [f"/owner/{mine}"], "claude")
+        for what, role, names, shown in (("its own", "user", [mine], "Which shelf?"), ("another", "user", [other], text),
+                                         ("an agent", "assistant", [mine], text)):
+            with self.subTest(what):
+                event = {"role": role, "text": text}
+                files.hide_references(event, names)
+                self.assertEqual(event["text"], shown)
 
     def codex_saved(self, body, item):
         """A saved Codex file that shows one message of the person, with no picture part and no marker of one. The

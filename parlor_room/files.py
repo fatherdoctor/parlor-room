@@ -459,3 +459,12 @@ def attached(text, picture=True):
         question, _, name = found
         names.append(name)
     return (question, list(reversed(names))) if names else None
+
+
+def hide_references(event, names):
+    """Take the lines that name the pictures of a message of the person out of its text, when they name exactly
+    `names`, in their order. Any other text stays as it is: what it names is not the picture of this message."""
+    if event.get("role") == "user" and isinstance(event.get("text"), str):
+        found = attached(event["text"].strip())
+        if found and found[1] == names:
+            event["text"] = found[0]
