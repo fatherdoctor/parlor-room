@@ -556,7 +556,7 @@ def without_notices(events, users, prompts, attached):
                     and ("person", message) in attached)]
 
 
-_lists, _lists_guard =WeakKeyDictionary(), threading.Lock()
+_lists, _lists_guard = WeakKeyDictionary(), threading.Lock()
 
 
 def of(access):

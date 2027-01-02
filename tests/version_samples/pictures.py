@@ -6,6 +6,9 @@ tests/test_picture_delivery_more.py, and the Codex adapter over a scripted app-s
 paste alone: a row counts what the stand-in program recorded (the digests of the bytes, in order), the receipt that
 Parlor Room gave, and the box afterwards.
 
+Claude Code gets one ordinary text message: the words, and after a blank line each a reference for every picture, in
+their order. Its stand-in reads the named files. No image is pasted.
+
 Antigravity CLI takes a picture only with a text and only into an empty box. The row over its box can come as
 "▸ 📎 1 media attached". The samples keep that prefix: while the reader of parlor_room/gemini_terminal_parts.py does
 not read such a row, its cases are red.
@@ -14,6 +17,7 @@ not read such a row, its cases are red.
 import contextlib
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -22,6 +26,7 @@ import test_picture_delivery_more as media_box
 from picture_delivery_rig import DeliveryRig, picture, value
 from test_codex_adapter import ScriptedWebSocket
 from parlor_room.gemini_terminal_parts import attached_pictures
+from parlor_room.transcript_parts import claude_typed
 
 from .terminals import INPUTS, codex
 
@@ -30,7 +35,9 @@ ATTACHED_PREFIX = "▸ 📎 "
 TEXT = "Moss"
 PLAIN_DRAFT = "Kite\nPebble"
 IMAGE_DRAFT = "[Image #1]Kite"
-SOURCE = "[Image: source: "
+# The line of a message to Claude Code that names one file, and what stands for it in a wanted message.
+NAMED = re.compile(r'Attached file: @"([^"\n]+)" \(sent from the chat\)')
+FILE = "(file)"
 ONE = "one picture with a text"
 TWO = "two pictures with a text, in order"
 ALONE = "pictures alone"
@@ -67,7 +74,7 @@ def last_rows(path, start):
     return [json.loads(row) for row in path.read_text(encoding="utf-8").splitlines()[start:]]
 
 
-# Claude Code: the box of tests/test_picture_delivery.py records the paths that were pasted.
+# Claude Code: one ordinary text names the files, and the box of tests/test_picture_delivery.py records that text.
 
 def claude_rows(rows, version):
     def sent(count, text, mode="", draft=""):
@@ -78,25 +85,28 @@ def claude_rows(rows, version):
             def watched(command, *args, **kwargs):
                 before = len(box.paths)
                 answer = call(command, *args, **kwargs)
-                for path in box.paths[before:]:  # The bytes as they are at the moment of the paste.
-                    pasted[path] = digest(Path(path).read_bytes())
+                if len(box.paths) > before:  # The bytes as they are at the moment of the paste.
+                    pasted.update((path, digest(Path(path).read_bytes())) for path in NAMED.findall(box.text))
                 return answer
 
             gate.call = watched
             answer = case.send(gate, records(count), text)
-            named = [line[len(SOURCE):-1] for row in last_rows(case.transcript, 0) if row.get("isMeta")
-                     for line in row["message"]["content"].split("\n") if line.startswith(SOURCE)]
-            return answer["state"], [pasted.get(path) for path in named], list(box.keys), box.draft
+            # Two references are recorded between two marks for pasted text.
+            said = [claude_typed(row["message"]["content"]).strip("\n") for row in last_rows(case.transcript, 0)]
+            return (answer["state"], [NAMED.sub(FILE, body) for body in said],
+                    [pasted.get(path) for body in said for path in NAMED.findall(body)], list(box.keys), box.draft)
 
+    keys = ["text", "enter"]
+    one = f"{TEXT}\n\n{FILE}"
     cases = {
-        ONE: ((1, TEXT), ("delivered", DIGESTS[:1], ["path", "text", "enter"], "")),
-        TWO: ((2, TEXT), ("delivered", DIGESTS, ["path", "path", "text", "enter"], "")),
-        ALONE: ((1, ""), ("delivered", DIGESTS[:1], ["path", "enter"], "")),
-        "a plain draft is swapped out and comes back": (
-            (1, TEXT, "", PLAIN_DRAFT), ("delivered", DIGESTS[:1], ["save", "path", "text", "enter"], PLAIN_DRAFT)),
-        "an unsafe swap is refused": ((1, TEXT, "stuck", PLAIN_DRAFT), ("unsent", [], ["save"], PLAIN_DRAFT)),
-        "a draft with a picture in it is refused": ((1, TEXT, "", IMAGE_DRAFT), ("unsent", [], [], IMAGE_DRAFT)),
-        PASTE: ((1, TEXT, "lost"), ("unsure", [], ["path", "text", "enter"], "")),
+        ONE: ((1, TEXT), ("delivered", [one], DIGESTS[:1], keys, "")),
+        TWO: ((2, TEXT, "folded"), ("delivered", [f"{one}\n\n{FILE}"], DIGESTS, keys, "")),
+        ALONE: ((1, ""), ("delivered", [FILE], DIGESTS[:1], keys, "")),
+        "a text is sent over a plain draft, and the draft comes back": (
+            (1, TEXT, "", PLAIN_DRAFT), ("delivered", [one], DIGESTS[:1], ["save", *keys], PLAIN_DRAFT)),
+        "an unsafe swap is refused": ((1, TEXT, "stuck", PLAIN_DRAFT), ("unsent", [], [], ["save"], PLAIN_DRAFT)),
+        "a draft with a picture in it is refused": ((1, TEXT, "", IMAGE_DRAFT), ("unsent", [], [], [], IMAGE_DRAFT)),
+        PASTE: ((1, TEXT, "lost"), ("unsure", [], [], keys, "")),
     }
     for name, (given, wanted) in cases.items():
         rows.run(name, wanted, lambda: sent(*given))
