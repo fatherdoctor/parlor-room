@@ -43,7 +43,9 @@ There are four ways. Use the first that works.
 1. On the new computer open the site and press **Connect from another device**. It shows a number and waits three
    minutes.
 2. On the phone of an owner, the card **New device wants to connect** appears above the chat lists and in
-   **Settings** > **Devices**. Tap the number on the screen in front of you. If it is not you, tap **Not me**.
+   **Settings** > **Devices**. When a chat is open on the phone, a button with the same words appears above the chat:
+   press it, and the chat lists open with the card. Tap the number on the screen in front of you. If it is not you,
+   tap **Not me**.
 3. Your touch. The server makes a one-time link for the account that the card names.
 4. On the computer press **Make a passkey**, prove once with your finger, your face or your PIN, and name the device.
 
