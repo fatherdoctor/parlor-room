@@ -12,7 +12,11 @@ globalThis.document = fakeDocument([["div", "list"], ["section", "history"], ["d
 // What the status of the conversation needs beyond the stand-in: text that can be set, a class switch and an empty list.
 const part = id => document.getElementById(id);
 Object.defineProperty(part("session-status-text"), "textContent", { value: "", writable: true });
-part("session-status").classList = { toggle() {} };
+let visuallyHidden;
+part("session-status").classList = { toggle(name, hidden) {
+  if (name === "visually-hidden") visuallyHidden = hidden;
+} };
+part("events").dataset.window = "older";
 part("events").querySelectorAll = () => [];
 const load = name => import(pathToFileURL(path.join(web, name)).href);
 
@@ -36,8 +40,8 @@ const load = name => import(pathToFileURL(path.join(web, name)).href);
   for (const [name, status, working, pending, canSend, kind, warned] of [
     ["warning, idle", warning, false, 0, true, "offline", true],
     ["warning, view only", warning, false, 0, false, "offline", true],
-    ["warning, open approval", warning, true, 1, true, "approval", false],
-    ["warning, running turn", warning, true, 0, true, "working", false],
+    ["warning, open approval", warning, true, 1, true, "approval", true],
+    ["warning, running turn", warning, true, 0, true, "working", true],
     ["supported again", "Connected", false, 0, true, "ready", false],
   ]) {
     const state = { connection: "connected", status, canSend, controls: { active: working }, pendingCount: pending };
@@ -51,7 +55,8 @@ const load = name => import(pathToFileURL(path.join(web, name)).href);
     setSessionStatus(...sessionStatus(state, entry.label));
     assert.equal(part("status-dot").dataset.state, kind, `${name}: dot of the top bar`);
     assert.equal(part("session-status").hidden, kind === "ready", `${name}: row under the last message`);
-    assert.equal(part("session-status-text").textContent === warning, warned, `${name}: words of that row`);
+    if (warned) assert.equal(visuallyHidden, false, `${name}: warning is visible in older history`);
+    assert.equal(part("session-status-text").textContent.startsWith(warning), warned, `${name}: words of that row`);
   }
   console.log("A Codex version that is not supported yet shows its warning, with no green dot.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

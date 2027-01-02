@@ -27,7 +27,7 @@ function statusWord([kind, text]) {
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
   if (kind === "offline" && text === "Not connected") return text;
   // The agent still takes messages, so "Unreachable" would be wrong.
-  if (kind === "offline" && text === "This Codex version is not supported yet.") return "Version not supported";
+  if (text.startsWith("This Codex version is not supported yet.")) return "Version not supported";
   return chatStatusLabels[kind];
 }
 

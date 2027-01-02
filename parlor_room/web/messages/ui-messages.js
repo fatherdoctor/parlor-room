@@ -69,7 +69,8 @@ function showWork() {
     line.dataset.live = "true";
     line.querySelector(".activity-clock").textContent = element("working-time").textContent;
   }
-  element("session-status").classList.toggle("visually-hidden", line !== null || (working && past));
+  const warns = element("session-status-text").textContent?.startsWith("This Codex version is not supported yet.");
+  element("session-status").classList.toggle("visually-hidden", !warns && (line !== null || (working && past)));
 }
 
 export function sessionStatus(state, label) {
@@ -94,13 +95,15 @@ export function sessionStatus(state, label) {
   if (state.status === "Remote host disconnected") return ["offline", state.status];
   // The words of the same file for a connected computer that gave no usable snapshot of the chat yet, or not any more.
   if (state.status === "Waiting for remote session") return ["connecting", state.status];
-  if ((state.pendingCount ?? state.pending?.length) > 0) return ["approval", "Waiting for approval"];
-  if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
-    return ["working", "Working"];
+  // A live turn or approval can continue even when saved history cannot be read.
+  const warns = state.status === "This Codex version is not supported yet.";
+  if ((state.pendingCount ?? state.pending?.length) > 0) {
+    return ["approval", warns ? `${words()} Waiting for approval` : "Waiting for approval"];
   }
-  // The words of parlor_room/codex_adapter.py for a saved history that it cannot read. Messages can still be sent, so the
-  // composer says nothing about it: the row under the last message must. An open approval and a running turn come first.
-  if (state.status === "This Codex version is not supported yet.") return ["offline", words()];
+  if (state.controls?.active || state.status === "Working" || state.status?.startsWith("The session is busy.")) {
+    return ["working", warns ? `${words()} Working` : "Working"];
+  }
+  if (warns) return ["offline", words()];
   if (state.canSend && state.status === "Connected") return ["ready", "Ready for a message"];
   return ["ready", state.status ? words() : "Connected"];
 }
