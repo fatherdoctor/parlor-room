@@ -40,7 +40,8 @@ function page(program, answer) {
     },
   };
   vm.createContext(env);
-  vm.runInContext(moduleScript("messages/ui-outbox.js") + declarations(NAMES), env);
+  const words = moduleScript("core/status-words.js");
+  vm.runInContext(words + moduleScript("messages/ui-outbox.js") + declarations(NAMES), env);
   return { env, state, other, requests };
 }
 
