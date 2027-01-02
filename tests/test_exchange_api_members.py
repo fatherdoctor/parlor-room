@@ -57,6 +57,14 @@ class MembersCase(unittest.TestCase):
         self.registry = self.enterContext(ExitStack())
         self.addCleanup(store.configure, ())
 
+    @staticmethod
+    def stop_wake():
+        with wake.Controller.guard:
+            threads = [room.thread for room in wake.Controller.rooms.values() if room.thread is not None]
+        wake.Controller.stop()
+        for thread in threads:
+            thread.join()
+
     def invited(self):
         self.registry.close()
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir="."))).resolve()
@@ -64,7 +72,7 @@ class MembersCase(unittest.TestCase):
         # folder. Clean-ups run last made first: made after the folder's own clean-up, this one ends the thread
         # and joins it before the folder is removed. `Controller.stop` also empties the controller's in-memory
         # tables, so the next test starts with none.
-        self.addCleanup(wake.Controller.stop)
+        self.addCleanup(self.stop_wake)
         settings = configure(self.folder)
         self.room = settings.rooms[0]
         site = self.registry.enter_context(running.registered(self.room, settings))
@@ -443,7 +451,7 @@ class HandleTests(MembersCase):
                 # made last, right after the folder's own clean-up in `invited`, so last made first runs it
                 # before the folder is removed. The end states alone cannot tell a reversed order.
                 made = [func for func, _, _ in self._cleanups]
-                self.assertEqual(made[-1], wake.Controller.stop)
+                self.assertEqual(made[-1], self.stop_wake)
                 self.doCleanups()
                 self.assertTrue(thread is None or not thread.is_alive())
                 self.assertFalse(self.folder.exists())
