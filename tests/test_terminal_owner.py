@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from parlor_room import pictures
 from parlor_room.claude_terminal import ClaudeGate
 from parlor_room.terminal_gate import DeliveryUnconfirmed
 from parlor_room.terminal_owner import RegisteredGate, Trial, read_registration
@@ -451,10 +452,11 @@ class SearchTests(unittest.TestCase):
         request = {"type": "stop", "turn": turn, "text": "Hello, Rivet", "transcript": self.case.identity(),
                    "owner_generation": self.gate.generation}
         module = "parlor_room.claude_terminal."
+        attempt = pictures.Attempt([])
         for word, taken in (("open", False), (None, True)):
             self.gate.trial.set(word)
             with self.subTest(trial=word), patch(module + "PictureSend") as typed, \
-                    patch(module + "pictures.attempt", side_effect=lambda submission, records, submit: submit(None)):
+                    patch(module + "pictures.attempt", side_effect=lambda submission, records, submit: submit(attempt)):
                 self.terminal.status_line = "Ready"
                 self.gate.send_pictures(request, os.geteuid(), [])
                 self.assertIs(typed.called, taken)

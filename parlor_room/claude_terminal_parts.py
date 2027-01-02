@@ -1,17 +1,20 @@
 """Picture delivery for the Claude terminal gate."""
 
 import contextlib
+import hashlib
 import json
 import os
 import re
 import secrets
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 
 from . import pictures
 from .terminal_gate import CURSOR_FORMAT, VIM_BADGES
-from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
+from .terminal_gate_parts import box_rows_condition
+from .terminal_readiness import PROMPT_PREFIXES, SEQUENCE, box_top, cells, is_rule_line, picture_box, plain_rows, screen_busy, shows
 from .transcript import HistoryScan, MAX_HISTORY_SCAN, NEW, complete_lines_backwards, picture_record, proofs
 from .transcript_parts import claude_typed, line_feeds, same_text
 
@@ -19,11 +22,16 @@ from .transcript_parts import claude_typed, line_feeds, same_text
 # Separate waits let a picture sign and pasted text be verified independently.
 TEXT_WAIT = 1.5
 SIGN_WAIT = TEXT_WAIT
+# The cells of a pane that no text of the box takes: two before a row, and two that Claude Code 2.1.358 leaves free at
+# its end (measured at 80, 120 and 200 columns).
+BOX_MARGIN = 4
 # The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
 # life, also those that were never sent, so the number says nothing about this message.
+IMAGE_NUMBER = re.compile(r"\[Image #(\d+)\]")
 LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
 # The sign of a folded text at the end of the box, its white space taken out. It shares the counter of the pictures.
 PASTED_SIGN = re.compile(r"\[Pastedtext#([0-9]+)(?:\+[0-9]+lines?)?\]\Z")
+FOLDED_TEXT = re.compile(PASTED_SIGN.pattern.removesuffix(r"\Z"))
 
 
 def last_number(box):
@@ -42,6 +50,29 @@ def shown_number(box):
 def bare(text):
     """A text with no white space, to compare what a terminal wrapped or spaced."""
     return "".join(text.split())
+
+
+def join_box_rows(text, width):
+    """Recover draft lines from the displayed rows, after removing the two prompt cells. `width` is what a row can hold.
+    Claude Code 2.1.358 moves a word and its space down also when both would just fill the row, and it cuts only a word
+    that is longer than a row. Without a width the rows stay as they are."""
+    if width is None:
+        return text
+
+    def display_cells(row):
+        return cells("".join(char for char in row if unicodedata.category(char) not in ("Mn", "Me")))
+
+    rows = text.split("\n")
+    draft = [rows[0]]
+    for previous, current in zip(rows, rows[1:]):
+        used, words = display_cells(previous), current.split()
+        gap = "\n"
+        if previous.strip() and words and used + 1 + display_cells(words[0]) >= width:
+            full = used + display_cells(words[0][0]) > width
+            long = display_cells(previous.split()[-1]) + display_cells(words[0]) > width
+            gap = "" if full and long else " "
+        draft.extend((gap, current))
+    return "".join(draft)
 
 
 class PictureBoxRedrawing(ValueError):
@@ -85,6 +116,53 @@ def claude_screen_for_send(gate, state, *, require_steady=True):
     return cursor_x, cursor_y
 
 
+def read_agent_box(gate, reader, salt, wait):
+    """One verified look: `(box, fingerprint, aside, place)`. The fingerprint is of the pane, the generation, the
+    rows of the box with the two rows over it, and the cursor, with the value of the look. `aside` says that
+    Claude Code shows a draft that is put aside. `place` is what the tmux command of a key compares. A turn at
+    work, a menu and a box that cannot be read whole raise `ValueError`."""
+    box, state, x, y = reader.read_draft(min(reader.deadline, time.monotonic() + wait))
+    rows = gate.look[1]
+    top = box_top(rows, y)
+    # The draft can hold the words of a turn at work, so only the rows outside the box count.
+    if screen_busy([*rows[:top + 1], ">", *rows[y + 1:]], cursor_y=top + 1):
+        reader.attempt.reason = "picture_later"
+        raise ValueError
+    above = rows[max(0, top - 2):top]
+    aside = gate.provider == "claude" and any(row.rstrip().endswith("draft stashed") for row in above)
+    size = gate.pane_size()
+    identity = gate.box_identity()
+    shown = json.dumps([salt, identity, state, size, rows[max(0, top - 3):], x, y])
+    condition = box_screen_condition(gate, reader, rows, top, y)
+    return box, hashlib.sha256(shown.encode()).hexdigest()[:32], aside, (state, x, y, size, condition)
+
+
+def box_screen_condition(gate, reader, rows, top, bottom):
+    # Recover the literal screen row for an empty prompt with a dim suggestion.
+    captured = gate.call("capture-pane", "-e", "-p", "-t", gate.pane, timeout=gate.remaining(reader.deadline))
+    normalized = plain_rows(captured)
+    if normalized != rows or normalized.hints != rows.hints:
+        raise ValueError
+    literal = [SEQUENCE.sub("", row).rstrip(" ") for row in captured.decode().splitlines()]
+    end = len(literal)
+    while end > bottom + 1 and not literal[end - 1]:
+        end -= 1
+
+    def named(at):
+        # tmux names only the first row that fits. A blank row that also stands higher cannot be named, and neither can
+        # a repeated row of the conversation over the box: the fingerprint alone holds those. A text in the box, a
+        # row under it and the sign of a saved draft or of pictures stay required, so a repeated one refuses the key.
+        # Typing in an unnamed blank draft row and returning the cursor between the fingerprint check and key can escape detection.
+        row = literal[at]
+        inside = top < at <= bottom
+        if is_rule_line(row) and not inside:
+            return False
+        sign = row.endswith("draft stashed") or "media attached" in row
+        return literal.index(row) == at or bool(row.strip()) and (inside or at > bottom or sign)
+
+    return box_rows_condition(literal, [at for at in range(max(0, top - 3), end) if named(at)])
+
+
 class PictureSend:
     """One locked sequence. Every wait accepts only the previous box or the expected next box. A box that moves is waited
     for only in `expect`, after our own paste or key, and every look before a paste or a key refuses it at once."""
@@ -95,6 +173,7 @@ class PictureSend:
         self.pasted = False
         self.wait_until = deadline
         self.pane = gate.pane
+        self.placement = None
 
     def look(self, off=False):
         gate = self.gate
@@ -149,6 +228,13 @@ class PictureSend:
                     return look
                 break
         raise PictureWaitExpired
+
+    def read_draft(self, until):
+        """Read a draft only when all its text is visible."""
+        seen = self.whole_box(until, moving=True)
+        if self.gate.provider == "claude" and FOLDED_TEXT.search(bare(seen[0])):
+            raise ValueError
+        return seen
 
     def text_fits(self, box, before, message):
         """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
@@ -269,6 +355,14 @@ class PictureSend:
             if not restored:
                 gate.call("select-pane", "-e", "-t", self.pane)
 
+    def leftover(self, submission):
+        if self.placement is None or self.ours is None:
+            return None
+        identity, signs = self.placement
+        if tuple(map(int, IMAGE_NUMBER.findall(self.ours))) == signs:
+            return submission, identity, self.ours
+        return None
+
     def type_message(self, message):
         attempt = self.attempt
         box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
@@ -283,11 +377,15 @@ class PictureSend:
                 attempt.aside = True
                 self.expect(("",), (box,))
                 attempt.reason = ""
+            signs = []
             for path in pictures.checked_paths(attempt):
                 if not path.isprintable():
                     return False
                 self.paste(path, self.new_sign(number), SIGN_WAIT, picture=True)
                 number = shown_number(self.ours)
+                signs.append(number)
+            if signs and len(signs) == len(attempt.files):
+                self.placement = self.gate.box_identity(), tuple(signs)
             if message:
                 before = self.ours
                 self.paste(message, lambda box: self.text_fits(box, before, message))

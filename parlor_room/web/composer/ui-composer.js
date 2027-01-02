@@ -12,8 +12,8 @@ import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
   CHANGE_DOUBT, NOT_SEEN, NOT_SEEN_BACK, PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES,
-  addToOutbox, askFor, attached, canChange, doubtChange, draftAttachments, editReference, lostLine, picturesLost,
-  NOT_REPEATED, WRITE_OFF, reconcileOutbox, refusedSend, saveOutbox, sendOnceMore, settle,
+  addToOutbox, askFor, attached, canChange, doubtChange, draftAttachments, drawAgentBox, editReference, lostLine,
+  NOT_REPEATED, WRITE_OFF, namedRefusal, picturesLost, reconcileOutbox, refusedSend, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
@@ -291,6 +291,8 @@ export function renderFooter() {
   const state = states.get(active.id);
   takeUnreadBack(state);
   showDraftRecovery(state);
+  // The strip over the message box for a draft that stands in the terminal of the agent (messages/ui-outbox.js).
+  drawAgentBox(active, state, renderFooter);
   renderSessionStatus(state, active.label);
   renderApprovals(active, state);
   renderTurnControls(state);
@@ -469,11 +471,6 @@ async function emptyOutbox(session, state) {
   } finally {
     state.emptying = false;
   }
-}
-
-// The sentence of a refusal with the name of the chat in it. The server (parlor_room/messages.py) does not know that name.
-function namedRefusal(sentence, label) {
-  return sentence === "Send provider commands from the terminal." ? `Send ${label} commands from the terminal.` : sentence;
 }
 
 async function put(session, state, copy) {
