@@ -387,7 +387,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
       <${Copy} drawn=${drawn} codeBars=${sender.role === "agent"} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
-      ${mine && crossing?.note && html`<p class="exchange-note" role="status">${crossing.note}</p>`}
+      ${(mine || item.role === "assistant" && administers) && crossing?.note && html`<p class="exchange-note" role="status">${crossing.note}</p>`}
       ${hereOnly && html`<p class="exchange-note">Removed here only</p>`}
       ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
       ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}
