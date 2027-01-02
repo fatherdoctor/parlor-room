@@ -229,7 +229,7 @@ class ShowGate(RegisteredGate):
         rows of the box with the two rows over it, and the cursor, with the value of the look. `aside` says that
         Claude Code shows a draft that is put aside. `place` is what the tmux command of a key compares. A turn at
         work, a menu and a box that cannot be read whole raise `ValueError`."""
-        box, state, x, y = reader.whole_box(min(reader.deadline, time.monotonic() + TEXT_WAIT), moving=True)
+        box, state, x, y = reader.read_draft(min(reader.deadline, time.monotonic() + TEXT_WAIT))
         rows = self.look[1]
         top = box_top(rows, y)
         # The draft can hold the words of a turn at work, so only the rows outside the box count.
@@ -326,7 +326,7 @@ class ShowGate(RegisteredGate):
         if not wide:
             return "narrow"
         sent = 0
-        while bool(box) != restore and sent < BOX_KEYS:
+        while bool(box) != restore and sent < (1 if self.provider == "claude" else BOX_KEYS):
             attempt.armed = True
             pressed = self.press_box(place, "C-s" if restore else self.box_key(box), deadline)
             if pressed == b"stale" and not sent:

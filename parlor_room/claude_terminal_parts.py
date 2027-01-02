@@ -24,6 +24,7 @@ SIGN_WAIT = TEXT_WAIT
 LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
 # The sign of a folded text at the end of the box, its white space taken out. It shares the counter of the pictures.
 PASTED_SIGN = re.compile(r"\[Pastedtext#([0-9]+)(?:\+[0-9]+lines?)?\]\Z")
+FOLDED_TEXT = re.compile(PASTED_SIGN.pattern.removesuffix(r"\Z"))
 
 
 def last_number(box):
@@ -149,6 +150,13 @@ class PictureSend:
                     return look
                 break
         raise PictureWaitExpired
+
+    def read_draft(self, until):
+        """Read a draft only when all its text is visible."""
+        seen = self.whole_box(until, moving=True)
+        if self.gate.provider == "claude" and FOLDED_TEXT.search(bare(seen[0])):
+            raise ValueError
+        return seen
 
     def text_fits(self, box, before, message):
         """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts

@@ -602,6 +602,9 @@ async function agentBoxPress(session, state, press, redraw) {
     const copy = agentBoxOriginals(state, look);
     const why = press === "take" ? agentBoxNoTake(state, look, copy) : "";
     if (press === "look" || why || (press === "clear" && look.pictures && !copy)) return Object.assign(view, { note: why });
+    if (press !== "take" && look.pictures && !globalThis.confirm(
+      look.pictures === 1 ? "Clear the picture in the agent's box?" : "Clear the pictures in the agent's box?"
+    )) return;
     if (press === "take") {
       agentBoxStage(state, look, copy);
       staged = true;

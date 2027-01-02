@@ -167,9 +167,10 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
                     self.assertIs(seen["clear"], False)
                 if later is not None:
                     later()
+                before = terminal.draft
                 mark = value() if name == "a fingerprint of no look" else seen["fingerprint"]
                 self.assertEqual(self.ask(verb, mark), {"accepted": False, "reason": word})
-                self.assertEqual((terminal.keys, terminal.draft), ([], DRAFT))
+                self.assertEqual((terminal.keys, terminal.draft), ([], before))
         # A look refuses the same screens, and another account gets nothing.
         terminal.rows = terminal.cursor = None
         working()
@@ -309,7 +310,7 @@ class ServerBoxTests(unittest.TestCase):
         # The draft is in the answer of the look alone.
         for text in (DRAFT, hidden):
             self.assertNotIn(text, self.log.getvalue())
-        self.assertNotIn(DRAFT, self.settings.sessions["demo"].snapshot())
+        self.assertNotIn(DRAFT.encode(), self.settings.sessions["demo"].snapshot())
 
     def test_who_may_not_ask_the_gate(self):
         mark = value()
