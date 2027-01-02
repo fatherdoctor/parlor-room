@@ -288,5 +288,6 @@ def read_question(lines, columns, version):
     if any(cells(row) >= columns for row in rows[rule + 1:-3]):
         return None
     start = rule - 2
+    # Not the rule: one higher on the screen is equal to it, and tmux can name only the first of equal rows.
     return Menu("question", "Question", prompt, "", "", labels, tuple(rows[start:]), tuple(rows[:start]),
-                tuple(range(start, len(rows))), numbered)
+                (start, rule - 1, *range(rule + 1, len(rows))), numbered)

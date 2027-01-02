@@ -63,7 +63,9 @@ class GeminiQuestions(unittest.TestCase):
     def test_complete_question(self):
         for width, tasks, installed, digit in ((80, False, True, "2"), (120, False, False, "3"), (80, True, True, "1")):
             with self.subTest(width=width, tasks=tasks):
-                adapter, view = self.view(question(width, tasks), installed=installed)
+                # An earlier turn stays above the question, with a rule that equals the one of the menu.
+                panel = screen(["─" * width, "> Ask me", *question(width, tasks).rows], width)
+                adapter, view = self.view(panel, installed=installed)
                 card, = view["pending"]
                 field, = card["fields"]
                 self.assertEqual(card["parts"][0]["text"], "Pick a color?")

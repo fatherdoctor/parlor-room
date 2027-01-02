@@ -469,9 +469,6 @@ def menu_status(gate, result):
     if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
         return
     try:
-        identity = menu_identity(gate)
-        if not identity or getattr(gate, "ending", None) == identity[0]:
-            return
         # Stop is a write capability, independent of whether permission answers are configured.
         if answers is None:
             if not hasattr(gate, "menu_reader"):
@@ -479,11 +476,15 @@ def menu_status(gate, result):
             answers = gate.menu_reader
         with answers.lock:
             shown = answers.shown()
-            if answers.version not in PROCESS_STOP_RELEASES:
-                return
+            # A known menu is named as known also while Stop is off.
             if shown is not None and answers.pressable(shown):
                 result.pop("menu")
                 return
+            if answers.version not in PROCESS_STOP_RELEASES:
+                return
+        identity = menu_identity(gate)
+        if not identity or getattr(gate, "ending", None) == identity[0]:
+            return
         handle = os.pidfd_open(gate.owner_pid)
         try:
             if native_instance(gate) != identity[0]:
