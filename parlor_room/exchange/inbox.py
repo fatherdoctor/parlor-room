@@ -24,7 +24,13 @@ def ensure_schema(tx):
         columns = ", ".join(f"{field} NOT NULL" if field in table.primary else field for field in table.columns)
         tx.execute(f"CREATE TABLE IF NOT EXISTS {name} ({columns}, PRIMARY KEY ({', '.join(table.primary)}))")
     tx.execute("CREATE INDEX IF NOT EXISTS exchange_seen_seq ON exchange_seen(seq)")
-    tx.execute("INSERT OR IGNORE INTO schema_versions (module, version) VALUES ('exchange.inbox', 1)")
+    # Earlier databases have no stored position for the messages they already took.
+    columns = {row["name"] for row in tx.execute("PRAGMA table_info(exchange_seen)")}
+    for field in ("seen_epoch", "seen_n"):
+        if field not in columns:
+            tx.execute(f"ALTER TABLE exchange_seen ADD COLUMN {field} INTEGER")
+    tx.execute("INSERT INTO schema_versions (module, version) VALUES ('exchange.inbox', 2)"
+               " ON CONFLICT(module) DO UPDATE SET version=excluded.version WHERE version<excluded.version")
 
 
 def _count(tx, reason):
@@ -278,12 +284,13 @@ class _Session:
 
     def settle(self, stream, line, reading, verdict, seq=None):
         epoch, n = stream["epoch"], stream["need"]
+        seen = reading.payload["seen"] if seq is not None and reading.type == "message" else {}
         self.tx.execute("""INSERT INTO exchange_seen
-            (pair,origin,epoch,n,digest,type,sender,sender_site,hop,verdict,seq,sent,taken_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (pair,origin,epoch,n,digest,type,sender,sender_site,hop,verdict,seq,sent,taken_at,seen_epoch,seen_n)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (self.pair, self.origin, epoch, n, hashlib.sha256(line).hexdigest(), reading.type,
                          reading.sender, self.row["partner_slug"], records.HOP_INBOUND, verdict,
-                         seq, reading.sent, int(self.tx.now)))
+                         seq, reading.sent, int(self.tx.now), seen.get("epoch"), seen.get("n")))
         if verdict != "taken":
             _count(self.tx, verdict)
         if verdict == "skipped":

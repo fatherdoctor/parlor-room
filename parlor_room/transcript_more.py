@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from .codex_adapter_parts import UNSUPPORTED, codex_record
 from .masking import mask_text
 from .messages import MessageError
 from .permission_cards import (
@@ -17,8 +18,7 @@ from .questions import QUESTION_CHOICES, _check_answer, entry_problem
 from .snapshot import DecisionRefused
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_parts import (
-    COMPACTED, MAX_LOOSE, PICTURE_NOTICE, DisplayRow, PicturePrompt, TranscriptFormat, _at, claude_context,
-    claude_hidden, codex_call, codex_context, codex_ids, codex_item, codex_message, codex_seconds,
+    MAX_LOOSE, PICTURE_NOTICE, PicturePrompt, TranscriptFormat, _at, claude_context, claude_hidden,
     gemini_message_id, matches_receipt, picture_record, proofs, recorded_time, settle_copy,
 )
 
@@ -26,7 +26,8 @@ from .transcript_parts import (
 MAX_TAIL = 256 * 1024
 MAX_HISTORY_SCAN = 4 * MAX_TAIL
 # Claude records a picture as base64 text. The reader takes that text out, so it counts for nothing above. These two
-# bound the reading itself: one record with its pictures, and all picture text of one snapshot or page.
+# bound the reading itself: one record with its pictures, and all picture text of one snapshot or page. A record that is
+# too long to show counts as picture text too while the snapshot or page has no message yet (`HistoryScan.pass_long`).
 MAX_RECORD = 12 * 1024 * 1024
 MAX_PICTURE_SCAN = 48 * 1024 * 1024
 # The text of finished blocks that an adapter keeps in memory between two snapshots.
@@ -45,8 +46,6 @@ MAX_EVENTS = 80
 # A view with fewer messages than this reads further back, one bounded pass at each look.
 MIN_MESSAGES = 5
 CODEX_VERSION = re.compile(r"\d+\.\d+\.\d+(?:[-+.][\w.+-]*)?")
-# In the place of a parsed record: it has not the form of a Codex rollout that this reader knows.
-UNSUPPORTED = object()
 
 
 class Unsupported(NamedTuple):
@@ -137,6 +136,8 @@ class HistoryScan:
     remaining: int
     pictures: int = MAX_PICTURE_SCAN
     earlier: int | str | None = None
+    # Nothing was found yet: the text of a record that is left out takes its bytes from `pictures`, not `remaining`.
+    pass_long: bool = False
 
 
 def without_pictures(chunk):
@@ -215,6 +216,14 @@ class ReadBefore:
                 self.held -= len(self.blocks.pop(min(self.blocks))[0])
         return kept
 
+    def pass_over(self, start, end):
+        """Forget the text of a block that lies inside a record that is too long, and keep that it has no newline: the
+        next look then passes it without a read, and the memory stays free for the records that are shown."""
+        kept = self.blocks.get((start, end))
+        if kept is not None:
+            self.held -= len(kept[0])
+            self.blocks[start, end] = b"", []
+
 
 def complete_lines_backwards(source, end, scan, blocks=None):
     """Yield complete JSONL records, newest first, in bounded reads: the offset of each, the offset of its newline,
@@ -225,16 +234,24 @@ def complete_lines_backwards(source, end, scan, blocks=None):
     suffix = b""
     stop = end
     skip_line = True  # Ignore an unfinished final record until its newline arrives.
+    skipped = 0  # The text read so far of the record that is skipped. Over MAX_TAIL, no later read can show it.
     while end and scan.remaining > 0 and scan.pictures > 0:
         # Blocks start at fixed places, so the same block is found again after the file has grown.
-        start = max((end - 1) // max_tail * max_tail, end - scan.remaining)
+        start = (end - 1) // max_tail * max_tail
+        if not scan.pass_long or skipped <= max_tail:
+            start = max(start, end - scan.remaining)
         block = blocks.read(source, start, end)
         if block is None:
             return  # A truncate raced the read. The next snapshot opens the file again.
         chunk, places = block
-        scan.remaining -= len(chunk)
-        scan.pictures -= end - start - len(chunk)
         parts = chunk.split(b"\n")
+        passed = len(parts[-1]) if skip_line and scan.pass_long else 0
+        scan.remaining -= len(chunk) - passed
+        scan.pictures -= end - start - len(chunk) + passed
+        if skip_line and not places:
+            if scan.pass_long and skipped > max_tail:
+                blocks.pass_over(start, end)
+            skipped += len(chunk)
         for part, place in zip(reversed(parts[1:]), reversed(places), strict=True):
             if not skip_line and len(part) + len(suffix) <= max_tail and stop - place - 1 <= max_record:
                 yield place + 1, stop, part + suffix
@@ -245,8 +262,10 @@ def complete_lines_backwards(source, end, scan, blocks=None):
             if len(parts[0]) + len(suffix) > max_tail or stop - start > max_record:
                 suffix = b""
                 skip_line = True
+                skipped = max_tail + 1
             else:
                 suffix = parts[0] + suffix
+                skipped = 0
         end = start
     if end:
         # Re-read a bounded partial record on the next page. An oversized record
@@ -267,40 +286,6 @@ def cursor_place(cursor):
             raise ValueError("Invalid history block position")
     raw = isinstance(cursor, str) and cursor.startswith("scan:")
     return int(cursor[5:] if raw else cursor), before, raw
-
-
-def codex_record(row, thread):
-    """`(time, rows, session fields)` of one record of a Codex rollout. A turn mark stands in the place of the rows
-    for the start or the end of a turn: `(start, when, seconds)`. UNSUPPORTED for a record without the time, the
-    kind and the payload of a rollout. A kind that this reader does not know has no rows; reasoning, the context of
-    the model, what a tool printed and the items of another thread are among them."""
-    recorded, kind, payload = recorded_time(row.get("timestamp")), row.get("type"), row.get("payload")
-    if recorded is None or not isinstance(kind, str) or not isinstance(payload, dict):
-        return UNSUPPORTED
-    word, rows, context = payload.get("type"), [], {}
-    if kind == "turn_context":
-        context = codex_context(payload)
-    elif kind == "compacted":
-        # Its `replacement_history` is context of the model and is not read.
-        rows = [DisplayRow("notice", "system", COMPACTED, copy=(False, None, None, None, None))]
-    elif kind == "event_msg" and word in ("task_started", "task_complete", "turn_aborted"):
-        started, ended = codex_seconds(payload.get("started_at")), codex_seconds(payload.get("completed_at"))
-        seconds = codex_seconds(payload.get("duration_ms"), 1000)
-        if seconds is None and started and ended and ended >= started:
-            seconds = ended - started
-        start = word == "task_started"
-        return recorded, (start, (started if start else ended) or recorded, seconds), {}
-    elif kind == "event_msg" and word == "item_completed" and payload.get("thread_id") in (None, thread):
-        rows = codex_item(payload)
-        # The time of the item itself, where the event has one.
-        recorded = (codex_seconds(payload.get("completed_at_ms"), 1000)
-                    or codex_seconds(payload.get("started_at_ms"), 1000) or recorded)
-    elif kind == "response_item" and word == "message" and payload.get("role") in ("user", "assistant"):
-        rows = codex_message(payload["role"], payload.get("content"), (False, *codex_ids(payload, {})),
-                             payload.get("phase"))
-    elif kind == "response_item" and word in ("function_call", "custom_tool_call"):
-        rows = codex_call(payload)
-    return recorded, rows, context
 
 
 CODEX_FORMAT = TranscriptFormat(lambda row: [], lambda row: None, "timestamp", record=codex_record)
@@ -543,7 +528,7 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
     duration = None
     known = self.before
     scan = _at("HistoryScan", HistoryScan)(
-        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - int(paging) - known.spent
+        _at("MAX_HISTORY_SCAN", MAX_HISTORY_SCAN) - int(paging) - known.spent, pass_long=True
     )
     # `ended`: this pass met a record older than the seven days, so its page is the last one and not the start.
     known.places, known.ended = {}, False
@@ -651,6 +636,8 @@ def scan_back(self, source, info, end, paging, before, wanted=0):
                     timed = event, ended
                 duration = ended = None
             newest_first.append(event)
+            if entry.kind == "message":
+                scan.pass_long = False
             if entry.kind == "message" and (wanted := wanted - 1) == 0:
                 # The page is full here: the next row gives the cursor.
                 max_events = len(newest_first)
@@ -682,15 +669,38 @@ def earlier_page(self, generation, end):
     return {"events": found[0], "earlier": found[1], "week": self.before.ended, **unsupported}
 
 
+def reopened(self, approval_id):
+    """The pair of one request that this adapter holds no memory of, taken from the gate itself and put back into
+    `offered` and `asked`: after a restart of the server both are empty while the page still holds its card. None when
+    the gate holds no such request. A gate that gives no list says nothing about the request, so that is a
+    RuntimeError and never the word that it closed."""
+    try:
+        reply = self.exchange({"type": "permission_list"}, timeout=2)
+    except (OSError, RuntimeError, ValueError, RecursionError) as exc:
+        raise RuntimeError("Terminal unavailable") from exc  # No answer left.
+    if isinstance(entries := reply.get("permissions"), list) and (given := reply.get("owner_generation")):
+        # The gate names the generation of its owner; a server that has just started has no status of its own yet.
+        self.owner_generation = self.owner_generation or given
+        for entry in entries:
+            parsed = _at("permission_card", permission_card)(entry, self.provider)
+            if parsed is not None and parsed[0]["id"] == approval_id:
+                self.offered[approval_id] = self.asked[approval_id] = parsed
+                return parsed
+
+
 def decide(self, approval_id, decision, values=None, *, by=None):
-    """Answer a request that the last snapshot showed: one `permission_answer`, never a second one. It returns when
-    the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
+    """Answer a request that the last snapshot showed, or one that the gate holds open with that ID: a single
+    `permission_answer`, never a second one. It returns when the provider confirmed the choice. `DecisionRefused` says
+    why it did not, or that nobody knows."""
     self.adopt()
     if approval_id not in self.offered:
         kept = self.answered.get(approval_id)
         if self.provider == "gemini" and kept is not None and kept[1] is not None:
             raise DecisionRefused("unsure")
-        raise DecisionRefused("closed")
+        # This memory cannot say that a request it never showed and never answered has closed: after a restart of the
+        # server it is empty while the gate still holds the request, so the gate has the last word.
+        if approval_id in self.asked or approval_id in self.answered or reopened(self, approval_id) is None:
+            raise DecisionRefused("closed")
     card, short = self.offered[approval_id]
     if decision not in [choice["id"] for choice in card["choices"]]:
         raise ValueError("This choice was not offered")

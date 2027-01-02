@@ -27,17 +27,44 @@ one Codex conversation. See [Linking agents](linking-agents.md) for that setup.
 **Make a copy before the update.** Version 0.4 cannot read the sign-in file of 0.5, so the way back to 0.4 needs that
 copy. No later step can make it.
 
-1. Stop Parlor Room and copy its data: steps 1 to 3 of [Try a beta, and go back](#try-a-beta-and-go-back).
+If you run a site with an explicit configuration file (for example a second site), pass that file's path as `CONFIG`
+in the start, check and sign-in commands below (or keep `PARLOR_ROOM_HOME` exported for an
+[isolated copy](two-copies.md)). Without a path, `serve`, `doctor`, `enroll-device` and `key` use the default site
+(`site.json` in `$XDG_CONFIG_HOME/parlor-room` or `~/.config/parlor-room`; `doctor` can also pick up an older
+`config.json` there), which either stops with “No site yet.” or acts on your everyday site instead of the chosen one.
+
+1. Stop Parlor Room and copy its data: steps 1 to 3 of [Try a beta, and go back](#try-a-beta-and-go-back). If you stop
+   an agent's helper with `leave` in step 2, check its permission switch first so you know whether to turn it back on
+   after rejoining.
 2. From the checkout, run `git pull` if you are on a branch. If you checked out a release tag, `git pull` stops with
    “You are not currently on a branch.” From that checkout run `git fetch --tags`, then `git checkout vX.Y.Z`,
    substituting the release tag you want.
-3. Start the new version with your existing site configuration: `systemctl --user start parlor-room`, or
-   `./parlor-room serve` without a user service. Then bring back the helpers as in step 4 of
-   [Try a beta, and go back](#try-a-beta-and-go-back).
+3. Start the new version with your chosen site configuration: `systemctl --user start parlor-room` for a user service,
+   `./parlor-room serve` for the default site without a user service, or `./parlor-room serve CONFIG` for an explicit
+   configuration file. Then bring back the helpers as in step 4 of
+   [Try a beta, and go back](#try-a-beta-and-go-back), and check the permission switch for any agent that you rejoined.
+4. Run `./parlor-room doctor` for the default site, or `./parlor-room doctor CONFIG` for an explicit configuration file
+   (in a second terminal if `serve` runs in the first). When it names no fault, open the saved address and send a
+   message in the chat of an agent.
 
 The update keeps the sign-ins, the agents, the settings and the rooms. A site from before 0.4 needs more for passkeys:
-[Sign-in with passkeys](sign-in.md#coming-from-03) has the steps. If you cannot sign in after the update, run
-`./parlor-room key` in your terminal: it resets the access, as [Browser access](#browser-access) says.
+[Sign-in with passkeys](sign-in.md#coming-from-03) has the steps.
+
+If you cannot sign in on a browser after the update, add that device first before resetting access:
+
+- With passkeys on, sign in with a working passkey, or on another signed-in device open **Settings** > **Devices** >
+  **Add a device** ([Sign-in with passkeys](sign-in.md#a-second-device)).
+- From your terminal, issue a link without resetting access by running `./parlor-room enroll-device` for the
+  default site, or `./parlor-room enroll-device CONFIG` for an explicit configuration file (add `ORIGIN` if the site has
+  neither a `sign_in` block nor a loopback host, and `--account ID` if more than one account is enabled). At the
+  four-browser limit, completing passkey enrollment signs out the account's oldest browser; an ordinary link is refused.
+
+Reset access only when no working sign-in or passkey remains, and make sure the command targets the site you mean so
+you do not sign out a different site. **Warning:** resetting access revokes existing credentials on that site. In link
+mode it immediately drops every browser session and pending sign-in link on that site with no prompt. In passkey mode
+it asks for confirmation and then removes the selected owner's passkeys, browser sessions and pending links everywhere.
+When you are ready to reset, run `./parlor-room key` for the default site, or `./parlor-room key CONFIG` for an
+explicit configuration file, as [Browser access](#browser-access) says.
 
 ## Start the room by hand
 
@@ -47,17 +74,24 @@ sign-in command below. The explicit-path form writes the configuration and exits
 and starts in link mode: run `./parlor-room key CONFIG` for the first sign-in link, and then
 `./parlor-room passkeys on CONFIG` if you want passkeys. Create the configuration's
 parent directory first and keep the configuration and access files outside the checkout. With no path,
-`serve` and `check` use `site.json` in `$XDG_CONFIG_HOME/parlor-room` for an absolute `XDG_CONFIG_HOME`, or
-`~/.config/parlor-room` by default. An isolated copy uses its [own directory](two-copies.md).
+`serve`, `check`, `doctor`, `key`, `enroll-device` and `passkeys` use `site.json` in
+`$XDG_CONFIG_HOME/parlor-room` for an absolute `XDG_CONFIG_HOME`, or `~/.config/parlor-room` by default (`doctor` also
+falls back to an older `config.json` there if `site.json` is absent). Pass the same configuration path to each command
+when working with an explicit configuration file. An isolated copy uses its [own directory](two-copies.md).
 
 ## Browser access
 
 With [passkeys](sign-in.md) on, `key` and `enroll-device` print a link that makes a passkey, and `key` removes the
 owner's passkeys first, after a question. What follows about links and cookies holds in both cases unless said there.
 
-From an operator terminal, run `./parlor-room key /path/to/local-config.json` to reset access. In link mode
-this revokes all sign-in links and browser sessions. In passkey mode it resets the selected owner's access.
-Use `enroll-device` to add a phone or desktop. If the configuration has a `sign_in` block, the link uses that
+To add a phone or desktop without resetting access, run `./parlor-room enroll-device /path/to/local-config.json`
+from an operator terminal (or use **Settings** > **Devices** > **Add a device** on a signed-in passkey device). At the
+four-browser limit, completing passkey enrollment signs out the account's oldest browser; an ordinary link is refused. Reset
+access only when you need to replace it, and pass the configuration path of the site you mean so you do not reset the
+default site: in link mode a reset revokes all sign-in links and browser sessions on that site immediately with no
+prompt, and in passkey mode it asks for confirmation and then removes the selected owner's passkeys, sessions and links
+everywhere. To reset that site's access from an operator terminal, run
+`./parlor-room key /path/to/local-config.json`. If the configuration has a `sign_in` block, the link uses that
 origin. Otherwise the command defaults to the first configured loopback host. For a site without either, give
 a configured origin after the configuration path. With `enrollment_uid`, that account must run the command.
 It can issue links without a terminal in link mode. Passkey reset still requires terminal confirmation.
@@ -146,8 +180,11 @@ again.
    `systemctl --user list-units 'parlor-room-attend-*'`, and inspect each with `systemctl --user cat UNIT`:
    its log path identifies the agent folder. In that folder, check the `link` path in `helper.json` to find the site
    it serves. Stop each matching unit with `systemctl --user stop UNIT`. Repeat as each agent account if needed.
-   Your agents go on. Where no user service keeps a helper,
-   `./parlor-room leave` ends it and unlinks its agent; after a later `./parlor-room join` the page asks for **Allow** again.
+   Your agents go on, and stopping a user service alone keeps page answers for permission questions as they were.
+   Where no user service keeps a helper, first check whether page answers are on with
+   `parlor-room permissions status NAME` as the agent's account if you use them: `./parlor-room leave` ends the helper,
+   unlinks its agent and turns page answers off. After a later `./parlor-room join`, the page asks for **Allow** again
+   and page answers stay off until you turn them back on yourself.
 3. Copy the data while all of this is stopped. For the default setup with no `XDG_CONFIG_HOME` or `PARLOR_ROOM_HOME` override, run:
 
    ```
@@ -157,15 +194,21 @@ again.
    Keep the backup private. If the copy fails, start the trial only after making a complete backup.
    If your configuration uses other paths, also copy the configuration, the access folder, the room catalog
    directory (`room_data`), each room's database and image folder, and any wake ledger outside those folders.
-4. Run `git fetch --tags` and check out the tag you want to try. Start the server with your configuration. Then bring
-   back the helpers: run `systemctl --user start UNIT` for each unit that you stopped, as the account that runs it. For
-   an agent that you ended with `leave`, run `./parlor-room join`; an agent of another account needs `--site` and its
-   switches as before ([Linking agents](linking-agents.md)). `./parlor-room --version` gives the version of the
-   checkout. After moving the checkout, run `./parlor-room doctor` from the new folder first, because the installed
-   command can still belong to the old folder. Doctor names the folder a user service runs from. To repair it, run
-   `./parlor-room setup` from the new folder, then `./parlor-room join` for each agent. Run `./parlor-room doctor`
-   again from the new folder. For a helper that still runs from the old folder it prints the
-   `systemctl --user restart` command that starts it from the new folder.
+4. Run `git fetch --tags` and check out the tag you want to try. Start the server with your chosen configuration
+   (`systemctl --user start parlor-room`, `./parlor-room serve`, or `./parlor-room serve CONFIG`). Then bring back the
+   helpers: run `systemctl --user start UNIT` for each unit that you stopped, as the account that runs it. For an agent
+   that you ended with `leave`, run `./parlor-room join` (an agent of another account needs `--site` and its switches as
+   before; see [Linking agents](linking-agents.md)) and press **Allow** on the page when asked. If that agent used page
+   answers for permission questions, check `parlor-room permissions status NAME` as the agent's account: rejoining
+   leaves that switch off, so questions stay in the terminal until a person turns it back on from their own terminal
+   with `parlor-room permissions on NAME`
+   ([Claude Code](linking-agents.md#answer-claude-codes-permission-questions-from-the-page),
+   [Antigravity CLI](linking-agents.md#answer-antigravity-cli-permission-questions-from-the-page)).
+   `./parlor-room --version` gives the version of the checkout. After moving the checkout, run `./parlor-room doctor`
+   from the new folder first, because the installed command can still belong to the old folder. Doctor names the folder
+   a user service runs from. To repair it, run `./parlor-room setup` from the new folder, then `./parlor-room join` for
+   each agent. Run `./parlor-room doctor` again from the new folder. For a helper that still runs from the old folder it
+   prints the `systemctl --user restart` command that starts it from the new folder.
 
 If you go back to 0.3 and keep the present room data, first save **Wait** under **Messages without @** in each room
 while the newer server is running ([The room](room.md#messages-without-)).
@@ -180,7 +223,10 @@ mv ~/.config/parlor-room ~/parlor-room-from-beta
 cp -a ~/parlor-room-before-beta-YYYYMMDD-HHMM ~/.config/parlor-room
 ```
 
-Then start the old server, and bring back the helpers as in step 4.
+Then start the old server with your chosen configuration, and bring back the helpers as in step 4. For any agent that
+you ended with `leave` before the backup or before going back, check `parlor-room permissions status NAME` after
+rejoining and turn page answers back on yourself with `parlor-room permissions on NAME` if that version supports them
+and you want them.
 
 ## Install gate
 

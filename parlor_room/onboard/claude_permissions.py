@@ -44,6 +44,7 @@ WORDS = {
     "same_account": "The page and the agent need two accounts, else a command of the agent could give the answer.",
     "path_too_long": "{path} is too long for a Unix socket, which takes at most {limit} bytes. "
                      "Choose a shorter folder for the sockets of the helper, and link the agent again",
+    "no_room": "Page answers cannot be turned on for {name}. The rest of its link stays as it is.\n{reason}",
     "on": "Permissions are on for {name}. To use them, end this one session and start it again in the same pane with:\n"
           "  claude --continue --settings {path}\n"
           "Other sessions and your settings stay as they are.\n"
@@ -625,8 +626,9 @@ def turn_on(record):
         return status_of(record) if record.program == "codex" else WORDS["on_agy"].format(name=record.name)
     gate_socket = session.get("gate_socket")
     # The hook reaches the helper at the producer socket beside the send socket, and that path must fit a Unix socket.
+    # `join` accepts a `--site` folder that holds only the send socket, so this is where the person hears of it.
     if isinstance(gate_socket, str) and (words := too_long(gate_socket + "-permission")):
-        raise ValueError(words)
+        raise ValueError(WORDS["no_room"].format(name=record.name, reason=words))
     path = record.path(SETTINGS)
     put(path, {"hooks": {"PermissionRequest": [{"matcher": "|".join(TOOLS), "hooks": [
         {"type": "command", "command": hook_command(record.folder), "timeout": TIMEOUT}]}]}})

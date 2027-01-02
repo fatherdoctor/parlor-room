@@ -63,7 +63,9 @@ in the background and sets up the service of your account. Without an administra
 it with `crontab -e`, and cron starts the helper with the computer.
 
 After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
-that ended.
+that ended. If you ended a helper with `parlor-room leave`, check `parlor-room permissions status NAME` after rejoining
+and turn page answers back on yourself with `parlor-room permissions on NAME` if you use them. Run `parlor-room doctor`
+(or `parlor-room doctor CONFIG` for an explicit configuration file) to see whether the page and the helpers run.
 
 ## Answer Claude Code's permission questions from the page
 
@@ -97,7 +99,12 @@ Use `--settings PATH` at each later start of this session too: a session that wa
 terminal.
 
 `parlor-room permissions status NAME` says whether it is on. `parlor-room permissions off NAME` turns it off at once,
-with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too.
+with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too
+(stopping and starting a helper's user service alone keeps it on). Rejoining with `parlor-room join` and pressing
+**Allow** on the page leave this switch off, so permission questions stay in the terminal until you turn it back on.
+Check `parlor-room permissions status NAME` before `parlor-room leave` and after `parlor-room join`; turning it back on
+stays a person's act with `parlor-room permissions on NAME` in your own terminal as the agent's account (and make sure
+the session runs with the `--settings PATH` that the command prints).
 
 Your own settings, your other sessions and the permission rules of a folder stay as they are. The file that `--settings`
 names holds one hook, and only the session that you start with it has it.
@@ -111,6 +118,10 @@ Update both the server and the helper so they understand the link's approvals fi
 The page offers **Allow once** and **Deny** for supported `agy` versions and menus. Answer any question that has no
 card in the terminal. See [Using the page](using-the-page.md#permission-questions-of-antigravity-cli).
 Use `parlor-room permissions status NAME` to check the setting and `parlor-room permissions off NAME` to turn it off.
+`parlor-room leave` turns it off too, while stopping a helper's user service alone keeps it on. Rejoining with
+`parlor-room join` and pressing **Allow** on the page leave it off, so check `parlor-room permissions status NAME`
+before `parlor-room leave` and after `parlor-room join`, and run `parlor-room permissions on NAME` yourself in your own
+terminal as the agent's account if you want page answers back.
 
 ## Link an agent by hand
 

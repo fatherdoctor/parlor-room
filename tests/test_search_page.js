@@ -370,6 +370,20 @@ test("the preview drops the marks of the text and keeps the words, the hit and t
     ["ordinary punctuation", "…well, 5 | 3 - and it is ", "tide", " fine --- really?…", "…well, 5 | 3 - and it is tide fine --- really?…"],
     ["a repeated word", "tide is the first ", "tide", " is the second", "tide is the first tide is the second"],
     ["HTML-like text", "<img src=x onerror=alert(1)> ", "<b>tide</b>", " comes at noon", "<img src=x onerror=alert(1)> <b>tide</b> comes at noon"],
+    ["one table row cut at both ends", "…ebb | slack water | ", "tide", " | twelve | north…", "…ebb slack water tide twelve north…"],
+    ["one table row with code in its cells", "…`ebb` | ", "tide", " | `slack` | north…", "…ebb tide slack north…"],
+    ["a first table row cut at its end", "| name | ", "tide", " | twelve and mo…", " name tide twelve and mo…"],
+    ["a last table row cut at its start", "…ebb | ", "tide", " | 12 |", "…ebb tide 12 "],
+    ["a compact table row", "|ebb|", "tide", "|", " ebb tide "],
+    ["a table without outer pipes", "Name | Value --- | --- ", "tide", " | 12", "Name Value tide 12"],
+    ["a table cut at its divider", "…--- | :---: | ", "tide", " | 12", "… tide 12"],
+    ["a command cut at both ends", "…cat notes | grep ", "tide", " | sort | uniq…", "…cat notes | grep tide | sort | uniq…"],
+    ["code with pipes cut at both ends", "…type Sea = ebb | ", "tide", " | slack; the re…", "…type Sea = ebb | tide | slack; the re…"],
+    ["pipes around one word", "|x| is below the ", "tide", " mark", "|x| is below the tide mark"],
+    ["a code block with a language", "```python ", "tide", " = 1 ``` done", " tide = 1 done"],
+    ["a code block after the hit", "the ", "tide", " so: ```js run() ``` now", "the tide so: run() now"],
+    ["three backticks inside a sentence", "try ```echo ", "tide", "``` now", "try echo tide now"],
+    ["a searched language", "run ```", "python", " print(1) ``` now", "run python print(1) now"],
   ];
   const answer = () => found(CASES.map(([name, before, match, after], index) =>
     hit("demo", `case-${index}`, { before, match, after, timestamp: at })));

@@ -14,7 +14,7 @@ export function externalOrigin(item, exchange, member) {
   const supplied = text(item.site_label);
   const current = (row || member?.site === "outside") && (!slug || slug === partner?.slug);
   const label = (supplied !== slug ? supplied : null) ?? (current ? text(partner?.label) : null);
-  return { label: label ?? "Outside site", sent: row?.sent };
+  return { label: label ?? "Outside site", sent: row?.sent, crossed: row?.crossed };
 }
 
 // The one mark of a member of the other site: a globe of lines on a grid of 16 by 16. `site` is the label that
@@ -79,10 +79,17 @@ export function External({ item, member, origin, time, sent, children }) {
       </details>
       ${time}
     </div>`;
+  // The partner wrote this reply before the last `crossed` messages of this site had arrived there (F23), so the two
+  // orders crossed in transit, and the note under the message says it (design 3.10). A count of none says nothing; a
+  // count of one drops the number, as the design's F23 row reads.
+  const crossed = origin.crossed ?? 0;
+  const note = crossed === 1 ? "Written before your last message arrived there"
+    : crossed > 0 ? `Written before your last ${crossed} messages arrived there` : null;
   return html`
     <${Bubble} id=${item.id} role=${role} name="external-message" face=${html`<${Face} member=${face} />`}
       head=${head} data-seq=${item.seq} data-color=${color} data-other="">
       <${ExternalBody} source=${typeof item.text === "string" ? item.text : ""} />
       ${children}
+      ${note && html`<p class="exchange-note">${note}</p>`}
     </${Bubble}>`;
 }
