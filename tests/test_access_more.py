@@ -1,4 +1,5 @@
-"""A name that is replaced on `parlor_room.access` still reaches the code that uses it, also code in another file."""
+"""A name that is replaced on `parlor_room.access` still reaches the code that uses it, also code in another file;
+a wall clock that steps back a little does not end a signed-in device."""
 
 import re
 import unittest
@@ -34,6 +35,24 @@ class ReplacedNameTests(unittest.TestCase):
         for ended, count in ((None, 1), ("gone", 0)):
             with self.subTest(ended=ended), patch.object(access, "link_ended", return_value=ended):
                 self.assertEqual(len(access._active(LINK, "invitations", 0)), count)
+
+
+class ClockStepBackTests(unittest.TestCase):
+    def test_a_clock_that_steps_back_a_little_keeps_a_signed_in_device(self):
+        issued = 5_000_000.0
+        record = {"accounts": [{"id": "a", "enabled": True, "revision": 1}], "passkeys": [],
+                  "devices": [{"id": "d", "account": "a", "revision": 1, "issued": issued,
+                               "expires": issued + access.SESSION_SECONDS, "passkey": None}]}
+        step = access.STEP_BACK_SECONDS
+        # A device signed in at `issued`, judged by a clock that reads `back` seconds behind it. The 60 is the jump of
+        # the finding: it must stay tolerated, so it is written as a number, not as half of the constant.
+        for back, live in ((0.0, 1), (60.0, 1), (step, 1), (step + 1, 0), (2 * step, 0)):
+            with self.subTest(back=back):
+                self.assertEqual(len(access._active(record, "devices", issued - back)), live)
+        # Expiry stays strict: the tolerance bends only the start of the session, never its end.
+        gone = {**record, "devices": [{**record["devices"][0], "issued": issued - access.SESSION_SECONDS,
+                                       "expires": issued}]}
+        self.assertEqual(access._active(gone, "devices", issued + 10), [])
 
 
 if __name__ == "__main__":

@@ -22,6 +22,9 @@ PICTURE_SIGNS = re.compile(r"\s*(?:\[Image #\d+\]\s*)+")
 PICTURE_NOTICE = "Image not shown"
 MAX_TEXT = 6000
 RECEIPT_CLOCK_MARGIN = 2
+# The jump of a wall clock that a receipt may still survive: when the clock at the look is behind the send, the
+# record may read at most this far below the send. A record below that proves nothing, even under a jump.
+RECEIPT_CLOCK_STEP = 120
 
 CLAUDE_NON_OPERATOR_PREFIXES = (
     "<system-reminder>", "<local-command-caveat>", "<local-command-stdout>",
@@ -634,7 +637,11 @@ def matches_receipt(row, provider, message, sent_at):
         return False
     margin = _at("RECEIPT_CLOCK_MARGIN", RECEIPT_CLOCK_MARGIN)
     recorded = _at("recorded_time", recorded_time)(row.get(TRANSCRIPT_FORMATS[provider].timestamp_key))
-    return recorded is None or sent_at - margin <= recorded <= time.time() + margin
+    now = time.time()
+    # Only a clock that reads behind the send shows a step back. A small one moves both bounds; with a larger one, or
+    # once the clock has caught up with the send, both bounds stay strict.
+    step = RECEIPT_CLOCK_STEP if 0 < sent_at - now <= RECEIPT_CLOCK_STEP else 0
+    return recorded is None or sent_at - margin - step <= recorded <= (sent_at if step else now) + margin
 
 
 # The rows of a Codex rollout file. `transcript_more.codex_record` reads one record with them. The format is not in
