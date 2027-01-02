@@ -67,9 +67,15 @@ function refusal(error, values = {}, others = [], removed = []) {
   const bringBack = (holder, name) => removed.includes(holder)
     ? ` ${name} is out of this room. Bring it back from Agents first.` : "";
   if (error.error === "handle_reserved") {
-    const holder = error.agent && roster.find(other => other.id === error.agent);
-    const name = text(error.holderName);
-    const until = error.until;
+    let holder = error.agent && roster.find(other => other.id === error.agent);
+    let name = text(error.holderName);
+    let until = error.until;
+    if (!name || !Number.isSafeInteger(until) || Math.abs(until) > 8.64e12) {
+      holder = roster.find(other => oldNames(other).some(entry => entry.handle.toLowerCase() === handle));
+      const kept = holder && oldNames(holder).find(entry => entry.handle.toLowerCase() === handle);
+      name = holder && memberName(holder);
+      until = kept?.until;
+    }
     if (name && Number.isSafeInteger(until) && Math.abs(until) <= 8.64e12) {
       return { field: "handle", note: `${handle ? `@${handle}` : "This @ name"} is kept for ${name} until ${day(until)}.${
         bringBack(holder, name)} You can free it in ${name}'s Name and icon dialog.` };

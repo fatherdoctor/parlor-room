@@ -415,6 +415,18 @@ test("name conflicts identify the holder and how to recover the name", async () 
   }
 });
 
+test("a reserved name without holder details uses the room snapshot", async () => {
+  await withRoom(async ({ sends, dialog, open, face, at, button }) => {
+    await open(face(1));
+    await at.fill("kite");
+    await button("Save").press("Enter");
+    const note = dialog.locator('[data-part="handle"] [role=alert]').filter({ hasText: /January 21/ });
+    await note.waitFor();
+    assert.match(await note.textContent(), /Juniper/);
+    assert.equal(sends[0][1].handle, "kite");
+  }, { list: [juniper, withHandles[1]], answer: () => ({ status: 409, json: { error: "handle_reserved" } }) });
+});
+
 test("a dialog that is not of a room member names nobody for a taken name", async () => {
   await withRoom(async ({ page, dialog, field, button }) => {
     await page.locator('.room-side .member[data-role="operator"] button.name').first().click();
