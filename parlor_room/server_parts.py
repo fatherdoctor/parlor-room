@@ -75,6 +75,26 @@ class AccountStreams:
             self.lock.notify_all()
 
 
+class StreamLimitResponse:
+    def wants_event_stream(self):
+        """Whether the request asked for an event stream, as browser EventSource does."""
+        accepted = ",".join(self.headers.get_all("Accept", [])).split(",")
+        return any(part.split(";", 1)[0].strip().lower() == "text/event-stream" for part in accepted)
+
+    def stream_limit(self):
+        """Tell a browser EventSource that no stream slot is free, without holding one; other clients keep 503."""
+        if not self.wants_event_stream():
+            self.json_response(503, {"error": "Too many streams"})
+            return
+        self.headers_for(200, "text/event-stream; charset=utf-8")
+        self.end_headers()
+        try:
+            self.wfile.write(b"retry: 2000\n\nevent: too_many_streams\ndata: {}\n\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
+
 def stream_closed(connection, timeout):
     """Wait up to `timeout` seconds on `connection` and say whether the client at the other end has gone: a browser
     that drops an old EventSource then gives the place of its stream back at once, and not at the next heartbeat.
